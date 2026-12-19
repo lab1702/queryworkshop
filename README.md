@@ -15,6 +15,9 @@ query, press F5 and read the grid.
 - A database dropdown per query window, as in SSMS; `USE` in a script moves it too
 - Right-click a database to reopen it read-only or read-write, or to detach it, which releases
   the file so other programs can open it
+- Drag CSV, TSV, JSON or Parquet files onto the window to get a new query window with a
+  `SELECT * FROM read_csv('...') LIMIT 1000` query for each, already run; drop a DuckDB database
+  file to open it
 - The databases you had open are opened again, in the same mode, on the next launch; one whose
   file cannot be opened stays listed as "not available" until you try again or forget it
 - A query never runs in a different database from the one its window shows: if that database
@@ -47,7 +50,7 @@ name to keep its spelling.
 
 ## Not yet
 
-Drag-and-drop of CSV/Parquet files, a recent-files list,
+A recent-files list,
 catalog-aware completion, copy with headers and export, right-click scripting
 (Select Top 1000, Script as CREATE), graphical query plans, installers.
 

@@ -1,9 +1,10 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { ENGINE_PORT_MESSAGE } from '../shared/protocol'
 import type { AppCommand, DuckStudioApi } from '../shared/protocol'
 
 const api: DuckStudioApi = {
   platform: process.platform,
+  pathForFile: (file) => webUtils.getPathForFile(file),
   chooseDatabase: (mode) => ipcRenderer.invoke('dialog:database', mode),
   connectEngine: () => ipcRenderer.send('engine:connect'),
   onCommand: (callback) => {

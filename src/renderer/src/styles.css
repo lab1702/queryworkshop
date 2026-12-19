@@ -620,3 +620,25 @@ button {
   padding: 0 10px;
   border-left: 1px solid rgba(0, 0, 0, 0.18);
 }
+
+/* --- files dragged over the window --- */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* The drop itself is handled by the window; this only shows where it will land. */
+  pointer-events: none;
+  background: rgba(255, 255, 255, 0.6);
+  border: 3px dashed var(--accent);
+}
+
+.drop-message {
+  padding: 14px 22px;
+  font-size: 15px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.2);
+}

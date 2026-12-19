@@ -124,6 +124,8 @@ export type AppCommand =
 /** Exposed on `window.duckstudio` by the preload script. */
 export interface DuckStudioApi {
   platform: string
+  /** Where a file dropped on the window is on disk, or '' if it is not a file on disk. */
+  pathForFile(file: File): string
   /** Shows a file dialog. Resolves to the chosen path, or null if the user cancelled. */
   chooseDatabase(mode: 'open' | 'create'): Promise<string | null>
   /** Asks the main process for a message port to the engine. */

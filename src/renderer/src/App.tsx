@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
+import { fileKind, fileName, previewScript } from '../../shared/files'
 import type { AppCommand, AttachResult } from '../../shared/protocol'
 import { Editor } from './components/Editor'
 import type { EditorHandle } from './components/Editor'
@@ -18,8 +19,10 @@ import {
   resultKey,
   rowStore,
   saveDatabases,
+  saveSql,
   saveTabs
 } from './state'
+import type { Notice } from './state'
 import type { AppState } from './state'
 
 const isMac = window.duckstudio.platform === 'darwin'
@@ -195,24 +198,37 @@ export function App() {
     dispatch({ type: 'closeTab', id: tabId, replacementId: crypto.randomUUID() })
   }, [])
 
-  /** Makes `database` the current database of a tab, if the tab is free to switch. */
+  /** Makes `database` the current database of a tab. Resolves to its name, or to the reason it failed. */
+  const useTabDatabase = async (tabId: string, database: string): Promise<{ name: string } | { error: string }> => {
+    try {
+      const name = await engine.request<string>({ type: 'useDatabase', tabId, database })
+      dispatch({ type: 'setTabDatabase', tabId, database: name })
+      return { name }
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
   const switchDatabase = useCallback(
     async (tabId: string, database: string) => {
-      try {
-        const actual = await engine.request<string>({ type: 'useDatabase', tabId, database })
-        dispatch({ type: 'setTabDatabase', tabId, database: actual })
-      } catch (error) {
-        failed(`Could not switch to "${database}"`, error)
-      }
+      const result = await useTabDatabase(tabId, database)
+      if ('error' in result) failed(`Could not switch to "${database}"`, result.error)
     },
     [failed]
   )
 
-  /** Asks for a file, attaches it, and puts the active query window in it. */
-  const openDatabase = useCallback(
-    async (mode: 'open' | 'readOnly' | 'create') => {
-      const path = await window.duckstudio.chooseDatabase(mode === 'create' ? 'create' : 'open')
-      if (path === null) return
+  /**
+   * Attaches a database file and puts the active query window in it. Reports
+   * nothing itself: resolves to what to tell the user, and to the database the
+   * query window is now in, if it moved.
+   */
+  const attachDatabase = useCallback(
+    async (path: string, mode: 'open' | 'readOnly' | 'create'): Promise<{ notice: Notice; database?: string }> => {
+      const problem = (text: string): Notice => ({
+        text: `Could not open "${fileName(path)}": ${text.split('\n')[0]}`,
+        detail: `${path}\n${text}`,
+        error: true
+      })
       try {
         const result = await engine.request<AttachResult>({
           type: 'attach',
@@ -224,17 +240,116 @@ export function App() {
         })
         const current = stateRef.current
         const tab = current.tabs.find((t) => t.id === current.activeId)
-        if (tab && tab.status !== 'running') await switchDatabase(tab.id, result.name)
+        const moved = tab && tab.status !== 'running' ? await useTabDatabase(tab.id, result.name) : null
+        if (moved && 'error' in moved) return { notice: problem(moved.error) }
         const text = result.alreadyAttached
           ? `"${result.name}" is already open${result.readOnly ? ' (read-only)' : ''}.`
           : `Opened "${result.name}"${result.readOnly ? ' read-only' : ''}.`
-        dispatch({ type: 'notice', notice: { text, error: false } })
+        return { notice: { text, error: false }, database: moved?.name }
       } catch (error) {
-        failed('Could not open the database', error)
+        return { notice: problem(error instanceof Error ? error.message : String(error)) }
       }
     },
-    [failed, switchDatabase]
+    []
   )
+
+  /** Asks for a database file and opens it. */
+  const openDatabase = useCallback(
+    async (mode: 'open' | 'readOnly' | 'create') => {
+      const path = await window.duckstudio.chooseDatabase(mode === 'create' ? 'create' : 'open')
+      if (path !== null) dispatch({ type: 'notice', notice: (await attachDatabase(path, mode)).notice })
+    },
+    [attachDatabase]
+  )
+
+  /**
+   * Opens files dropped on the window: a database file is attached; data files
+   * get a new query window with a preview query for each, which is run.
+   */
+  const openFiles = useCallback(
+    async (paths: string[]) => {
+      const notices: Notice[] = []
+      // The database a dropped database file put the query window in, if any.
+      let attached: string | undefined
+      for (const path of paths) {
+        if (fileKind(path) !== 'database') continue
+        const result = await attachDatabase(path, 'open')
+        notices.push(result.notice)
+        attached = result.database ?? attached
+      }
+
+      const sql = previewScript(paths)
+      if (sql !== '') {
+        const current = stateRef.current
+        const active = current.tabs.find((tab) => tab.id === current.activeId)?.database
+        // The preview needs no particular database, so one that is not attached must not stop it.
+        const usable = current.catalog.some((entry) => entry.name.toLowerCase() === active?.toLowerCase())
+        const database = attached ?? (usable ? active : current.engine.database || 'memory')
+        const id = crypto.randomUUID()
+        const runId = crypto.randomUUID()
+        // The editor reads a new window's text from where it is saved.
+        saveSql(id, sql)
+        dispatch({ type: 'newTab', id, database })
+        dispatch({ type: 'runStarted', tabId: id, runId, now: Date.now() })
+        engine.send({ type: 'run', tabId: id, runId, sql, database })
+      }
+
+      const unknown = paths.filter((path) => fileKind(path) === null)
+      if (unknown.length > 0) {
+        const names = unknown.map(fileName)
+        const kinds = 'DuckStudio opens CSV, TSV, JSON, Parquet and DuckDB database files.'
+        const text =
+          names.length === 1 ? `Cannot open "${names[0]}": ${kinds}` : `Cannot open ${names.length} of the files: ${kinds}`
+        notices.push({ text, detail: unknown.join('\n'), error: true })
+      }
+
+      // One notice for the whole drop, after the new window (which clears notices): problems first.
+      const problems = notices.filter((notice) => notice.error)
+      const shown = problems.length > 0 ? problems : notices.slice(-1)
+      if (shown.length === 1) dispatch({ type: 'notice', notice: shown[0] })
+      else if (shown.length > 1) {
+        const detail = shown.map((notice) => notice.detail ?? notice.text).join('\n\n')
+        dispatch({ type: 'notice', notice: { text: `${shown[0].text} (and ${shown.length - 1} more)`, detail, error: true } })
+      }
+    },
+    [attachDatabase]
+  )
+
+  // Files dragged in from the desktop or a file manager. Handled ahead of the
+  // editor, which would otherwise take the drop and insert the file's text.
+  const [dropping, setDropping] = useState(false)
+  useEffect(() => {
+    const hasFiles = (event: DragEvent): boolean => event.dataTransfer?.types.includes('Files') ?? false
+    const onDragOver = (event: DragEvent): void => {
+      if (!hasFiles(event)) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.dataTransfer!.dropEffect = 'copy'
+      setDropping(true)
+    }
+    const onDragLeave = (event: DragEvent): void => {
+      // Leaving the window, not moving between elements inside it.
+      if (event.relatedTarget === null) setDropping(false)
+    }
+    const onDrop = (event: DragEvent): void => {
+      if (!hasFiles(event)) return
+      event.preventDefault()
+      event.stopPropagation()
+      setDropping(false)
+      const files = Array.from(event.dataTransfer?.files ?? [])
+      const paths = files.map((file) => window.duckstudio.pathForFile(file)).filter((path) => path !== '')
+      if (paths.length > 0) void openFiles(paths)
+      else dispatch({ type: 'notice', notice: { text: 'Only files on this computer can be dropped here.', error: true } })
+    }
+    window.addEventListener('dragover', onDragOver, true)
+    window.addEventListener('dragleave', onDragLeave, true)
+    window.addEventListener('drop', onDrop, true)
+    return () => {
+      window.removeEventListener('dragover', onDragOver, true)
+      window.removeEventListener('dragleave', onDragLeave, true)
+      window.removeEventListener('drop', onDrop, true)
+    }
+  }, [openFiles])
 
   const databaseActions: DatabaseActions = {
     open: (mode) => void openDatabase(mode),
@@ -513,6 +628,11 @@ export function App() {
           <StatusBar engine={state.engine} tab={activeTab} notice={state.notice} />
         </div>
       </div>
+      {dropping && (
+        <div className="drop-overlay" aria-hidden="true">
+          <div className="drop-message">Drop CSV, Parquet, JSON or database files to open them</div>
+        </div>
+      )}
     </div>
   )
 }

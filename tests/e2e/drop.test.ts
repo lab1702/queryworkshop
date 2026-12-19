@@ -1,0 +1,135 @@
+/**
+ * Dropping files on the window of the real app. The drops are real browser
+ * drag events carrying files on disk, sent through the DevTools protocol.
+ */
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { _electron as electron } from 'playwright-core'
+import type { CDPSession, ElectronApplication, Page } from 'playwright-core'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+const root = resolve(__dirname, '../..')
+
+let app: ElectronApplication
+let page: Page
+let cdp: CDPSession
+let userData: string
+let dataDir: string
+
+const file = (name: string): string => join(dataDir, name)
+
+async function drag(type: 'dragEnter' | 'dragOver' | 'drop', files: string[], x: number, y: number): Promise<void> {
+  await cdp.send('Input.dispatchDragEvent', {
+    type,
+    x,
+    y,
+    data: { items: [], files, dragOperationsMask: 1 }
+  })
+}
+
+/** Drags files to a point in the window and lets go. */
+async function dropFiles(files: string[], x = 600, y = 200): Promise<void> {
+  await drag('dragEnter', files, x, y)
+  await drag('dragOver', files, x, y)
+  await drag('drop', files, x, y)
+}
+
+const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const tabCount = (): Promise<number> => page.locator('.doc-tabs [role="tab"]').count()
+const editorText = async (): Promise<string> =>
+  (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
+
+beforeAll(async () => {
+  userData = mkdtempSync(join(tmpdir(), 'duckstudio-e2e-'))
+  dataDir = mkdtempSync(join(tmpdir(), 'duckstudio-e2e-drop-'))
+  writeFileSync(file('people.csv'), 'id,name\n1,ann\n2,bob\n3,cy\n')
+  writeFileSync(file('events.jsonl'), '{"kind":"click"}\n{"kind":"view"}\n')
+  writeFileSync(file('notes.txt'), 'not data')
+  app = await electron.launch({
+    args: [root],
+    cwd: root,
+    env: { ...(process.env as Record<string, string>), DUCKSTUDIO_USER_DATA: userData }
+  })
+  page = await app.firstWindow()
+  cdp = await page.context().newCDPSession(page)
+  await page.locator('.monaco-editor').first().waitFor()
+  await status('DuckDB v')
+})
+
+afterAll(async () => {
+  await app?.close()
+  for (const dir of [userData, dataDir]) rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+})
+
+describe('dropping files', () => {
+  it('shows where the files will land while they are dragged over the window', async () => {
+    await drag('dragEnter', [file('people.csv')], 600, 200)
+    await drag('dragOver', [file('people.csv')], 600, 200)
+    await page.locator('.drop-overlay').waitFor()
+    await cdp.send('Input.dispatchDragEvent', {
+      type: 'dragCancel',
+      x: 600,
+      y: 200,
+      data: { items: [], files: [file('people.csv')], dragOperationsMask: 1 }
+    })
+  })
+
+  it('opens a CSV file dropped on the editor in a new query window and shows its rows', async () => {
+    const before = await tabCount()
+    await dropFiles([file('people.csv')])
+    await status('Query executed successfully.')
+    await page.locator('.drop-overlay').waitFor({ state: 'detached' })
+    expect(await tabCount()).toBe(before + 1)
+    const text = await editorText()
+    expect(text).toContain('-- people.csv')
+    expect(text).toContain(`SELECT * FROM read_csv('${file('people.csv')}') LIMIT 1000;`)
+    await expect(page.locator('.status-bar').innerText()).resolves.toContain('3 rows')
+    expect(await page.locator('.grid-hcell-text').allInnerTexts()).toEqual(expect.arrayContaining(['id', 'name']))
+  })
+
+  it('writes one query per file when several are dropped, and reports files it cannot open', async () => {
+    const before = await tabCount()
+    await dropFiles([file('people.csv'), file('notes.txt'), file('events.jsonl')], 120, 300)
+    await status(/Cannot open "notes.txt"/)
+    expect(await tabCount()).toBe(before + 1)
+    const text = await editorText()
+    expect(text).toContain('read_csv(')
+    expect(text).toContain('read_json(')
+    expect(text).not.toContain('notes.txt')
+    await page.locator('.grid').nth(1).waitFor()
+  })
+
+  it('opens nothing for a file it does not know', async () => {
+    const before = await tabCount()
+    await dropFiles([file('notes.txt')])
+    await status(/Cannot open "notes.txt"/)
+    expect(await tabCount()).toBe(before)
+  })
+
+  it('attaches a database file dropped on the window', async () => {
+    await page.locator('.monaco-editor').first().click()
+    await page.keyboard.press('ControlOrMeta+A')
+    await page.keyboard.insertText(`attach '${file('made.duckdb')}' as made; create table made.main.t(a int); detach made;`)
+    await page.keyboard.press('F5')
+    await status(/Query (executed|completed)/)
+    const before = await tabCount()
+    await dropFiles([file('made.duckdb')])
+    await status('Opened "made".')
+    expect(await tabCount()).toBe(before)
+    await expect(page.getByLabel('Current database').inputValue()).resolves.toBe('made')
+    await page.locator('.tree-row', { hasText: 'main.t' }).waitFor()
+  })
+
+  it('puts the preview window in a database dropped together with a data file, and reports one that fails', async () => {
+    await page.getByLabel('Current database').selectOption('memory')
+    await expect.poll(() => page.getByLabel('Current database').inputValue()).toBe('memory')
+    writeFileSync(file('broken.db'), 'not a database')
+    const before = await tabCount()
+    await dropFiles([file('made.duckdb'), file('broken.db'), file('people.csv')])
+    await status(/Could not open "broken.db"/)
+    expect(await tabCount()).toBe(before + 1)
+    await expect(page.getByLabel('Current database').inputValue()).resolves.toBe('made')
+    await expect(page.locator('.status-bar').innerText()).resolves.toContain('3 rows')
+  })
+})
