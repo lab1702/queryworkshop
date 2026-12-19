@@ -49,6 +49,17 @@ export interface RunRequest {
   database?: string
 }
 
+/** The words DuckDB knows, for the editor's suggestions. */
+export interface Vocabulary {
+  /** Lower-case. `reserved` ones cannot be used as a name without quotes. */
+  keywords: { name: string; reserved: boolean }[]
+  /**
+   * `table`: usable after FROM. `value`: usable in an expression. Some, like
+   * range, are both.
+   */
+  functions: { name: string; kind: 'scalar' | 'aggregate' | 'table' | 'macro'; table: boolean; value: boolean }[]
+}
+
 /** The scripts Object Explorer can write for a table or view. */
 export type ScriptAction = 'selectTop' | 'summarize' | 'create' | 'select' | 'insert' | 'drop'
 
@@ -110,6 +121,7 @@ export type EngineEvent =
   | { type: 'fatal'; text: string }
   | { type: 'catalog'; catalog: CatalogDatabase[] }
   | ({ type: 'formatted'; requestId: string } & FormatResult)
+  | ({ type: 'vocabulary' } & Vocabulary)
   | { type: 'reply'; requestId: string; ok: true; value: unknown }
   | { type: 'reply'; requestId: string; ok: false; error: string }
 

@@ -1,4 +1,4 @@
-import type { CatalogDatabase, CellValue, ColumnInfo, EngineEvent } from '../../shared/protocol'
+import type { CatalogDatabase, CellValue, ColumnInfo, EngineEvent, Vocabulary } from '../../shared/protocol'
 
 export interface ResultSet {
   /** Key of this result's rows in `rowStore`. */
@@ -53,6 +53,8 @@ export interface AppState {
   resultsVisible: boolean
   engine: EngineInfo
   catalog: CatalogDatabase[]
+  /** DuckDB's keywords and functions, once the engine has sent them. */
+  vocabulary: Vocabulary
   /** Database files that should be open but could not be opened. */
   unavailable: UnavailableDatabase[]
 }
@@ -201,6 +203,7 @@ export function initialState(): AppState {
     resultsVisible: true,
     engine: { state: 'connecting', version: '', database: '' },
     catalog: [],
+    vocabulary: { keywords: [], functions: [] },
     unavailable: []
   }
   try {
@@ -237,6 +240,8 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
       return { ...state, engine: { state: 'ready', version: event.duckdbVersion, database: event.database } }
     case 'catalog':
       return { ...state, catalog: event.catalog, unavailable: notAttached(state.unavailable, event.catalog) }
+    case 'vocabulary':
+      return { ...state, vocabulary: { keywords: event.keywords, functions: event.functions } }
     case 'formatted':
     case 'reply':
       // Answered through the engine client's promises, not through state.

@@ -4,7 +4,9 @@ import * as monaco from 'monaco-editor/editor/editor.api.js'
 import 'monaco-editor/features/register.all.js'
 import 'monaco-editor/languages/definitions/sql/register.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
-import type { FormatResult } from '../../../shared/protocol'
+import { complete } from '../../../shared/completion'
+import type { CompletionKind } from '../../../shared/completion'
+import type { CatalogDatabase, FormatResult, Vocabulary } from '../../../shared/protocol'
 import { scanSql } from '../../../shared/tokens'
 import { loadSql, saveSql } from '../state'
 
@@ -28,6 +30,21 @@ interface Props {
   formatSql(sql: string): Promise<FormatResult>
   /** Called once a format request has been applied (or found to need no change). */
   onFormatted(outcome: { changed: boolean; problems: string[] }): void
+  /** What the editor suggests names from: the attached databases, the active tab's database, DuckDB's own words. */
+  catalog: CatalogDatabase[]
+  database: string
+  vocabulary: Vocabulary
+}
+
+const SUGGESTION_KINDS: Record<CompletionKind, monaco.languages.CompletionItemKind> = {
+  column: monaco.languages.CompletionItemKind.Field,
+  table: monaco.languages.CompletionItemKind.Class,
+  view: monaco.languages.CompletionItemKind.Interface,
+  schema: monaco.languages.CompletionItemKind.Module,
+  database: monaco.languages.CompletionItemKind.Struct,
+  function: monaco.languages.CompletionItemKind.Function,
+  keyword: monaco.languages.CompletionItemKind.Keyword,
+  alias: monaco.languages.CompletionItemKind.Variable
 }
 
 const SAVE_DELAY_MS = 400
@@ -37,7 +54,9 @@ function modelUri(tabId: string): monaco.Uri {
 }
 
 /** One Monaco editor showing the active tab; each tab keeps its own model and scroll position. */
-export function Editor({ ref, tabIds, activeId, formatSql, onFormatted }: Props) {
+export function Editor({ ref, tabIds, activeId, formatSql, onFormatted, catalog, database, vocabulary }: Props) {
+  const completionRef = useRef({ catalog, database, vocabulary })
+  completionRef.current = { catalog, database, vocabulary }
   const formatRef = useRef({ formatSql, onFormatted })
   formatRef.current = { formatSql, onFormatted }
   const hostRef = useRef<HTMLDivElement>(null)
@@ -78,7 +97,11 @@ export function Editor({ ref, tabIds, activeId, formatSql, onFormatted }: Props)
       fontFamily: "Consolas, 'Cascadia Mono', Menlo, 'DejaVu Sans Mono', monospace",
       scrollBeyondLastLine: false,
       renderLineHighlight: 'line',
-      wordBasedSuggestions: 'currentDocument',
+      // Suggestions come from the catalog, not from words that happen to be in the script.
+      wordBasedSuggestions: 'off',
+      // Enter always starts a new line; Tab takes a suggestion. A short alias at the
+      // end of a line ("FROM orders o") would otherwise turn into whatever matched it.
+      acceptSuggestionOnEnter: 'off',
       fixedOverflowWidgets: true
     })
     editorRef.current = editor
@@ -122,7 +145,37 @@ export function Editor({ ref, tabIds, activeId, formatSql, onFormatted }: Props)
       }
       return formatRange(model, range, token)
     }
+    const completion = monaco.languages.registerCompletionItemProvider('sql', {
+      triggerCharacters: ['.'],
+      provideCompletionItems(model, position) {
+        // Only the window being typed in has a current database to go by.
+        if (model !== editor.getModel()) return { suggestions: [] }
+        const text = model.getValue()
+        const offset = model.getOffsetAt(position)
+        const result = complete(text, offset, completionRef.current)
+        // Monaco ranks a match in the same letter case above one in another, ahead
+        // of the order asked for here. Matching in the case being typed keeps
+        // "Name" the column above "nan" the function when "na" is typed.
+        const typed = text.slice(result.from, offset)
+        const lower = typed === typed.toLowerCase()
+        const range = monaco.Range.fromPositions(model.getPositionAt(result.from), model.getPositionAt(result.to))
+        return {
+          suggestions: result.items.map((item) => ({
+            label: item.label,
+            kind: SUGGESTION_KINDS[item.kind],
+            insertText: item.insertText,
+            insertTextRules: item.snippet ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
+            detail: item.detail,
+            filterText: lower ? item.label.toLowerCase() : item.label.toUpperCase(),
+            // Columns of the tables in the query first, keywords last.
+            sortText: `${item.rank}${item.label.toLowerCase()}`,
+            range
+          }))
+        }
+      }
+    })
     const formatters = [
+      completion,
       monaco.languages.registerDocumentFormattingEditProvider('sql', {
         displayName: 'DuckDB',
         provideDocumentFormattingEdits: (model, _options, token) => formatRange(model, model.getFullModelRange(), token)

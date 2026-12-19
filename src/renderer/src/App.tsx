@@ -626,7 +626,16 @@ export function App() {
           </div>
 
           <div className="editor-wrap">
-            <Editor ref={editorRef} tabIds={stableTabIds.current} activeId={state.activeId} formatSql={formatSql} onFormatted={onFormatted} />
+            <Editor
+              ref={editorRef}
+              tabIds={stableTabIds.current}
+              activeId={state.activeId}
+              formatSql={formatSql}
+              onFormatted={onFormatted}
+              catalog={state.catalog}
+              database={activeTab.database}
+              vocabulary={state.vocabulary}
+            />
           </div>
 
           {state.resultsVisible && (

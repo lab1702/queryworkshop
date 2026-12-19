@@ -34,6 +34,22 @@ async function pushCatalog(session: EngineSession, force: boolean): Promise<void
   }
 }
 
+let lastVocabulary = ''
+
+/** Sends DuckDB's keywords and functions if they changed: a script may create a macro or load an extension. */
+async function pushVocabulary(session: EngineSession, force: boolean): Promise<void> {
+  try {
+    const vocabulary = await session.vocabulary()
+    const serialized = JSON.stringify(vocabulary)
+    if (!force && serialized === lastVocabulary) return
+    lastVocabulary = serialized
+    post({ type: 'vocabulary', ...vocabulary })
+  } catch (error) {
+    // The editor then suggests names from the catalog only.
+    console.error('Could not read keywords and functions:', error)
+  }
+}
+
 /** Runs a task and answers the request with its result or its error. */
 async function reply(requestId: string, task: () => Promise<unknown>, refresh?: EngineSession): Promise<void> {
   try {
@@ -68,6 +84,7 @@ async function handle(request: EngineRequest): Promise<void> {
     case 'run':
       await session.run(request, post)
       await pushCatalog(session, false)
+      void pushVocabulary(session, false)
       break
     case 'cancel':
       session.cancel(request.tabId, request.runId)
@@ -126,6 +143,7 @@ process.parentPort.on('message', (message) => {
       if (port !== newPort) return
       post({ type: 'ready', duckdbVersion: session.duckdbVersion, database: session.database })
       void pushCatalog(session, true)
+      void pushVocabulary(session, true)
     },
     (error) => {
       if (port !== newPort) return

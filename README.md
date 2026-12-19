@@ -15,6 +15,9 @@ query, press F5 and read the grid.
 - A database dropdown per query window, as in SSMS; `USE` in a script moves it too
 - Right-click a database to reopen it read-only or read-write, or to detach it, which releases
   the file so other programs can open it
+- Completion that knows your databases: tables and views after `FROM`, columns of the tables in
+  the query (and after `alias.`), schemas and databases after a dot, DuckDB's functions and
+  keywords. Tab takes a suggestion; Enter always starts a new line
 - Right-click a table or view in Object Explorer: Select Top 1000 Rows and Summarize run in a
   new query window; Script as CREATE, SELECT, INSERT or DROP writes the statement there for you
   to read first
@@ -53,8 +56,7 @@ name to keep its spelling.
 
 ## Not yet
 
-A recent-files list,
-catalog-aware completion, copy with headers and export, graphical query plans, installers.
+A recent-files list, copy with headers and export, graphical query plans, installers.
 
 ## Development
 

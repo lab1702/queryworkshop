@@ -22,7 +22,8 @@ import type {
   RunEvent,
   RunRequest,
   RunStatus,
-  ScriptAction
+  ScriptAction,
+  Vocabulary
 } from '../shared/protocol'
 
 /** Rows kept per result set. Paging past this is future work; hitting it is reported. */
@@ -357,6 +358,38 @@ export class EngineSession {
   /** Lists user databases with their tables, views and columns. */
   catalog(): Promise<CatalogDatabase[]> {
     return this.utility((connection) => this.readCatalog(connection))
+  }
+
+  /** DuckDB's keywords and function names, for the editor to suggest. */
+  vocabulary(): Promise<Vocabulary> {
+    return this.utility(async (connection) => {
+      const read = async (sql: string): Promise<CellValue[][]> =>
+        (await connection.runAndReadAll(sql)).getRowsJson() as CellValue[][]
+      const keywords = await read(
+        `SELECT keyword_name, bool_or(keyword_category <> 'unreserved') FROM duckdb_keywords() GROUP BY 1 ORDER BY 1`
+      )
+      // Operators are functions too ("+", "**"); only those called by name are of use here.
+      const functions = await read(
+        `SELECT function_name, min(CASE function_type
+            WHEN 'table' THEN 'table' WHEN 'table_macro' THEN 'table'
+            WHEN 'aggregate' THEN 'aggregate' WHEN 'macro' THEN 'macro' ELSE 'scalar' END),
+            bool_or(function_type IN ('table', 'table_macro')),
+            -- unnest is listed as a table function only, but is mostly written in a SELECT list
+            bool_or(function_type NOT IN ('table', 'table_macro')) OR function_name = 'unnest'
+         FROM duckdb_functions()
+         WHERE function_type <> 'pragma' AND regexp_matches(function_name, '^[a-z][a-z0-9_]*$')
+         GROUP BY 1 ORDER BY 1`
+      )
+      return {
+        keywords: keywords.map(([name, reserved]) => ({ name: String(name), reserved: reserved === true })),
+        functions: functions.map(([name, kind, table, value]) => ({
+          name: String(name),
+          kind: kind as Vocabulary['functions'][number]['kind'],
+          table: table === true,
+          value: value === true
+        }))
+      }
+    })
   }
 
   /**

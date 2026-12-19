@@ -1,0 +1,148 @@
+/** Suggestions while typing in the editor of the real app. */
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { _electron as electron } from 'playwright-core'
+import type { ElectronApplication, Page } from 'playwright-core'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+const root = resolve(__dirname, '../..')
+
+let app: ElectronApplication
+let page: Page
+let userData: string
+
+const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const widget = () => page.locator('.suggest-widget.visible')
+const editorText = async (): Promise<string> =>
+  (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
+
+/** The labels in the suggestion list, top first. */
+async function suggestions(): Promise<string[]> {
+  await widget().locator('.monaco-list-row').first().waitFor()
+  return widget().locator('.monaco-list-row .label-name').allInnerTexts()
+}
+
+/** Replaces the script by typing it, as a user would. */
+async function type(sql: string): Promise<void> {
+  await page.keyboard.press('Escape')
+  await page.locator('.monaco-editor').first().click()
+  await page.keyboard.press('ControlOrMeta+A')
+  await page.keyboard.press('Delete')
+  await page.keyboard.type(sql, { delay: 15 })
+}
+
+beforeAll(async () => {
+  userData = mkdtempSync(join(tmpdir(), 'duckstudio-e2e-'))
+  app = await electron.launch({
+    args: [root],
+    cwd: root,
+    env: { ...(process.env as Record<string, string>), DUCKSTUDIO_USER_DATA: userData }
+  })
+  page = await app.firstWindow()
+  await page.locator('.monaco-editor').first().waitFor()
+  await status('DuckDB v')
+  await page.locator('.monaco-editor').first().click()
+  await page.keyboard.insertText(
+    'create table people(id integer, full_name varchar, "birth date" date); create table places(id integer, city varchar);'
+  )
+  await page.keyboard.press('F5')
+  await status('Query executed successfully.')
+  await page.locator('.tree-row', { hasText: 'main.people' }).waitFor()
+})
+
+afterAll(async () => {
+  await app?.close()
+  rmSync(userData, { recursive: true, force: true, maxRetries: 5 })
+})
+
+describe('completion', () => {
+  it('suggests tables after FROM and completes with Tab', async () => {
+    await type('select * from pe')
+    expect(await suggestions()).toContain('people')
+    await page.keyboard.press('Tab')
+    await expect.poll(editorText).toBe('select * from people')
+  })
+
+  it('lists the columns of an alias after a dot, and quotes the one that needs it', async () => {
+    await type('select  from people p')
+    for (let i = 0; i < 14; i++) await page.keyboard.press('ArrowLeft')
+    await page.keyboard.type('p.')
+    // Alphabetical, as in SSMS.
+    expect(await suggestions()).toEqual(['birth date', 'full_name', 'id'])
+    await page.keyboard.type('bi')
+    await page.keyboard.press('Tab')
+    await expect.poll(editorText).toBe('select p."birth date" from people p')
+  })
+
+  it('puts the columns of the query before everything else', async () => {
+    await type('select * from places where c')
+    const list = await suggestions()
+    expect(list[0]).toBe('city')
+  })
+
+  it('leaves Enter alone: it starts a new line even while suggestions show', async () => {
+    await type('select * from people p')
+    await widget().waitFor()
+    await page.keyboard.press('Enter')
+    await page.keyboard.type('where p.id = 1')
+    await page.keyboard.press('Escape')
+    await expect.poll(editorText).toBe('select * from people p\nwhere p.id = 1')
+  })
+
+  it('suggests keywords and functions, and writes a function as a call', async () => {
+    await type('sel')
+    expect(await suggestions()).toContain('select')
+    await page.keyboard.press('Tab')
+    await page.keyboard.type(' uppe')
+    expect(await suggestions()).toContain('upper')
+    await page.keyboard.press('Tab')
+    await page.keyboard.type('full')
+    await expect.poll(editorText).toMatch(/^select upper\(full/)
+  })
+
+  it('stays quiet inside a string, a comment and a quoted name, even after a dot', async () => {
+    // A dot always asks for suggestions: outside a string it lists the table's columns.
+    await type('select people.')
+    expect(await suggestions()).toContain('full_name')
+    for (const sql of ["select 'people.", '-- people.', 'select $$ people.', 'select "people.']) {
+      await type(sql)
+      await page.waitForTimeout(500)
+      expect(await widget().locator('.monaco-list-row').count(), sql).toBe(0)
+    }
+  })
+
+  it('ranks a column above functions and keywords whatever case is typed', async () => {
+    await type('create table "Mixed"("Name" varchar, "NaNs" integer)')
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('F5')
+    await page.locator('.tree-row', { hasText: 'main.Mixed' }).waitFor()
+    await type('select * from Mixed where na')
+    expect((await suggestions()).slice(0, 2)).toEqual(['Name', 'NaNs'])
+    await type('SELECT * FROM people WHERE FU')
+    expect((await suggestions())[0]).toBe('full_name')
+  })
+
+  it('learns about a macro as soon as it is created', async () => {
+    await type('create macro add_sales_tax(x) as x * 1.2')
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('F5')
+    await status('Query executed successfully.')
+    await expect
+      .poll(async () => {
+        await type('select add_sal')
+        await page.waitForTimeout(300)
+        return widget().locator('.monaco-list-row .label-name').allInnerTexts()
+      })
+      .toContain('add_sales_tax')
+  })
+
+  it('learns about a table as soon as it is created', async () => {
+    await type('create table brand_new_table(a integer)')
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('F5')
+    await page.locator('.tree-row', { hasText: 'main.brand_new_table' }).waitFor()
+    await type('select * from brand')
+    expect(await suggestions()).toContain('brand_new_table')
+  })
+})
