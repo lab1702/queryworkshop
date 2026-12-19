@@ -1,5 +1,7 @@
-import { existsSync } from 'node:fs'
-import { basename, extname, resolve } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, extname, join, resolve } from 'node:path'
 import {
   DuckDBArrayType,
   DuckDBConnection,
@@ -16,6 +18,7 @@ import {
 import type { DuckDBType } from '@duckdb/node-api'
 import { joinScript, splitBatches, splitScript } from '../shared/batches'
 import { PREVIEW_ROWS } from '../shared/files'
+import { estimateOf, planFromExplain, planFromProfile, splitStatements } from '../shared/plans'
 import { sameTokens } from '../shared/tokens'
 import type {
   AttachResult,
@@ -156,6 +159,9 @@ export class EngineSession {
   /** Lower-case words that need quotes to be used as a name; read from DuckDB when first needed. */
   private keywords?: Set<string>
 
+  /** Tabs whose connection is writing profiles for actual plans: the file, and the settings to put back. */
+  private readonly profiling = new Map<string, { path: string; mode: string | null; output: string }>()
+
   private constructor(
     private readonly instance: DuckDBInstance,
     /** Name of the database the instance was opened on: `memory` for an in-memory one. */
@@ -207,12 +213,54 @@ export class EngineSession {
 
     const batches = splitBatches(sql)
     let batchLine = 1
+    let nextPlanId = 0
+    // Where DuckDB writes what a query really did, when actual plans are asked for.
+    let profile: string | null = null
     try {
       const connection = await this.connectionFor(tabId, request.database)
       run.connection = connection
       // Another tab's script may have detached this tab's database. Running the
       // script somewhere else instead could change the wrong data, so stop.
       if ((await this.currentDatabase(connection)) === null) throw notAttached(this.databaseOf(tabId))
+
+      if (request.plan === 'estimated') {
+        // Nothing is run. A statement that cannot be planned is reported, and the rest still are.
+        let planned = 0
+        estimate: for (const batch of batches) {
+          for (const statement of splitStatements(batch.sql)) {
+            if (run.cancelled) break estimate
+            const shown = statement.length > 80 ? `${statement.slice(0, 80)}…` : statement
+            const estimate = estimateOf(statement)
+            if (estimate.kind === 'use') {
+              // Without running it, what follows would be planned in the wrong database.
+              info(`Stopped at: ${shown}\nThe statements after a USE cannot be estimated without running it.`)
+              break estimate
+            }
+            if (estimate.kind === 'skip') {
+              info(`No plan for: ${shown}\n${estimate.word} statements have no plan to estimate.`)
+              continue
+            }
+            try {
+              const row = await this.explain(connection, estimate.sql)
+              emit({ ...scope, type: 'plan', planId: nextPlanId++, plan: planFromExplain(row, statement) })
+              planned++
+            } catch (error) {
+              if (run.cancelled) break estimate
+              status = 'error'
+              emit({ ...scope, type: 'message', severity: 'error', text: `No plan for: ${shown}\n${errorText(error)}` })
+            }
+          }
+        }
+        info(`(${plural(planned, 'estimated plan')}; nothing was run)`)
+      } else {
+        if (request.plan === 'actual') {
+          try {
+            profile = await this.startProfiling(tabId, connection)
+          } catch (error) {
+            // For one, a failed transaction takes no settings. The script must still be able to end it.
+            info(`Actual plans are not available for this run: ${errorText(error).split('\n')[0]}`)
+          }
+        }
       batchLoop: for (const batch of batches) {
         batchLine = batch.startLine
         if (run.cancelled) break
@@ -225,18 +273,34 @@ export class EngineSession {
           try {
             // A cancel that arrived while preparing interrupted nothing; honour it here.
             if (run.cancelled) break batchLoop
+            // Only a profile written by this statement may be shown for it.
+            if (profile) rmSync(profile, { force: true })
             const result = await prepared.stream()
+            let cutOff = false
             try {
-              await this.emitResult(result, run, scope, nextResultId, emit, info)
+              cutOff = await this.emitResult(result, run, scope, nextResultId, emit, info)
               if (result.returnType === ResultReturnType.QUERY_RESULT) nextResultId++
             } finally {
               // An unread streaming result blocks its connection until closed.
               result.closeSync()
             }
+            // DuckDB writes no profile for the simplest statements; those have no plan to show.
+            if (profile && cutOff) {
+              // DuckDB stopped the query with the result; its profile has no rows or times in it.
+              info('(no actual plan: the result was cut off at the row limit)')
+            } else if (profile && !run.cancelled && existsSync(profile)) {
+              try {
+                const plan = planFromProfile(readFileSync(profile, 'utf8'), '')
+                emit({ ...scope, type: 'plan', planId: nextPlanId++, plan })
+              } catch {
+                // A profile that cannot be read is no reason to fail a query that ran.
+              }
+            }
           } finally {
             prepared.destroySync()
           }
         }
+      }
       }
     } catch (error) {
       if (!run.cancelled) {
@@ -249,6 +313,8 @@ export class EngineSession {
       // From here a cancel has nothing to interrupt; it must not hit the query below.
       const connection = run.connection
       run.connection = undefined
+      // Also after a run that did not ask for plans: an earlier one may have had to leave profiling on.
+      if (connection && !run.closeWhenDone) await this.stopProfiling(tabId, connection)
       if (connection && !run.closeWhenDone) database = await this.syncDatabase(tabId, connection)
       this.runs.delete(tabId)
       if (run.closeWhenDone) this.dropConnection(tabId)
@@ -591,6 +657,72 @@ export class EngineSession {
     this.instance.closeSync()
   }
 
+  /** The plan DuckDB gives for one statement, as JSON. The statement is not run. */
+  private async explain(connection: DuckDBConnection, sql: string): Promise<string> {
+    // Run as a string, anything after the first statement would be executed. So check there is one only.
+    const extracted = await connection.extractStatements(`EXPLAIN (FORMAT JSON) ${sql}`)
+    if (extracted.count !== 1) throw new Error('This could not be read as one statement.')
+    const prepared = await extracted.prepare(0)
+    try {
+      const rows = (await prepared.runAndReadAll()).getRowsJson() as CellValue[][]
+      // Which plans come back depends on the explain_output setting.
+      const row =
+        rows.find(([key]) => key === 'physical_plan') ?? rows.find(([key]) => key === 'logical_opt') ?? rows[0]
+      if (!row || typeof row[1] !== 'string') throw new Error('DuckDB did not return a plan for this statement.')
+      return row[1]
+    } finally {
+      prepared.destroySync()
+    }
+  }
+
+  /**
+   * Has DuckDB write what each query on the connection really did to a file,
+   * and gives the file's path. Throws when the settings cannot be changed, as
+   * in a failed transaction.
+   */
+  private async startProfiling(tabId: string, connection: DuckDBConnection): Promise<string> {
+    // An earlier run may not have been able to put the settings back.
+    await this.stopProfiling(tabId, connection)
+    if (this.profiling.has(tabId)) throw new Error('the settings of this query window cannot be changed right now.')
+    const reader = await connection.runAndReadAll(
+      "SELECT current_setting('enable_profiling'), current_setting('profiling_output')"
+    )
+    const [mode, output] = reader.getRowsJson()[0] as CellValue[]
+    const path = join(tmpdir(), `duckstudio-profile-${process.pid}-${randomUUID()}.json`)
+    this.profiling.set(tabId, { path, mode: typeof mode === 'string' ? mode : null, output: typeof output === 'string' ? output : '' })
+    // The user's own file may not go with JSON, which DuckDB refuses; so the file is let go of first.
+    await connection.run('RESET profiling_output')
+    await connection.run("SET enable_profiling = 'json'")
+    await connection.run(`SET profiling_output = ${literal(path.replaceAll('\\', '/'))}`)
+    return path
+  }
+
+  /**
+   * Puts the profiling settings back as they were before `startProfiling`.
+   * When that fails, as it does in a failed transaction, it is left for the
+   * end of the tab's next run.
+   */
+  private async stopProfiling(tabId: string, connection: DuckDBConnection): Promise<void> {
+    const before = this.profiling.get(tabId)
+    if (!before) return
+    try {
+      // First the file: DuckDB refuses a format that does not go with the file's extension.
+      await connection.run('RESET profiling_output')
+      if (before.mode !== null) {
+        // The user had profiling of their own on.
+        await connection.run(`SET enable_profiling = ${literal(before.mode)}`)
+        if (before.output !== '') await connection.run(`SET profiling_output = ${literal(before.output)}`)
+      } else {
+        await connection.run('PRAGMA disable_profiling')
+      }
+    } catch {
+      return
+    }
+    this.profiling.delete(tabId)
+    rmSync(before.path, { force: true })
+  }
+
+  /** Sends one result. Resolves to true when it was cut off at the row limit. */
   private async emitResult(
     result: DuckDBResult,
     run: ActiveRun,
@@ -598,12 +730,12 @@ export class EngineSession {
     resultId: number,
     emit: Emit,
     info: (text: string) => void
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (result.returnType === ResultReturnType.CHANGED_ROWS) {
       info(`(${plural(result.rowsChanged, 'row')} affected)`)
-      return
+      return false
     }
-    if (result.returnType !== ResultReturnType.QUERY_RESULT) return
+    if (result.returnType !== ResultReturnType.QUERY_RESULT) return false
 
     const names = result.columnNames()
     const types = result.columnTypes()
@@ -636,12 +768,13 @@ export class EngineSession {
     } finally {
       emit({ ...scope, type: 'resultEnd', resultId, rowCount, truncated })
     }
-    if (run.cancelled) return
+    if (run.cancelled) return false
     info(
       truncated
         ? `(first ${plural(rowCount, 'row')} shown; the result was cut off at the row limit)`
         : `(${plural(rowCount, 'row')})`
     )
+    return truncated
   }
 
   /**
@@ -673,6 +806,9 @@ export class EngineSession {
     this.connections.delete(tabId)
     this.tabDatabases.delete(tabId)
     connection.closeSync()
+    const profiling = this.profiling.get(tabId)
+    if (profiling) rmSync(profiling.path, { force: true })
+    this.profiling.delete(tabId)
   }
 
   private databaseOf(tabId: string): string {

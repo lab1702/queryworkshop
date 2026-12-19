@@ -24,6 +24,7 @@ const api: DuckStudioApi = {
   readTextFile: (path) => invoke('file:read', path),
   writeTextFile: (path, text, encoding) => invoke('file:write', path, text, encoding),
   confirmSave: (name) => invoke('dialog:confirmSave', name),
+  setActualPlan: (on) => ipcRenderer.send('menu:actualPlan', on),
   setRecentFiles: (paths) => ipcRenderer.send('recent:set', paths),
   onOpenRecent: (callback) => {
     const listener = (_event: unknown, path: string): void => callback(path)

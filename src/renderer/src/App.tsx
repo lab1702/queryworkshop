@@ -57,8 +57,11 @@ function commandForKey(event: KeyboardEvent): AppCommand | null {
     return event.shiftKey ? 'previousQuery' : 'nextQuery'
   }
   if (event.shiftKey && event.altKey && !event.ctrlKey && !event.metaKey && letterOf(event) === 'f') return 'format'
+  // Ctrl+M as in SSMS; on macOS Cmd+M minimizes the window, so Shift is added there.
+  if (mod && !event.altKey && event.shiftKey === isMac && letterOf(event) === 'm') return 'toggleActualPlan'
   if (modOnly) {
     const letter = letterOf(event)
+    if (letter === 'l') return 'estimatedPlan'
     if (letter === 'e') return 'execute'
     if (letter === 'r') return 'toggleResults'
     if (letter === 'n') return 'newQuery'
@@ -106,6 +109,9 @@ export function App() {
 
   const [explorerWidth, setExplorerWidth] = useState(260)
   const [resultsHeight, setResultsHeight] = useState(300)
+  // Whether executing also shows each query's plan. The ref is for the command handler.
+  const [actualPlan, setActualPlan] = useState(false)
+  const actualPlanRef = useRef(false)
   const dragStart = useRef(0)
 
   const activeTab = state.tabs.find((tab) => tab.id === state.activeId) ?? state.tabs[0]
@@ -586,19 +592,29 @@ export function App() {
         lastShortcut.current = { command, source, at: now }
       }
 
+      // Not held back by an open dialog: the menu has already changed its tick, and must agree with what happens.
+      if (command === 'toggleActualPlan') {
+        const on = !actualPlanRef.current
+        actualPlanRef.current = on
+        setActualPlan(on)
+        window.duckstudio.setActualPlan(on)
+        return
+      }
       if (document.querySelector('dialog[open]')) return
       const current = stateRef.current
       const tab = current.tabs.find((t) => t.id === current.activeId)
       if (!tab) return
       switch (command) {
-        case 'execute': {
+        case 'execute':
+        case 'estimatedPlan': {
           if (tab.status === 'running') return
           const sql = editorRef.current?.getRunText() ?? ''
           if (sql.trim() === '') return
           const runId = crypto.randomUUID()
+          const plan = command === 'estimatedPlan' ? 'estimated' : actualPlanRef.current ? 'actual' : undefined
           dropRows(tab)
-          dispatch({ type: 'runStarted', tabId: tab.id, runId, now: Date.now() })
-          engine.send({ type: 'run', tabId: tab.id, runId, sql, database: tab.database })
+          dispatch({ type: 'runStarted', tabId: tab.id, runId, now: Date.now(), planOnly: plan === 'estimated' })
+          engine.send({ type: 'run', tabId: tab.id, runId, sql, database: tab.database, plan })
           break
         }
         case 'cancel':
@@ -715,6 +731,8 @@ export function App() {
 
   // File > Open Recent.
   useEffect(() => publishRecent(), [])
+  // The menu outlives the page; a new page starts with actual plans off.
+  useEffect(() => window.duckstudio.setActualPlan(actualPlanRef.current), [])
   useEffect(
     () =>
       window.duckstudio.onOpenRecent(async (path) => {
@@ -796,6 +814,25 @@ export function App() {
           aria-label="Cancel Executing Query"
         >
           <span className="tool-glyph glyph-stop" aria-hidden="true" />
+        </button>
+        <span className="toolbar-separator" />
+        <button
+          className="tool-button"
+          disabled={running}
+          onClick={() => runCommand('estimatedPlan', 'button')}
+          title={`Display Estimated Execution Plan (${isMac ? '⌘' : 'Ctrl+'}L). Nothing is run.`}
+        >
+          <span className="tool-glyph glyph-plan" aria-hidden="true" />
+          Estimated Plan
+        </button>
+        <button
+          className={'tool-button' + (actualPlan ? ' is-on' : '')}
+          aria-pressed={actualPlan}
+          onClick={() => runCommand('toggleActualPlan', 'button')}
+          title={`Include Actual Execution Plan (${isMac ? '⇧⌘' : 'Ctrl+'}M). Each query you execute also shows its plan.`}
+        >
+          <span className="tool-glyph glyph-plan" aria-hidden="true" />
+          Actual Plan
         </button>
         <span className="toolbar-separator" />
         <button

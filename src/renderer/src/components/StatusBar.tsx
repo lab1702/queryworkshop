@@ -16,11 +16,11 @@ function clock(ms: number): string {
 function statusText(engine: EngineInfo, tab: QueryTab): string {
   switch (tab.status) {
     case 'running':
-      return 'Executing query…'
+      return tab.planOnly ? 'Estimating plan…' : 'Executing query…'
     case 'ok':
-      return 'Query executed successfully.'
+      return tab.planOnly ? 'Estimated plan displayed. Nothing was run.' : 'Query executed successfully.'
     case 'error':
-      return 'Query completed with errors.'
+      return tab.planOnly ? 'Estimated plan completed with errors. Nothing was run.' : 'Query completed with errors.'
     case 'cancelled':
       return 'Query was cancelled.'
     case 'idle':
@@ -57,7 +57,9 @@ export function StatusBar({ engine, tab, notice }: Props) {
       <span className="status-item" title={elapsed !== null ? `${elapsed.toLocaleString('en-US')} ms` : undefined}>
         {clock(elapsed ?? 0)}
       </span>
-      <span className="status-item">{rows.toLocaleString('en-US')} {rows === 1 ? 'row' : 'rows'}</span>
+      {!tab.planOnly && (
+        <span className="status-item">{rows.toLocaleString('en-US')} {rows === 1 ? 'row' : 'rows'}</span>
+      )}
     </div>
   )
 }

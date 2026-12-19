@@ -2,6 +2,9 @@ import { app, Menu } from 'electron'
 import type { BrowserWindow, MenuItemConstructorOptions } from 'electron'
 import type { AppCommand } from '../shared/protocol'
 
+/** Ctrl+M as in SSMS; on macOS that key minimizes the window. */
+const ACTUAL_PLAN_KEY = process.platform === 'darwin' ? 'Cmd+Shift+M' : 'Ctrl+M'
+
 /**
  * Builds the application menu. The shortcuts shown here are handled by the
  * renderer's own key listener, so they are displayed but not registered
@@ -9,7 +12,17 @@ import type { AppCommand } from '../shared/protocol'
  * renderer also ignores a menu command that immediately follows the same
  * command from the keyboard.
  */
-export function installMenu(getWindow: () => BrowserWindow | null, recent: string[] = []): void {
+export interface MenuState {
+  /** The files File > Open Recent lists, most recent first. */
+  recent: string[]
+  /** Whether Query > Include Actual Execution Plan is ticked. */
+  actualPlan: boolean
+}
+
+export function installMenu(
+  getWindow: () => BrowserWindow | null,
+  { recent, actualPlan }: MenuState = { recent: [], actualPlan: false }
+): void {
   const command = (label: string, id: AppCommand, accelerator?: string): MenuItemConstructorOptions => ({
     label,
     accelerator,
@@ -57,6 +70,13 @@ export function installMenu(getWindow: () => BrowserWindow | null, recent: strin
         command('E&xecute', 'execute', 'F5'),
         // Electron has no accelerator name for the Break key, so the hint is part of the label.
         command('&Cancel Executing Query (Alt+Break)', 'cancel'),
+        { type: 'separator' },
+        command('Display &Estimated Execution Plan', 'estimatedPlan', 'CmdOrCtrl+L'),
+        {
+          ...command('Include &Actual Execution Plan', 'toggleActualPlan', ACTUAL_PLAN_KEY),
+          type: 'checkbox',
+          checked: actualPlan
+        },
         { type: 'separator' },
         command('&Format SQL', 'format', 'Shift+Alt+F')
       ]

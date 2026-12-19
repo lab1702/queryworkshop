@@ -1,0 +1,191 @@
+import { describe, expect, it } from 'vitest'
+import {
+  formatSeconds,
+  layoutPlan,
+  operatorSeconds,
+  operatorSubject,
+  operatorTitle,
+  estimateOf,
+  planFromExplain,
+  planFromProfile,
+  splitStatements
+} from '../src/shared/plans'
+import type { PlanNode } from '../src/shared/protocol'
+
+const node = (name: string, children: PlanNode[] = [], extra: Partial<PlanNode> = {}): PlanNode => ({
+  name,
+  details: [],
+  estimatedRows: null,
+  rows: null,
+  seconds: null,
+  children,
+  ...extra
+})
+
+describe('splitStatements', () => {
+  it('splits at semicolons and drops empty pieces', () => {
+    expect(splitStatements('select 1; select 2;;\n ; select 3')).toEqual(['select 1', 'select 2', 'select 3'])
+    expect(splitStatements('  ')).toEqual([])
+  })
+
+  it('leaves semicolons in strings, quoted names and comments alone', () => {
+    expect(splitStatements(`select 'a;b', "c;d" from t; select 2`)).toEqual([`select 'a;b', "c;d" from t`, 'select 2'])
+    expect(splitStatements(`select 'it''s;' ; select 2`)).toEqual([`select 'it''s;'`, 'select 2'])
+    expect(splitStatements('select 1 -- one; two\n; select /* a; /* b; */ c; */ 2')).toEqual([
+      'select 1 -- one; two',
+      'select /* a; /* b; */ c; */ 2'
+    ])
+    expect(splitStatements('select $$a;b$$; select $tag$ x; $$ y $tag$')).toEqual(['select $$a;b$$', 'select $tag$ x; $$ y $tag$'])
+    expect(splitStatements(`select e'a\\';b'; select 2`)).toEqual([`select e'a\\';b'`, 'select 2'])
+  })
+
+  it('reads dollar tags and line ends as DuckDB does', () => {
+    expect(splitStatements("select $é$ it's $é$; select 2")).toEqual(["select $é$ it's $é$", 'select 2'])
+    expect(splitStatements('select 1 -- c\r; select 2')).toEqual(['select 1 -- c', 'select 2'])
+  })
+
+  it('drops pieces that are only comments, and keeps comments that go with a statement', () => {
+    expect(splitStatements('-- nothing here\n; /* nor here */ ; select 1')).toEqual(['select 1'])
+    expect(splitStatements('-- why\nselect 1;')).toEqual(['-- why\nselect 1'])
+  })
+})
+
+describe('estimateOf', () => {
+  it('plans what an EXPLAIN explains', () => {
+    expect(estimateOf('select 1')).toEqual({ kind: 'plan', sql: 'select 1' })
+    expect(estimateOf('-- why\n/* and */ explain select 1')).toEqual({ kind: 'plan', sql: 'select 1' })
+    expect(estimateOf('EXPLAIN ANALYZE select 1')).toEqual({ kind: 'plan', sql: 'select 1' })
+    expect(estimateOf('explain (analyze, format json) select 1')).toEqual({ kind: 'plan', sql: 'select 1' })
+    expect(estimateOf('explain (select 1) union all select 2')).toEqual({ kind: 'plan', sql: '(select 1) union all select 2' })
+  })
+
+  it('knows the statements that have no plan, and USE', () => {
+    expect(estimateOf('use other')).toEqual({ kind: 'use' })
+    expect(estimateOf("ATTACH 'x.duckdb'")).toEqual({ kind: 'skip', word: 'ATTACH' })
+    expect(estimateOf('pragma database_list')).toEqual({ kind: 'skip', word: 'PRAGMA' })
+    expect(estimateOf('explain use other')).toEqual({ kind: 'use' })
+    expect(estimateOf('update t set a = 1')).toMatchObject({ kind: 'plan' })
+  })
+})
+
+describe('planFromExplain', () => {
+  const json = JSON.stringify([
+    {
+      name: 'HASH_JOIN',
+      extra_info: { 'Join Type': 'INNER', Conditions: ['a = b', 'c = d'], 'Estimated Cardinality': '1200' },
+      children: [
+        { name: 'SEQ_SCAN ', extra_info: { Table: 'memory.main.t', 'Estimated Cardinality': '100000' }, children: [] },
+        { name: 'SEQ_SCAN ', extra_info: { Table: 'memory.main.u' }, children: [] }
+      ]
+    }
+  ])
+
+  it('reads operators, their estimates and what DuckDB says about them', () => {
+    const plan = planFromExplain(json, 'select 1')
+    expect(plan).toMatchObject({ actual: false, sql: 'select 1', seconds: null })
+    expect(plan.root.name).toBe('HASH_JOIN')
+    expect(plan.root.estimatedRows).toBe(1200)
+    expect(plan.root.rows).toBeNull()
+    expect(plan.root.details).toEqual([
+      { key: 'Join Type', value: 'INNER' },
+      { key: 'Conditions', value: 'a = b\nc = d' }
+    ])
+    expect(plan.root.children.map((child) => [child.name, child.estimatedRows])).toEqual([
+      ['SEQ_SCAN', 100000],
+      ['SEQ_SCAN', null]
+    ])
+  })
+
+  it('rejects a plan with nothing in it', () => {
+    expect(() => planFromExplain('[]', 'select 1')).toThrow(/nothing in it/)
+  })
+})
+
+describe('planFromProfile', () => {
+  const profile = JSON.stringify({
+    query: { sql: ' select count(*) from t ', total_time: 0.25 },
+    operator: [
+      {
+        name: 'RESULT_COLLECTOR',
+        timing: 0.001,
+        intermediate_rows: 0,
+        extra_info: {},
+        children: [
+          {
+            name: 'EXECUTE',
+            timing: 0,
+            intermediate_rows: 0,
+            extra_info: {},
+            children: [
+              {
+                name: 'UNGROUPED_AGGREGATE',
+                timing: 0.01,
+                intermediate_rows: 1,
+                extra_info: { Aggregates: 'count_star()', 'Estimated Cardinality': '1' },
+                children: [{ name: 'SEQ_SCAN', timing: 0.03, intermediate_rows: 100000, extra_info: { Table: 'memory.main.t' }, children: [] }]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  })
+
+  it('reads what each operator did, without the operators DuckDB wraps every plan in', () => {
+    const plan = planFromProfile(profile, 'fallback')
+    expect(plan).toMatchObject({ actual: true, sql: 'select count(*) from t', seconds: 0.25 })
+    expect(plan.root).toMatchObject({ name: 'UNGROUPED_AGGREGATE', rows: 1, estimatedRows: 1, seconds: 0.01 })
+    expect(plan.root.children[0]).toMatchObject({ name: 'SEQ_SCAN', rows: 100000, seconds: 0.03 })
+    expect(operatorSeconds(plan.root)).toBeCloseTo(0.04)
+  })
+
+  it('falls back on the statement text when the profile has none', () => {
+    const bare = JSON.stringify({ operator: [{ name: 'DUMMY_SCAN', children: [] }] })
+    expect(planFromProfile(bare, 'select 1')).toMatchObject({ sql: 'select 1', seconds: null })
+  })
+})
+
+describe('layoutPlan', () => {
+  it('puts the result on the left, first inputs on the same row and the others below', () => {
+    const root = node('TOP', [node('JOIN', [node('A', [node('A1')]), node('B'), node('C', [node('C1'), node('C2')])])])
+    const layout = layoutPlan(root)
+    const at = Object.fromEntries(layout.nodes.map((placed) => [placed.node.name, [placed.column, placed.row]]))
+    expect(at).toEqual({ TOP: [0, 0], JOIN: [1, 0], A: [2, 0], A1: [3, 0], B: [2, 1], C: [2, 2], C1: [3, 2], C2: [3, 3] })
+    expect([layout.columns, layout.rows]).toEqual([4, 4])
+    const parentOf = (name: string): string | null => {
+      const placed = layout.nodes.find((candidate) => candidate.node.name === name)!
+      return placed.parent === null ? null : layout.nodes[placed.parent].node.name
+    }
+    expect([parentOf('TOP'), parentOf('B'), parentOf('C2')]).toEqual([null, 'JOIN', 'C'])
+    // No two operators in one place.
+    expect(new Set(layout.nodes.map((placed) => `${placed.column},${placed.row}`)).size).toBe(layout.nodes.length)
+  })
+
+  it('handles a plan of one operator', () => {
+    expect(layoutPlan(node('ONLY'))).toMatchObject({ columns: 1, rows: 1 })
+  })
+})
+
+describe('labels', () => {
+  it('writes operator names as titles', () => {
+    expect(operatorTitle('HASH_JOIN')).toBe('Hash Join')
+    expect(operatorTitle('SEQ_SCAN ')).toBe('Seq Scan')
+    expect(operatorTitle('PERFECT_HASH_GROUP_BY')).toBe('Perfect Hash Group By')
+  })
+
+  it('says what an operator works on when the plan does', () => {
+    const scan = node('SEQ_SCAN', [], { details: [{ key: 'Projections', value: 'a' }, { key: 'Table', value: 'memory.main.t' }] })
+    expect(operatorSubject(scan)).toBe('memory.main.t')
+    expect(operatorSubject(node('PROJECTION'))).toBe('')
+  })
+
+  it('formats times in a unit that suits them', () => {
+    expect(formatSeconds(0)).toBe('0 ms')
+    expect(formatSeconds(0.0000004)).toBe('1 µs')
+    expect(formatSeconds(0.00025)).toBe('250 µs')
+    expect(formatSeconds(0.0123)).toBe('12.3 ms')
+    expect(formatSeconds(0.25)).toBe('250 ms')
+    expect(formatSeconds(2.345)).toBe('2.35 s')
+    expect(formatSeconds(125)).toBe('2 min 5 s')
+  })
+})

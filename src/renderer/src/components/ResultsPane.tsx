@@ -1,8 +1,8 @@
 import { useCallback, useRef, useState } from 'react'
-import type { GridCell } from '../state'
-import type { QueryTab, ResultSet } from '../state'
+import type { GridCell, QueryTab, ResultPane, ResultSet } from '../state'
 import { rowStore } from '../state'
 import { Grid, naturalGridHeight } from './Grid'
+import { PlanView } from './PlanView'
 import { ValueViewer } from './ValueViewer'
 import type { ViewedValue } from './ValueViewer'
 
@@ -11,14 +11,17 @@ const NO_ROWS: never[] = []
 
 interface Props {
   tab: QueryTab
-  onPane(pane: 'results' | 'messages'): void
+  onPane(pane: ResultPane): void
   /** Save Results As, for one result. */
   onSave(result: ResultSet): void
 }
 
-/** The Results / Messages tabs under the editor. */
+/** The Results / Messages / Execution Plan tabs under the editor. */
 export function ResultsPane({ tab, onPane, onSave }: Props) {
   const single = tab.results.length === 1
+  // The plan tab is only there when the last run made plans.
+  const hasPlans = tab.plans.length > 0
+  const pane: ResultPane = tab.pane === 'plan' && !hasPlans ? 'results' : tab.pane
   const [viewed, setViewed] = useState<ViewedValue | null>(null)
 
   // The grids are memoised, so what they call must stay the same from one render to the next.
@@ -38,23 +41,35 @@ export function ResultsPane({ tab, onPane, onSave }: Props) {
       <div className="pane-tabs" role="tablist">
         <button
           role="tab"
-          aria-selected={tab.pane === 'results'}
-          className={'pane-tab' + (tab.pane === 'results' ? ' is-active' : '')}
+          aria-selected={pane === 'results'}
+          className={'pane-tab' + (pane === 'results' ? ' is-active' : '')}
           onClick={() => onPane('results')}
         >
           Results
         </button>
         <button
           role="tab"
-          aria-selected={tab.pane === 'messages'}
-          className={'pane-tab' + (tab.pane === 'messages' ? ' is-active' : '')}
+          aria-selected={pane === 'messages'}
+          className={'pane-tab' + (pane === 'messages' ? ' is-active' : '')}
           onClick={() => onPane('messages')}
         >
           Messages
         </button>
+        {hasPlans && (
+          <button
+            role="tab"
+            aria-selected={pane === 'plan'}
+            className={'pane-tab' + (pane === 'plan' ? ' is-active' : '')}
+            onClick={() => onPane('plan')}
+          >
+            Execution Plan
+          </button>
+        )}
       </div>
 
-      {tab.pane === 'results' ? (
+      {pane === 'plan' ? (
+        <PlanView plans={tab.plans} />
+      ) : pane === 'results' ? (
         <div className={'results-body' + (single ? ' is-single' : '')}>
           {tab.results.length === 0 && (
             <div className="results-empty">

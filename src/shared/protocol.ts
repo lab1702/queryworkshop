@@ -60,6 +60,35 @@ export interface RunRequest {
    * make the tab a new connection; an existing connection keeps its own.
    */
   database?: string
+  /**
+   * `estimated`: nothing is run; each statement's plan is reported instead.
+   * `actual`: the script is run as usual, and each statement's plan is
+   * reported with what every operator really did.
+   */
+  plan?: 'estimated' | 'actual'
+}
+
+/** One operator of a query plan, with the operators that feed it. */
+export interface PlanNode {
+  /** DuckDB's name for the operator, such as `HASH_JOIN`. */
+  name: string
+  /** What DuckDB says about it, in its own words: the table, the filter, the join condition. */
+  details: { key: string; value: string }[]
+  /** Rows the optimizer expected. */
+  estimatedRows: number | null
+  /** Rows it really produced, and the time it took; null in an estimated plan. */
+  rows: number | null
+  seconds: number | null
+  children: PlanNode[]
+}
+
+export interface QueryPlan {
+  /** False for a plan of a query that was not run. */
+  actual: boolean
+  sql: string
+  /** How long the query took, when it was run. */
+  seconds: number | null
+  root: PlanNode
 }
 
 /** The words DuckDB knows, for the editor's suggestions. */
@@ -125,6 +154,7 @@ export type RunEvent =
   | (RunScoped & { type: 'rows'; resultId: number; rows: CellValue[][] })
   | (RunScoped & { type: 'resultEnd'; resultId: number; rowCount: number; truncated: boolean })
   | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string })
+  | (RunScoped & { type: 'plan'; planId: number; plan: QueryPlan })
   /** `database` is the tab's current database once the run is over; a script may have changed it. */
   | (RunScoped & { type: 'runEnd'; status: RunStatus; elapsedMs: number; database: string })
 
@@ -166,6 +196,8 @@ export type AppCommand =
   | 'saveFile'
   | 'saveFileAs'
   | 'clearRecent'
+  | 'estimatedPlan'
+  | 'toggleActualPlan'
 
 /** Exposed on `window.duckstudio` by the preload script. */
 export interface DuckStudioApi {
@@ -183,6 +215,8 @@ export interface DuckStudioApi {
   writeTextFile(path: string, text: string, encoding: TextEncoding): Promise<void>
   /** Asks whether to save a script's changes before its window closes. */
   confirmSave(name: string): Promise<'save' | 'discard' | 'cancel'>
+  /** Tells the main process whether Query > Include Actual Execution Plan is ticked. */
+  setActualPlan(on: boolean): void
   /** Tells the main process what File > Open Recent should list, most recent first. */
   setRecentFiles(paths: string[]): void
   /** Called when a file is picked from File > Open Recent. Returns a function that removes the listener. */

@@ -15,6 +15,7 @@ query, press F5 and read the grid.
   shows `*` while it has unsaved changes, and asks before it closes with them. A file keeps the
   encoding (UTF-8, with or without a mark, or UTF-16) and the line endings it came in
 - File > Open Recent lists the last ten scripts and database files you opened or saved
+- Graphical query plans, as in SSMS: Ctrl+L draws the estimated plan without running anything; with Include Actual Execution Plan on (Ctrl+M), each query you execute also shows its plan with the rows and time of every operator
 - Open Database, Open Database Read-Only and New Database, from the File menu or by
   right-clicking in Object Explorer; several files can be open side by side
 - A database dropdown per query window, as in SSMS; `USE` in a script moves it too
@@ -71,7 +72,7 @@ name to keep its spelling.
 
 ## Not yet
 
-Export to Parquet, graphical query plans, installers.
+Export to Parquet, installers.
 
 ## Development
 

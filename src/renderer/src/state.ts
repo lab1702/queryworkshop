@@ -1,5 +1,13 @@
 import { fileName } from '../../shared/files'
-import type { CatalogDatabase, CellValue, ColumnInfo, EngineEvent, TextEncoding, Vocabulary } from '../../shared/protocol'
+import type {
+  CatalogDatabase,
+  CellValue,
+  ColumnInfo,
+  EngineEvent,
+  QueryPlan,
+  TextEncoding,
+  Vocabulary
+} from '../../shared/protocol'
 
 export interface ResultSet {
   /** Key of this result's rows in `rowStore`. */
@@ -15,6 +23,9 @@ export interface LogMessage {
   severity: 'info' | 'error'
   text: string
 }
+
+/** Which of the tabs under the editor is showing. */
+export type ResultPane = 'results' | 'messages' | 'plan'
 
 export type TabStatus = 'idle' | 'running' | 'ok' | 'error' | 'cancelled'
 
@@ -36,10 +47,14 @@ export interface QueryTab {
   runId: string | null
   status: TabStatus
   results: ResultSet[]
+  /** True when the last run only estimated plans and ran nothing. */
+  planOnly: boolean
+  /** The plans of the last run, when it was asked for them. */
+  plans: (QueryPlan & { id: number })[]
   messages: LogMessage[]
   startedAt: number | null
   elapsedMs: number | null
-  pane: 'results' | 'messages'
+  pane: ResultPane
 }
 
 export interface EngineInfo {
@@ -81,8 +96,8 @@ export type Action =
   | { type: 'forgetDatabase'; path: string }
   | { type: 'closeTab'; id: string; replacementId: string }
   | { type: 'activate'; id: string }
-  | { type: 'runStarted'; tabId: string; runId: string; now: number }
-  | { type: 'setPane'; tabId: string; pane: 'results' | 'messages' }
+  | { type: 'runStarted'; tabId: string; runId: string; now: number; planOnly?: boolean }
+  | { type: 'setPane'; tabId: string; pane: ResultPane }
   | { type: 'toggleResults' }
   | { type: 'notice'; notice: Notice | null }
 
@@ -258,6 +273,8 @@ function blankTab(id: string, number: number, database = DEFAULT_DATABASE): Quer
     runId: null,
     status: 'idle',
     results: [],
+    planOnly: false,
+    plans: [],
     messages: [],
     startedAt: null,
     elapsedMs: null,
@@ -386,6 +403,8 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
         }
       case 'message':
         return { ...tab, messages: [...tab.messages, { severity: event.severity, text: event.text }] }
+      case 'plan':
+        return { ...tab, plans: [...tab.plans, { ...event.plan, id: event.planId }] }
       case 'runEnd':
         return {
           ...tab,
@@ -393,7 +412,15 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
           elapsedMs: event.elapsedMs,
           database: event.database,
           // Like SSMS: show Messages when something went wrong or there is no grid to show.
-          pane: event.status === 'error' || tab.results.length === 0 ? 'messages' : tab.pane
+          // A run that only made plans shows those.
+          pane:
+            event.status === 'error'
+              ? 'messages'
+              : tab.results.length > 0
+                ? tab.pane
+                : tab.plans.length > 0
+                  ? 'plan'
+                  : 'messages'
         }
     }
   })
@@ -454,6 +481,8 @@ export function reducer(state: AppState, action: Action): AppState {
           runId: action.runId,
           status: 'running',
           results: [],
+          planOnly: action.planOnly === true,
+          plans: [],
           messages: [],
           startedAt: action.now,
           elapsedMs: null

@@ -114,6 +114,25 @@ button {
   background: var(--surface);
 }
 
+.tool-button.is-on {
+  background: var(--selected);
+  border-color: #a9c1e8;
+}
+
+/* Two boxes feeding one: a small plan. */
+.glyph-plan {
+  width: 12px;
+  height: 11px;
+  background:
+    linear-gradient(#5b6270, #5b6270) 0 3px / 4px 4px no-repeat,
+    linear-gradient(#5b6270, #5b6270) 100% 0 / 4px 4px no-repeat,
+    linear-gradient(#5b6270, #5b6270) 100% 100% / 4px 4px no-repeat,
+    linear-gradient(#5b6270, #5b6270) 5px 2px / 1px 7px no-repeat,
+    linear-gradient(#5b6270, #5b6270) 4px 5px / 2px 1px no-repeat,
+    linear-gradient(#5b6270, #5b6270) 5px 2px / 3px 1px no-repeat,
+    linear-gradient(#5b6270, #5b6270) 5px 8px / 3px 1px no-repeat;
+}
+
 .toolbar-separator {
   width: 1px;
   height: 18px;
@@ -485,6 +504,185 @@ button {
 
 .message.is-error {
   color: var(--error);
+}
+
+/* --- execution plan --- */
+.plans-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.plan {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border-bottom: 3px solid var(--chrome-dark);
+}
+
+.plan:only-child {
+  flex: 1;
+  min-height: 0;
+  border-bottom: none;
+}
+
+.plan-head {
+  flex: none;
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  padding: 4px 10px;
+  background: var(--grid-header);
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.plan-head-title {
+  flex: none;
+  font-weight: 600;
+}
+
+.plan-head-sql {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+  font-family: Consolas, 'Cascadia Mono', Menlo, 'DejaVu Sans Mono', monospace;
+  font-size: 12px;
+}
+
+.plan-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.plan-diagram {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  max-height: 420px;
+}
+
+.plan:only-child .plan-diagram {
+  max-height: none;
+}
+
+.plan-canvas {
+  position: relative;
+}
+
+.plan-lines {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.plan-lines path {
+  fill: none;
+  stroke: #8a93a6;
+  stroke-linejoin: round;
+}
+
+.plan-lines marker path {
+  fill: #8a93a6;
+  stroke: none;
+}
+
+.plan-node {
+  position: absolute;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto;
+  align-content: center;
+  column-gap: 6px;
+  padding: 3px 8px;
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+  /* White when the operator took none of the time, towards orange as it took more. */
+  background: color-mix(in srgb, #ff9a3c calc(var(--plan-heat, 0) * 70%), var(--surface));
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  cursor: default;
+}
+
+.plan-node:hover {
+  border-color: var(--accent);
+}
+
+.plan-node.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.plan-node:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.plan-node-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plan-node-share {
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-node-subject,
+.plan-node-rows {
+  grid-column: 1 / -1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.plan-node-subject {
+  color: var(--text-dim);
+  min-height: 1.2em;
+}
+
+.plan-details {
+  flex: none;
+  width: 280px;
+  overflow: auto;
+  max-height: 420px;
+  padding: 8px 10px;
+  border-left: 1px solid var(--border);
+  user-select: text;
+}
+
+.plan:only-child .plan-details {
+  max-height: none;
+}
+
+.plan-details-title {
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.plan-details dl {
+  margin: 0;
+}
+
+.plan-details dt {
+  margin-top: 6px;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.plan-details dd {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: Consolas, 'Cascadia Mono', Menlo, 'DejaVu Sans Mono', monospace;
+  font-size: 12px;
 }
 
 /* --- grid --- */

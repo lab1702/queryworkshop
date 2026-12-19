@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { EngineSession } from '../src/engine/session'
-import type { CellValue, RunEvent } from '../src/shared/protocol'
+import type { CellValue, PlanNode, RunEvent } from '../src/shared/protocol'
 
 let session: EngineSession | undefined
 let runCounter = 0
@@ -209,6 +212,139 @@ describe('EngineSession.run', () => {
     expect(end(events).status).toBe('cancelled')
     // A new run in the same tab id gets a fresh connection.
     expect(end(await run(target, 'select 1')).status).toBe('ok')
+  })
+})
+
+describe('EngineSession plans', () => {
+  async function planned(target: EngineSession, sql: string, plan: 'estimated' | 'actual', tabId = 'tab'): Promise<RunEvent[]> {
+    const events: RunEvent[] = []
+    await target.run({ type: 'run', tabId, runId: `run-${++runCounter}`, sql, plan }, (event) => events.push(event))
+    return events
+  }
+  const names = (node: PlanNode): string[] => [node.name, ...node.children.flatMap(names)]
+
+  it('gives an estimated plan for each statement and runs none of them', async () => {
+    const target = await open()
+    await run(target, 'create table t as select range as id from range(1000)')
+    const events = await planned(target, 'delete from t; select count(*) from t where id > 5;\nGO\nselect 1', 'estimated')
+    const plans = ofType(events, 'plan')
+    expect(plans.map((event) => event.planId)).toEqual([0, 1, 2])
+    expect(plans.map((event) => event.plan.sql)).toEqual(['delete from t', 'select count(*) from t where id > 5', 'select 1'])
+    expect(plans.every((event) => !event.plan.actual && event.plan.seconds === null)).toBe(true)
+    expect(names(plans[1].plan.root).some((name) => name.includes('SCAN'))).toBe(true)
+    expect(ofType(events, 'resultStart')).toEqual([])
+    expect(end(events).status).toBe('ok')
+    expect(messages(events).join('\n')).toContain('3 estimated plans')
+    // Nothing was deleted.
+    expect(rowsOf(await run(target, 'select count(*) from t'), 0)).toEqual([['1000']])
+  })
+
+  it('reports a statement that cannot be planned and still plans the others', async () => {
+    const events = await planned(await open(), 'select * from nope; select 1', 'estimated')
+    expect(ofType(events, 'plan').map((event) => event.plan.sql)).toEqual(['select 1'])
+    expect(messages(events).join('\n')).toMatch(/No plan for: select \* from nope\n.*nope/)
+    expect(end(events).status).toBe('error')
+  })
+
+  it('runs a script as usual and adds what every operator really did', async () => {
+    const target = await open()
+    await run(target, 'create table t as select range as id from range(1000)')
+    const events = await planned(target, 'select count(*) as n from t where id >= 10; select id from t limit 3', 'actual')
+    expect(rowsOf(events, 0)).toEqual([['990']])
+    expect(rowsOf(events, 1)).toHaveLength(3)
+    const plans = ofType(events, 'plan')
+    expect(plans).toHaveLength(2)
+    expect(plans[0].plan.actual).toBe(true)
+    expect(plans[0].plan.sql).toBe('select count(*) as n from t where id >= 10')
+    expect(plans[0].plan.seconds).toBeGreaterThan(0)
+    const all = (node: PlanNode): PlanNode[] => [node, ...node.children.flatMap(all)]
+    const operators = all(plans[0].plan.root)
+    expect(operators.map((node) => node.name)).not.toContain('RESULT_COLLECTOR')
+    expect(operators.find((node) => node.name.includes('SCAN'))?.rows).toBe(990)
+    expect(operators.every((node) => node.seconds !== null)).toBe(true)
+    expect(end(events).status).toBe('ok')
+  })
+
+  it('does not show one statement the plan of the one before it', async () => {
+    const target = await open()
+    await run(target, 'create table t (id integer)')
+    // DuckDB writes no profile for a plain insert.
+    const events = await planned(target, 'select 41 as a; insert into t values (1)', 'actual')
+    expect(ofType(events, 'plan').map((event) => event.plan.sql)).toEqual(['select 41 as a'])
+  })
+
+  it('leaves no profiling behind for the next run', async () => {
+    const target = await open()
+    await planned(target, 'select 1', 'actual')
+    const events = await run(target, "select current_setting('enable_profiling') as p, current_setting('profiling_output') as o")
+    expect(ofType(events, 'plan')).toEqual([])
+    expect(rowsOf(events, 0)).toEqual([[null, '']])
+  })
+
+  it('never runs what follows a statement it took for one', async () => {
+    const target = await open()
+    await run(target, 'create table t as select range as id from range(10)')
+    // DuckDB reads `#` differently from the splitter here or not; either way nothing may be deleted.
+    for (const sql of ["select $é$ it's $é$; delete from t; select 'x'", 'select 1 -- c\r; delete from t']) {
+      await planned(target, sql, 'estimated')
+      expect(rowsOf(await run(target, 'select count(*) from t'), 0)).toEqual([['10']])
+    }
+  })
+
+  it('plans what an EXPLAIN explains, skips what has no plan and stops at USE', async () => {
+    const target = await open()
+    await run(target, "attach ':memory:' as other; create table other.o (a integer)")
+    const events = await planned(target, 'explain analyze select 1; pragma database_list; select 2; use other; select * from o', 'estimated')
+    expect(ofType(events, 'plan').map((event) => event.plan.sql)).toEqual(['explain analyze select 1', 'select 2'])
+    const text = messages(events).join('\n')
+    expect(text).toContain('PRAGMA statements have no plan to estimate')
+    expect(text).toContain('Stopped at: use other')
+    expect(end(events)).toMatchObject({ status: 'ok', database: 'memory' })
+  })
+
+  it('still gives a plan when explain_output asks for the optimized plan only', async () => {
+    const target = await open()
+    await run(target, "set explain_output = 'optimized_only'")
+    const events = await planned(target, 'select 1', 'estimated')
+    expect(ofType(events, 'plan')).toHaveLength(1)
+    expect(end(events).status).toBe('ok')
+  })
+
+  it('gives no actual plan for a result cut off at the row limit, and says so', async () => {
+    const events = await planned(await open(5), 'select * from range(100000)', 'actual')
+    expect(ofType(events, 'plan')).toEqual([])
+    expect(messages(events).join('\n')).toContain('no actual plan: the result was cut off')
+  })
+
+  it('turns profiling off once a failed transaction is rolled back', async () => {
+    const target = await open()
+    const failed = await planned(target, 'begin; select * from nope', 'actual')
+    expect(end(failed).status).toBe('error')
+    await run(target, 'rollback')
+    const events = await run(target, "select current_setting('enable_profiling') as p, current_setting('profiling_output') as o")
+    expect(rowsOf(events, 0)).toEqual([[null, '']])
+  })
+
+  it('puts back profiling settings the user had made', async () => {
+    const target = await open()
+    const dir = mkdtempSync(join(tmpdir(), 'duckstudio-profile-test-'))
+    try {
+      const mine = join(dir, 'mine.txt').replaceAll('\\', '/')
+      await run(target, `set enable_profiling = 'query_tree'; set profiling_output = '${mine}'`)
+      expect(ofType(await planned(target, 'select 1', 'actual'), 'plan')).toHaveLength(1)
+      const events = await run(target, "select current_setting('enable_profiling') as p, current_setting('profiling_output') as o")
+      expect(rowsOf(events, 0)).toEqual([['query_tree', mine]])
+    } finally {
+      target.close()
+      session = undefined
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+    }
+  })
+
+  it('still runs a script that fails, with the plans of what ran', async () => {
+    const events = await planned(await open(), 'select 1; select * from nope', 'actual')
+    expect(ofType(events, 'plan')).toHaveLength(1)
+    expect(end(events).status).toBe('error')
   })
 })
 

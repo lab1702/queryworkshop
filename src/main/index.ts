@@ -6,6 +6,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, MessageChannelMain, she
 import type { UtilityProcess } from 'electron'
 import { MAX_RECENT_FILES } from '../shared/files'
 import { installMenu } from './menu'
+import type { MenuState } from './menu'
 import { isTextEncoding, readTextFile, writeTextFile } from './textFiles'
 
 // Lets tests run against a throwaway profile.
@@ -110,11 +111,20 @@ ipcMain.handle('dialog:database', async (event, mode: unknown): Promise<string |
   return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]
 })
 
+/** What the page has said the menu should show. */
+const menuState: MenuState = { recent: [], actualPlan: false }
+
 // The page keeps the list of recent files; the menu that shows it is built here.
 ipcMain.on('recent:set', (event, paths: unknown) => {
   if (!mainWindow || event.sender !== mainWindow.webContents || !Array.isArray(paths)) return
-  const recent = paths.filter((path): path is string => typeof path === 'string').slice(0, MAX_RECENT_FILES)
-  installMenu(() => mainWindow, recent)
+  menuState.recent = paths.filter((path): path is string => typeof path === 'string').slice(0, MAX_RECENT_FILES)
+  installMenu(() => mainWindow, menuState)
+})
+
+ipcMain.on('menu:actualPlan', (event, on: unknown) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) return
+  menuState.actualPlan = on === true
+  installMenu(() => mainWindow, menuState)
 })
 
 ipcMain.handle('file:gone', async (event, path: unknown): Promise<boolean> => {

@@ -1,0 +1,160 @@
+/** Graphical query plans in the real app. */
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { _electron as electron } from 'playwright-core'
+import type { ElectronApplication, Page } from 'playwright-core'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+const root = resolve(__dirname, '../..')
+
+let app: ElectronApplication
+let page: Page
+let userData: string
+
+const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const paneTabs = (): Promise<string[]> => page.locator('.pane-tabs [role="tab"]').allInnerTexts()
+const selectedPane = (): Promise<string> => page.locator('.pane-tabs [role="tab"][aria-selected="true"]').innerText()
+const nodeTitles = (): Promise<string[]> => page.locator('.plan-node-title').allInnerTexts()
+
+async function type(sql: string): Promise<void> {
+  await page.locator('.monaco-editor').first().click()
+  await page.keyboard.press('ControlOrMeta+A')
+  await page.keyboard.insertText(sql)
+}
+
+async function execute(sql: string): Promise<void> {
+  await type(sql)
+  await page.keyboard.press('F5')
+  await status(/Query executed successfully|Query completed with errors/)
+}
+
+/** Whether Query > Include Actual Execution Plan is ticked in the menu. */
+const menuTicked = (): Promise<boolean> =>
+  app.evaluate(({ Menu }) => {
+    const query = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === 'Query')!
+    return query.submenu!.items.find((item) => item.label.replace('&', '') === 'Include Actual Execution Plan')!.checked
+  })
+
+beforeAll(async () => {
+  userData = mkdtempSync(join(tmpdir(), 'duckstudio-e2e-'))
+  app = await electron.launch({
+    args: [root],
+    cwd: root,
+    env: { ...(process.env as Record<string, string>), DUCKSTUDIO_USER_DATA: userData }
+  })
+  page = await app.firstWindow()
+  await page.locator('.monaco-editor').first().waitFor()
+  await status('DuckDB v')
+  await execute('create table plan_t as select range as id, range % 10 as g from range(5000)')
+})
+
+afterAll(async () => {
+  await app?.close()
+  rmSync(userData, { recursive: true, force: true, maxRetries: 5 })
+})
+
+describe('Execution plans', () => {
+  it('has no plan tab until a plan is asked for', async () => {
+    expect(await paneTabs()).toEqual(['Results', 'Messages'])
+  })
+
+  it('draws the estimated plan with Ctrl+L and runs nothing', async () => {
+    await type('delete from plan_t; select g, count(*) from plan_t where id > 5 group by g')
+    await page.keyboard.press('ControlOrMeta+L')
+    await page.getByTestId('plans').waitFor()
+    await status('Estimated plan displayed. Nothing was run.')
+    expect(await page.locator('.status-bar').innerText()).not.toMatch(/\brows?\b/)
+    expect(await selectedPane()).toBe('Execution Plan')
+    await expect.poll(() => page.locator('.plan').count()).toBe(2)
+    expect(await page.locator('.plan-head-title').allInnerTexts()).toEqual(['Query 1: estimated plan', 'Query 2: estimated plan'])
+    const second = page.locator('.plan').nth(1)
+    expect(await second.locator('.plan-node-title').allInnerTexts()).toContain('Seq Scan')
+    expect(await second.locator('.plan-node', { hasText: 'Seq Scan' }).innerText()).toContain('memory.main.plan_t')
+    // One line into each operator but the first.
+    expect(await second.locator('.plan-lines > path').count()).toBe((await second.locator('.plan-node').count()) - 1)
+    await page.getByRole('tab', { name: 'Messages' }).click()
+    expect(await page.getByTestId('messages').innerText()).toContain('2 estimated plans; nothing was run')
+    // The delete was not run.
+    await execute('select count(*) as n from plan_t')
+    await page.locator('.grid-cell', { hasText: /^5000$/ }).first().waitFor()
+    expect(await paneTabs()).toEqual(['Results', 'Messages'])
+  })
+
+  it('shows what is known about the operator that is clicked', async () => {
+    await type('select g, count(*) from plan_t where id > 5 group by g')
+    await page.getByRole('button', { name: 'Estimated Plan' }).click()
+    await page.getByTestId('plans').waitFor()
+    const details = page.getByTestId('plan-details')
+    const first = (await nodeTitles())[0]
+    expect(await details.locator('.plan-details-title').innerText()).toBe(first)
+    await page.locator('.plan-node', { hasText: 'Seq Scan' }).click()
+    expect(await details.locator('.plan-details-title').innerText()).toBe('Seq Scan')
+    const text = await details.innerText()
+    expect(text).toContain('memory.main.plan_t')
+    expect(text).toContain('Estimated rows')
+    expect(text).not.toContain('Actual rows')
+    expect(await page.locator('.plan-node[aria-pressed="true"]').count()).toBe(1)
+  })
+
+  it('adds actual plans to an execution once Include Actual Execution Plan is on', async () => {
+    expect(await menuTicked()).toBe(false)
+    await page.keyboard.press('ControlOrMeta+M')
+    await expect.poll(menuTicked).toBe(true)
+    expect(await page.getByRole('button', { name: 'Actual Plan' }).getAttribute('aria-pressed')).toBe('true')
+
+    await execute('select g, count(*) as n from plan_t where id >= 1000 group by g order by g')
+    // The results stay in front; the plan is a tab beside them.
+    expect(await paneTabs()).toEqual(['Results', 'Messages', 'Execution Plan'])
+    expect(await selectedPane()).toBe('Results')
+    await page.locator('.grid-cell', { hasText: /^400$/ }).first().waitFor()
+    await page.getByRole('tab', { name: 'Execution Plan' }).click()
+    expect(await page.locator('.plan-head-title').innerText()).toMatch(/^Query 1: actual plan, [\d.]+ (µs|ms|s)$/)
+    const scan = page.locator('.plan-node', { hasText: 'Seq Scan' })
+    expect(await scan.innerText()).toContain('4,000 rows')
+    await scan.click()
+    const text = await page.getByTestId('plan-details').innerText()
+    expect(text).toMatch(/Actual rows\s+4,000/)
+    expect(text).toContain('Time')
+    expect(await nodeTitles()).not.toContain('Result Collector')
+  })
+
+  it('stops adding plans when it is turned off again, from the menu', async () => {
+    await app.evaluate(({ Menu, BrowserWindow }) => {
+      const query = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === 'Query')!
+      const item = query.submenu!.items.find((entry) => entry.label.replace('&', '') === 'Include Actual Execution Plan')!
+      item.click(undefined, BrowserWindow.getAllWindows()[0], undefined)
+    })
+    await expect.poll(menuTicked).toBe(false)
+    await expect.poll(() => page.getByRole('button', { name: 'Actual Plan' }).getAttribute('aria-pressed')).toBe('false')
+    await execute('select 7 as seven')
+    await page.locator('.grid-cell', { hasText: /^7$/ }).first().waitFor()
+    expect(await paneTabs()).toEqual(['Results', 'Messages'])
+    expect(await selectedPane()).toBe('Results')
+  })
+
+  it('shows the results pane again for a plan when it was put away', async () => {
+    await type('select 1')
+    await page.keyboard.press('ControlOrMeta+R')
+    await page.locator('.results-pane').waitFor({ state: 'detached' })
+    await page.keyboard.press('ControlOrMeta+L')
+    await page.getByTestId('plans').waitFor()
+  })
+
+  it('tells a screen reader which operator feeds which', async () => {
+    await type('select g, count(*) from plan_t where id > 5 group by g')
+    await page.keyboard.press('ControlOrMeta+L')
+    await page.getByTestId('plans').waitFor()
+    const labels = await page.locator('.plan-node').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label') ?? ''))
+    expect(labels[0]).toMatch(/, the result$/)
+    expect(labels.slice(1).every((label) => / to [A-Z]/.test(label))).toBe(true)
+  })
+
+  it('says why a statement has no estimated plan', async () => {
+    await type('select * from no_such_plan_table')
+    await page.keyboard.press('ControlOrMeta+L')
+    await status('Estimated plan completed with errors. Nothing was run.')
+    expect(await selectedPane()).toBe('Messages')
+    expect(await page.getByTestId('messages').innerText()).toContain('No plan for: select * from no_such_plan_table')
+  })
+})
