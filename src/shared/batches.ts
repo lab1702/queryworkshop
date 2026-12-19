@@ -4,10 +4,14 @@ export interface Batch {
   startLine: number
 }
 
-/** A piece of a script: a batch, or the `GO` line between two batches. */
+/**
+ * A piece of a script: a batch, or the `GO` line between two batches. `end`
+ * is the line ending after the part's last line, as it was typed: empty where
+ * the script ends.
+ */
 export type ScriptPart =
-  | { kind: 'batch'; sql: string; startLine: number; hasCode: boolean }
-  | { kind: 'separator'; text: string }
+  | { kind: 'batch'; sql: string; startLine: number; hasCode: boolean; end: string }
+  | { kind: 'separator'; text: string; end: string }
 
 /** A line holding only `GO`, optionally followed by `;` or a line comment. */
 const GO_LINE = /^[ \t]*GO[ \t]*;?[ \t]*(--.*)?$/i
@@ -35,36 +39,45 @@ export function splitBatches(script: string): Batch[] {
 
 /**
  * Like `splitBatches`, but keeps everything: the `GO` lines and the batches
- * without a statement. Joining the parts' text with newlines gives the script
- * back, which is what reformatting needs.
+ * without a statement. Every line keeps the ending it came with, so a line
+ * break inside a string reaches DuckDB as it was typed, and `joinScript` gives
+ * the script back exactly, which is what reformatting needs.
  */
 export function splitScript(script: string): ScriptPart[] {
   const parts: ScriptPart[] = []
-  const lines = script.split(/\r?\n/)
+  // The capture keeps the line endings: lines at the even places, each followed by its own ending.
+  const pieces = script.split(/(\r?\n)/)
+  const lineCount = (pieces.length + 1) / 2
 
   let state: ScanState = 'normal'
   let blockDepth = 0
   let dollarTag = ''
-  let current: string[] = []
+  // The lines of the batch so far, each but the last with its ending.
+  let current: string | null = null
+  // The ending of the line before this one.
+  let lastEnd = ''
   let currentStart = 1
   let hasCode = false
 
   const flush = (nextStart: number): void => {
-    if (current.length > 0) {
-      parts.push({ kind: 'batch', sql: current.join('\n'), startLine: currentStart, hasCode })
+    if (current !== null) {
+      parts.push({ kind: 'batch', sql: current, startLine: currentStart, hasCode, end: lastEnd })
     }
-    current = []
+    current = null
     currentStart = nextStart
     hasCode = false
   }
 
-  lines.forEach((line, index) => {
+  for (let index = 0; index < lineCount; index++) {
+    const line = pieces[index * 2]
+    const end = pieces[index * 2 + 1] ?? ''
     if (state === 'normal' && GO_LINE.test(line)) {
       flush(index + 2)
-      parts.push({ kind: 'separator', text: line })
-      return
+      parts.push({ kind: 'separator', text: line, end })
+      continue
     }
-    current.push(line)
+    current = current === null ? line : current + lastEnd + line
+    lastEnd = end
 
     let i = 0
     while (i < line.length) {
@@ -128,12 +141,13 @@ export function splitScript(script: string): ScriptPart[] {
         i++
       }
     }
-  })
+  }
 
-  flush(lines.length + 1)
+  flush(lineCount + 1)
   return parts
 }
 
+/** Puts the parts back together, each followed by the line ending it had. */
 export function joinScript(parts: ScriptPart[]): string {
-  return parts.map((part) => (part.kind === 'batch' ? part.sql : part.text)).join('\n')
+  return parts.map((part) => (part.kind === 'batch' ? part.sql : part.text) + part.end).join('')
 }

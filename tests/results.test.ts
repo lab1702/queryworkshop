@@ -181,6 +181,37 @@ describe('export', () => {
     expect(text.split('\n')).toHaveLength(7)
   })
 
+  it('takes the line breaks out of a JSON column value without touching its numbers', () => {
+    const cols: ColumnInfo[] = [{ name: 'doc', type: 'JSON', align: 'left' }]
+    const doc = (value: string): string => file('json', cols, [[value]])
+    expect(doc('{\n  "id": 12345678901234567890,\n  "x": 1.10\n}')).toBe('[\n{"doc":{"id": 12345678901234567890,"x": 1.10}}\n]\n')
+    expect(doc('{\r\n\t"id": 12345678901234567890,\r\n\t"x": 1.10\r\n}\r\n')).toBe(
+      '[\n{"doc":{"id": 12345678901234567890,"x": 1.10}}\n]\n'
+    )
+    expect(doc('{"a": 1e999, "b":\n2}')).toBe('[\n{"doc":{"a": 1e999, "b":2}}\n]\n')
+  })
+
+  it('leaves the strings of a multi-line JSON column value as they are', () => {
+    const cols: ColumnInfo[] = [{ name: 'doc', type: 'JSON', align: 'left' }]
+    const value = '{\n  "say \\"hi\\"": "two\\nlines,  \\\\",\n  "next": "a\\r\\n  b"\n}'
+    const text = file('json', cols, [[value]])
+    expect(text).toBe('[\n{"doc":{"say \\"hi\\"": "two\\nlines,  \\\\","next": "a\\r\\n  b"}}\n]\n')
+    expect(JSON.parse(text)).toEqual([{ doc: JSON.parse(value) }])
+  })
+
+  it('writes a JSON column value with a very long string in it as the JSON it holds', () => {
+    const cols: ColumnInfo[] = [{ name: 'doc', type: 'JSON', align: 'left' }]
+    // Longer than a pattern can match as one string.
+    const long = 'a\\"'.repeat(5_000_000)
+    expect(file('json', cols, [[`{"s":"${long}"}`]])).toBe(`[\n{"doc":{"s":"${long}"}}\n]\n`)
+    expect(file('json', cols, [[`{\r\n  "s": "${long}",\n  "n": 1.10\n}\n`]])).toBe(`[\n{"doc":{"s": "${long}","n": 1.10}}\n]\n`)
+  })
+
+  it('writes a JSON column value that is not JSON as a string, line breaks and all', () => {
+    const cols: ColumnInfo[] = [{ name: 'doc', type: 'JSON', align: 'left' }]
+    expect(file('json', cols, [['{"a": 1,\r\n oops}']])).toBe('[\n{"doc":"{\\"a\\": 1,\\r\\n oops}"}\n]\n')
+  })
+
   it('gives columns with the same name different keys', () => {
     expect(uniqueNames([column('a'), column('a'), column('a_1'), column('a')])).toEqual(['a', 'a_2', 'a_1', 'a_3'])
     const cols = [column('a'), column('a')]

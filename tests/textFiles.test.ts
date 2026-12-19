@@ -1,9 +1,9 @@
-import { chmodSync, linkSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, linkSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { decodeText, encodeText, readTextFile, writeTextFile } from '../src/main/textFiles'
-import type { TextEncoding } from '../src/shared/protocol'
+import { decodeText, encodeText, fileStamp, isFileStamp, readTextFile, writeAll, writeTextFile } from '../src/main/textFiles'
+import type { FileStamp, TextEncoding } from '../src/shared/protocol'
 
 const dir = mkdtempSync(join(tmpdir(), 'querywright-text-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
@@ -58,7 +58,7 @@ describe('readTextFile and writeTextFile', () => {
   it('writes a new file and reads it back', async () => {
     const path = join(dir, 'new.sql')
     await writeTextFile(path, text, 'utf16le')
-    expect(await readTextFile(path)).toEqual({ text, encoding: 'utf16le', converted: false })
+    expect(await readTextFile(path)).toMatchObject({ text, encoding: 'utf16le', converted: false })
   })
 
   it('replaces the contents of an existing file, longer or shorter, and makes no other file', async () => {
@@ -93,5 +93,107 @@ describe('readTextFile and writeTextFile', () => {
   it('fails without leaving a file when the folder is not there', async () => {
     await expect(writeTextFile(join(dir, 'missing', 'a.sql'), 'x', 'utf8')).rejects.toThrow()
     await expect(readTextFile(join(dir, 'nothing.sql'))).rejects.toThrow()
+  })
+})
+
+describe('a file changed by another program', () => {
+  const onDisk = (path: string): FileStamp => {
+    const { mtimeMs, size } = statSync(path)
+    return { mtimeMs, size }
+  }
+
+  it('says how the file looked when it was read, and how it looks once written', async () => {
+    const path = join(dir, 'stamped.sql')
+    writeFileSync(path, 'select 1;')
+    const read = await readTextFile(path)
+    expect(read.stamp).toEqual(onDisk(path))
+    expect(await fileStamp(path)).toEqual(read.stamp)
+
+    const outcome = await writeTextFile(path, 'select 1; select 2;', 'utf8', read.stamp)
+    expect(outcome).toEqual({ written: true, stamp: onDisk(path) })
+    // The stamp of one save is what the next one expects.
+    const again = await writeTextFile(path, 'select 3;', 'utf8', (outcome as { stamp: FileStamp }).stamp)
+    expect(again).toEqual({ written: true, stamp: onDisk(path) })
+    expect(readFileSync(path, 'utf8')).toBe('select 3;')
+  })
+
+  it('writes nothing over a file that has changed since, and says so', async () => {
+    const path = join(dir, 'changed.sql')
+    writeFileSync(path, 'select 1;')
+    const { stamp } = await readTextFile(path)
+    writeFileSync(path, 'select 1; -- theirs')
+    expect(await writeTextFile(path, 'mine', 'utf8', stamp)).toEqual({ written: false })
+    expect(readFileSync(path, 'utf8')).toBe('select 1; -- theirs')
+  })
+
+  it('goes by the time of the change too, for a change that left the file the same length', async () => {
+    const path = join(dir, 'same-length.sql')
+    writeFileSync(path, 'select 1;')
+    const { stamp } = await readTextFile(path)
+    writeFileSync(path, 'select 2;')
+    const later = new Date(stamp.mtimeMs + 5000)
+    utimesSync(path, later, later)
+    expect(await writeTextFile(path, 'mine', 'utf8', stamp)).toEqual({ written: false })
+    expect(readFileSync(path, 'utf8')).toBe('select 2;')
+  })
+
+  it('refuses a file that was removed and made again', async () => {
+    const path = join(dir, 'remade.sql')
+    writeFileSync(path, 'select 1;')
+    const { stamp } = await readTextFile(path)
+    rmSync(path)
+    writeFileSync(path, 'somebody else made this')
+    expect(await writeTextFile(path, 'mine', 'utf8', stamp)).toEqual({ written: false })
+    expect(readFileSync(path, 'utf8')).toBe('somebody else made this')
+  })
+
+  it('writes a file that is gone again: there is nothing in it to lose', async () => {
+    const path = join(dir, 'gone.sql')
+    writeFileSync(path, 'select 1;')
+    const { stamp } = await readTextFile(path)
+    rmSync(path)
+    expect(await fileStamp(path)).toBeNull()
+    expect(await writeTextFile(path, 'mine', 'utf8', stamp)).toEqual({ written: true, stamp: onDisk(path) })
+    expect(readFileSync(path, 'utf8')).toBe('mine')
+  })
+
+  it('writes whatever the file holds when it is not told how the file should look', async () => {
+    const path = join(dir, 'unconditional.sql')
+    writeFileSync(path, 'theirs')
+    expect(await writeTextFile(path, 'mine', 'utf8')).toEqual({ written: true, stamp: onDisk(path) })
+    expect(readFileSync(path, 'utf8')).toBe('mine')
+  })
+
+  it('takes only two finite numbers for a stamp', () => {
+    expect(isFileStamp({ mtimeMs: 1.5, size: 0 })).toBe(true)
+    for (const value of [undefined, null, 'x', {}, { mtimeMs: 1 }, { mtimeMs: '1', size: 2 }, { mtimeMs: NaN, size: 2 }]) {
+      expect(isFileStamp(value)).toBe(false)
+    }
+  })
+})
+
+describe('writeAll', () => {
+  /** A file that takes at most `atMost` bytes for each call to write. */
+  const fake = (atMost: number): { written: Buffer; write: Parameters<typeof writeAll>[0]['write'] } => {
+    const target = { written: Buffer.alloc(0), write: undefined as unknown as Parameters<typeof writeAll>[0]['write'] }
+    target.write = (async (bytes: Uint8Array, offset: number, length: number, position: number) => {
+      const taken = Math.min(length, atMost)
+      const grown = Buffer.alloc(Math.max(target.written.length, position + taken))
+      target.written.copy(grown)
+      Buffer.from(bytes).copy(grown, position, offset, offset + taken)
+      target.written = grown
+      return { bytesWritten: taken, buffer: bytes }
+    }) as unknown as typeof target.write
+    return target
+  }
+
+  it('goes on until every byte is written when a write takes only some of them', async () => {
+    const file = fake(3)
+    await writeAll(file, Buffer.from('select 1 as one;'))
+    expect(file.written.toString()).toBe('select 1 as one;')
+  })
+
+  it('fails rather than report a file as saved when nothing more can be written', async () => {
+    await expect(writeAll(fake(0), Buffer.from('select 1;'))).rejects.toThrow('could not be written in full')
   })
 })

@@ -1,9 +1,11 @@
+import type { CloseRisks } from '../../shared/closing'
 import { fileName } from '../../shared/files'
 import type {
   CatalogDatabase,
   CellValue,
   ColumnInfo,
   EngineEvent,
+  FileStamp,
   QueryPlan,
   ResultSource,
   TextEncoding,
@@ -36,6 +38,12 @@ export type TabStatus = 'idle' | 'running' | 'ok' | 'error' | 'cancelled'
 export interface TabFile {
   path: string
   encoding: TextEncoding
+  /**
+   * The file as it was when the window's text was last read from it or written
+   * to it. Missing for a window kept by a version that did not note it: then it
+   * is not known whether the file has changed.
+   */
+  stamp?: FileStamp
 }
 
 export interface QueryTab {
@@ -52,6 +60,8 @@ export interface QueryTab {
   results: ResultSet[]
   /** Set while a result of this tab is being saved by the engine: the id to cancel it by. */
   exporting: string | null
+  /** True when the last run left a transaction open: work that closing the window would roll back. */
+  transaction: boolean
   /** True when the last run only estimated plans and ran nothing. */
   planOnly: boolean
   /** The plans of the last run, when it was asked for them. */
@@ -165,6 +175,9 @@ const stagedSql = new Map<string, string>()
 /** What happens when a query's text does not fit in storage. Set by the app, to tell the user. */
 export const sqlStorage: { onFull: (() => void) | null } = { onFull: null }
 
+/** Query windows whose text, as it is now, did not fit in storage and will not be there at the next launch. */
+const unkeptSql = new Set<string>()
+
 export function loadSql(tabId: string): string {
   return stagedSql.get(tabId) ?? localStorage.getItem(sqlKey(tabId)) ?? ''
 }
@@ -178,8 +191,10 @@ function hasSavedSql(tabId: string): boolean {
 export function saveSql(tabId: string, sql: string): boolean {
   try {
     localStorage.setItem(sqlKey(tabId), sql)
+    unkeptSql.delete(tabId)
     return true
   } catch {
+    unkeptSql.add(tabId)
     // Older text must not come back in place of this: better nothing than the wrong thing.
     localStorage.removeItem(sqlKey(tabId))
     sqlStorage.onFull?.()
@@ -200,7 +215,22 @@ export function unstageSql(tabId: string): void {
 
 export function forgetSql(tabId: string): void {
   stagedSql.delete(tabId)
+  unkeptSql.delete(tabId)
   localStorage.removeItem(sqlKey(tabId))
+}
+
+/**
+ * What closing the app now would lose. Query text is not on the list as long
+ * as it was kept for the next launch; changes that did not fit in storage are.
+ */
+export function closeRisks(tabs: QueryTab[]): CloseRisks {
+  return {
+    running: tabs.filter((tab) => tab.status === 'running').length,
+    exporting: tabs.filter((tab) => tab.exporting !== null).length,
+    // A running script may be about to commit or roll back; it is counted as running only.
+    transactions: tabs.filter((tab) => tab.transaction && tab.status !== 'running').length,
+    unsaved: tabs.filter((tab) => tab.dirty && unkeptSql.has(tab.id)).map((tab) => tab.title)
+  }
 }
 
 export interface SavedDatabase {
@@ -217,6 +247,17 @@ export interface UnavailableDatabase extends SavedDatabase {
 export function samePath(a: string, b: string): boolean {
   // Windows and, as it is usually set up, macOS do not tell upper and lower case apart in file names.
   return window.querywright.platform === 'linux' ? a === b : a.toLowerCase() === b.toLowerCase()
+}
+
+/**
+ * The names to ask the engine for when a database file is opened. One that is
+ * listed as not available keeps its name, since query windows still refer to
+ * it: the file being opened asks for its own name back, and the names of the
+ * others are not to be given to it.
+ */
+export function attachNames(unavailable: UnavailableDatabase[], path: string): { alias?: string; reserved: string[] } {
+  const own = unavailable.find((entry) => samePath(entry.path, path))
+  return { alias: own?.name, reserved: unavailable.filter((entry) => entry !== own).map((entry) => entry.name) }
 }
 
 function notAttached(databases: UnavailableDatabase[], catalog: CatalogDatabase[]): UnavailableDatabase[] {
@@ -280,6 +321,7 @@ function blankTab(id: string, number: number, database = DEFAULT_DATABASE): Quer
     status: 'idle',
     results: [],
     exporting: null,
+    transaction: false,
     planOnly: false,
     plans: [],
     messages: [],
@@ -294,7 +336,9 @@ const ENCODINGS: readonly string[] = ['utf8', 'utf8bom', 'utf16le', 'utf16be']
 function savedFile(saved: unknown): TabFile | null {
   const file = saved as Partial<TabFile> | null
   if (typeof file?.path !== 'string' || typeof file.encoding !== 'string' || !ENCODINGS.includes(file.encoding)) return null
-  return { path: file.path, encoding: file.encoding }
+  const stamp = file.stamp as Partial<FileStamp> | null | undefined
+  const known = typeof stamp?.mtimeMs === 'number' && typeof stamp.size === 'number'
+  return { path: file.path, encoding: file.encoding, ...(known ? { stamp: { mtimeMs: stamp.mtimeMs!, size: stamp.size! } } : {}) }
 }
 
 export function initialState(): AppState {
@@ -357,9 +401,11 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
         catalog: [],
         tabs: state.tabs.map((tab) => {
           const interrupted = tab.status === 'running'
-          if (!interrupted && tab.id !== state.activeId) return tab
+          // The engine's transactions ended with it.
+          if (!interrupted && tab.id !== state.activeId) return tab.transaction ? { ...tab, transaction: false } : tab
           return {
             ...tab,
+            transaction: false,
             status: interrupted ? 'error' : tab.status,
             elapsedMs: interrupted && tab.startedAt !== null ? now - tab.startedAt : tab.elapsedMs,
             results: tab.results.map((result) => ({ ...result, done: true })),
@@ -419,6 +465,7 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
           status: event.status,
           elapsedMs: event.elapsedMs,
           database: event.database,
+          transaction: event.transaction === true,
           // Like SSMS: show Messages when something went wrong or there is no grid to show.
           // A run that only made plans shows those.
           pane:

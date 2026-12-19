@@ -4,6 +4,8 @@
  * structured clone, so only plain JSON-like values are allowed.
  */
 
+import type { CloseRisks } from './closing'
+
 export type CellValue = null | boolean | number | string | CellValue[] | { [key: string]: CellValue }
 
 export interface ColumnInfo {
@@ -177,7 +179,11 @@ export type RunEvent =
   | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string })
   | (RunScoped & { type: 'plan'; planId: number; plan: QueryPlan })
   /** `database` is the tab's current database once the run is over; a script may have changed it. */
-  | (RunScoped & { type: 'runEnd'; status: RunStatus; elapsedMs: number; database: string })
+  /**
+   * `transaction` is true when the run left the tab inside a transaction: there is work that is
+   * neither committed nor rolled back, and closing the tab or the app will lose it.
+   */
+  | (RunScoped & { type: 'runEnd'; status: RunStatus; elapsedMs: number; database: string; transaction?: boolean })
 
 export type EngineEvent =
   | RunEvent
@@ -192,13 +198,32 @@ export type EngineEvent =
 /** How a script file is stored. The ones with a mark at the start of the file are kept that way. */
 export type TextEncoding = 'utf8' | 'utf8bom' | 'utf16le' | 'utf16be'
 
+/**
+ * How a file looked when it was last read or written: when it was last changed
+ * and how long it is. A file that no longer looks like this has been changed by
+ * another program.
+ */
+export interface FileStamp {
+  mtimeMs: number
+  size: number
+}
+
+export function sameStamp(a: FileStamp, b: FileStamp): boolean {
+  return a.mtimeMs === b.mtimeMs && a.size === b.size
+}
+
 export interface TextFile {
   text: string
   /** The encoding to save it in again. */
   encoding: TextEncoding
   /** True when the file was in an old one-byte encoding, and saving will make it UTF-8. */
   converted: boolean
+  /** The file as it was when this was read. */
+  stamp: FileStamp
 }
+
+/** What became of a save: the file as it is now, or nothing written because another program changed the file. */
+export type WriteOutcome = { written: true; stamp: FileStamp } | { written: false }
 
 export type AppCommand =
   | 'execute'
@@ -232,8 +257,18 @@ export interface QuerywrightApi {
   /** Shows the Save As dialog for a script. Resolves to null if the user cancelled. */
   chooseSavePath(suggestedName: string): Promise<string | null>
   readTextFile(path: string): Promise<TextFile>
-  /** Replaces the file's contents, or leaves the file as it was if that fails. */
-  writeTextFile(path: string, text: string, encoding: TextEncoding): Promise<void>
+  /** How the file looks now, or null if it is not there or cannot be looked at. */
+  fileStamp(path: string): Promise<FileStamp | null>
+  /**
+   * Replaces the file's contents. With `expected`, the file is only written if
+   * it still looks as it did then; if another program has changed it since,
+   * nothing is written and the answer says so. Without it, the file is written
+   * whatever it holds. A file that is there already is written in place, so a
+   * write that fails part-way can leave it holding part of the new text.
+   */
+  writeTextFile(path: string, text: string, encoding: TextEncoding, expected?: FileStamp): Promise<WriteOutcome>
+  /** Asks whether to save over a file that another program has changed. True to overwrite. */
+  confirmOverwrite(name: string): Promise<boolean>
   /** Asks whether to save a script's changes before its window closes. */
   confirmSave(name: string): Promise<'save' | 'discard' | 'cancel'>
   /** Tells the main process whether Query > Include Actual Execution Plan is ticked. */
@@ -268,7 +303,21 @@ export interface QuerywrightApi {
   /** Returns a function that removes the listener. */
   onCommand(callback: (command: AppCommand) => void): () => void
   onEngineExited(callback: () => void): void
+  /**
+   * Sets what answers the main process when it asks, before the window closes,
+   * what closing would lose.
+   */
+  onCloseRequested(report: () => CloseRisks): void
 }
 
 /** `window.postMessage` marker the preload uses to hand the engine port to the page. */
 export const ENGINE_PORT_MESSAGE = 'querywright:engine-port'
+
+/**
+ * What the main process sends the engine process to ask it to close its
+ * databases and end, and what the engine answers once every file is written
+ * and released. These go between the two processes themselves, not through
+ * the page's port: the app must be able to quit without the page.
+ */
+export const ENGINE_SHUTDOWN = 'shutdown'
+export const ENGINE_SHUTDOWN_DONE = 'shutdownDone'

@@ -16,7 +16,7 @@ import {
   StatementType,
   version
 } from '@duckdb/node-api'
-import type { DuckDBType } from '@duckdb/node-api'
+import type { DuckDBType, DuckDBValueConverter, Json } from '@duckdb/node-api'
 import { joinScript, splitBatches, splitScript } from '../shared/batches'
 import { PREVIEW_ROWS } from '../shared/files'
 import { estimateOf, firstWord, planFromExplain, planFromProfile, splitStatements } from '../shared/plans'
@@ -78,6 +78,67 @@ function numberShape(type: DuckDBType): NumberShape | undefined {
   }
   return undefined
 }
+
+/** Below this a FLOAT has fewer bits, and numbers of far fewer than six digits can be the same FLOAT. */
+const SMALLEST_NORMAL_FLOAT = 2 ** -126
+
+/** A FLOAT and its bits, to tell a power of two by: the low 23 bits are then all zero. */
+const floatBits = new Float32Array(1)
+const floatBitsAsInteger = new Uint32Array(floatBits.buffer)
+
+/**
+ * A FLOAT as the number that reads the way the FLOAT does. DuckDB hands a FLOAT
+ * over widened to a double, whose own digits are longer than the data's:
+ * 0.1 comes as 0.10000000149011612. The number sent instead is the one with the
+ * fewest digits that is still that same FLOAT.
+ */
+function floatAsShown(value: number): number {
+  // Whole numbers this small are written out in full either way; zero keeps its sign.
+  if (!Number.isFinite(value) || (Number.isInteger(value) && Math.abs(value) < 2 ** 24)) return value
+  const size = Math.abs(value)
+  const signed = (shown: number): number => (value < 0 ? -shown : shown)
+  // This runs for every FLOAT of a result, lists of them included, so it tries as little
+  // as it can: about 0.2 microseconds for a FLOAT that needs all its digits, measured
+  // over two million random ones, where trying every length with its neighbours took 1.9.
+  let digits = 1
+  if (size >= SMALLEST_NORMAL_FLOAT) {
+    // Numbers of six digits lie further apart than FLOATs do, so at most one of them is
+    // this FLOAT, and it is the nearest: one try settles every shorter form. Number()
+    // drops the zeros that pad it.
+    const short = Number(size.toPrecision(6))
+    if (Math.fround(short) === size) return signed(short)
+    digits = 7
+  }
+  // Nine digits tell any two FLOATs apart, so this ends by then.
+  for (; digits <= 9; digits++) {
+    const nearest = Number(size.toPrecision(digits))
+    if (Math.fround(nearest) === size) return signed(nearest)
+    // Then the numbers next to the nearest, which only a power of two needs: its
+    // neighbours are not equally far off, so the nearest may be another FLOAT where
+    // the one on the other side is not.
+    floatBits[0] = size
+    if ((floatBitsAsInteger[0] & 0x7fffff) !== 0) continue
+    const [mantissa, exponent] = size.toExponential(digits - 1).split('e')
+    const whole = Number(mantissa.replace('.', ''))
+    const scale = Number(exponent) - (digits - 1)
+    const others = [Number(`${whole - 1}e${scale}`), Number(`${whole + 1}e${scale}`)]
+    if (Math.abs(others[1] - size) < Math.abs(others[0] - size)) others.reverse()
+    for (const shown of others) {
+      if (Math.fround(shown) === size) return signed(shown)
+    }
+  }
+  return value
+}
+
+/**
+ * Values as they cross to the window: what JSON can hold, with a FLOAT as it
+ * reads. It is handed on as the converter for nested values, so a FLOAT inside
+ * a list, struct, map, array or union is treated the same.
+ */
+const cellConverter: DuckDBValueConverter<Json> = (value, type) =>
+  type.typeId === DuckDBTypeId.FLOAT && typeof value === 'number'
+    ? JsonDuckDBValueConverter(floatAsShown(value), type, cellConverter)
+    : JsonDuckDBValueConverter(value, type, cellConverter)
 
 interface ActiveRun {
   runId: string
@@ -171,6 +232,7 @@ export class EngineSession {
   readonly duckdbVersion = version()
   private readonly connections = new Map<string, DuckDBConnection>()
   private readonly runs = new Map<string, ActiveRun>()
+  private probes = 0
   /** For work that is not a tab's own: reading the catalog, formatting. */
   private utilityConnection?: DuckDBConnection
   private utilityQueue: Promise<unknown> = Promise.resolve()
@@ -453,7 +515,7 @@ export class EngineSession {
     return this.admin(async () => {
       if (this.runs.has(tabId)) throw new Error('A query is running in this tab.')
       const connection = await this.connectionFor(tabId)
-      await connection.run(`USE ${ident(database)}`)
+      await this.switchTo(connection, database)
       return this.syncDatabase(tabId, connection)
     })
   }
@@ -527,6 +589,35 @@ export class EngineSession {
     } finally {
       rmSync(part, { force: true })
       run.connection = undefined
+      this.runs.delete(tabId)
+      if (run.closeWhenDone) this.dropConnection(tabId)
+      run.finish()
+    }
+  }
+
+  /**
+   * Whether a query window is inside BEGIN ... COMMIT, a failed transaction
+   * that has not been rolled back included. Asked of the window's own
+   * connection, between its runs; false when it cannot be told, as while a
+   * query is running. A window without a connection has no transaction, and
+   * is not given a connection for the asking: that would put it in the home
+   * database, whatever database it was refused.
+   */
+  async openTransaction(tabId: string): Promise<boolean> {
+    if (this.runs.has(tabId)) return false
+    // The tab is busy while it is asked, so that nothing else takes its connection meanwhile.
+    let finish = (): void => undefined
+    const finished = new Promise<void>((resolve) => (finish = resolve))
+    const run: ActiveRun = { runId: `transaction-${++this.probes}`, cancelled: false, closeWhenDone: false, finished, finish }
+    this.runs.set(tabId, run)
+    try {
+      await this.adminQueue
+      const connection = this.connections.get(tabId)
+      if (!connection) return false
+      // A detached database answers nothing, which would look like a failed transaction.
+      if ((await this.currentDatabase(connection)) === null) return false
+      return await this.inTransaction(connection)
+    } finally {
       this.runs.delete(tabId)
       if (run.closeWhenDone) this.dropConnection(tabId)
       run.finish()
@@ -876,7 +967,7 @@ export class EngineSession {
       while (!run.cancelled && !truncated) {
         const chunk = await result.fetchChunk()
         if (!chunk || chunk.rowCount === 0) break
-        let rows = chunk.convertRows(JsonDuckDBValueConverter) as CellValue[][]
+        let rows = chunk.convertRows(cellConverter) as CellValue[][]
         const room = this.rowLimit - rowCount
         if (rows.length > room) {
           rows = rows.slice(0, room)
@@ -910,7 +1001,7 @@ export class EngineSession {
       connection = await this.instance.connect()
       if (database && !sameName(database, this.database)) {
         try {
-          await connection.run(`USE ${ident(database)}`)
+          await this.switchTo(connection, database)
         } catch {
           connection.closeSync()
           throw notAttached(database)
@@ -920,6 +1011,47 @@ export class EngineSession {
       await this.syncDatabase(tabId, connection)
     }
     return connection
+  }
+
+  /**
+   * Makes `database` the connection's current database, in that database's
+   * default schema. Throws, with the connection where it was, when it cannot.
+   *
+   * `USE name` alone will not do: DuckDB takes the name for a schema of the
+   * current database before it takes it for a database, and the script would
+   * then run somewhere other than where its window says.
+   */
+  private async switchTo(connection: DuckDBConnection, database: string): Promise<void> {
+    const where = async (): Promise<[string, string]> => {
+      const reader = await connection.runAndReadAll('SELECT current_database(), current_schema()')
+      const [current, schema] = reader.getRows()[0]
+      return [String(current), String(schema)]
+    }
+    let before: [string, string] | undefined
+    try {
+      // With the schema named too, the first name can only be a database. Every DuckDB file has a main.
+      await connection.run(`USE ${ident(database)}.main`)
+    } catch {
+      // The name alone must not be tried for a database that is not there: it may be a
+      // schema of the current database, and going there would replace the search path.
+      // A connection that cannot say, as a stranded one, is left to the USE below.
+      const attached = await connection
+        .runAndReadAll(`SELECT 1 FROM duckdb_databases() WHERE lower(database_name) = lower(${literal(database)})`)
+        .then(
+          (reader) => reader.getRows().length > 0,
+          () => undefined
+        )
+      if (attached === false) throw notAttached(database)
+      // A database of another kind, as an attached Postgres one, may have no main:
+      // then the name alone is all that reaches its default schema.
+      // Where the connection is now, to go back to; a stranded connection cannot say.
+      before = await where().catch(() => undefined)
+      await connection.run(`USE ${ident(database)}`)
+    }
+    if (sameName((await where())[0], database)) return
+    // The name was taken for a schema after all.
+    if (before) await connection.run(`USE ${ident(before[0])}.${ident(before[1])}`).catch(() => undefined)
+    throw notAttached(database)
   }
 
   private dropConnection(tabId: string): void {
@@ -990,7 +1122,7 @@ export class EngineSession {
       // A tab whose database a script detached answers nothing, which would look
       // like a failed transaction. It is stranded anyway: send it home first.
       if ((await this.currentDatabase(connection)) === null) {
-        await connection.run(`USE ${ident(this.database)}`).catch(() => undefined)
+        await this.switchTo(connection, this.database).catch(() => undefined)
         await this.syncDatabase(tabId, connection)
       }
       if (await this.inTransaction(connection)) {
@@ -1030,7 +1162,7 @@ export class EngineSession {
     for (const tabId of tabs) {
       const connection = this.connections.get(tabId)
       if (!connection) continue
-      await connection.run(`USE ${ident(database)}`).catch(() => undefined)
+      await this.switchTo(connection, database).catch(() => undefined)
       await this.syncDatabase(tabId, connection)
     }
   }

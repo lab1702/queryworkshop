@@ -14,6 +14,8 @@ query, press F5 and read the grid.
   (Ctrl+Shift+S) write the query window to a `.sql` file. A window on a file is named after it,
   shows `*` while it has unsaved changes, and asks before it closes with them. A file keeps the
   encoding (UTF-8, with or without a mark, or UTF-16) and the line endings it came in
+- A file that another program changed is not saved over without asking. On the next launch a
+  window with no changes of its own shows the file as it is now; one with unsaved changes keeps them
 - File > Open Recent lists the last ten scripts and database files you opened or saved
 - Graphical query plans, as in SSMS: Ctrl+L draws the estimated plan without running anything; with Include Actual Execution Plan on (Ctrl+M), each query you execute also shows its plan with the rows and time of every operator
 - Open Database, Open Database Read-Only and New Database, from the File menu or by
@@ -31,7 +33,8 @@ query, press F5 and read the grid.
   `SELECT * FROM read_csv('...') LIMIT 1000` query for each, already run; drop a DuckDB database
   file to open it
 - The databases you had open are opened again, in the same mode, on the next launch; one whose
-  file cannot be opened stays listed as "not available" until you try again or forget it
+  file cannot be opened stays listed as "not available" until you try again, open its file
+  again or forget it
 - A query never runs in a different database from the one its window shows: if that database
   is gone, nothing runs and the message says so
 - A file cannot be detached or reopened while a query is running or a query window has an open
@@ -56,6 +59,11 @@ query, press F5 and read the grid.
 - Ctrl+R toggles the results pane; Ctrl+N opens a new query; Ctrl+F4 closes it
 - Query text is saved as you type and restored on the next launch, whether or not it is in a
   file; a query that was never saved to a file closes without asking
+- Closing Querywright asks first if a query is running, results are being saved, a query window
+  has an open transaction, or there are changes too large to keep for the next launch; otherwise
+  it closes without a word
+- On the way out every database is closed properly, so what you committed is in the database
+  file itself and not left in a `.wal` file beside it
 
 Results are capped at 200,000 rows per result set for now; the Messages tab
 says so when a result is cut off. Save Results As to CSV, tab-separated text or
@@ -74,7 +82,11 @@ name to keep its spelling.
 
 ## Development
 
-Requires Node.js 22 or later.
+Requires Node.js 22.12 or later (22, 24, or 26 and up; the odd-numbered 23 and
+25 are not supported by the test runner).
+
+Every push to main and every pull request runs the type check and unit tests
+on Windows, macOS and Linux, and the end-to-end suite on Windows and Linux.
 
 ```sh
 npm install

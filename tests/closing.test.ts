@@ -1,0 +1,192 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DuckDBInstance } from '@duckdb/node-api'
+import { openTransaction, shutDown } from '../src/engine/closing'
+import { EngineSession } from '../src/engine/session'
+import type { RunEvent } from '../src/shared/protocol'
+import { closeWarnings, NO_RISKS, readCloseRisks } from '../src/shared/closing'
+
+let session: EngineSession | undefined
+let dir: string | undefined
+let runCounter = 0
+
+async function run(target: EngineSession, sql: string, tabId = 'tab'): Promise<RunEvent[]> {
+  const events: RunEvent[] = []
+  await target.run({ type: 'run', tabId, runId: `run-${++runCounter}`, sql }, (event) => events.push(event))
+  return events
+}
+
+afterEach(() => {
+  session?.close()
+  session = undefined
+  if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+  dir = undefined
+})
+
+describe('openTransaction', () => {
+  it('is false for a query window that has committed everything', async () => {
+    session = await EngineSession.open()
+    await run(session, 'CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1)')
+    expect(await openTransaction(session, 'tab')).toBe(false)
+    await run(session, 'BEGIN; INSERT INTO t VALUES (2); COMMIT')
+    expect(await openTransaction(session, 'tab')).toBe(false)
+  })
+
+  it('is true between BEGIN and COMMIT, and only for that query window', async () => {
+    session = await EngineSession.open()
+    await run(session, 'CREATE TABLE t (a INTEGER)')
+    await run(session, 'BEGIN; INSERT INTO t VALUES (1)')
+    await run(session, 'SELECT 1', 'other')
+    expect(await openTransaction(session, 'tab')).toBe(true)
+    expect(await openTransaction(session, 'other')).toBe(false)
+    // Asking changes nothing: the transaction is still there to roll back.
+    await run(session, 'ROLLBACK')
+    expect(await openTransaction(session, 'tab')).toBe(false)
+    const events = await run(session, 'SELECT count(*) FROM t')
+    expect(events.flatMap((event) => (event.type === 'rows' ? event.rows : []))).toEqual([['0']])
+  })
+
+  it('is true in a transaction that has failed and not been rolled back', async () => {
+    session = await EngineSession.open()
+    await run(session, 'BEGIN; SELECT * FROM no_such_table')
+    expect(await openTransaction(session, 'tab')).toBe(true)
+    await run(session, 'ROLLBACK')
+    expect(await openTransaction(session, 'tab')).toBe(false)
+  })
+
+  it('is false for a query window whose database is not attached', async () => {
+    session = await EngineSession.open()
+    const events: RunEvent[] = []
+    await session.run({ type: 'run', tabId: 'tab', runId: 'r', sql: 'SELECT 1', database: 'gone' }, (event) => events.push(event))
+    expect(await openTransaction(session, 'tab')).toBe(false)
+  })
+
+  it('does not put a query window that was refused its database into another one', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'querywright-closing-'))
+    session = await EngineSession.open()
+    const inGone = async (sql: string): Promise<RunEvent[]> => {
+      const events: RunEvent[] = []
+      await session!.run({ type: 'run', tabId: 'tab', runId: `gone-${++runCounter}`, sql, database: 'gone' }, (event) => events.push(event))
+      return events
+    }
+    expect((await inGone('CREATE TABLE made_here (a INTEGER)')).at(-1)).toMatchObject({ type: 'runEnd', status: 'error', database: 'gone' })
+    expect(await openTransaction(session, 'tab')).toBe(false)
+    // Asked again, the script is refused again: it has not been given a place in the home database.
+    const again = await inGone('CREATE TABLE made_here (a INTEGER)')
+    expect(again.at(-1)).toMatchObject({ type: 'runEnd', status: 'error', database: 'gone' })
+    expect(again).toContainEqual(expect.objectContaining({ type: 'message', text: expect.stringContaining('is not attached, so nothing was run') }))
+    expect((await session.catalog()).flatMap((database) => database.objects)).toEqual([])
+    // And once its database is there, that is where it runs.
+    await session.attach({ path: join(dir, 'gone.duckdb'), readOnly: false, create: true })
+    const there = await inGone('SELECT current_database()')
+    expect(there.at(-1)).toMatchObject({ type: 'runEnd', status: 'ok', database: 'gone' })
+    expect(there.flatMap((event) => (event.type === 'rows' ? event.rows : []))).toEqual([['gone']])
+  })
+
+  it('is false, and leaves the query alone, while the query window is running one', async () => {
+    session = await EngineSession.open()
+    const events: RunEvent[] = []
+    const running = session.run(
+      { type: 'run', tabId: 'tab', runId: 'long', sql: 'SELECT count(*) FROM range(100000000000) a, range(1000) b' },
+      (event) => events.push(event)
+    )
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(await openTransaction(session, 'tab')).toBe(false)
+    expect(events.some((event) => event.type === 'runEnd')).toBe(false)
+    session.cancel('tab', 'long')
+    await running
+    expect(events.at(-1)).toMatchObject({ type: 'runEnd', status: 'cancelled' })
+  })
+
+  it('makes no connection for a query window that was closed', async () => {
+    session = await EngineSession.open()
+    await run(session, 'CREATE TEMP TABLE mine (a INTEGER)')
+    session.closeTab('tab')
+    expect(await openTransaction(session, 'tab')).toBe(false)
+    // A connection made by asking would have been in the home database; this one asks for another and is refused.
+    const events: RunEvent[] = []
+    await session.run({ type: 'run', tabId: 'tab', runId: 'after', sql: 'SELECT 1', database: 'gone' }, (event) => events.push(event))
+    expect(events.at(-1)).toMatchObject({ type: 'runEnd', status: 'error' })
+  })
+})
+
+describe('shutDown', () => {
+  it('leaves everything that was committed in the database file itself', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'querywright-closing-'))
+    const path = join(dir, 'w.duckdb')
+    session = await EngineSession.open()
+    await session.attach({ path, readOnly: false, create: true })
+    await run(session, 'CREATE TABLE w.t AS SELECT * FROM range(1000) r(a); INSERT INTO w.t VALUES (-1)')
+    expect(existsSync(`${path}.wal`)).toBe(true)
+
+    await shutDown(session, new Set())
+    session = undefined
+    expect(existsSync(`${path}.wal`)).toBe(false)
+
+    // The file is released, and on its own it holds the table.
+    const instance = await DuckDBInstance.create(path, { access_mode: 'READ_ONLY' })
+    const connection = await instance.connect()
+    const reader = await connection.runAndReadAll('SELECT count(*) FROM t')
+    expect(Number(reader.getRows()[0][0])).toBe(1001)
+    connection.closeSync()
+    instance.closeSync()
+  })
+
+  it('cancels a running query and waits for it before closing', async () => {
+    session = await EngineSession.open()
+    const events: RunEvent[] = []
+    const running = session.run(
+      { type: 'run', tabId: 'tab', runId: 'long', sql: 'SELECT count(*) FROM range(100000000000) a, range(1000) b' },
+      (event) => events.push(event)
+    )
+    // Let the query start, so that there is something to interrupt.
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    const pending = new Set<Promise<unknown>>([running])
+    void running.then(() => pending.delete(running))
+    await shutDown(session, pending)
+    session = undefined
+    expect(events.at(-1)).toMatchObject({ type: 'runEnd', status: 'cancelled' })
+  })
+})
+
+describe('readCloseRisks', () => {
+  it('takes a page that cannot say as nothing at risk', () => {
+    expect(readCloseRisks(undefined)).toEqual(NO_RISKS)
+    expect(readCloseRisks(null)).toEqual(NO_RISKS)
+    expect(readCloseRisks('running')).toEqual(NO_RISKS)
+    expect(readCloseRisks({ running: 'many', exporting: -1, transactions: NaN, unsaved: 'a.sql' })).toEqual(NO_RISKS)
+  })
+
+  it('keeps what the page reported', () => {
+    expect(readCloseRisks({ running: 2, exporting: 1, transactions: 1, unsaved: ['a.sql', 7] })).toEqual({
+      running: 2,
+      exporting: 1,
+      transactions: 1,
+      unsaved: ['a.sql']
+    })
+  })
+})
+
+describe('closeWarnings', () => {
+  it('says nothing when nothing is at risk', () => {
+    expect(closeWarnings(NO_RISKS)).toEqual([])
+  })
+
+  it('names each thing that would be lost', () => {
+    expect(closeWarnings({ running: 1, exporting: 1, transactions: 2, unsaved: ['big.sql'] })).toEqual([
+      '1 query window is running a query. It will be cancelled.',
+      'Results are being saved to a file. The file will not be written.',
+      '2 query windows have an open transaction. It will be rolled back.',
+      'Changes that are too large to keep between sessions will be lost: big.sql. Save them to a file first.'
+    ])
+  })
+
+  it('names only the first few query windows', () => {
+    const unsaved = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((name) => `${name}.sql`)
+    expect(closeWarnings({ ...NO_RISKS, unsaved })).toEqual([
+      'Changes that are too large to keep between sessions will be lost: a.sql, b.sql, c.sql, d.sql, e.sql and 2 more. Save them to a file first.'
+    ])
+  })
+})

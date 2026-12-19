@@ -98,6 +98,82 @@ describe('EngineSession.run', () => {
     expect(() => structuredClone(events)).not.toThrow()
   })
 
+  it('runs a script with Windows line endings as it was written', async () => {
+    const events = await run(await open(), "select length('a\r\nb') as n;\r\nGO\r\nselect 2 -- two\r\n")
+    expect(end(events).status).toBe('ok')
+    expect([rowsOf(events, 0), rowsOf(events, 1)]).toEqual([[['4']], [[2]]])
+  })
+
+  it('sends a FLOAT as the number its own digits say, not the double it widens to', async () => {
+    const events = await run(
+      await open(),
+      `select 0.1::float a, 123456789.123::float b, 3.4e38::float c, 1e-45::float d, (-0.1)::float e,
+              16777216::float f, 1.17549435e-38::float g, 0::float h`
+    )
+    expect(rowsOf(events, 0)).toEqual([[0.1, 123456790, 3.4e38, 1e-45, -0.1, 16777216, 1.1754944e-38, 0]])
+    // Every one of them is still the same FLOAT.
+    const exact = await run(session!, 'select 0.1::float::double, 123456789.123::float::double, 1e-45::float::double')
+    expect(rowsOf(events, 0)[0].slice(0, 4).map((value) => Math.fround(value as number))).toEqual([
+      rowsOf(exact, 0)[0][0],
+      rowsOf(exact, 0)[0][1],
+      Math.fround(3.4e38),
+      rowsOf(exact, 0)[0][2]
+    ])
+  })
+
+  it('sends a FLOAT of few digits, and one that needs them all, as the shortest number that is it', async () => {
+    const events = await run(
+      await open(),
+      `select 1.5::float, 0.3::float, 123456::float / 1000, 1234567::float / 1000, 33554432::float, 16777217::float,
+              1.00000012::float, 0.99999994::float, 9.999999e9::float, 1e10::float, 1e-38::float, 3e-45::float, (-2.5e-5)::float`
+    )
+    expect(rowsOf(events, 0)).toEqual([
+      [1.5, 0.3, 123.456, 1234.567, 33554432, 16777216, 1.0000001, 0.99999994, 9999999000, 1e10, 1e-38, 3e-45, -0.000025]
+    ])
+  })
+
+  it('sends every FLOAT as the same FLOAT, in no more digits than DuckDB itself writes', async () => {
+    // Powers of two, where a FLOAT's neighbours are unevenly spaced, down through the denormals; and a spread of others.
+    const events = await run(
+      await open(),
+      `select f, f::double, f::varchar from (
+         select pow(2, i)::float f from range(-149, 128) t(i)
+         union all select (pow(2, i) * (1 + 1 / 8388608))::float from range(-126, 127) t(i)
+         union all select (pow(2, i) * (2 - 1 / 8388608))::float from range(-126, 127) t(i)
+         union all select ((random() - 0.5) * pow(10, i % 77 - 38))::float from range(20000) t(i))`
+    )
+    const rows = rowsOf(events, 0) as [number, number, string][]
+    expect(rows.length).toBe(277 + 253 + 253 + 20000)
+    const digits = (value: number): number => value.toExponential().split('e')[0].replace(/[-.]/g, '').length
+    expect(rows.filter(([shown, exact]) => Math.fround(shown) !== exact)).toEqual([])
+    // DuckDB's own text is mostly the shortest there is, and now and then longer.
+    expect(rows.filter(([shown, , text]) => digits(shown) > digits(Number(text)))).toEqual([])
+    expect(rows.filter(([shown, , text]) => shown === Number(text)).length).toBeGreaterThan(20000)
+  })
+
+  it('does the same for a FLOAT inside a list, struct, map, array or union', async () => {
+    const events = await run(
+      await open(),
+      `select [0.1::float, null] l, {'a': 0.1::float, 'b': [0.2::float]} s, map {0.5::float: 0.3::float} m,
+              [0.1::float, 0.7::float]::float[2] a, union_value(f := 0.1::float) u`
+    )
+    expect(rowsOf(events, 0)).toEqual([
+      [[0.1, null], { a: 0.1, b: [0.2] }, [{ key: 0.5, value: 0.3 }], [0.1, 0.7], { tag: 'f', value: 0.1 }]
+    ])
+  })
+
+  it('leaves a DOUBLE, and a FLOAT that is not a finite number, as they were', async () => {
+    const events = await run(
+      await open(),
+      `select 0.1::float::double d, [0.1::float::double] l, 'nan'::float n, 'inf'::float i, '-inf'::float j,
+              '-0'::float z, 'nan'::double dn`
+    )
+    const [row] = rowsOf(events, 0)
+    expect(row).toEqual([0.10000000149011612, [0.10000000149011612], 'NaN', 'Infinity', '-Infinity', -0, 'NaN'])
+    expect(Object.is(row[5], -0)).toBe(true)
+    expect(() => structuredClone(events)).not.toThrow()
+  })
+
   it('stops at the first error and keeps what ran before it', async () => {
     const target = await open()
     const events = await run(target, 'create table t(a int); select * from missing_table; create table never(a int)')
