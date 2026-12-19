@@ -34,7 +34,7 @@ class EngineClient {
       for (const request of this.queue.splice(0)) port.postMessage(request)
     })
 
-    window.duckstudio.onEngineExited(() => {
+    window.querywright.onEngineExited(() => {
       this.port?.close()
       this.port = null
       this.connecting = false
@@ -46,7 +46,7 @@ class EngineClient {
   connect(): void {
     if (this.port || this.connecting) return
     this.connecting = true
-    window.duckstudio.connectEngine()
+    window.querywright.connectEngine()
   }
 
   send(request: EngineRequest): void {

@@ -24,7 +24,7 @@ async function launch(): Promise<void> {
   app = await electron.launch({
     args: [root],
     cwd: root,
-    env: { ...(process.env as Record<string, string>), DUCKSTUDIO_USER_DATA: userData }
+    env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
   })
   page = await app.firstWindow()
   await page.locator('.monaco-editor').first().waitFor()
@@ -60,8 +60,8 @@ async function type(text: string): Promise<void> {
 }
 
 beforeAll(async () => {
-  userData = mkdtempSync(join(tmpdir(), 'duckstudio-e2e-'))
-  dir = mkdtempSync(join(tmpdir(), 'duckstudio-scripts-'))
+  userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
+  dir = mkdtempSync(join(tmpdir(), 'querywright-scripts-'))
   writeFileSync(file('report.sql'), 'select 1 as one;\n')
   await launch()
 })

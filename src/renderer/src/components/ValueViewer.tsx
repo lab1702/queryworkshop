@@ -102,7 +102,7 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
   }, [value, column.type])
 
   // A JSON column is copied as its own text, not as the tree read from it.
-  const copy = (): void => window.duckstudio.copyText(isNested(value) ? JSON.stringify(value, null, 2) : cellText(value))
+  const copy = (): void => window.querywright.copyText(isNested(value) ? JSON.stringify(value, null, 2) : cellText(value))
 
   return (
     <dialog className="value-viewer" ref={ref} onClose={onClose} aria-label={`Value of ${column.name}, row ${row + 1}`}>

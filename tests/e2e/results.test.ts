@@ -54,12 +54,12 @@ async function menu(target: Locator, item: string): Promise<void> {
 }
 
 beforeAll(async () => {
-  userData = mkdtempSync(join(tmpdir(), 'duckstudio-e2e-'))
-  outDir = mkdtempSync(join(tmpdir(), 'duckstudio-out-'))
+  userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
+  outDir = mkdtempSync(join(tmpdir(), 'querywright-out-'))
   app = await electron.launch({
     args: [root],
     cwd: root,
-    env: { ...(process.env as Record<string, string>), DUCKSTUDIO_USER_DATA: userData }
+    env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
   })
   await app.evaluate(({ clipboard }) => {
     clipboard.writeText = ((text: string) => {

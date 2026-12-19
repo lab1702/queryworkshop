@@ -96,7 +96,7 @@ export function installMenu(
     },
     {
       role: 'help',
-      submenu: [{ label: `DuckStudio ${app.getVersion()}`, enabled: false }]
+      submenu: [{ label: `Querywright ${app.getVersion()}`, enabled: false }]
     }
   ]
 

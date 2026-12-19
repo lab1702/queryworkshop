@@ -18,7 +18,7 @@ const CSP = [
  */
 function cspPlugin(): Plugin {
   return {
-    name: 'duckstudio-csp',
+    name: 'querywright-csp',
     transformIndexHtml(html, ctx) {
       const tag = ctx.server ? '' : `<meta http-equiv="Content-Security-Policy" content="${CSP}" />`
       return html.replace('<!-- csp -->', tag)

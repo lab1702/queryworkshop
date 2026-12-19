@@ -153,8 +153,8 @@ export function dropRows(tab: QueryTab): void {
 
 // --- persistence: tab list in one key, each tab's SQL in its own key ---
 
-const TABS_KEY = 'duckstudio.tabs'
-const sqlKey = (tabId: string): string => `duckstudio.sql.${tabId}`
+const TABS_KEY = 'querywright.tabs'
+const sqlKey = (tabId: string): string => `querywright.sql.${tabId}`
 
 /**
  * Text of new query windows that the editor has not shown yet. Kept here as
@@ -216,14 +216,14 @@ export interface UnavailableDatabase extends SavedDatabase {
 
 export function samePath(a: string, b: string): boolean {
   // Windows and, as it is usually set up, macOS do not tell upper and lower case apart in file names.
-  return window.duckstudio.platform === 'linux' ? a === b : a.toLowerCase() === b.toLowerCase()
+  return window.querywright.platform === 'linux' ? a === b : a.toLowerCase() === b.toLowerCase()
 }
 
 function notAttached(databases: UnavailableDatabase[], catalog: CatalogDatabase[]): UnavailableDatabase[] {
   return databases.filter((entry) => !catalog.some(({ path }) => path !== null && samePath(path, entry.path)))
 }
 
-const DATABASES_KEY = 'duckstudio.databases'
+const DATABASES_KEY = 'querywright.databases'
 
 /** The database files that were attached when the app was last used. */
 export function loadDatabases(): SavedDatabase[] {

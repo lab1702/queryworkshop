@@ -38,7 +38,7 @@ async function startSlowQuery(tabId: string): Promise<{ done: Promise<void> }> {
 }
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'duckstudio-db-'))
+  dir = mkdtempSync(join(tmpdir(), 'querywright-db-'))
   session = await EngineSession.open(':memory:')
 })
 

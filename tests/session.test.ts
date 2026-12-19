@@ -327,7 +327,7 @@ describe('EngineSession plans', () => {
 
   it('puts back profiling settings the user had made', async () => {
     const target = await open()
-    const dir = mkdtempSync(join(tmpdir(), 'duckstudio-profile-test-'))
+    const dir = mkdtempSync(join(tmpdir(), 'querywright-profile-test-'))
     try {
       const mine = join(dir, 'mine.txt').replaceAll('\\', '/')
       await run(target, `set enable_profiling = 'query_tree'; set profiling_output = '${mine}'`)
@@ -358,7 +358,7 @@ describe('EngineSession.exportParquet', () => {
   const quoted = (name: string): string => `'${out(name).replaceAll('\\', '/')}'`
 
   beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), 'duckstudio-parquet-test-'))
+    dir = mkdtempSync(join(tmpdir(), 'querywright-parquet-test-'))
   })
   afterEach(() => {
     session?.close()

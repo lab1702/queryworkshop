@@ -1,7 +1,8 @@
 {
-  "name": "duckstudio",
+  "name": "querywright",
+  "productName": "Querywright",
   "version": "0.1.0",
-  "description": "A DuckDB IDE that feels like SQL Server Management Studio",
+  "description": "A SQL IDE for DuckDB that feels like SQL Server Management Studio",
   "license": "MIT",
   "author": "Lars Bernhardsson",
   "private": true,

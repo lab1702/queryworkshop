@@ -41,15 +41,15 @@ const editorText = async (): Promise<string> =>
   (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
 
 beforeAll(async () => {
-  userData = mkdtempSync(join(tmpdir(), 'duckstudio-e2e-'))
-  dataDir = mkdtempSync(join(tmpdir(), 'duckstudio-e2e-drop-'))
+  userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
+  dataDir = mkdtempSync(join(tmpdir(), 'querywright-e2e-drop-'))
   writeFileSync(file('people.csv'), 'id,name\n1,ann\n2,bob\n3,cy\n')
   writeFileSync(file('events.jsonl'), '{"kind":"click"}\n{"kind":"view"}\n')
   writeFileSync(file('notes.txt'), 'not data')
   app = await electron.launch({
     args: [root],
     cwd: root,
-    env: { ...(process.env as Record<string, string>), DUCKSTUDIO_USER_DATA: userData }
+    env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
   })
   page = await app.firstWindow()
   cdp = await page.context().newCDPSession(page)

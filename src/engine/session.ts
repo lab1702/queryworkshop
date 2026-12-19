@@ -790,7 +790,7 @@ export class EngineSession {
       "SELECT current_setting('enable_profiling'), current_setting('profiling_output')"
     )
     const [mode, output] = reader.getRowsJson()[0] as CellValue[]
-    const path = join(tmpdir(), `duckstudio-profile-${process.pid}-${randomUUID()}.json`)
+    const path = join(tmpdir(), `querywright-profile-${process.pid}-${randomUUID()}.json`)
     this.profiling.set(tabId, { path, mode: typeof mode === 'string' ? mode : null, output: typeof output === 'string' ? output : '' })
     // The user's own file may not go with JSON, which DuckDB refuses; so the file is let go of first.
     await connection.run('RESET profiling_output')

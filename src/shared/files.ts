@@ -1,4 +1,4 @@
-/** What DuckStudio can do with a file dropped on its window. */
+/** What Querywright can do with a file dropped on its window. */
 export type FileKind = 'csv' | 'parquet' | 'json' | 'database' | 'sql'
 
 /** Rows a preview query asks for, like "Select Top 1000 Rows" in SSMS. */
@@ -43,7 +43,7 @@ export function withRecent<T extends { path: string }>(list: T[], file: T, same:
   return [file, ...list.filter((entry) => !same(entry.path, file.path))].slice(0, MAX_RECENT_FILES)
 }
 
-/** Decides by the file's extension; null for a file DuckStudio does not know how to open. */
+/** Decides by the file's extension; null for a file Querywright does not know how to open. */
 export function fileKind(path: string): FileKind | null {
   let name = fileName(path).toLowerCase()
   const compressed = COMPRESSED.test(name)

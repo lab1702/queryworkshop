@@ -33,11 +33,11 @@ async function type(sql: string): Promise<void> {
 }
 
 beforeAll(async () => {
-  userData = mkdtempSync(join(tmpdir(), 'duckstudio-e2e-'))
+  userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
   app = await electron.launch({
     args: [root],
     cwd: root,
-    env: { ...(process.env as Record<string, string>), DUCKSTUDIO_USER_DATA: userData }
+    env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
   })
   page = await app.firstWindow()
   await page.locator('.monaco-editor').first().waitFor()

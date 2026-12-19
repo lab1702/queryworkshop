@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { ENGINE_PORT_MESSAGE } from '../shared/protocol'
-import type { AppCommand, DuckStudioApi } from '../shared/protocol'
+import type { AppCommand, QuerywrightApi } from '../shared/protocol'
 
 /**
  * Asks the main process for something. A failure comes back with only what
@@ -15,7 +15,7 @@ async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
   }
 }
 
-const api: DuckStudioApi = {
+const api: QuerywrightApi = {
   platform: process.platform,
   pathForFile: (file) => webUtils.getPathForFile(file),
   chooseDatabase: (mode) => invoke('dialog:database', mode),
@@ -48,7 +48,7 @@ const api: DuckStudioApi = {
   }
 }
 
-contextBridge.exposeInMainWorld('duckstudio', api)
+contextBridge.exposeInMainWorld('querywright', api)
 
 // Message ports cannot cross the context bridge, so the engine port is passed
 // on to the page with window.postMessage.

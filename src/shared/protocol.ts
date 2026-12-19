@@ -220,8 +220,8 @@ export type AppCommand =
   | 'estimatedPlan'
   | 'toggleActualPlan'
 
-/** Exposed on `window.duckstudio` by the preload script. */
-export interface DuckStudioApi {
+/** Exposed on `window.querywright` by the preload script. */
+export interface QuerywrightApi {
   platform: string
   /** Where a file dropped on the window is on disk, or '' if it is not a file on disk. */
   pathForFile(file: File): string
@@ -271,4 +271,4 @@ export interface DuckStudioApi {
 }
 
 /** `window.postMessage` marker the preload uses to hand the engine port to the page. */
-export const ENGINE_PORT_MESSAGE = 'duckstudio:engine-port'
+export const ENGINE_PORT_MESSAGE = 'querywright:engine-port'

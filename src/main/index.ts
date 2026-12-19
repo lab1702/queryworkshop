@@ -11,7 +11,7 @@ import type { MenuState } from './menu'
 import { isTextEncoding, readTextFile, writeTextFile } from './textFiles'
 
 // Lets tests run against a throwaway profile.
-if (process.env.DUCKSTUDIO_USER_DATA) app.setPath('userData', process.env.DUCKSTUDIO_USER_DATA)
+if (process.env.QUERYWRIGHT_USER_DATA) app.setPath('userData', process.env.QUERYWRIGHT_USER_DATA)
 
 let mainWindow: BrowserWindow | null = null
 let engine: UtilityProcess | null = null
@@ -30,7 +30,7 @@ let quitting = false
 function ensureEngine(): UtilityProcess {
   if (engine) return engine
   const child = utilityProcess.fork(join(__dirname, 'engine.js'), [], {
-    serviceName: 'DuckStudio Engine',
+    serviceName: 'Querywright Engine',
     stdio: 'inherit'
   })
   child.on('exit', () => {
@@ -50,7 +50,7 @@ function createWindow(): void {
     minWidth: 640,
     minHeight: 400,
     show: false,
-    title: 'DuckStudio',
+    title: 'Querywright',
     backgroundColor: '#eeeef2',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),

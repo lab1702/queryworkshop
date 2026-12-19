@@ -1,7 +1,7 @@
-import type { DuckStudioApi } from '../../shared/protocol'
+import type { QuerywrightApi } from '../../shared/protocol'
 
 declare global {
   interface Window {
-    duckstudio: DuckStudioApi
+    querywright: QuerywrightApi
   }
 }

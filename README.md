@@ -1,6 +1,6 @@
-# DuckStudio
+# Querywright
 
-A DuckDB IDE for people who are used to SQL Server Management Studio: Object
+A SQL IDE for DuckDB, for people who are used to SQL Server Management Studio: Object
 Explorer on the left, tabbed query windows, F5 to execute, Results and Messages
 underneath, and a status bar that tells you what happened.
 
@@ -100,6 +100,12 @@ npm run typecheck
 
 The renderer talks to the engine directly over a message port, so result rows
 do not pass through the main process, and a long query never blocks the window.
+
+## Names
+
+Querywright is an independent project. It is not affiliated with or endorsed by
+the DuckDB Foundation or by Microsoft. DuckDB is a trademark of the DuckDB
+Foundation; SQL Server is a trademark of Microsoft.
 
 ## License
 

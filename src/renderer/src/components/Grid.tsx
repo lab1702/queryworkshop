@@ -181,8 +181,8 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     const range = current && rows.length > 0 ? rangeOf(current, rows.length) : null
     // With no rows there is nothing to select, but the column names can still be copied.
     if (!range && !headers) return
-    const eol = window.duckstudio.platform === 'win32' ? '\r\n' : '\n'
-    window.duckstudio.copyText(clipboardText(columns, rows, range, headers, eol))
+    const eol = window.querywright.platform === 'win32' ? '\r\n' : '\n'
+    window.querywright.copyText(clipboardText(columns, rows, range, headers, eol))
   }
 
   // What the drag works with, kept current: the drag outlives the render it started in.
@@ -259,7 +259,7 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     if (!target || (event.button !== 0 && event.button !== 2)) return
     const cell = { row: target.row, column: target.column ?? lastColumn }
     // On a Mac, Ctrl+click is the other way to right-click.
-    const secondary = event.button === 2 || (event.ctrlKey && window.duckstudio.platform === 'darwin')
+    const secondary = event.button === 2 || (event.ctrlKey && window.querywright.platform === 'darwin')
     if (secondary) {
       // A right-click inside the selection keeps it; elsewhere it selects what was clicked.
       const inside =

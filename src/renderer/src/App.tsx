@@ -32,7 +32,7 @@ import {
 import type { Notice, ResultSet } from './state'
 import type { AppState } from './state'
 
-const isMac = window.duckstudio.platform === 'darwin'
+const isMac = window.querywright.platform === 'darwin'
 
 type CommandSource = 'key' | 'menu' | 'button'
 
@@ -208,7 +208,7 @@ export function App() {
       let file = tab.file
       try {
         if (!file || as) {
-          const path = await window.duckstudio.chooseSavePath(tab.title)
+          const path = await window.querywright.chooseSavePath(tab.title)
           if (path === null) return false
           // Two windows on one file would overwrite each other's work without a word.
           const other = stateRef.current.tabs.find((t) => t.id !== tabId && t.file && samePath(t.file.path, path))
@@ -223,7 +223,7 @@ export function App() {
         if (!editor) return false
         // What is written is the text as it is now; typing while the file is being written stays unsaved.
         const { text, version } = editor.snapshot(tabId)
-        await window.duckstudio.writeTextFile(file.path, text, file.encoding)
+        await window.querywright.writeTextFile(file.path, text, file.encoding)
         if (stateRef.current.tabs.some((t) => t.id === tabId)) {
           dispatch({ type: 'tabFile', tabId, file })
           editor.markSaved(tabId, version)
@@ -250,7 +250,7 @@ export function App() {
       if (tab.file && tab.dirty) {
         closing.current.add(tabId)
         try {
-          const answer = await window.duckstudio.confirmSave(tab.title)
+          const answer = await window.querywright.confirmSave(tab.title)
           if (answer === 'cancel') return
           if (answer === 'save' && !(await saveTab(tabId, false))) return
         } finally {
@@ -350,11 +350,11 @@ export function App() {
       return open !== undefined
     }
     if (openIn()) return null
-    const key = window.duckstudio.platform === 'linux' ? path : path.toLowerCase()
+    const key = window.querywright.platform === 'linux' ? path : path.toLowerCase()
     if (opening.current.has(key)) return null
     opening.current.add(key)
     try {
-      const file = await window.duckstudio.readTextFile(path)
+      const file = await window.querywright.readTextFile(path)
       const id = crypto.randomUUID()
       const kept = stageSql(id, file.text)
       dispatch({ type: 'newTab', id, file: { path, encoding: file.encoding } })
@@ -362,7 +362,7 @@ export function App() {
       if (!kept) {
         // Said again here, because opening the window cleared what the status bar said.
         return {
-          text: `"${fileName(path)}" is open, but there is too much query text to keep between sessions. Save your changes to it before closing DuckStudio.`,
+          text: `"${fileName(path)}" is open, but there is too much query text to keep between sessions. Save your changes to it before closing Querywright.`,
           detail: path,
           error: true
         }
@@ -386,7 +386,7 @@ export function App() {
   /** Asks for a database file and opens it. */
   const openDatabase = useCallback(
     async (mode: 'open' | 'readOnly' | 'create') => {
-      const path = await window.duckstudio.chooseDatabase(mode === 'create' ? 'create' : 'open')
+      const path = await window.querywright.chooseDatabase(mode === 'create' ? 'create' : 'open')
       if (path !== null) dispatch({ type: 'notice', notice: (await attachDatabase(path, mode)).notice })
     },
     [attachDatabase]
@@ -429,7 +429,7 @@ export function App() {
       const unknown = paths.filter((path) => fileKind(path) === null)
       if (unknown.length > 0) {
         const names = unknown.map(fileName)
-        const kinds = 'DuckStudio opens SQL, CSV, TSV, JSON, Parquet and DuckDB database files.'
+        const kinds = 'Querywright opens SQL, CSV, TSV, JSON, Parquet and DuckDB database files.'
         const text =
           names.length === 1 ? `Cannot open "${names[0]}": ${kinds}` : `Cannot open ${names.length} of the files: ${kinds}`
         notices.push({ text, detail: unknown.join('\n'), error: true })
@@ -471,7 +471,7 @@ export function App() {
       event.stopPropagation()
       setDropping(false)
       const files = Array.from(event.dataTransfer?.files ?? [])
-      const paths = files.map((file) => window.duckstudio.pathForFile(file)).filter((path) => path !== '')
+      const paths = files.map((file) => window.querywright.pathForFile(file)).filter((path) => path !== '')
       if (paths.length > 0) void openFiles(paths)
       else dispatch({ type: 'notice', notice: { text: 'Only files on this computer can be dropped here.', error: true } })
     }
@@ -592,7 +592,7 @@ export function App() {
       const rows = rowStore.get(result.key) ?? []
       let target: { id: number | null; path: string; part?: string } | null
       try {
-        target = await window.duckstudio.startExport('results.csv', result.source !== undefined)
+        target = await window.querywright.startExport('results.csv', result.source !== undefined)
       } catch (error) {
         failed('Could not save the results', error)
         return
@@ -605,20 +605,20 @@ export function App() {
         try {
           await saveParquet(result, target.path, part)
         } finally {
-          window.duckstudio.parquetDone(part)
+          window.querywright.parquetDone(part)
         }
         return
       }
       try {
-        await window.duckstudio.writeExport(id, exportStart(format, result.columns))
+        await window.querywright.writeExport(id, exportStart(format, result.columns))
         for (let from = 0; from < rows.length; from += EXPORT_CHUNK_ROWS) {
           const to = Math.min(rows.length, from + EXPORT_CHUNK_ROWS)
-          await window.duckstudio.writeExport(id, exportRows(format, result.columns, rows, from, to))
+          await window.querywright.writeExport(id, exportRows(format, result.columns, rows, from, to))
         }
-        await window.duckstudio.writeExport(id, exportEnd(format))
-        await window.duckstudio.endExport(id, true)
+        await window.querywright.writeExport(id, exportEnd(format))
+        await window.querywright.endExport(id, true)
       } catch (error) {
-        await window.duckstudio.endExport(id, false).catch(() => {})
+        await window.querywright.endExport(id, false).catch(() => {})
         failed(`Could not save the results to ${target.path}`, error)
         return
       }
@@ -647,7 +647,7 @@ export function App() {
         const on = !actualPlanRef.current
         actualPlanRef.current = on
         setActualPlan(on)
-        window.duckstudio.setActualPlan(on)
+        window.querywright.setActualPlan(on)
         return
       }
       if (document.querySelector('dialog[open]')) return
@@ -678,7 +678,7 @@ export function App() {
           void closeTab(tab.id)
           break
         case 'openFile':
-          void window.duckstudio.chooseFiles().then(
+          void window.querywright.chooseFiles().then(
             (paths) => (paths.length > 0 ? openFiles(paths) : undefined),
             (error: unknown) => failed('Could not open', error)
           )
@@ -759,9 +759,9 @@ export function App() {
       dispatch({
         type: 'notice',
         notice: {
-          text: 'There is too much query text to keep between sessions. Save your queries to files before closing DuckStudio.',
+          text: 'There is too much query text to keep between sessions. Save your queries to files before closing Querywright.',
           detail:
-            'DuckStudio keeps the text of every query window so that it is there again the next time you start it. ' +
+            'Querywright keeps the text of every query window so that it is there again the next time you start it. ' +
             'The space for that is used up, so a window whose text did not fit will not come back with its unsaved changes.',
           error: true
         }
@@ -778,19 +778,19 @@ export function App() {
     return () => clearTimeout(timer)
   }, [state.notice])
 
-  useEffect(() => window.duckstudio.onCommand((command) => runCommand(command, 'menu')), [runCommand])
+  useEffect(() => window.querywright.onCommand((command) => runCommand(command, 'menu')), [runCommand])
 
   // File > Open Recent.
   useEffect(() => publishRecent(), [])
   // The menu outlives the page; a new page starts with actual plans off.
-  useEffect(() => window.duckstudio.setActualPlan(actualPlanRef.current), [])
+  useEffect(() => window.querywright.setActualPlan(actualPlanRef.current), [])
   useEffect(
     () =>
-      window.duckstudio.onOpenRecent(async (path) => {
+      window.querywright.onOpenRecent(async (path) => {
         if (document.querySelector('dialog[open]')) return
         // A script that is open in a window is gone to, whatever has become of its file.
         const open = stateRef.current.tabs.some((tab) => tab.file && samePath(tab.file.path, path))
-        if (!open && (await window.duckstudio.fileIsGone(path).catch(() => false))) {
+        if (!open && (await window.querywright.fileIsGone(path).catch(() => false))) {
           forgetRecent(path)
           const text = `"${fileName(path)}" is no longer there. It has been taken off the recent list.`
           dispatch({ type: 'notice', notice: { text, detail: path, error: true } })

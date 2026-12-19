@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import { decodeText, encodeText, readTextFile, writeTextFile } from '../src/main/textFiles'
 import type { TextEncoding } from '../src/shared/protocol'
 
-const dir = mkdtempSync(join(tmpdir(), 'duckstudio-text-'))
+const dir = mkdtempSync(join(tmpdir(), 'querywright-text-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 const text = 'select \'åäö €\' as name;\r\n-- 鴨\n'

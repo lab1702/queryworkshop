@@ -21,7 +21,7 @@ async function launch(): Promise<void> {
   app = await electron.launch({
     args: [root],
     cwd: root,
-    env: { ...(process.env as Record<string, string>), DUCKSTUDIO_USER_DATA: userData }
+    env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
   })
   // Whatever dialog the app opens, the user "picks" the test's database file.
   await app.evaluate(({ dialog }, path) => {
@@ -52,8 +52,8 @@ const currentDatabase = (): Promise<string> => page.getByLabel('Current database
 const treeText = (): Promise<string> => page.locator('.explorer-tree').innerText()
 
 beforeAll(async () => {
-  userData = mkdtempSync(join(tmpdir(), 'duckstudio-e2e-'))
-  dataDir = mkdtempSync(join(tmpdir(), 'duckstudio-e2e-data-'))
+  userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
+  dataDir = mkdtempSync(join(tmpdir(), 'querywright-e2e-data-'))
   databaseFile = join(dataDir, 'shop.duckdb')
   await launch()
 })
