@@ -35,7 +35,16 @@ export interface EngineInfo {
   database: string
 }
 
+/** A one-off note in the status bar about something other than a query run. */
+export interface Notice {
+  text: string
+  /** Shown as a tooltip, for text too long for the bar. */
+  detail?: string
+  error: boolean
+}
+
 export interface AppState {
+  notice: Notice | null
   tabs: QueryTab[]
   activeId: string
   nextNumber: number
@@ -52,6 +61,7 @@ export type Action =
   | { type: 'runStarted'; tabId: string; runId: string; now: number }
   | { type: 'setPane'; tabId: string; pane: 'results' | 'messages' }
   | { type: 'toggleResults' }
+  | { type: 'notice'; notice: Notice | null }
 
 /**
  * Result rows live outside React state: they arrive in large chunks and are
@@ -122,6 +132,7 @@ function blankTab(id: string, number: number): QueryTab {
 
 export function initialState(): AppState {
   const base: Omit<AppState, 'tabs' | 'activeId' | 'nextNumber'> = {
+    notice: null,
     resultsVisible: true,
     engine: { state: 'connecting', version: '', database: '' },
     catalog: []
@@ -157,6 +168,9 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
       return { ...state, engine: { state: 'ready', version: event.duckdbVersion, database: event.database } }
     case 'catalog':
       return { ...state, catalog: event.catalog }
+    case 'formatted':
+      // Answered through the engine client's promise, not through state.
+      return state
     case 'fatal':
       return {
         ...state,
@@ -235,7 +249,7 @@ export function reducer(state: AppState, action: Action): AppState {
       return applyEngineEvent(state, action.event, action.now)
     case 'newTab': {
       const tab = blankTab(action.id, state.nextNumber)
-      return { ...state, tabs: [...state.tabs, tab], activeId: tab.id, nextNumber: state.nextNumber + 1 }
+      return { ...state, notice: null, tabs: [...state.tabs, tab], activeId: tab.id, nextNumber: state.nextNumber + 1 }
     }
     case 'closeTab': {
       const index = state.tabs.findIndex((tab) => tab.id === action.id)
@@ -244,14 +258,14 @@ export function reducer(state: AppState, action: Action): AppState {
       if (tabs.length === 0) {
         // Never leave the window without a query tab.
         const tab = blankTab(action.replacementId, state.nextNumber)
-        return { ...state, tabs: [tab], activeId: tab.id, nextNumber: state.nextNumber + 1 }
+        return { ...state, notice: null, tabs: [tab], activeId: tab.id, nextNumber: state.nextNumber + 1 }
       }
       const activeId =
         state.activeId === action.id ? tabs[Math.min(index, tabs.length - 1)].id : state.activeId
-      return { ...state, tabs, activeId }
+      return { ...state, notice: null, tabs, activeId }
     }
     case 'activate':
-      return state.tabs.some((tab) => tab.id === action.id) ? { ...state, activeId: action.id } : state
+      return state.tabs.some((tab) => tab.id === action.id) ? { ...state, notice: null, activeId: action.id } : state
     case 'runStarted':
       return {
         ...updateTab(state, action.tabId, (tab) => ({
@@ -263,11 +277,14 @@ export function reducer(state: AppState, action: Action): AppState {
           startedAt: action.now,
           elapsedMs: null
         })),
+        notice: null,
         resultsVisible: true
       }
     case 'setPane':
       return updateTab(state, action.tabId, (tab) => ({ ...tab, pane: action.pane }))
     case 'toggleResults':
       return { ...state, resultsVisible: !state.resultsVisible }
+    case 'notice':
+      return { ...state, notice: action.notice }
   }
 }

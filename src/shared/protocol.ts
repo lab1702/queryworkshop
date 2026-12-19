@@ -41,8 +41,16 @@ export interface RunRequest {
   sql: string
 }
 
+export interface FormatResult {
+  /** The script, with every batch that could be formatted reformatted. */
+  sql: string
+  /** Why a batch was left as it was, one entry per such batch. */
+  problems: string[]
+}
+
 export type EngineRequest =
   | RunRequest
+  | { type: 'format'; requestId: string; sql: string }
   | { type: 'cancel'; tabId: string; runId: string }
   | { type: 'closeTab'; tabId: string }
   | { type: 'refreshCatalog' }
@@ -64,6 +72,7 @@ export type EngineEvent =
   | { type: 'ready'; duckdbVersion: string; database: string }
   | { type: 'fatal'; text: string }
   | { type: 'catalog'; catalog: CatalogDatabase[] }
+  | ({ type: 'formatted'; requestId: string } & FormatResult)
 
 export type AppCommand =
   | 'execute'
@@ -73,6 +82,7 @@ export type AppCommand =
   | 'nextQuery'
   | 'previousQuery'
   | 'toggleResults'
+  | 'format'
 
 /** Exposed on `window.duckstudio` by the preload script. */
 export interface DuckStudioApi {

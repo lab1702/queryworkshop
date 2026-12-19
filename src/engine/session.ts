@@ -7,12 +7,14 @@ import {
   ResultReturnType,
   version
 } from '@duckdb/node-api'
-import { splitBatches } from '../shared/batches'
+import { joinScript, splitBatches, splitScript } from '../shared/batches'
+import { sameTokens } from '../shared/tokens'
 import type {
   CatalogDatabase,
   CatalogObject,
   CellValue,
   ColumnInfo,
+  FormatResult,
   RunEvent,
   RunRequest,
   RunStatus
@@ -70,8 +72,9 @@ export class EngineSession {
   readonly duckdbVersion = version()
   private readonly connections = new Map<string, DuckDBConnection>()
   private readonly runs = new Map<string, ActiveRun>()
-  private catalogConnection?: DuckDBConnection
-  private catalogQueue: Promise<unknown> = Promise.resolve()
+  /** For work that is not a tab's own: reading the catalog, formatting. */
+  private utilityConnection?: DuckDBConnection
+  private utilityQueue: Promise<unknown> = Promise.resolve()
 
   private constructor(
     private readonly instance: DuckDBInstance,
@@ -193,16 +196,58 @@ export class EngineSession {
 
   /** Lists user databases with their tables, views and columns. */
   catalog(): Promise<CatalogDatabase[]> {
-    // One at a time: the catalog queries share a connection.
-    const next = this.catalogQueue.then(() => this.readCatalog())
-    this.catalogQueue = next.catch(() => undefined)
-    return next
+    return this.utility((connection) => this.readCatalog(connection))
+  }
+
+  /**
+   * Reformats a script with DuckDB's own formatter, `duckdb_format_sql`, at
+   * its default settings: the formatter the DuckDB CLI ships with. `GO` lines
+   * stay where they are. A batch that does not parse is left untouched and
+   * reported, since the formatter would rearrange it without complaint. So is
+   * a batch whose formatted text would no longer mean the same.
+   */
+  format(script: string): Promise<FormatResult> {
+    return this.utility(async (connection) => {
+      const parts = splitScript(script)
+      const batchCount = parts.filter((part) => part.kind === 'batch' && part.hasCode).length
+      const problems: string[] = []
+
+      for (const part of parts) {
+        if (part.kind !== 'batch' || !part.hasCode) continue
+        const where = batchCount > 1 ? `Batch starting at line ${part.startLine}: ` : ''
+        try {
+          // Throws on a syntax error, which is then reported for this batch.
+          await connection.extractStatements(part.sql)
+          const reader = await connection.runAndReadAll('SELECT duckdb_format_sql($1)', [part.sql])
+          let formatted = reader.getRows()[0]?.[0]
+          if (typeof formatted !== 'string' || formatted.trim() === '') continue
+          // The formatter works on text, not on a parse tree, and has no notion of GO.
+          // Only layout (and the case of keywords) may differ from what was typed.
+          if (!sameTokens(part.sql, formatted)) {
+            problems.push(`${where}formatting would change more than the layout of this SQL, so it was left as it was.`)
+            continue
+          }
+          if (splitScript(formatted).some((piece) => piece.kind === 'separator')) {
+            problems.push(
+              `${where}formatting would put the name "go" alone on a line, where it reads as a batch separator. ` +
+                'Put it in double quotes and format again.'
+            )
+            continue
+          }
+          if (part.sql.endsWith('\n') && !formatted.endsWith('\n')) formatted += '\n'
+          part.sql = formatted
+        } catch (error) {
+          problems.push(where + errorText(error))
+        }
+      }
+      return { sql: joinScript(parts), problems }
+    })
   }
 
   close(): void {
     for (const tabId of [...this.connections.keys()]) this.dropConnection(tabId)
-    this.catalogConnection?.closeSync()
-    this.catalogConnection = undefined
+    this.utilityConnection?.closeSync()
+    this.utilityConnection = undefined
     this.instance.closeSync()
   }
 
@@ -273,9 +318,17 @@ export class EngineSession {
     connection.closeSync()
   }
 
-  private async readCatalog(): Promise<CatalogDatabase[]> {
-    this.catalogConnection ??= await this.instance.connect()
-    const connection = this.catalogConnection
+  /** Runs tasks on the utility connection one at a time. */
+  private utility<T>(task: (connection: DuckDBConnection) => Promise<T>): Promise<T> {
+    const next = this.utilityQueue.then(async () => {
+      this.utilityConnection ??= await this.instance.connect()
+      return task(this.utilityConnection)
+    })
+    this.utilityQueue = next.catch(() => undefined)
+    return next
+  }
+
+  private async readCatalog(connection: DuckDBConnection): Promise<CatalogDatabase[]> {
     const query = async (sql: string): Promise<CellValue[][]> =>
       (await (await connection.runAndReadAll(sql)).getRowsJson()) as CellValue[][]
 

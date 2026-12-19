@@ -567,11 +567,18 @@ button {
   border-top-color: #e0aaa3;
 }
 
+.status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .status-spacer {
   flex: 1;
 }
 
 .status-item {
+  flex: none;
   padding: 0 10px;
   border-left: 1px solid rgba(0, 0, 0, 0.18);
 }

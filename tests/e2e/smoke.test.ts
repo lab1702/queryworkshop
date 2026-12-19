@@ -24,6 +24,17 @@ async function replaceScript(sql: string): Promise<void> {
   await page.keyboard.insertText(sql)
 }
 
+/**
+ * Waits until the active tab's saved text (written shortly after each edit) is
+ * `expected`. The editor uses the platform's line endings, so those are ignored.
+ */
+async function expectScript(expected: string): Promise<void> {
+  await page.waitForFunction((text) => {
+    const saved = JSON.parse(localStorage.getItem('duckstudio.tabs') ?? '{}') as { activeId?: string }
+    return localStorage.getItem(`duckstudio.sql.${saved.activeId}`)?.replace(/\r\n/g, '\n') === text
+  }, expected)
+}
+
 beforeAll(async () => {
   mkdirSync(screenshots, { recursive: true })
   userData = mkdtempSync(join(tmpdir(), 'duckstudio-e2e-'))
@@ -113,6 +124,42 @@ describe('DuckStudio', () => {
     await page.getByRole('tab', { name: 'Messages' }).click()
     await page.getByRole('tab', { name: 'Results' }).click()
     await page.locator('.grid-rownum', { hasText: /^3001$/ }).waitFor()
+  })
+
+  it('formats the script with Shift+Alt+F and undoes it in one step', async () => {
+    const messy = 'select a,b from t where a>1 and b in (1,2)'
+    await replaceScript(messy)
+    await page.keyboard.press('Shift+Alt+F')
+    await page.locator('.status-bar', { hasText: 'Formatted.' }).waitFor()
+    await expectScript('SELECT a, b\nFROM t\nWHERE a > 1 AND b IN (1, 2)')
+    await page.keyboard.press('ControlOrMeta+Z')
+    await expectScript(messy)
+    await page.getByRole('button', { name: 'Format' }).click()
+    await expectScript('SELECT a, b\nFROM t\nWHERE a > 1 AND b IN (1, 2)')
+  })
+
+  it('formats only the selection when there is one', async () => {
+    await replaceScript('select 1 as a\nselect 2 as b')
+    await page.keyboard.press('ControlOrMeta+Home')
+    await page.keyboard.press('Shift+End')
+    await page.keyboard.press('Shift+Alt+F')
+    await expectScript('SELECT 1 AS a\nselect 2 as b')
+  })
+
+  it('formats whole lines, and never part of a comment', async () => {
+    await replaceScript('-- old: select a,b from t\nselect 2 as b')
+    await page.keyboard.press('ControlOrMeta+Home')
+    await page.keyboard.press('Shift+End')
+    await page.keyboard.press('Shift+Alt+F')
+    await page.locator('.status-bar', { hasText: 'Already formatted.' }).waitFor()
+    await expectScript('-- old: select a,b from t\nselect 2 as b')
+  })
+
+  it('leaves SQL that does not parse alone and says why', async () => {
+    await replaceScript('selec 1 from')
+    await page.keyboard.press('Shift+Alt+F')
+    await page.locator('.status-bar', { hasText: 'Not formatted:' }).waitFor()
+    await expectScript('selec 1 from')
   })
 
   it('cancels a long query from the toolbar', async () => {

@@ -4,6 +4,11 @@ export interface Batch {
   startLine: number
 }
 
+/** A piece of a script: a batch, or the `GO` line between two batches. */
+export type ScriptPart =
+  | { kind: 'batch'; sql: string; startLine: number; hasCode: boolean }
+  | { kind: 'separator'; text: string }
+
 /** A line holding only `GO`, optionally followed by `;` or a line comment. */
 const GO_LINE = /^[ \t]*GO[ \t]*;?[ \t]*(--.*)?$/i
 const DOLLAR_QUOTE = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/
@@ -22,6 +27,19 @@ type ScanState = 'normal' | 'single' | 'escaped' | 'double' | 'block' | 'dollar'
  */
 export function splitBatches(script: string): Batch[] {
   const batches: Batch[] = []
+  for (const part of splitScript(script)) {
+    if (part.kind === 'batch' && part.hasCode) batches.push({ sql: part.sql, startLine: part.startLine })
+  }
+  return batches
+}
+
+/**
+ * Like `splitBatches`, but keeps everything: the `GO` lines and the batches
+ * without a statement. Joining the parts' text with newlines gives the script
+ * back, which is what reformatting needs.
+ */
+export function splitScript(script: string): ScriptPart[] {
+  const parts: ScriptPart[] = []
   const lines = script.split(/\r?\n/)
 
   let state: ScanState = 'normal'
@@ -32,7 +50,9 @@ export function splitBatches(script: string): Batch[] {
   let hasCode = false
 
   const flush = (nextStart: number): void => {
-    if (hasCode) batches.push({ sql: current.join('\n'), startLine: currentStart })
+    if (current.length > 0) {
+      parts.push({ kind: 'batch', sql: current.join('\n'), startLine: currentStart, hasCode })
+    }
     current = []
     currentStart = nextStart
     hasCode = false
@@ -41,6 +61,7 @@ export function splitBatches(script: string): Batch[] {
   lines.forEach((line, index) => {
     if (state === 'normal' && GO_LINE.test(line)) {
       flush(index + 2)
+      parts.push({ kind: 'separator', text: line })
       return
     }
     current.push(line)
@@ -110,5 +131,9 @@ export function splitBatches(script: string): Batch[] {
   })
 
   flush(lines.length + 1)
-  return batches
+  return parts
+}
+
+export function joinScript(parts: ScriptPart[]): string {
+  return parts.map((part) => (part.kind === 'batch' ? part.sql : part.text)).join('\n')
 }

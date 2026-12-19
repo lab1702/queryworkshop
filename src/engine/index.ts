@@ -44,6 +44,8 @@ async function handle(request: EngineRequest): Promise<void> {
       const scope = { tabId: request.tabId, runId: request.runId }
       post({ ...scope, type: 'message', severity: 'error', text: openFailure(error) })
       post({ ...scope, type: 'runEnd', status: 'error', elapsedMs: 0 })
+    } else if (request.type === 'format') {
+      post({ type: 'formatted', requestId: request.requestId, sql: request.sql, problems: [openFailure(error)] })
     }
     return
   }
@@ -58,6 +60,15 @@ async function handle(request: EngineRequest): Promise<void> {
     case 'closeTab':
       session.closeTab(request.tabId)
       break
+    case 'format': {
+      const unchanged = { type: 'formatted' as const, requestId: request.requestId, sql: request.sql }
+      try {
+        post({ ...unchanged, ...(await session.format(request.sql)) })
+      } catch (error) {
+        post({ ...unchanged, problems: [error instanceof Error ? error.message : String(error)] })
+      }
+      break
+    }
     case 'refreshCatalog':
       await pushCatalog(session, true)
       break

@@ -44,6 +44,7 @@ function commandForKey(event: KeyboardEvent): AppCommand | null {
   if (event.key === 'Tab' && event.ctrlKey && !event.metaKey && !event.altKey) {
     return event.shiftKey ? 'previousQuery' : 'nextQuery'
   }
+  if (event.shiftKey && event.altKey && !event.ctrlKey && !event.metaKey && letterOf(event) === 'f') return 'format'
   if (modOnly) {
     const letter = letterOf(event)
     if (letter === 'e') return 'execute'
@@ -170,6 +171,9 @@ export function App() {
         case 'toggleResults':
           dispatch({ type: 'toggleResults' })
           break
+        case 'format':
+          editorRef.current?.format()
+          break
       }
     },
     [closeTab]
@@ -187,6 +191,30 @@ export function App() {
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [runCommand])
+
+  const formatSql = useCallback((sql: string) => engine.format(sql), [])
+  const onFormatted = useCallback(({ changed, problems }: { changed: boolean; problems: string[] }) => {
+    const [problem] = problems
+    if (problem) {
+      dispatch({
+        type: 'notice',
+        notice: {
+          text: `${changed ? 'Partly formatted' : 'Not formatted'}: ${problem.split('\n')[0]}`,
+          detail: problems.join('\n\n'),
+          error: true
+        }
+      })
+    } else {
+      dispatch({ type: 'notice', notice: { text: changed ? 'Formatted.' : 'Already formatted.', error: false } })
+    }
+  }, [])
+
+  // "Formatted." is only news for a moment; a problem stays until the next action.
+  useEffect(() => {
+    if (!state.notice || state.notice.error) return
+    const timer = setTimeout(() => dispatch({ type: 'notice', notice: null }), 4000)
+    return () => clearTimeout(timer)
+  }, [state.notice])
 
   useEffect(() => window.duckstudio.onCommand((command) => runCommand(command, 'menu')), [runCommand])
 
@@ -232,6 +260,14 @@ export function App() {
           aria-label="Cancel Executing Query"
         >
           <span className="tool-glyph glyph-stop" aria-hidden="true" />
+        </button>
+        <span className="toolbar-separator" />
+        <button
+          className="tool-button"
+          onClick={() => runCommand('format', 'button')}
+          title="Format SQL (Shift+Alt+F), using DuckDB's own formatter"
+        >
+          Format
         </button>
       </div>
 
@@ -279,7 +315,7 @@ export function App() {
           </div>
 
           <div className="editor-wrap">
-            <Editor ref={editorRef} tabIds={stableTabIds.current} activeId={state.activeId} />
+            <Editor ref={editorRef} tabIds={stableTabIds.current} activeId={state.activeId} formatSql={formatSql} onFormatted={onFormatted} />
           </div>
 
           {state.resultsVisible && (
@@ -299,7 +335,7 @@ export function App() {
               </div>
             </>
           )}
-          <StatusBar engine={state.engine} tab={activeTab} />
+          <StatusBar engine={state.engine} tab={activeTab} notice={state.notice} />
         </div>
       </div>
     </div>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { splitBatches } from '../src/shared/batches'
+import { joinScript, splitBatches, splitScript } from '../src/shared/batches'
 
 const sqlOf = (script: string): string[] => splitBatches(script).map((batch) => batch.sql)
 
@@ -78,5 +78,26 @@ describe('splitBatches', () => {
 
   it('does not mistake positional parameters for dollar quotes', () => {
     expect(sqlOf('select $1, $2\nGO\nselect 2')).toHaveLength(2)
+  })
+})
+
+describe('splitScript', () => {
+  it('keeps GO lines and statement-less batches, so the script can be put back together', () => {
+    const scripts = [
+      'select 1',
+      '-- header\nGO\nselect 1\n  go -- next\n\nselect 2\nGO\n',
+      'GO\nGO\n-- only a comment',
+      "select 'a\nGO\nb'\nGO",
+      ''
+    ]
+    for (const script of scripts) expect(joinScript(splitScript(script))).toBe(script)
+  })
+
+  it('marks which batches have a statement', () => {
+    expect(splitScript('-- header\nGO\nselect 1')).toEqual([
+      { kind: 'batch', sql: '-- header', startLine: 1, hasCode: false },
+      { kind: 'separator', text: 'GO' },
+      { kind: 'batch', sql: 'select 1', startLine: 3, hasCode: true }
+    ])
   })
 })

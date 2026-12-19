@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
-import type { EngineInfo, QueryTab } from '../state'
+import type { EngineInfo, Notice, QueryTab } from '../state'
 
 interface Props {
   engine: EngineInfo
   tab: QueryTab
+  notice: Notice | null
 }
 
 function clock(ms: number): string {
@@ -29,7 +30,7 @@ function statusText(engine: EngineInfo, tab: QueryTab): string {
 }
 
 /** The yellow SSMS-style bar under the query window. */
-export function StatusBar({ engine, tab }: Props) {
+export function StatusBar({ engine, tab, notice }: Props) {
   const running = tab.status === 'running'
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -43,9 +44,11 @@ export function StatusBar({ engine, tab }: Props) {
   const rows = tab.results.reduce((sum, result) => sum + result.rowCount, 0)
 
   return (
-    <div className={`status-bar status-${tab.status}`}>
+    <div className={`status-bar status-${notice?.error ? 'error' : tab.status}`}>
       {/* Only the state is a live region: the clock and row count change too often to announce. */}
-      <span className="status-text" role="status">{statusText(engine, tab)}</span>
+      <span className="status-text" role="status" title={notice?.detail}>
+        {notice ? notice.text : statusText(engine, tab)}
+      </span>
       <span className="status-spacer" />
       <span className="status-item">{engine.database === ':memory:' ? '(in-memory)' : engine.database || '—'}</span>
       <span className="status-item">{engine.version ? `DuckDB ${engine.version}` : '—'}</span>

@@ -1,5 +1,5 @@
 import { ENGINE_PORT_MESSAGE } from '../../shared/protocol'
-import type { EngineEvent, EngineRequest } from '../../shared/protocol'
+import type { EngineEvent, EngineRequest, FormatResult } from '../../shared/protocol'
 
 type Listener = (event: EngineEvent) => void
 
@@ -13,6 +13,7 @@ class EngineClient {
   private connecting = false
   private readonly queue: EngineRequest[] = []
   private readonly listeners = new Set<Listener>()
+  private readonly formats = new Map<string, { sql: string; resolve(result: FormatResult): void }>()
 
   constructor() {
     window.addEventListener('message', (event) => {
@@ -50,12 +51,31 @@ class EngineClient {
     }
   }
 
+  /** Reformats a script. Never rejects: on failure the script comes back unchanged with the reason. */
+  format(sql: string): Promise<FormatResult> {
+    return new Promise((resolve) => {
+      const requestId = crypto.randomUUID()
+      this.formats.set(requestId, { sql, resolve })
+      this.send({ type: 'format', requestId, sql })
+    })
+  }
+
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
   }
 
   private emit(event: EngineEvent): void {
+    if (event.type === 'formatted') {
+      this.formats.get(event.requestId)?.resolve({ sql: event.sql, problems: event.problems })
+      this.formats.delete(event.requestId)
+      return
+    }
+    if (event.type === 'fatal') {
+      // The engine is gone or never opened its database: nothing will answer these.
+      for (const pending of this.formats.values()) pending.resolve({ sql: pending.sql, problems: [event.text] })
+      this.formats.clear()
+    }
     for (const listener of this.listeners) listener(event)
   }
 }

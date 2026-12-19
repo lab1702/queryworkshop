@@ -17,6 +17,8 @@ F5, read the grid — against an in-memory database.
 - Results grid that only renders the rows in view; nested values shown as JSON
 - Messages tab with row counts and DuckDB's error text
 - Object Explorer listing databases, tables, views and columns, refreshed after each run
+- Format SQL (Shift+Alt+F, or Ctrl+K Ctrl+D) with DuckDB's own formatter, the one the DuckDB CLI ships
+  with; formats the selection if there is one, keeps `GO` lines, and leaves SQL that does not parse alone
 - Ctrl+R toggles the results pane; Ctrl+N opens a new query; Ctrl+F4 closes it
 - Query text is saved as you type and restored on the next launch
 
@@ -25,6 +27,12 @@ says so when a result is cut off. Temporary tables and views work, but Object
 Explorer does not list them yet: they are private to the tab that made them.
 
 Ctrl+Tab and Ctrl+Shift+Tab move between query tabs.
+
+Format SQL gives exactly what DuckDB's formatter gives, including one thing
+worth knowing: an unquoted name that is also a keyword (`first`, `key`,
+`index`, ...) is upper-cased along with the keywords, so `select a as first`
+becomes `SELECT a AS FIRST` and the column is then called `FIRST`. Quote the
+name to keep its spelling.
 
 ## Not yet
 

@@ -34,7 +34,9 @@ export function installMenu(getWindow: () => BrowserWindow | null): void {
       submenu: [
         command('E&xecute', 'execute', 'F5'),
         // Electron has no accelerator name for the Break key, so the hint is part of the label.
-        command('&Cancel Executing Query (Alt+Break)', 'cancel')
+        command('&Cancel Executing Query (Alt+Break)', 'cancel'),
+        { type: 'separator' },
+        command('&Format SQL', 'format', 'Shift+Alt+F')
       ]
     },
     {
