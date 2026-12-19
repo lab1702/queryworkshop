@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, extname, join, resolve } from 'node:path'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import {
   DuckDBArrayType,
   DuckDBConnection,
@@ -115,9 +115,28 @@ function sameName(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase()
 }
 
+/**
+ * The one real name of a file, whatever links or short names the path went
+ * through. For a file that is not there yet, the real name of its folder with
+ * the file's name.
+ */
+function realPath(path: string): string {
+  const full = resolve(path)
+  try {
+    return realpathSync.native(full)
+  } catch {
+    try {
+      return join(realpathSync.native(dirname(full)), basename(full))
+    } catch {
+      return full
+    }
+  }
+}
+
+/** Whether two paths name the same file. DuckDB reports a database under its real name, not the one it was given. */
 function samePath(a: string, b: string): boolean {
-  const left = resolve(a)
-  const right = resolve(b)
+  const left = realPath(a)
+  const right = realPath(b)
   return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
 }
 

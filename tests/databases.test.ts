@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -56,7 +56,8 @@ describe('attach', () => {
     expect(result).toEqual({ name: 'Sales Data', readOnly: false, alreadyAttached: false })
     expect((await session.catalog()).map(({ name, path, readOnly }) => ({ name, path, readOnly }))).toEqual([
       { name: 'memory', path: null, readOnly: false },
-      { name: 'Sales Data', path: file('Sales Data.duckdb'), readOnly: false }
+      // DuckDB reports the file's real name; the temporary folder may be reached through a link or a short name.
+      { name: 'Sales Data', path: realpathSync.native(file('Sales Data.duckdb')), readOnly: false }
     ])
   })
 
@@ -79,6 +80,18 @@ describe('attach', () => {
     expect(await session.attach({ path: file('a.duckdb'), readOnly: true, create: false })).toEqual({
       name: 'a',
       readOnly: false,
+      alreadyAttached: true
+    })
+  })
+
+  it('knows a file that is attached already when it is reached through a link', async () => {
+    const real = mkdtempSync(join(dir, 'real-'))
+    const link = join(dir, 'link')
+    // A junction on Windows, which needs no special rights; a symbolic link elsewhere.
+    symlinkSync(real, link, 'junction')
+    await session.attach({ path: join(real, 'a.duckdb'), readOnly: false, create: true })
+    expect(await session.attach({ path: join(link, 'a.duckdb'), readOnly: false, create: false })).toMatchObject({
+      name: 'a',
       alreadyAttached: true
     })
   })
