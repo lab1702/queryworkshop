@@ -2,14 +2,32 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { ENGINE_PORT_MESSAGE } from '../shared/protocol'
 import type { AppCommand, DuckStudioApi } from '../shared/protocol'
 
+/**
+ * Asks the main process for something. A failure comes back with only what
+ * went wrong, without the wrapping Electron puts around it.
+ */
+async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
+  try {
+    return (await ipcRenderer.invoke(channel, ...args)) as T
+  } catch (error) {
+    const text = error instanceof Error ? error.message : String(error)
+    throw new Error(text.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, ''))
+  }
+}
+
 const api: DuckStudioApi = {
   platform: process.platform,
   pathForFile: (file) => webUtils.getPathForFile(file),
-  chooseDatabase: (mode) => ipcRenderer.invoke('dialog:database', mode),
+  chooseDatabase: (mode) => invoke('dialog:database', mode),
+  chooseFiles: () => invoke('dialog:open'),
+  chooseSavePath: (suggestedName) => invoke('dialog:saveScript', suggestedName),
+  readTextFile: (path) => invoke('file:read', path),
+  writeTextFile: (path, text, encoding) => invoke('file:write', path, text, encoding),
+  confirmSave: (name) => invoke('dialog:confirmSave', name),
   copyText: (text) => ipcRenderer.send('clipboard:write', text),
-  startExport: (suggestedName) => ipcRenderer.invoke('export:start', suggestedName),
-  writeExport: (id, text) => ipcRenderer.invoke('export:write', id, text),
-  endExport: (id, keep) => ipcRenderer.invoke('export:end', id, keep),
+  startExport: (suggestedName) => invoke('export:start', suggestedName),
+  writeExport: (id, text) => invoke('export:write', id, text),
+  endExport: (id, keep) => invoke('export:end', id, keep),
   connectEngine: () => ipcRenderer.send('engine:connect'),
   onCommand: (callback) => {
     const listener = (_event: unknown, command: AppCommand): void => callback(command)

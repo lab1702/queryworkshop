@@ -1,0 +1,246 @@
+/** Opening and saving .sql files in the real app. The native dialogs are replaced by stubs. */
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { _electron as electron } from 'playwright-core'
+import type { ElectronApplication, Page } from 'playwright-core'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+const root = resolve(__dirname, '../..')
+
+let app: ElectronApplication
+let page: Page
+let userData: string
+let dir: string
+
+const file = (name: string): string => join(dir, name)
+const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const tabTitles = (): Promise<string[]> => page.locator('.doc-tabs [role="tab"]').allInnerTexts()
+const activeTitle = (): Promise<string> => page.locator('.doc-tabs [role="tab"][aria-selected="true"]').innerText()
+const editorText = async (): Promise<string> =>
+  (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
+
+async function launch(): Promise<void> {
+  app = await electron.launch({
+    args: [root],
+    cwd: root,
+    env: { ...(process.env as Record<string, string>), DUCKSTUDIO_USER_DATA: userData }
+  })
+  page = await app.firstWindow()
+  await page.locator('.monaco-editor').first().waitFor()
+  await status('DuckDB v')
+}
+
+/** The next Open dialog "picks" these files; the next Save As dialog, the first of them. */
+async function pick(...paths: string[]): Promise<void> {
+  await app.evaluate(({ dialog }, filePaths) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths })
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: filePaths[0] })
+  }, paths)
+}
+
+/** The "Save changes?" question is answered with this button: 0 Save, 1 Don't Save, 2 Cancel. */
+async function answer(button: number): Promise<void> {
+  await app.evaluate(({ dialog }, response) => {
+    const asked = globalThis as { asked?: number }
+    asked.asked = 0
+    dialog.showMessageBox = (async () => {
+      asked.asked = (asked.asked ?? 0) + 1
+      return { response, checkboxChecked: false }
+    }) as typeof dialog.showMessageBox
+  }, button)
+}
+
+const asked = (): Promise<number> => app.evaluate(() => (globalThis as { asked?: number }).asked ?? 0)
+
+async function type(text: string): Promise<void> {
+  await page.locator('.monaco-editor').first().click()
+  await page.keyboard.press('ControlOrMeta+End')
+  await page.keyboard.insertText(text)
+}
+
+beforeAll(async () => {
+  userData = mkdtempSync(join(tmpdir(), 'duckstudio-e2e-'))
+  dir = mkdtempSync(join(tmpdir(), 'duckstudio-scripts-'))
+  writeFileSync(file('report.sql'), 'select 1 as one;\n')
+  await launch()
+})
+
+afterAll(async () => {
+  await app?.close()
+  rmSync(userData, { recursive: true, force: true, maxRetries: 5 })
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+})
+
+describe('script files', () => {
+  it('opens a .sql file in a query window named after it, with Ctrl+O', async () => {
+    await pick(file('report.sql'))
+    await page.keyboard.press('ControlOrMeta+O')
+    await expect.poll(activeTitle).toBe('report.sql')
+    await expect.poll(editorText).toContain('select 1 as one;')
+    expect(await tabTitles()).toEqual(['SQLQuery1.sql', 'report.sql'])
+    await page.keyboard.press('F5')
+    await status('Query executed successfully.')
+    expect(await page.locator('.grid-hcell').allInnerTexts()).toEqual(['one'])
+  })
+
+  it('goes to the window a file is already open in rather than opening it twice', async () => {
+    await page.locator('.doc-tabs [role="tab"]', { hasText: 'SQLQuery1.sql' }).click()
+    await page.keyboard.press('ControlOrMeta+O')
+    await expect.poll(activeTitle).toBe('report.sql')
+    expect(await tabTitles()).toHaveLength(2)
+  })
+
+  it('marks the window when the text differs from the file, and unmarks it on undo', async () => {
+    await type('x')
+    await expect.poll(activeTitle).toBe('report.sql*')
+    await page.keyboard.press('ControlOrMeta+Z')
+    await expect.poll(activeTitle).toBe('report.sql')
+  })
+
+  it('saves to the file with Ctrl+S', async () => {
+    await type('select 2 as two;')
+    await expect.poll(activeTitle).toBe('report.sql*')
+    await page.keyboard.press('ControlOrMeta+S')
+    await status('Saved ')
+    await expect.poll(activeTitle).toBe('report.sql')
+    expect(readFileSync(file('report.sql'), 'utf8')).toBe('select 1 as one;\nselect 2 as two;')
+  })
+
+  it('saves under a new name with Ctrl+Shift+S and carries on in that file', async () => {
+    await pick(file('copy.sql'))
+    await page.keyboard.press('ControlOrMeta+Shift+S')
+    await expect.poll(activeTitle).toBe('copy.sql')
+    expect(readFileSync(file('copy.sql'), 'utf8')).toBe('select 1 as one;\nselect 2 as two;')
+    await type('\n-- later')
+    await page.keyboard.press('ControlOrMeta+S')
+    await expect.poll(() => readFileSync(file('copy.sql'), 'utf8')).toBe('select 1 as one;\nselect 2 as two;\n-- later')
+    expect(readFileSync(file('report.sql'), 'utf8')).toBe('select 1 as one;\nselect 2 as two;')
+  })
+
+  it('will not save one window over the file another window is on', async () => {
+    await pick(file('report.sql'))
+    await page.keyboard.press('ControlOrMeta+O')
+    await expect.poll(activeTitle).toBe('report.sql')
+    await page.locator('.doc-tabs [role="tab"]', { hasText: 'copy.sql' }).click()
+    await page.keyboard.press('ControlOrMeta+Shift+S')
+    await status('is open in another query window')
+    expect(await activeTitle()).toBe('copy.sql')
+    expect(readFileSync(file('report.sql'), 'utf8')).toBe('select 1 as one;\nselect 2 as two;')
+    await page.locator('.doc-tabs [role="tab"]', { hasText: 'report.sql' }).click()
+    await page.keyboard.press('ControlOrMeta+F4')
+    await expect.poll(tabTitles).toEqual(['SQLQuery1.sql', 'copy.sql'])
+  })
+
+  it('opens a large script', async () => {
+    const big = '-- ' + 'x'.repeat(99) + '\n'
+    writeFileSync(file('big.sql'), big.repeat(130_000) + 'select 7 as seven;\n')
+    await pick(file('big.sql'))
+    await page.keyboard.press('ControlOrMeta+O')
+    await expect.poll(activeTitle).toBe('big.sql')
+    await page.keyboard.press('ControlOrMeta+End')
+    await expect.poll(editorText).toContain('select 7 as seven;')
+    await page.keyboard.press('ControlOrMeta+F4')
+    await expect.poll(tabTitles).toEqual(['SQLQuery1.sql', 'copy.sql'])
+  })
+
+  it('asks for a file the first time a new query is saved', async () => {
+    await page.keyboard.press('ControlOrMeta+N')
+    await type('select 3;')
+    await pick(file('fresh.sql'))
+    await page.keyboard.press('ControlOrMeta+S')
+    await expect.poll(activeTitle).toBe('fresh.sql')
+    expect(readFileSync(file('fresh.sql'), 'utf8')).toBe('select 3;')
+  })
+
+  it('says so when the file cannot be written, and keeps the window marked', async () => {
+    await type(' -- x')
+    await pick(join(dir, 'no-such-folder', 'a.sql'))
+    await page.keyboard.press('ControlOrMeta+Shift+S')
+    await status('Could not save')
+    expect(await activeTitle()).toBe('fresh.sql*')
+  })
+
+  it('asks before closing a window with unsaved changes, and Cancel keeps it', async () => {
+    await answer(2)
+    await page.keyboard.press('ControlOrMeta+F4')
+    await expect.poll(asked).toBe(1)
+    // A second question can only come once the first answer has been dealt with.
+    await expect
+      .poll(async () => {
+        await page.keyboard.press('ControlOrMeta+F4')
+        return asked()
+      })
+      .toBeGreaterThan(1)
+    expect(await activeTitle()).toBe('fresh.sql*')
+    expect(await tabTitles()).toHaveLength(3)
+  })
+
+  it("closes without saving on Don't Save", async () => {
+    await answer(1)
+    await page.keyboard.press('ControlOrMeta+F4')
+    await expect.poll(tabTitles).not.toContain('fresh.sql*')
+    expect(readFileSync(file('fresh.sql'), 'utf8')).toBe('select 3;')
+  })
+
+  it('saves and closes on Save, and does not ask when there is nothing to save', async () => {
+    await page.locator('.doc-tabs [role="tab"]', { hasText: 'copy.sql' }).click()
+    await type('\n-- last')
+    await expect.poll(activeTitle).toBe('copy.sql*')
+    await answer(0)
+    await page.keyboard.press('ControlOrMeta+F4')
+    await expect.poll(async () => (await tabTitles()).some((title) => title.startsWith('copy.sql'))).toBe(false)
+    expect(readFileSync(file('copy.sql'), 'utf8')).toBe('select 1 as one;\nselect 2 as two;\n-- later\n-- last')
+
+    await pick(file('report.sql'))
+    await page.keyboard.press('ControlOrMeta+O')
+    await expect.poll(activeTitle).toBe('report.sql')
+    await answer(2)
+    await page.keyboard.press('ControlOrMeta+F4')
+    await expect.poll(tabTitles).not.toContain('report.sql')
+    expect(await asked()).toBe(0)
+  })
+
+  it('keeps a file in the encoding and line endings it came in', async () => {
+    const original = Buffer.from('\uFEFFselect \'åäö\' as name;\r\nselect 2;\r\n', 'utf16le')
+    writeFileSync(file('old.sql'), original)
+    await pick(file('old.sql'))
+    await page.keyboard.press('ControlOrMeta+O')
+    await expect.poll(activeTitle).toBe('old.sql')
+    await expect.poll(editorText).toContain('åäö')
+    await type('-- end')
+    await expect.poll(activeTitle).toBe('old.sql*')
+    await page.keyboard.press('ControlOrMeta+S')
+    await expect.poll(activeTitle).toBe('old.sql')
+    const saved = readFileSync(file('old.sql'))
+    expect(saved.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xfe]))
+    expect(saved.toString('utf16le')).toBe('\uFEFFselect \'åäö\' as name;\r\nselect 2;\r\n-- end')
+  })
+
+  it('reports a file that is not text, and opens the others picked with it', async () => {
+    writeFileSync(file('binary.sql'), Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00, 0x01]))
+    writeFileSync(file('second.sql'), 'select 22;')
+    await pick(file('binary.sql'), file('second.sql'))
+    await page.keyboard.press('ControlOrMeta+O')
+    await status('Could not open "binary.sql"')
+    expect(await activeTitle()).toBe('second.sql')
+    expect((await tabTitles()).some((title) => title.startsWith('binary'))).toBe(false)
+  })
+
+  it('comes back after a restart with its file, its unsaved text and its mark', async () => {
+    await type('\n-- unsaved')
+    await expect.poll(activeTitle).toBe('second.sql*')
+    // Longer than the delay before typed text is kept.
+    await page.waitForTimeout(700)
+    await app.close()
+    await launch()
+    await expect.poll(activeTitle).toBe('second.sql*')
+    await expect.poll(editorText).toContain('-- unsaved')
+    expect(readFileSync(file('second.sql'), 'utf8')).toBe('select 22;')
+    await page.keyboard.press('ControlOrMeta+S')
+    await expect.poll(activeTitle).toBe('second.sql')
+    // A file with no line break in it gets the platform's own.
+    expect(readFileSync(file('second.sql'), 'utf8')).toMatch(/^select 22;\r?\n-- unsaved$/)
+    expect(existsSync(file('fresh.sql'))).toBe(true)
+  })
+})

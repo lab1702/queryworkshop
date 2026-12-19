@@ -1,4 +1,5 @@
-import type { CatalogDatabase, CellValue, ColumnInfo, EngineEvent, Vocabulary } from '../../shared/protocol'
+import { fileName } from '../../shared/files'
+import type { CatalogDatabase, CellValue, ColumnInfo, EngineEvent, TextEncoding, Vocabulary } from '../../shared/protocol'
 
 export interface ResultSet {
   /** Key of this result's rows in `rowStore`. */
@@ -17,9 +18,19 @@ export interface LogMessage {
 
 export type TabStatus = 'idle' | 'running' | 'ok' | 'error' | 'cancelled'
 
+/** The script file a query window was opened from or saved to. */
+export interface TabFile {
+  path: string
+  encoding: TextEncoding
+}
+
 export interface QueryTab {
   id: string
   title: string
+  /** Null for a query that has never been saved to a file. */
+  file: TabFile | null
+  /** True when the text differs from the file, or for an unsaved query, from how it started. */
+  dirty: boolean
   /** The tab's current database, as in the dropdown of an SSMS query window. */
   database: string
   runId: string | null
@@ -61,7 +72,9 @@ export interface AppState {
 
 export type Action =
   | { type: 'engine'; event: EngineEvent; now: number }
-  | { type: 'newTab'; id: string; database?: string }
+  | { type: 'newTab'; id: string; database?: string; file?: TabFile }
+  | { type: 'tabFile'; tabId: string; file: TabFile }
+  | { type: 'tabDirty'; tabId: string; dirty: boolean }
   | { type: 'setTabDatabase'; tabId: string; database: string }
   | { type: 'databaseDetached'; name: string; home: string }
   | { type: 'unavailable'; databases: UnavailableDatabase[] }
@@ -122,15 +135,50 @@ export function dropRows(tab: QueryTab): void {
 const TABS_KEY = 'duckstudio.tabs'
 const sqlKey = (tabId: string): string => `duckstudio.sql.${tabId}`
 
+/**
+ * Text of new query windows that the editor has not shown yet. Kept here as
+ * well as in storage, so a script too large for storage still opens.
+ */
+const stagedSql = new Map<string, string>()
+
+/** What happens when a query's text does not fit in storage. Set by the app, to tell the user. */
+export const sqlStorage: { onFull: (() => void) | null } = { onFull: null }
+
 export function loadSql(tabId: string): string {
-  return localStorage.getItem(sqlKey(tabId)) ?? ''
+  return stagedSql.get(tabId) ?? localStorage.getItem(sqlKey(tabId)) ?? ''
 }
 
-export function saveSql(tabId: string, sql: string): void {
-  localStorage.setItem(sqlKey(tabId), sql)
+/** True if a query window's text was kept from the last session. */
+function hasSavedSql(tabId: string): boolean {
+  return localStorage.getItem(sqlKey(tabId)) !== null
+}
+
+/** Keeps a query's text for the next launch. Storage is limited; false when the text did not fit. */
+export function saveSql(tabId: string, sql: string): boolean {
+  try {
+    localStorage.setItem(sqlKey(tabId), sql)
+    return true
+  } catch {
+    // Older text must not come back in place of this: better nothing than the wrong thing.
+    localStorage.removeItem(sqlKey(tabId))
+    sqlStorage.onFull?.()
+    return false
+  }
+}
+
+/** Gives a new query window its text. False when the text could not also be kept for the next launch. */
+export function stageSql(tabId: string, sql: string): boolean {
+  stagedSql.set(tabId, sql)
+  return saveSql(tabId, sql)
+}
+
+/** The editor has the staged text now. */
+export function unstageSql(tabId: string): void {
+  stagedSql.delete(tabId)
 }
 
 export function forgetSql(tabId: string): void {
+  stagedSql.delete(tabId)
   localStorage.removeItem(sqlKey(tabId))
 }
 
@@ -145,8 +193,9 @@ export interface UnavailableDatabase extends SavedDatabase {
   error: string
 }
 
-function samePath(a: string, b: string): boolean {
-  return window.duckstudio.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+export function samePath(a: string, b: string): boolean {
+  // Windows and, as it is usually set up, macOS do not tell upper and lower case apart in file names.
+  return window.duckstudio.platform === 'linux' ? a === b : a.toLowerCase() === b.toLowerCase()
 }
 
 function notAttached(databases: UnavailableDatabase[], catalog: CatalogDatabase[]): UnavailableDatabase[] {
@@ -189,7 +238,7 @@ export function saveDatabases(catalog: CatalogDatabase[], unavailable: Unavailab
 
 export function saveTabs(state: AppState): void {
   const saved = {
-    tabs: state.tabs.map(({ id, title, database }) => ({ id, title, database })),
+    tabs: state.tabs.map(({ id, title, database, file, dirty }) => ({ id, title, database, file, dirty })),
     activeId: state.activeId,
     nextNumber: state.nextNumber
   }
@@ -203,6 +252,8 @@ function blankTab(id: string, number: number, database = DEFAULT_DATABASE): Quer
   return {
     id,
     title: `SQLQuery${number}.sql`,
+    file: null,
+    dirty: false,
     database,
     runId: null,
     status: 'idle',
@@ -212,6 +263,14 @@ function blankTab(id: string, number: number, database = DEFAULT_DATABASE): Quer
     elapsedMs: null,
     pane: 'results'
   }
+}
+
+const ENCODINGS: readonly string[] = ['utf8', 'utf8bom', 'utf16le', 'utf16be']
+
+function savedFile(saved: unknown): TabFile | null {
+  const file = saved as Partial<TabFile> | null
+  if (typeof file?.path !== 'string' || typeof file.encoding !== 'string' || !ENCODINGS.includes(file.encoding)) return null
+  return { path: file.path, encoding: file.encoding }
 }
 
 export function initialState(): AppState {
@@ -225,7 +284,7 @@ export function initialState(): AppState {
   }
   try {
     const saved = JSON.parse(localStorage.getItem(TABS_KEY) ?? 'null') as {
-      tabs?: { id: string; title: string; database?: unknown }[]
+      tabs?: { id: string; title: string; database?: unknown; file?: unknown; dirty?: unknown }[]
       activeId?: string
       nextNumber?: number
     } | null
@@ -233,8 +292,12 @@ export function initialState(): AppState {
       .filter((tab) => typeof tab?.id === 'string' && typeof tab?.title === 'string')
       .map((tab) => ({
         ...blankTab(tab.id, 0, typeof tab.database === 'string' ? tab.database : DEFAULT_DATABASE),
-        title: tab.title
+        title: tab.title,
+        file: savedFile(tab.file),
+        dirty: tab.dirty === true
       }))
+      // A window on a file whose text was not kept would come back empty, and a save would empty the file.
+      .filter((tab) => tab.file === null || hasSavedSql(tab.id))
     if (tabs.length > 0) {
       const activeId = tabs.some((tab) => tab.id === saved?.activeId) ? saved!.activeId! : tabs[0].id
       const nextNumber = Number.isInteger(saved?.nextNumber) ? saved!.nextNumber! : tabs.length + 1
@@ -356,8 +419,11 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'newTab': {
       // A new query window starts in the database of the one you were in, as in SSMS.
       const current = state.tabs.find((tab) => tab.id === state.activeId)
-      const tab = blankTab(action.id, state.nextNumber, action.database ?? current?.database)
-      return { ...state, notice: null, tabs: [...state.tabs, tab], activeId: tab.id, nextNumber: state.nextNumber + 1 }
+      const blank = blankTab(action.id, state.nextNumber, action.database ?? current?.database)
+      // A window on a file is named after the file and does not use up a query number.
+      const tab = action.file ? { ...blank, title: fileName(action.file.path), file: action.file } : blank
+      const nextNumber = state.nextNumber + (action.file ? 0 : 1)
+      return { ...state, notice: null, tabs: [...state.tabs, tab], activeId: tab.id, nextNumber }
     }
     case 'closeTab': {
       const index = state.tabs.findIndex((tab) => tab.id === action.id)
@@ -372,6 +438,13 @@ export function reducer(state: AppState, action: Action): AppState {
         state.activeId === action.id ? tabs[Math.min(index, tabs.length - 1)].id : state.activeId
       return { ...state, notice: null, tabs, activeId }
     }
+    case 'tabFile':
+      return updateTab(state, action.tabId, (tab) => ({ ...tab, file: action.file, title: fileName(action.file.path) }))
+    case 'tabDirty':
+      // Reported on every edit, so nothing changes unless the answer did.
+      return state.tabs.some((tab) => tab.id === action.tabId && tab.dirty !== action.dirty)
+        ? updateTab(state, action.tabId, (tab) => ({ ...tab, dirty: action.dirty }))
+        : state
     case 'activate':
       return state.tabs.some((tab) => tab.id === action.id) ? { ...state, notice: null, activeId: action.id } : state
     case 'runStarted':

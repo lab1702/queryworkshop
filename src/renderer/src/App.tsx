@@ -21,9 +21,12 @@ import {
   reducer,
   resultKey,
   rowStore,
+  samePath,
   saveDatabases,
   saveSql,
-  saveTabs
+  saveTabs,
+  sqlStorage,
+  stageSql
 } from './state'
 import type { Notice, ResultSet } from './state'
 import type { AppState } from './state'
@@ -58,8 +61,10 @@ function commandForKey(event: KeyboardEvent): AppCommand | null {
     if (letter === 'e') return 'execute'
     if (letter === 'r') return 'toggleResults'
     if (letter === 'n') return 'newQuery'
-    if (letter === 'o') return 'openDatabase'
+    if (letter === 'o') return 'openFile'
+    if (letter === 's') return 'saveFile'
   }
+  if (mod && event.shiftKey && !event.altKey && letterOf(event) === 's') return 'saveFileAs'
   return null
 }
 
@@ -177,19 +182,81 @@ export function App() {
     saveDatabases(state.catalog, state.unavailable)
   }, [state.engine.state, state.catalog, state.unavailable])
 
-  const tabsSignature = state.tabs.map((tab) => `${tab.id}\n${tab.title}\n${tab.database}`).join('\n')
+  const tabsSignature = state.tabs
+    .map((tab) => `${tab.id}\n${tab.title}\n${tab.database}\n${tab.file?.path}\n${tab.file?.encoding}\n${tab.dirty}`)
+    .join('\n')
   useEffect(() => {
     saveTabs(stateRef.current)
   }, [tabsSignature, state.activeId, state.nextNumber])
 
-  const closeTab = useCallback((tabId: string) => {
-    const tab = stateRef.current.tabs.find((t) => t.id === tabId)
-    if (!tab) return
-    engine.send({ type: 'closeTab', tabId })
-    dropRows(tab)
-    forgetSql(tabId)
-    dispatch({ type: 'closeTab', id: tabId, replacementId: crypto.randomUUID() })
-  }, [])
+  /**
+   * Saves a query window's text to its file, asking for a file first if it has
+   * none or `as` is set. Resolves to whether it was saved.
+   */
+  const saveTab = useCallback(
+    async (tabId: string, as: boolean): Promise<boolean> => {
+      const tab = stateRef.current.tabs.find((t) => t.id === tabId)
+      if (!tab) return false
+      let file = tab.file
+      try {
+        if (!file || as) {
+          const path = await window.duckstudio.chooseSavePath(tab.title)
+          if (path === null) return false
+          // Two windows on one file would overwrite each other's work without a word.
+          const other = stateRef.current.tabs.find((t) => t.id !== tabId && t.file && samePath(t.file.path, path))
+          if (other) {
+            const text = `"${fileName(path)}" is open in another query window. Close that window first, or choose another name.`
+            dispatch({ type: 'notice', notice: { text, detail: path, error: true } })
+            return false
+          }
+          file = { path, encoding: tab.file?.encoding ?? 'utf8' }
+        }
+        const editor = editorRef.current
+        if (!editor) return false
+        // What is written is the text as it is now; typing while the file is being written stays unsaved.
+        const { text, version } = editor.snapshot(tabId)
+        await window.duckstudio.writeTextFile(file.path, text, file.encoding)
+        if (stateRef.current.tabs.some((t) => t.id === tabId)) {
+          dispatch({ type: 'tabFile', tabId, file })
+          editor.markSaved(tabId, version)
+          // A window on a file is only restored if its text was kept, even when that text is empty.
+          saveSql(tabId, editor.snapshot(tabId).text)
+        }
+      } catch (error) {
+        failed(`Could not save "${file ? fileName(file.path) : tab.title}"`, error)
+        return false
+      }
+      dispatch({ type: 'notice', notice: { text: `Saved ${file.path}.`, error: false } })
+      return true
+    },
+    [failed]
+  )
+
+  const closing = useRef(new Set<string>())
+  const closeTab = useCallback(
+    async (tabId: string) => {
+      const tab = stateRef.current.tabs.find((t) => t.id === tabId)
+      if (!tab || closing.current.has(tabId)) return
+      // A query that was never a file is closed without asking, as before; its text is only a scratch pad.
+      if (tab.file && tab.dirty) {
+        closing.current.add(tabId)
+        try {
+          const answer = await window.duckstudio.confirmSave(tab.title)
+          if (answer === 'cancel') return
+          if (answer === 'save' && !(await saveTab(tabId, false))) return
+        } finally {
+          closing.current.delete(tabId)
+        }
+      }
+      const current = stateRef.current.tabs.find((t) => t.id === tabId)
+      if (!current) return
+      engine.send({ type: 'closeTab', tabId })
+      dropRows(current)
+      forgetSql(tabId)
+      dispatch({ type: 'closeTab', id: tabId, replacementId: crypto.randomUUID() })
+    },
+    [saveTab]
+  )
 
   /** Makes `database` the current database of a tab. Resolves to its name, or to the reason it failed. */
   const useTabDatabase = async (tabId: string, database: string): Promise<{ name: string } | { error: string }> => {
@@ -249,13 +316,57 @@ export function App() {
   /** Opens a new query window holding `sql`, in `database`, and runs it if asked. */
   const openQueryWindow = useCallback((sql: string, database: string | undefined, run: boolean) => {
     const id = crypto.randomUUID()
-    // The editor reads a new window's text from where it is saved.
-    saveSql(id, sql)
+    stageSql(id, sql)
     dispatch({ type: 'newTab', id, database })
     if (!run) return
     const runId = crypto.randomUUID()
     dispatch({ type: 'runStarted', tabId: id, runId, now: Date.now() })
     engine.send({ type: 'run', tabId: id, runId, sql, database })
+  }, [])
+
+  /**
+   * Opens a script file in a query window of its own, or goes to the window it
+   * is already open in. Resolves to what to tell the user, if anything.
+   */
+  /** Files being read right now, so a second request for one of them does not open it twice. */
+  const opening = useRef(new Set<string>())
+  const openScript = useCallback(async (path: string): Promise<Notice | null> => {
+    const openIn = (): boolean => {
+      const open = stateRef.current.tabs.find((tab) => tab.file && samePath(tab.file.path, path))
+      if (open) dispatch({ type: 'activate', id: open.id })
+      return open !== undefined
+    }
+    if (openIn()) return null
+    const key = window.duckstudio.platform === 'linux' ? path : path.toLowerCase()
+    if (opening.current.has(key)) return null
+    opening.current.add(key)
+    try {
+      const file = await window.duckstudio.readTextFile(path)
+      const id = crypto.randomUUID()
+      const kept = stageSql(id, file.text)
+      dispatch({ type: 'newTab', id, file: { path, encoding: file.encoding } })
+      if (!kept) {
+        // Said again here, because opening the window cleared what the status bar said.
+        return {
+          text: `"${fileName(path)}" is open, but there is too much query text to keep between sessions. Save your changes to it before closing DuckStudio.`,
+          detail: path,
+          error: true
+        }
+      }
+      if (!file.converted) return null
+      // Marked as a problem so that it stays on screen: it is the only word the user gets about this.
+      return {
+        text: `"${fileName(path)}" is not UTF-8. It was read as Windows-1252 and will be saved as UTF-8.`,
+        detail: `${path}\nIt was read as Windows-1252 and will be saved as UTF-8.`,
+        error: true
+      }
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error)
+      return { text: `Could not open "${fileName(path)}": ${text.split('\n')[0]}`, detail: `${path}\n${text}`, error: true }
+    } finally {
+      // The new window is in the state by the time anything else can run, so the check above takes over.
+      setTimeout(() => opening.current.delete(key), 0)
+    }
   }, [])
 
   /** Asks for a database file and opens it. */
@@ -268,8 +379,9 @@ export function App() {
   )
 
   /**
-   * Opens files dropped on the window: a database file is attached; data files
-   * get a new query window with a preview query for each, which is run.
+   * Opens files dropped on the window or picked in the Open dialog: a database
+   * file is attached; a script gets a query window; data files get a new query
+   * window with a preview query for each, which is run.
    */
   const openFiles = useCallback(
     async (paths: string[]) => {
@@ -281,6 +393,13 @@ export function App() {
         const result = await attachDatabase(path, 'open')
         notices.push(result.notice)
         attached = result.database ?? attached
+      }
+
+      const scriptNotices: Notice[] = []
+      for (const path of paths) {
+        if (fileKind(path) !== 'sql') continue
+        const notice = await openScript(path)
+        if (notice) scriptNotices.push(notice)
       }
 
       const sql = previewScript(paths)
@@ -296,11 +415,13 @@ export function App() {
       const unknown = paths.filter((path) => fileKind(path) === null)
       if (unknown.length > 0) {
         const names = unknown.map(fileName)
-        const kinds = 'DuckStudio opens CSV, TSV, JSON, Parquet and DuckDB database files.'
+        const kinds = 'DuckStudio opens SQL, CSV, TSV, JSON, Parquet and DuckDB database files.'
         const text =
           names.length === 1 ? `Cannot open "${names[0]}": ${kinds}` : `Cannot open ${names.length} of the files: ${kinds}`
         notices.push({ text, detail: unknown.join('\n'), error: true })
       }
+
+      notices.push(...scriptNotices)
 
       // One notice for the whole drop, after the new window (which clears notices): problems first.
       const problems = notices.filter((notice) => notice.error)
@@ -311,7 +432,7 @@ export function App() {
         dispatch({ type: 'notice', notice: { text: `${shown[0].text} (and ${shown.length - 1} more)`, detail, error: true } })
       }
     },
-    [attachDatabase, openQueryWindow]
+    [attachDatabase, openQueryWindow, openScript]
   )
 
   // Files dragged in from the desktop or a file manager. Handled ahead of the
@@ -480,7 +601,19 @@ export function App() {
           dispatch({ type: 'newTab', id: crypto.randomUUID() })
           break
         case 'closeQuery':
-          closeTab(tab.id)
+          void closeTab(tab.id)
+          break
+        case 'openFile':
+          void window.duckstudio.chooseFiles().then(
+            (paths) => (paths.length > 0 ? openFiles(paths) : undefined),
+            (error: unknown) => failed('Could not open', error)
+          )
+          break
+        case 'saveFile':
+          void saveTab(tab.id, false)
+          break
+        case 'saveFileAs':
+          void saveTab(tab.id, true)
           break
         case 'nextQuery':
         case 'previousQuery': {
@@ -509,7 +642,7 @@ export function App() {
           break
       }
     },
-    [closeTab, openDatabase, saveResults]
+    [closeTab, failed, openDatabase, openFiles, saveResults, saveTab]
   )
 
   useEffect(() => {
@@ -544,6 +677,23 @@ export function App() {
     }
   }, [])
 
+  useEffect(() => {
+    sqlStorage.onFull = () =>
+      dispatch({
+        type: 'notice',
+        notice: {
+          text: 'There is too much query text to keep between sessions. Save your queries to files before closing DuckStudio.',
+          detail:
+            'DuckStudio keeps the text of every query window so that it is there again the next time you start it. ' +
+            'The space for that is used up, so a window whose text did not fit will not come back with its unsaved changes.',
+          error: true
+        }
+      })
+    return () => {
+      sqlStorage.onFull = null
+    }
+  }, [])
+
   // "Formatted." is only news for a moment; a problem stays until the next action.
   useEffect(() => {
     if (!state.notice || state.notice.error) return
@@ -552,6 +702,9 @@ export function App() {
   }, [state.notice])
 
   useEffect(() => window.duckstudio.onCommand((command) => runCommand(command, 'menu')), [runCommand])
+
+  const startsDirty = useCallback((tabId: string) => stateRef.current.tabs.find((tab) => tab.id === tabId)?.dirty ?? false, [])
+  const onDirty = useCallback((tabId: string, dirty: boolean) => dispatch({ type: 'tabDirty', tabId, dirty }), [])
 
   const tabIds = state.tabs.map((tab) => tab.id)
   const tabIdsKey = tabIds.join('|')
@@ -648,18 +801,20 @@ export function App() {
                 <div
                   key={tab.id}
                   className={'doc-tab' + (active ? ' is-active' : '')}
-                  onAuxClick={(e) => e.button === 1 && closeTab(tab.id)}
+                  onAuxClick={(e) => e.button === 1 && void closeTab(tab.id)}
                 >
                   <button
                     role="tab"
                     aria-selected={active}
                     className="doc-tab-title"
+                    title={tab.file?.path}
                     onClick={() => dispatch({ type: 'activate', id: tab.id })}
                   >
                     {tab.title}
+                    {tab.file && tab.dirty ? '*' : ''}
                     {tab.status === 'running' ? ' (executing)' : ''}
                   </button>
-                  <button className="doc-tab-close" aria-label={`Close ${tab.title}`} onClick={() => closeTab(tab.id)}>
+                  <button className="doc-tab-close" aria-label={`Close ${tab.title}`} onClick={() => void closeTab(tab.id)}>
                     ×
                   </button>
                 </div>
@@ -677,6 +832,8 @@ export function App() {
               catalog={state.catalog}
               database={activeTab.database}
               vocabulary={state.vocabulary}
+              startsDirty={startsDirty}
+              onDirty={onDirty}
             />
           </div>
 
@@ -704,7 +861,7 @@ export function App() {
       </div>
       {dropping && (
         <div className="drop-overlay" aria-hidden="true">
-          <div className="drop-message">Drop CSV, Parquet, JSON or database files to open them</div>
+          <div className="drop-message">Drop SQL, CSV, Parquet, JSON or database files to open them</div>
         </div>
       )}
     </div>

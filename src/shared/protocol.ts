@@ -138,6 +138,17 @@ export type EngineEvent =
   | { type: 'reply'; requestId: string; ok: true; value: unknown }
   | { type: 'reply'; requestId: string; ok: false; error: string }
 
+/** How a script file is stored. The ones with a mark at the start of the file are kept that way. */
+export type TextEncoding = 'utf8' | 'utf8bom' | 'utf16le' | 'utf16be'
+
+export interface TextFile {
+  text: string
+  /** The encoding to save it in again. */
+  encoding: TextEncoding
+  /** True when the file was in an old one-byte encoding, and saving will make it UTF-8. */
+  converted: boolean
+}
+
 export type AppCommand =
   | 'execute'
   | 'cancel'
@@ -151,6 +162,9 @@ export type AppCommand =
   | 'openDatabaseReadOnly'
   | 'newDatabase'
   | 'saveResults'
+  | 'openFile'
+  | 'saveFile'
+  | 'saveFileAs'
 
 /** Exposed on `window.duckstudio` by the preload script. */
 export interface DuckStudioApi {
@@ -159,6 +173,15 @@ export interface DuckStudioApi {
   pathForFile(file: File): string
   /** Shows a file dialog. Resolves to the chosen path, or null if the user cancelled. */
   chooseDatabase(mode: 'open' | 'create'): Promise<string | null>
+  /** Shows the Open dialog. Resolves to the files picked; none if the user cancelled. */
+  chooseFiles(): Promise<string[]>
+  /** Shows the Save As dialog for a script. Resolves to null if the user cancelled. */
+  chooseSavePath(suggestedName: string): Promise<string | null>
+  readTextFile(path: string): Promise<TextFile>
+  /** Replaces the file's contents, or leaves the file as it was if that fails. */
+  writeTextFile(path: string, text: string, encoding: TextEncoding): Promise<void>
+  /** Asks whether to save a script's changes before its window closes. */
+  confirmSave(name: string): Promise<'save' | 'discard' | 'cancel'>
   /** Puts text on the clipboard. */
   copyText(text: string): void
   /**

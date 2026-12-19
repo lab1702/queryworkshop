@@ -5,6 +5,7 @@ import { basename, join } from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, MessageChannelMain, shell, utilityProcess } from 'electron'
 import type { UtilityProcess } from 'electron'
 import { installMenu } from './menu'
+import { isTextEncoding, readTextFile, writeTextFile } from './textFiles'
 
 // Lets tests run against a throwaway profile.
 if (process.env.DUCKSTUDIO_USER_DATA) app.setPath('userData', process.env.DUCKSTUDIO_USER_DATA)
@@ -106,6 +107,63 @@ ipcMain.handle('dialog:database', async (event, mode: unknown): Promise<string |
     filters: DATABASE_FILTERS
   })
   return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]
+})
+
+const SQL_FILTER = { name: 'SQL Files', extensions: ['sql'] }
+
+ipcMain.handle('dialog:open', async (event): Promise<string[]> => {
+  const window = mainWindow
+  if (!window || event.sender !== window.webContents) return []
+  const result = await dialog.showOpenDialog(window, {
+    title: 'Open',
+    properties: ['openFile', 'multiSelections'],
+    filters: [
+      { name: 'SQL, Data and Database Files', extensions: ['sql', 'csv', 'tsv', 'parquet', 'json', 'jsonl', 'ndjson', 'duckdb', 'db', 'ddb'] },
+      SQL_FILTER,
+      { name: 'All Files', extensions: ['*'] }
+    ]
+  })
+  return result.canceled ? [] : result.filePaths
+})
+
+ipcMain.handle('dialog:saveScript', async (event, suggestedName: unknown): Promise<string | null> => {
+  const window = mainWindow
+  if (!window || event.sender !== window.webContents) return null
+  const result = await dialog.showSaveDialog(window, {
+    title: 'Save As',
+    defaultPath: typeof suggestedName === 'string' ? basename(suggestedName) : 'query.sql',
+    filters: [SQL_FILTER, { name: 'All Files', extensions: ['*'] }]
+  })
+  return result.canceled || !result.filePath ? null : result.filePath
+})
+
+ipcMain.handle('dialog:confirmSave', async (event, name: unknown): Promise<'save' | 'discard' | 'cancel'> => {
+  const window = mainWindow
+  if (!window || event.sender !== window.webContents) return 'cancel'
+  const { response } = await dialog.showMessageBox(window, {
+    type: 'question',
+    message: `Save changes to ${typeof name === 'string' ? name : 'this file'}?`,
+    detail: 'Your changes will be lost if you do not save them.',
+    buttons: ['Save', "Don't Save", 'Cancel'],
+    defaultId: 0,
+    cancelId: 2,
+    noLink: true
+  })
+  return response === 0 ? 'save' : response === 1 ? 'discard' : 'cancel'
+})
+
+// Script files are read and written at the path the page gives. The page can
+// already reach any file through DuckDB itself (read_text, COPY ... TO), so
+// limiting these to paths picked in a dialog would protect nothing.
+ipcMain.handle('file:read', async (event, path: unknown) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents || typeof path !== 'string') throw new Error('Not allowed.')
+  return readTextFile(path)
+})
+
+ipcMain.handle('file:write', async (event, path: unknown, text: unknown, encoding: unknown): Promise<void> => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error('Not allowed.')
+  if (typeof path !== 'string' || typeof text !== 'string' || !isTextEncoding(encoding)) throw new Error('Not allowed.')
+  await writeTextFile(path, text, encoding)
 })
 
 ipcMain.on('clipboard:write', (event, text: unknown) => {

@@ -23,13 +23,16 @@ export function installMenu(getWindow: () => BrowserWindow | null): void {
       label: '&File',
       submenu: [
         command('&New Query', 'newQuery', 'CmdOrCtrl+N'),
+        command('&Open…', 'openFile', 'CmdOrCtrl+O'),
+        command('&Save', 'saveFile', 'CmdOrCtrl+S'),
+        command('Save &As…', 'saveFileAs', 'CmdOrCtrl+Shift+S'),
         command('&Close Query', 'closeQuery', 'CmdOrCtrl+F4'),
         { type: 'separator' },
-        command('&Open Database…', 'openDatabase', 'CmdOrCtrl+O'),
+        command('Open Data&base…', 'openDatabase'),
         command('Open Database &Read-Only…', 'openDatabaseReadOnly'),
         command('New &Database…', 'newDatabase'),
         { type: 'separator' },
-        command('&Save Results As…', 'saveResults'),
+        command('Save Res&ults As…', 'saveResults'),
         { type: 'separator' },
         process.platform === 'darwin' ? { role: 'close' } : { role: 'quit', label: 'E&xit' }
       ]

@@ -13,6 +13,8 @@ describe('fileKind', () => {
     expect(fileKind('/data/sales.parquet')).toBe('parquet')
     expect(fileKind('/data/events.ndjson')).toBe('json')
     expect(fileKind('/data/shop.duckdb')).toBe('database')
+    expect(fileKind('C:\\work\\Report.SQL')).toBe('sql')
+    expect(previewStatement('/work/report.sql')).toBeNull()
   })
 
   it('accepts compressed text files but not other compressed files', () => {

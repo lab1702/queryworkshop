@@ -10,7 +10,11 @@ query, press F5 and read the grid.
 ## What works today
 
 - In-memory DuckDB session on launch, no connect dialog
-- Open Database (Ctrl+O), Open Database Read-Only and New Database, from the File menu or by
+- Open (Ctrl+O) takes `.sql` files, data files and database files; Save (Ctrl+S) and Save As
+  (Ctrl+Shift+S) write the query window to a `.sql` file. A window on a file is named after it,
+  shows `*` while it has unsaved changes, and asks before it closes with them. A file keeps the
+  encoding (UTF-8, with or without a mark, or UTF-16) and the line endings it came in
+- Open Database, Open Database Read-Only and New Database, from the File menu or by
   right-clicking in Object Explorer; several files can be open side by side
 - A database dropdown per query window, as in SSMS; `USE` in a script moves it too
 - Right-click a database to reopen it read-only or read-write, or to detach it, which releases
@@ -21,7 +25,7 @@ query, press F5 and read the grid.
 - Right-click a table or view in Object Explorer: Select Top 1000 Rows and Summarize run in a
   new query window; Script as CREATE, SELECT, INSERT or DROP writes the statement there for you
   to read first
-- Drag CSV, TSV, JSON or Parquet files onto the window to get a new query window with a
+- Drag `.sql` files onto the window to open them; drag CSV, TSV, JSON or Parquet files onto the window to get a new query window with a
   `SELECT * FROM read_csv('...') LIMIT 1000` query for each, already run; drop a DuckDB database
   file to open it
 - The databases you had open are opened again, in the same mode, on the next launch; one whose
@@ -47,7 +51,8 @@ query, press F5 and read the grid.
 - Format SQL (Shift+Alt+F, or Ctrl+K Ctrl+D) with DuckDB's own formatter, the one the DuckDB CLI ships
   with; formats the selection if there is one, keeps `GO` lines, and leaves SQL that does not parse alone
 - Ctrl+R toggles the results pane; Ctrl+N opens a new query; Ctrl+F4 closes it
-- Query text is saved as you type and restored on the next launch
+- Query text is saved as you type and restored on the next launch, whether or not it is in a
+  file; a query that was never saved to a file closes without asking
 
 Results are capped at 200,000 rows per result set for now; the Messages tab
 says so when a result is cut off. Save Results As saves what the grid holds, so

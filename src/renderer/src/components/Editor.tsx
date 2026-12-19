@@ -8,7 +8,7 @@ import { complete } from '../../../shared/completion'
 import type { CompletionKind } from '../../../shared/completion'
 import type { CatalogDatabase, FormatResult, Vocabulary } from '../../../shared/protocol'
 import { scanSql } from '../../../shared/tokens'
-import { loadSql, saveSql } from '../state'
+import { loadSql, saveSql, unstageSql } from '../state'
 
 self.MonacoEnvironment = {
   getWorker: () => new EditorWorker()
@@ -20,6 +20,10 @@ export interface EditorHandle {
   /** Reformats the selection, or the whole script when nothing is selected. */
   format(): void
   focus(): void
+  /** A tab's text as it is now, and a mark for `markSaved` to say that this is what was saved. */
+  snapshot(tabId: string): { text: string; version: number | null }
+  /** Says the text `snapshot` returned is now what the tab's file holds. */
+  markSaved(tabId: string, version: number | null): void
 }
 
 interface Props {
@@ -34,6 +38,10 @@ interface Props {
   catalog: CatalogDatabase[]
   database: string
   vocabulary: Vocabulary
+  /** Whether a tab had unsaved changes when the app was last closed. Asked once, when its text is first shown. */
+  startsDirty(tabId: string): boolean
+  /** Called when a tab starts or stops differing from what was last saved. */
+  onDirty(tabId: string, dirty: boolean): void
 }
 
 const SUGGESTION_KINDS: Record<CompletionKind, monaco.languages.CompletionItemKind> = {
@@ -54,7 +62,17 @@ function modelUri(tabId: string): monaco.Uri {
 }
 
 /** One Monaco editor showing the active tab; each tab keeps its own model and scroll position. */
-export function Editor({ ref, tabIds, activeId, formatSql, onFormatted, catalog, database, vocabulary }: Props) {
+export function Editor(props: Props) {
+  const { ref, tabIds, activeId, formatSql, onFormatted, catalog, database, vocabulary } = props
+  const dirtyRef = useRef({ startsDirty: props.startsDirty, onDirty: props.onDirty })
+  dirtyRef.current = { startsDirty: props.startsDirty, onDirty: props.onDirty }
+  /**
+   * Per tab, the version of the text that was last saved. Undoing back to that
+   * version makes the tab clean again. -1 for text that was never saved as it is.
+   */
+  const savedVersions = useRef(new Map<string, number>())
+  const reportDirty = (tabId: string, model: monaco.editor.ITextModel): void =>
+    dirtyRef.current.onDirty(tabId, model.getAlternativeVersionId() !== savedVersions.current.get(tabId))
   const completionRef = useRef({ catalog, database, vocabulary })
   completionRef.current = { catalog, database, vocabulary }
   const formatRef = useRef({ formatSql, onFormatted })
@@ -82,6 +100,17 @@ export function Editor({ ref, tabIds, activeId, formatSql, onFormatted, catalog,
     },
     focus() {
       editorRef.current?.focus()
+    },
+    snapshot(tabId) {
+      const model = monaco.editor.getModel(modelUri(tabId))
+      // A tab that has not been shown since the app started has its text only where it is saved.
+      return model ? { text: model.getValue(), version: model.getAlternativeVersionId() } : { text: loadSql(tabId), version: null }
+    },
+    markSaved(tabId, version) {
+      const model = monaco.editor.getModel(modelUri(tabId))
+      if (!model) return dirtyRef.current.onDirty(tabId, false)
+      savedVersions.current.set(tabId, version ?? model.getAlternativeVersionId())
+      reportDirty(tabId, model)
     }
   }))
 
@@ -225,8 +254,11 @@ export function Editor({ ref, tabIds, activeId, formatSql, onFormatted, catalog,
     let model = monaco.editor.getModel(modelUri(activeId))
     if (!model) {
       model = monaco.editor.createModel(loadSql(activeId), 'sql', modelUri(activeId))
+      unstageSql(activeId)
       const created = model
+      savedVersions.current.set(activeId, dirtyRef.current.startsDirty(activeId) ? -1 : created.getAlternativeVersionId())
       created.onDidChangeContent(() => {
+        reportDirty(activeId, created)
         const saves = pendingSaves.current
         clearTimeout(saves.get(activeId))
         saves.set(
@@ -253,6 +285,9 @@ export function Editor({ ref, tabIds, activeId, formatSql, onFormatted, catalog,
     }
     for (const tabId of [...viewStates.current.keys()]) {
       if (!tabIds.includes(tabId)) viewStates.current.delete(tabId)
+    }
+    for (const tabId of [...savedVersions.current.keys()]) {
+      if (!tabIds.includes(tabId)) savedVersions.current.delete(tabId)
     }
     for (const [tabId, timer] of pendingSaves.current) {
       if (!tabIds.includes(tabId)) {

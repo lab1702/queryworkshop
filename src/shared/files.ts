@@ -1,10 +1,10 @@
 /** What DuckStudio can do with a file dropped on its window. */
-export type FileKind = 'csv' | 'parquet' | 'json' | 'database'
+export type FileKind = 'csv' | 'parquet' | 'json' | 'database' | 'sql'
 
 /** Rows a preview query asks for, like "Select Top 1000 Rows" in SSMS. */
 export const PREVIEW_ROWS = 1000
 
-const READERS: Record<Exclude<FileKind, 'database'>, string> = {
+const READERS: Record<Exclude<FileKind, 'database' | 'sql'>, string> = {
   csv: 'read_csv',
   parquet: 'read_parquet',
   json: 'read_json'
@@ -18,6 +18,7 @@ const EXTENSIONS: Record<string, FileKind> = {
   json: 'json',
   jsonl: 'json',
   ndjson: 'json',
+  sql: 'sql',
   duckdb: 'database',
   db: 'database',
   ddb: 'database'
@@ -45,7 +46,7 @@ export function fileKind(path: string): FileKind | null {
 /** A query showing the first rows of a data file, or null if the file is not a data file. */
 export function previewStatement(path: string): string | null {
   const kind = fileKind(path)
-  if (kind === null || kind === 'database') return null
+  if (kind === null || kind === 'database' || kind === 'sql') return null
   // The readers take a pattern, not a name: without this, "a[1].csv" would read "a1.csv".
   const literal = path.replace(/[[*?]/g, (character) => `[${character}]`)
   return `SELECT * FROM ${READERS[kind]}('${literal.replaceAll("'", "''")}') LIMIT ${PREVIEW_ROWS};`
