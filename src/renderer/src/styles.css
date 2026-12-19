@@ -9,6 +9,8 @@
   --text-dim: #6b6f78;
   --accent: #0066b8;
   --hover: #dbe6f7;
+  --selected: #cfe2fb;
+  --selected-dim: #e4e6eb;
   --tab-active: #fff29d;
   --status: #fdf4bf;
   --status-running: #ffe9a8;
@@ -571,7 +573,31 @@ button {
   text-overflow: ellipsis;
   white-space: pre;
   border-right: 1px solid var(--grid-line);
-  user-select: text;
+}
+
+.grid:focus {
+  outline: none;
+}
+
+.grid .grid-cell.is-selected {
+  background: var(--selected-dim);
+}
+
+.grid:focus .grid-cell.is-selected.is-selected {
+  background: var(--selected);
+}
+
+.grid-cell.is-focus {
+  box-shadow: inset 0 0 0 1px var(--text-dim);
+}
+
+.grid:focus .grid-cell.is-focus {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.grid-hcell.is-selected,
+.grid-rownum.is-selected {
+  background: var(--selected-dim);
 }
 
 .grid-cell.is-right {
@@ -582,6 +608,140 @@ button {
   background: var(--null-bg);
   color: var(--text-dim);
   font-style: italic;
+}
+
+/* --- value viewer --- */
+.value-viewer {
+  width: min(760px, 84vw);
+  height: min(560px, 76vh);
+  padding: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.3);
+}
+
+.value-viewer[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.value-viewer::backdrop {
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.value-viewer-head {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 7px 12px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--border);
+}
+
+.value-viewer-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.value-viewer-type,
+.value-viewer-row {
+  flex: none;
+  color: var(--text-dim);
+}
+
+.value-viewer-row {
+  margin-left: auto;
+}
+
+.value-viewer-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 12px;
+  font-family: Consolas, 'Cascadia Mono', Menlo, 'DejaVu Sans Mono', monospace;
+  font-size: 12px;
+  user-select: text;
+}
+
+.value-viewer-body:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.value-text {
+  margin: 0;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.value-node {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-height: 19px;
+  line-height: 19px;
+}
+
+.value-toggle {
+  flex: none;
+  width: 12px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  color: var(--text-dim);
+  cursor: default;
+}
+
+.value-key {
+  flex: none;
+  color: var(--accent);
+}
+
+.value-key::after {
+  content: ':';
+  color: var(--text-dim);
+}
+
+.value-string {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.value-summary,
+.value-null {
+  color: var(--text-dim);
+}
+
+.value-null {
+  font-style: italic;
+}
+
+.value-more {
+  padding: 0;
+  background: transparent;
+  border: none;
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.value-viewer-foot {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.value-viewer-foot button {
+  min-width: 76px;
+  padding: 3px 12px;
 }
 
 /* --- status bar --- */

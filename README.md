@@ -35,6 +35,13 @@ query, press F5 and read the grid.
 - Multi-statement scripts with one grid per result set; `GO` is accepted as a batch separator
 - Cancel a running query (toolbar, Query menu, or Alt+Break)
 - Results grid that only renders the rows in view; nested values shown as JSON
+- Select cells as in a spreadsheet: click, drag, Shift+click, the arrow keys, a column header, a
+  row number, or the corner for everything. Ctrl+C copies, Ctrl+Shift+C copies with the column
+  names; both are on the right-click menu too
+- Double-click a cell (or press Enter) to see its whole value: lists, structs, maps and JSON as a
+  tree you can open and close, long text in full
+- Save Results As (right-click a grid, or the File menu) writes the grid to CSV, tab-separated
+  text or JSON, going by the file name you give
 - Messages tab with row counts and DuckDB's error text
 - Object Explorer listing databases, tables, views and columns, refreshed after each run
 - Format SQL (Shift+Alt+F, or Ctrl+K Ctrl+D) with DuckDB's own formatter, the one the DuckDB CLI ships
@@ -43,7 +50,9 @@ query, press F5 and read the grid.
 - Query text is saved as you type and restored on the next launch
 
 Results are capped at 200,000 rows per result set for now; the Messages tab
-says so when a result is cut off. Temporary tables and views work, but Object
+says so when a result is cut off. Save Results As saves what the grid holds, so
+a result that was cut off is saved cut off, and the status bar says so. For
+all of a large result, or for Parquet, use `COPY (SELECT ...) TO 'file'`. Temporary tables and views work, but Object
 Explorer does not list them yet: they are private to the tab that made them.
 
 Ctrl+Tab and Ctrl+Shift+Tab move between query tabs.
@@ -56,7 +65,7 @@ name to keep its spelling.
 
 ## Not yet
 
-A recent-files list, copy with headers and export, graphical query plans, installers.
+A recent-files list, export to Parquet, graphical query plans, installers.
 
 ## Development
 

@@ -84,7 +84,24 @@ export interface GridView {
   scrollLeft: number
   /** Column widths the user set by dragging, by column index. */
   resized: Record<number, number>
+  /** The selected block of cells: where the selection started and where it reaches. */
+  selection: GridSelection | null
 }
+
+export interface GridCell {
+  row: number
+  column: number
+}
+
+export interface GridSelection {
+  anchor: GridCell
+  focus: GridCell
+  /** Set for whole columns and Select All: the selection reaches the last row, however many arrive. */
+  allRows?: boolean
+}
+
+/** The result whose grid was used last, which is the one File > Save Results As saves. */
+export const activeGrid = { key: '' }
 
 /** Scroll position and column widths per result, so a grid comes back as it was left. */
 export const gridViews = new Map<string, GridView>()

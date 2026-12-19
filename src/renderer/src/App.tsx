@@ -2,6 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { fileKind, fileName, previewScript } from '../../shared/files'
 import type { AppCommand, AttachResult } from '../../shared/protocol'
+import { exportEnd, exportRows, exportStart, formatOf } from '../../shared/results'
 import { Editor } from './components/Editor'
 import type { EditorHandle } from './components/Editor'
 import { ObjectExplorer } from './components/ObjectExplorer'
@@ -9,7 +10,9 @@ import type { DatabaseActions } from './components/ObjectExplorer'
 import { ResultsPane } from './components/ResultsPane'
 import { StatusBar } from './components/StatusBar'
 import { engine } from './engineClient'
+import { letterOf } from './keys'
 import {
+  activeGrid,
   dropRows,
   forgetSql,
   initialState,
@@ -22,7 +25,7 @@ import {
   saveSql,
   saveTabs
 } from './state'
-import type { Notice } from './state'
+import type { Notice, ResultSet } from './state'
 import type { AppState } from './state'
 
 const isMac = window.duckstudio.platform === 'darwin'
@@ -34,18 +37,8 @@ const DOCUMENT_FIXED_HEIGHT = 26 + 60 + 4 + 22
 const MIN_RESULTS_HEIGHT = 60
 const MIN_EXPLORER_WIDTH = 120
 const MIN_DOCUMENT_WIDTH = 260
-
-/**
- * The letter a key press stands for. Uses the character the layout produces,
- * so Ctrl+E is the key labelled E on Dvorak or Colemak too; falls back to the
- * key's position only for layouts without Latin letters.
- */
-function letterOf(event: KeyboardEvent): string {
-  const key = event.key.length === 1 ? event.key.toLowerCase() : ''
-  if (/^[a-z]$/.test(key)) return key
-  if (key === '' || key.charCodeAt(0) > 127) return event.code.startsWith('Key') ? event.code.slice(3).toLowerCase() : ''
-  return ''
-}
+/** Rows written to a file per message to the main process. */
+const EXPORT_CHUNK_ROWS = 5000
 
 /** Maps a key press to a command, using the SSMS shortcuts. */
 function commandForKey(event: KeyboardEvent): AppCommand | null {
@@ -411,6 +404,49 @@ export function App() {
     }
   }
 
+  const saveResults = useCallback(
+    async (result: ResultSet | undefined) => {
+      if (!result) {
+        dispatch({ type: 'notice', notice: { text: 'There are no results to save. Run a query first.', error: true } })
+        return
+      }
+      if (!result.done) {
+        dispatch({ type: 'notice', notice: { text: 'The query is still running. Save the results when it has finished.', error: true } })
+        return
+      }
+      // Held on to here, so the rows stay the same if the query window runs something else meanwhile.
+      const rows = rowStore.get(result.key) ?? []
+      let target: { id: number; path: string } | null
+      try {
+        target = await window.duckstudio.startExport('results.csv')
+      } catch (error) {
+        failed('Could not save the results', error)
+        return
+      }
+      if (!target) return
+      const format = formatOf(target.path)
+      try {
+        await window.duckstudio.writeExport(target.id, exportStart(format, result.columns))
+        for (let from = 0; from < rows.length; from += EXPORT_CHUNK_ROWS) {
+          const to = Math.min(rows.length, from + EXPORT_CHUNK_ROWS)
+          await window.duckstudio.writeExport(target.id, exportRows(format, result.columns, rows, from, to))
+        }
+        await window.duckstudio.writeExport(target.id, exportEnd(format))
+        await window.duckstudio.endExport(target.id, true)
+      } catch (error) {
+        await window.duckstudio.endExport(target.id, false).catch(() => {})
+        failed(`Could not save the results to ${target.path}`, error)
+        return
+      }
+      const count = `${rows.length.toLocaleString('en-US')} ${rows.length === 1 ? 'row' : 'rows'}`
+      const text = result.truncated
+        ? `Saved the first ${count} to ${target.path}. The result was cut off there, so the file is not all of it.`
+        : `Saved ${count} to ${target.path}.`
+      dispatch({ type: 'notice', notice: { text, error: false } })
+    },
+    [failed]
+  )
+
   const lastShortcut = useRef<{ command: AppCommand; source: CommandSource; at: number } | null>(null)
   const runCommand = useCallback(
     (command: AppCommand, source: CommandSource) => {
@@ -422,6 +458,7 @@ export function App() {
         lastShortcut.current = { command, source, at: now }
       }
 
+      if (document.querySelector('dialog[open]')) return
       const current = stateRef.current
       const tab = current.tabs.find((t) => t.id === current.activeId)
       if (!tab) return
@@ -467,15 +504,20 @@ export function App() {
         case 'newDatabase':
           void openDatabase('create')
           break
+        case 'saveResults':
+          void saveResults(tab.results.find((result) => result.key === activeGrid.key) ?? tab.results[0])
+          break
       }
     },
-    [closeTab, openDatabase]
+    [closeTab, openDatabase, saveResults]
   )
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       const command = commandForKey(event)
       if (!command) return
+      // A dialog is in front: the shortcuts are for what is behind it.
+      if (document.querySelector('dialog[open]')) return
       event.preventDefault()
       event.stopPropagation()
       if (!event.repeat) runCommand(command, 'key')
@@ -649,8 +691,10 @@ export function App() {
               />
               <div className="results-wrap" style={{ height: resultsHeight }}>
                 <ResultsPane
+                  key={activeTab.id}
                   tab={activeTab}
                   onPane={(pane) => dispatch({ type: 'setPane', tabId: activeTab.id, pane })}
+                  onSave={saveResults}
                 />
               </div>
             </>

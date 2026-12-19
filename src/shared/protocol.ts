@@ -11,7 +11,20 @@ export interface ColumnInfo {
   /** DuckDB type as text, for example `DECIMAL(10,2)`. */
   type: string
   align: 'left' | 'right'
+  /**
+   * Where in the column's values there are numbers that may arrive as text
+   * (BIGINT, DECIMAL and the like), so that they can be written as numbers
+   * again. Absent when there are none.
+   */
+  numbers?: NumberShape
 }
+
+export type NumberShape =
+  | 'number'
+  | { list: NumberShape }
+  | { struct: { [field: string]: NumberShape } }
+  /** A map arrives as a list of `{key, value}`. */
+  | { map: { key?: NumberShape; value?: NumberShape } }
 
 export interface CatalogColumn {
   name: string
@@ -137,6 +150,7 @@ export type AppCommand =
   | 'openDatabase'
   | 'openDatabaseReadOnly'
   | 'newDatabase'
+  | 'saveResults'
 
 /** Exposed on `window.duckstudio` by the preload script. */
 export interface DuckStudioApi {
@@ -145,6 +159,18 @@ export interface DuckStudioApi {
   pathForFile(file: File): string
   /** Shows a file dialog. Resolves to the chosen path, or null if the user cancelled. */
   chooseDatabase(mode: 'open' | 'create'): Promise<string | null>
+  /** Puts text on the clipboard. */
+  copyText(text: string): void
+  /**
+   * Asks where to save results and opens that file for writing. Resolves to
+   * null if the user cancelled. The file appears under its name only once
+   * `endExport(id, true)` has succeeded.
+   */
+  startExport(suggestedName: string): Promise<{ id: number; path: string } | null>
+  /** Appends text to a file opened by `startExport`. */
+  writeExport(id: number, text: string): Promise<void>
+  /** Finishes the file, or with `keep` false throws away what was written. */
+  endExport(id: number, keep: boolean): Promise<void>
   /** Asks the main process for a message port to the engine. */
   connectEngine(): void
   /** Returns a function that removes the listener. */

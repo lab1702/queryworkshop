@@ -1,0 +1,183 @@
+/**
+ * Result rows as text: for the clipboard, and for the files Save Results As
+ * writes. Works on the values the grid holds, so what is copied or saved is
+ * what the grid shows.
+ */
+import type { CellValue, ColumnInfo, NumberShape } from './protocol'
+
+export type ExportFormat = 'csv' | 'tsv' | 'json'
+
+/** A rectangle of cells; all four edges are inside it. */
+export interface CellRange {
+  top: number
+  bottom: number
+  left: number
+  right: number
+}
+
+/** True for a list, struct or map: a value with values inside it. */
+export function isNested(value: CellValue): value is CellValue[] | { [key: string]: CellValue } {
+  return typeof value === 'object' && value !== null
+}
+
+/** The whole of a value as text. A nested value is written as JSON. */
+export function cellText(value: CellValue): string {
+  if (value === null) return 'NULL'
+  if (typeof value === 'string') return value
+  return isNested(value) ? JSON.stringify(value) : String(value)
+}
+
+/**
+ * The cells of `range` as tab-separated lines, the way a spreadsheet pastes
+ * them. One cell on its own is copied exactly as it is; in a block, a value
+ * that would break the layout is put in double quotes.
+ */
+export function clipboardText(
+  columns: ColumnInfo[],
+  rows: CellValue[][],
+  range: CellRange | null,
+  headers: boolean,
+  eol: string
+): string {
+  const left = range ? range.left : 0
+  const right = range ? range.right : columns.length - 1
+  const lines: string[] = []
+  const single = range !== null && !headers && range.top === range.bottom && left === right
+  if (single) return cellText(rows[range.top]?.[left] ?? null)
+
+  const field = (text: string): string =>
+    /[\t\r\n]/.test(text) || text.startsWith('"') ? '"' + text.replaceAll('"', '""') + '"' : text
+  if (headers) {
+    const names: string[] = []
+    for (let c = left; c <= right; c++) names.push(field(columns[c].name))
+    lines.push(names.join('\t'))
+  }
+  if (range) {
+    const bottom = Math.min(range.bottom, rows.length - 1)
+    for (let r = range.top; r <= bottom; r++) {
+      const row = rows[r]
+      const fields: string[] = []
+      for (let c = left; c <= right; c++) fields.push(field(cellText(row[c])))
+      lines.push(fields.join('\t'))
+    }
+  }
+  return lines.join(eol)
+}
+
+/** The format a file gets, going by its name. Anything unknown is CSV. */
+export function formatOf(path: string): ExportFormat {
+  const extension = /\.([^.\\/]+)$/.exec(path)?.[1].toLowerCase()
+  if (extension === 'json') return 'json'
+  if (extension === 'tsv' || extension === 'tab' || extension === 'txt') return 'tsv'
+  return 'csv'
+}
+
+/** Column names made distinct, so each can be a key of one JSON object. */
+export function uniqueNames(columns: ColumnInfo[]): string[] {
+  const taken = new Set(columns.map((column) => column.name))
+  const seen = new Set<string>()
+  return columns.map(({ name }) => {
+    if (!seen.has(name)) {
+      seen.add(name)
+      return name
+    }
+    let n = 1
+    while (taken.has(`${name}_${n}`)) n++
+    const unique = `${name}_${n}`
+    taken.add(unique)
+    seen.add(unique)
+    return unique
+  })
+}
+
+function delimited(text: string, delimiter: string): string {
+  // An empty string is quoted to keep it apart from NULL, which is written as nothing.
+  if (text === '' || text.includes(delimiter) || /["\r\n]/.test(text)) return '"' + text.replaceAll('"', '""') + '"'
+  return text
+}
+
+const JSON_NUMBER = /^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/
+
+/**
+ * A value as JSON. Large integers and decimals arrive as text; where `numbers`
+ * says a number belongs, they are written as numbers again.
+ */
+function jsonValue(value: CellValue, numbers: NumberShape | undefined): string {
+  if (numbers === undefined || value === null) return JSON.stringify(value)
+  if (numbers === 'number') return typeof value === 'string' && JSON_NUMBER.test(value) ? value : JSON.stringify(value)
+  if (Array.isArray(value)) {
+    if ('list' in numbers) return '[' + value.map((item) => jsonValue(item, numbers.list)).join(',') + ']'
+    if ('map' in numbers) {
+      const entry = (item: CellValue): string =>
+        isNested(item) && !Array.isArray(item)
+          ? '{"key":' + jsonValue(item.key ?? null, numbers.map.key) + ',"value":' + jsonValue(item.value ?? null, numbers.map.value) + '}'
+          : JSON.stringify(item)
+      return '[' + value.map(entry).join(',') + ']'
+    }
+    return JSON.stringify(value)
+  }
+  if (typeof value === 'object' && 'struct' in numbers) {
+    const fields = numbers.struct
+    const members = Object.entries(value).map(
+      ([key, member]) => JSON.stringify(key) + ':' + jsonValue(member, Object.hasOwn(fields, key) ? fields[key] : undefined)
+    )
+    return '{' + members.join(',') + '}'
+  }
+  return JSON.stringify(value)
+}
+
+/** The text of a JSON column's value, to put into a JSON file as the value it describes. */
+function embeddedJson(text: string): string {
+  try {
+    const parsed: unknown = JSON.parse(text)
+    // Kept as written, which keeps numbers exact, unless that would break the one-row-per-line layout.
+    return /[\r\n]/.test(text) ? JSON.stringify(parsed) : text.trim()
+  } catch {
+    return JSON.stringify(text)
+  }
+}
+
+/** What a file starts with, before any row. */
+export function exportStart(format: ExportFormat, columns: ColumnInfo[]): string {
+  if (format === 'json') return '['
+  const delimiter = format === 'csv' ? ',' : '\t'
+  // The mark at the start tells Excel the file is UTF-8; without it, accented letters come out wrong.
+  const mark = format === 'csv' ? '\uFEFF' : ''
+  return mark + columns.map((column) => delimited(column.name, delimiter)).join(delimiter) + '\n'
+}
+
+/** Rows `from` up to but not including `to`, as they are written to a file. */
+export function exportRows(
+  format: ExportFormat,
+  columns: ColumnInfo[],
+  rows: CellValue[][],
+  from: number,
+  to: number
+): string {
+  const out: string[] = []
+  if (format === 'json') {
+    const keys = uniqueNames(columns).map((name) => JSON.stringify(name))
+    for (let r = from; r < to; r++) {
+      const row = rows[r]
+      const members = columns.map((column, c) => {
+        const value = row[c]
+        const json = column.type === 'JSON' && typeof value === 'string' ? embeddedJson(value) : jsonValue(value, column.numbers)
+        return keys[c] + ':' + json
+      })
+      out.push((r === 0 ? '\n' : ',\n') + '{' + members.join(',') + '}')
+    }
+    return out.join('')
+  }
+  const delimiter = format === 'csv' ? ',' : '\t'
+  for (let r = from; r < to; r++) {
+    const row = rows[r]
+    const fields = columns.map((_, c) => (row[c] === null ? '' : delimited(cellText(row[c]), delimiter)))
+    out.push(fields.join(delimiter) + '\n')
+  }
+  return out.join('')
+}
+
+/** What a file ends with, after the last row. */
+export function exportEnd(format: ExportFormat): string {
+  return format === 'json' ? '\n]\n' : ''
+}

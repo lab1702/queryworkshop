@@ -38,13 +38,33 @@ describe('EngineSession.run', () => {
   it('returns columns and rows for a query', async () => {
     const events = await run(await open(), "select 42 as answer, 'duck' as name")
     expect(ofType(events, 'resultStart')[0].columns).toEqual([
-      { name: 'answer', type: 'INTEGER', align: 'right' },
+      { name: 'answer', type: 'INTEGER', align: 'right', numbers: 'number' },
       { name: 'name', type: 'VARCHAR', align: 'left' }
     ])
     expect(rowsOf(events, 0)).toEqual([[42, 'duck']])
     expect(ofType(events, 'resultEnd')[0]).toMatchObject({ rowCount: 1, truncated: false })
     expect(messages(events)).toEqual(['(1 row)'])
     expect(end(events).status).toBe('ok')
+  })
+
+  it('says where a column has numbers, however deep, and names a JSON column JSON', async () => {
+    const events = await run(
+      await open(),
+      "select [1::bigint] as l, {'n': 1.5::decimal(5,2), 't': 'x', 'deep': [{'d': 1}]} as s, " +
+        "map {'k': 2::hugeint} as m, ['a'] as words, {'t': 'x'} as plain, '{}'::json as doc, [1, 2]::bigint[2] as arr"
+    )
+    const columns = ofType(events, 'resultStart')[0].columns
+    expect(columns.map((column) => column.numbers)).toEqual([
+      { list: 'number' },
+      { struct: { n: 'number', deep: { list: { struct: { d: 'number' } } } } },
+      { map: { value: 'number' } },
+      undefined,
+      undefined,
+      undefined,
+      { list: 'number' }
+    ])
+    expect(columns[5].type).toBe('JSON')
+    expect(columns.every((column) => column.align === 'left')).toBe(true)
   })
 
   it('runs a multi-statement script in order, one result set per query', async () => {

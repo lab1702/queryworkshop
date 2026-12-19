@@ -1,0 +1,328 @@
+/** Selecting and copying cells, the value viewer and Save Results As, in the real app. */
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { _electron as electron } from 'playwright-core'
+import type { ElectronApplication, Locator, Page } from 'playwright-core'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+const root = resolve(__dirname, '../..')
+const eol = process.platform === 'win32' ? '\r\n' : '\n'
+
+let app: ElectronApplication
+let page: Page
+let userData: string
+let outDir: string
+
+const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const cell = (row: number, column: number, grid = 0): Locator =>
+  page.locator('.grid').nth(grid).locator(`.grid-row[data-row="${row}"] .grid-cell[data-column="${column}"]`)
+
+async function run(sql: string): Promise<void> {
+  await page.locator('.monaco-editor').first().click()
+  await page.keyboard.press('ControlOrMeta+A')
+  await page.keyboard.press('Delete')
+  await page.keyboard.insertText(sql)
+  await page.keyboard.press('F5')
+  await status('Query executed successfully.')
+}
+
+/** What the app last put on the clipboard. The real clipboard is left alone. */
+const copied = (): Promise<string | null> =>
+  app.evaluate(() => (globalThis as { copiedText?: string }).copiedText ?? null)
+
+async function expectCopied(text: string): Promise<void> {
+  await expect.poll(copied).toBe(text)
+  await app.evaluate(() => delete (globalThis as { copiedText?: string }).copiedText)
+}
+
+/** The next Save dialog "picks" this file. */
+async function saveTo(path: string): Promise<void> {
+  await app.evaluate(({ dialog }, filePath) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+  }, path)
+}
+
+async function menu(target: Locator, item: string): Promise<void> {
+  await target.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: item, exact: true }).click()
+}
+
+beforeAll(async () => {
+  userData = mkdtempSync(join(tmpdir(), 'duckstudio-e2e-'))
+  outDir = mkdtempSync(join(tmpdir(), 'duckstudio-out-'))
+  app = await electron.launch({
+    args: [root],
+    cwd: root,
+    env: { ...(process.env as Record<string, string>), DUCKSTUDIO_USER_DATA: userData }
+  })
+  await app.evaluate(({ clipboard }) => {
+    clipboard.writeText = ((text: string) => {
+      ;(globalThis as { copiedText?: string }).copiedText = text
+    }) as typeof clipboard.writeText
+  })
+  page = await app.firstWindow()
+  await page.locator('.monaco-editor').first().waitFor()
+  await status('DuckDB v')
+})
+
+afterAll(async () => {
+  await app?.close()
+  rmSync(userData, { recursive: true, force: true, maxRetries: 5 })
+  rmSync(outDir, { recursive: true, force: true, maxRetries: 5 })
+})
+
+describe('copying from the grid', () => {
+  beforeAll(async () => {
+    await run("select * from (values (1, 'ann', null), (2, 'bob', 'x'), (3, 'cy', 'y')) t(id, name, note) order by id")
+  })
+
+  it('copies the clicked cell with Ctrl+C', async () => {
+    await cell(0, 1).click()
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied('ann')
+  })
+
+  it('extends the selection with Shift+click and copies the block', async () => {
+    await cell(0, 0).click()
+    await cell(1, 1).click({ modifiers: ['Shift'] })
+    expect(await page.locator('.grid-cell.is-selected').count()).toBe(4)
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied(`1\tann${eol}2\tbob`)
+  })
+
+  it('copies with the column names on Ctrl+Shift+C', async () => {
+    await page.keyboard.press('ControlOrMeta+Shift+C')
+    await expectCopied(`id\tname${eol}1\tann${eol}2\tbob`)
+  })
+
+  it('selects by dragging', async () => {
+    await cell(1, 1).hover()
+    await page.mouse.down()
+    await cell(2, 2).hover()
+    await page.mouse.up()
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied(`bob\tx${eol}cy\ty`)
+  })
+
+  it('selects a column from its header, a row from its number, and everything from the corner', async () => {
+    await page.locator('.grid-hcell', { hasText: 'name' }).click()
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied(['ann', 'bob', 'cy'].join(eol))
+
+    await page.locator('.grid-rownum', { hasText: /^2$/ }).click()
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied('2\tbob\tx')
+
+    await page.locator('.grid-corner').click()
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied(`1\tann\tNULL${eol}2\tbob\tx${eol}3\tcy\ty`)
+  })
+
+  it('copies all of a column picked while rows were still arriving', async () => {
+    await page.locator('.monaco-editor').first().click()
+    await page.keyboard.press('ControlOrMeta+A')
+    await page.keyboard.insertText('select x from range(150000) t(x)')
+    await page.keyboard.press('F5')
+    // Picked as soon as there is a header, which is before the last rows are in.
+    await page.locator('.grid-hcell', { hasText: 'x' }).click()
+    await status('Query executed successfully.')
+    await page.keyboard.press('ControlOrMeta+C')
+    await expect.poll(async () => (await copied())?.split(eol).length).toBe(150000)
+    await app.evaluate(() => delete (globalThis as { copiedText?: string }).copiedText)
+    await run("select * from (values (1, 'ann', null), (2, 'bob', 'x'), (3, 'cy', 'y')) t(id, name, note) order by id")
+  })
+
+  it('moves and extends the selection with the keyboard', async () => {
+    await cell(0, 0).click()
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ArrowRight')
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied('bob')
+    await page.keyboard.press('Shift+ArrowDown')
+    await page.keyboard.press('Shift+ArrowRight')
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied(`bob\tx${eol}cy\ty`)
+    await page.keyboard.press('ControlOrMeta+A')
+    expect(await page.locator('.grid-cell.is-selected').count()).toBe(9)
+  })
+
+  it('copies from the right-click menu, keeping a selection that was clicked inside', async () => {
+    await cell(0, 0).click()
+    await cell(1, 1).click({ modifiers: ['Shift'] })
+    await menu(cell(1, 0), 'Copy with Headers')
+    await expectCopied(`id\tname${eol}1\tann${eol}2\tbob`)
+    // A right-click outside the selection moves it to that cell.
+    await menu(cell(2, 2), 'Copy')
+    await expectCopied('y')
+  })
+
+  it('copies through Edit > Copy as well', async () => {
+    await cell(2, 1).click()
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.copy())
+    await expectCopied('cy')
+  })
+
+  it('still copies text from the editor the usual way', async () => {
+    await page.locator('.monaco-editor').first().click()
+    await page.keyboard.press('ControlOrMeta+A')
+    await page.keyboard.press('ControlOrMeta+C')
+    // The editor uses the real clipboard, so nothing may have come through the grid's path.
+    await page.waitForTimeout(200)
+    expect(await copied()).toBeNull()
+  })
+})
+
+describe('the value viewer', () => {
+  beforeAll(async () => {
+    await run(
+      "select {'name': 'ann', 'tags': ['a', 'b', 'c'], 'home': {'city': 'Oslo'}} as person, " +
+        "repeat('x', 3000) as long_text, null as nothing, '{\"k\": [1, 2]}'::json as doc, range(450) as many"
+    )
+  })
+
+  const dialog = (): Locator => page.locator('dialog.value-viewer')
+
+  it('opens a struct as a tree on double-click', async () => {
+    await cell(0, 0).dblclick()
+    await dialog().waitFor()
+    // The first two levels start open.
+    const all = ['person', 'name', 'tags', '0', '1', '2', 'home', 'city']
+    expect(await dialog().locator('.value-key').allInnerTexts()).toEqual(all)
+    await expect(dialog().innerText()).resolves.toContain('Oslo')
+    await dialog().getByRole('button', { name: 'Collapse tags' }).click()
+    expect(await dialog().locator('.value-key').allInnerTexts()).toEqual(['person', 'name', 'tags', 'home', 'city'])
+    await expect(dialog().innerText()).resolves.toContain('[ 3 items ]')
+    await dialog().getByRole('button', { name: 'Expand tags' }).click()
+    expect(await dialog().locator('.value-key').allInnerTexts()).toEqual(all)
+    await dialog().getByRole('button', { name: 'Copy' }).click()
+    await expect
+      .poll(async () => JSON.parse((await copied()) ?? 'null') as unknown)
+      .toEqual({ name: 'ann', tags: ['a', 'b', 'c'], home: { city: 'Oslo' } })
+    await app.evaluate(() => delete (globalThis as { copiedText?: string }).copiedText)
+    await page.keyboard.press('Escape')
+    await dialog().waitFor({ state: 'detached' })
+  })
+
+  it('shows a long text in full, where the cell cuts it off', async () => {
+    expect((await cell(0, 1).innerText()).length).toBeLessThan(1100)
+    await cell(0, 1).click()
+    await page.keyboard.press('Enter')
+    await dialog().waitFor()
+    expect((await dialog().locator('.value-text').innerText()).length).toBe(3000)
+    await dialog().getByRole('button', { name: 'Close' }).click()
+    await dialog().waitFor({ state: 'detached' })
+    // The grid has the keyboard again.
+    await page.keyboard.press('ControlOrMeta+C')
+    await expect.poll(async () => (await copied())?.length).toBe(3000)
+  })
+
+  it('shows NULL, and a JSON column as a tree', async () => {
+    await menu(cell(0, 2), 'View Value')
+    await expect(dialog().locator('.value-viewer-body').innerText()).resolves.toBe('NULL')
+    await page.keyboard.press('Escape')
+    await dialog().waitFor({ state: 'detached' })
+
+    await cell(0, 3).dblclick()
+    expect(await dialog().locator('.value-key').allInnerTexts()).toEqual(['doc', 'k', '0', '1'])
+    await page.keyboard.press('Escape')
+    await dialog().waitFor({ state: 'detached' })
+  })
+
+  it('views the cell that was right-clicked, not the one the selection ends on', async () => {
+    await cell(0, 0).click()
+    await cell(0, 2).click({ modifiers: ['Shift'] })
+    await menu(cell(0, 0), 'View Value')
+    await expect(dialog().locator('.value-viewer-name').innerText()).resolves.toBe('person')
+    await page.keyboard.press('Escape')
+    await dialog().waitFor({ state: 'detached' })
+  })
+
+  it('keeps the app shortcuts away while it is open', async () => {
+    await cell(0, 1).dblclick()
+    await dialog().waitFor()
+    const tabs = await page.locator('.doc-tabs [role="tab"]').count()
+    await page.keyboard.press('ControlOrMeta+N')
+    await page.keyboard.press('F5')
+    await page.waitForTimeout(200)
+    expect(await page.locator('.doc-tabs [role="tab"]').count()).toBe(tabs)
+    await expect(dialog().locator('.value-viewer-name').innerText()).resolves.toBe('long_text')
+    await page.keyboard.press('Escape')
+    await dialog().waitFor({ state: 'detached' })
+  })
+
+  it('shows a long list a page at a time', async () => {
+    await cell(0, 4).dblclick()
+    expect(await dialog().locator('.value-key').count()).toBe(201)
+    await dialog().getByRole('button', { name: /^Show 200 more of 250$/ }).click()
+    expect(await dialog().locator('.value-key').count()).toBe(401)
+    await dialog().getByRole('button', { name: /^Show 50 more of 50$/ }).click()
+    expect(await dialog().locator('.value-key').count()).toBe(451)
+    await page.keyboard.press('Escape')
+    await dialog().waitFor({ state: 'detached' })
+  })
+})
+
+describe('Save Results As', () => {
+  it('saves the grid as CSV', async () => {
+    await run("select 1 as id, 'a,b' as name, null as nothing, [1, 2] as list union all select 2, '', 'x', []")
+    const path = join(outDir, 'out.csv')
+    await saveTo(path)
+    await menu(cell(0, 0), 'Save Results As…')
+    await status('out.csv')
+    expect(readFileSync(path, 'utf8')).toBe('\uFEFFid,name,nothing,list\n1,"a,b",,"[1,2]"\n2,"",x,[]\n')
+    expect(readdirSync(outDir)).toEqual(['out.csv'])
+  })
+
+  it('saves as JSON when the file is named .json, from the File menu command too', async () => {
+    const path = join(outDir, 'out.json')
+    await saveTo(path)
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('app:command', 'saveResults'))
+    await status('out.json')
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual([
+      { id: 1, name: 'a,b', nothing: null, list: [1, 2] },
+      { id: 2, name: '', nothing: 'x', list: [] }
+    ])
+  })
+
+  it('saves the result that was right-clicked when there are several', async () => {
+    await run('select 1 as first_result; select x as second_result from range(12000) t(x);')
+    const path = join(outDir, 'second.tsv')
+    await saveTo(path)
+    await menu(cell(0, 0, 1), 'Save Results As…')
+    await status('Saved 12,000 rows to')
+    const lines = readFileSync(path, 'utf8').split('\n')
+    expect(lines.slice(0, 3)).toEqual(['second_result', '0', '1'])
+    expect(lines).toHaveLength(12002)
+    expect(lines.at(-2)).toBe('11999')
+  })
+
+  it('says so and leaves nothing behind when the file cannot be written', async () => {
+    // A folder with something in it stands where the file should go: the rows are written, then cannot be put in place.
+    const path = join(outDir, 'blocked.csv')
+    mkdirSync(path)
+    writeFileSync(join(path, 'keep.txt'), 'x')
+    await saveTo(path)
+    await menu(cell(0, 0), 'Save Results As…')
+    await status('Could not save the results')
+    expect(readdirSync(outDir).filter((name) => name.endsWith('.part'))).toEqual([])
+    expect(readdirSync(path)).toEqual(['keep.txt'])
+    rmSync(path, { recursive: true })
+  })
+
+  it('does nothing when the dialog is cancelled', async () => {
+    await app.evaluate(({ dialog }) => {
+      dialog.showSaveDialog = async () => ({ canceled: true, filePath: '' })
+    })
+    const before = readdirSync(outDir).sort()
+    await menu(cell(0, 0), 'Save Results As…')
+    await page.waitForTimeout(300)
+    expect(readdirSync(outDir).sort()).toEqual(before)
+  })
+
+  it('says there is nothing to save before any query has run', async () => {
+    await page.keyboard.press('ControlOrMeta+N')
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('app:command', 'saveResults'))
+    await status('There are no results to save.')
+  })
+})

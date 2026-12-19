@@ -6,6 +6,10 @@ const api: DuckStudioApi = {
   platform: process.platform,
   pathForFile: (file) => webUtils.getPathForFile(file),
   chooseDatabase: (mode) => ipcRenderer.invoke('dialog:database', mode),
+  copyText: (text) => ipcRenderer.send('clipboard:write', text),
+  startExport: (suggestedName) => ipcRenderer.invoke('export:start', suggestedName),
+  writeExport: (id, text) => ipcRenderer.invoke('export:write', id, text),
+  endExport: (id, keep) => ipcRenderer.invoke('export:end', id, keep),
   connectEngine: () => ipcRenderer.send('engine:connect'),
   onCommand: (callback) => {
     const listener = (_event: unknown, command: AppCommand): void => callback(command)

@@ -1,6 +1,10 @@
-import type { QueryTab } from '../state'
+import { useCallback, useRef, useState } from 'react'
+import type { GridCell } from '../state'
+import type { QueryTab, ResultSet } from '../state'
 import { rowStore } from '../state'
 import { Grid, naturalGridHeight } from './Grid'
+import { ValueViewer } from './ValueViewer'
+import type { ViewedValue } from './ValueViewer'
 
 const STACKED_GRID_MAX_HEIGHT = 260
 const NO_ROWS: never[] = []
@@ -8,11 +12,27 @@ const NO_ROWS: never[] = []
 interface Props {
   tab: QueryTab
   onPane(pane: 'results' | 'messages'): void
+  /** Save Results As, for one result. */
+  onSave(result: ResultSet): void
 }
 
 /** The Results / Messages tabs under the editor. */
-export function ResultsPane({ tab, onPane }: Props) {
+export function ResultsPane({ tab, onPane, onSave }: Props) {
   const single = tab.results.length === 1
+  const [viewed, setViewed] = useState<ViewedValue | null>(null)
+
+  // The grids are memoised, so what they call must stay the same from one render to the next.
+  const latest = useRef({ tab, onSave })
+  latest.current = { tab, onSave }
+  const view = useCallback((key: string, { row, column }: GridCell) => {
+    const result = latest.current.tab.results.find((candidate) => candidate.key === key)
+    const value = rowStore.get(key)?.[row]?.[column]
+    if (result && value !== undefined) setViewed({ column: result.columns[column], row, value })
+  }, [])
+  const save = useCallback((key: string) => {
+    const result = latest.current.tab.results.find((candidate) => candidate.key === key)
+    if (result) latest.current.onSave(result)
+  }, [])
   return (
     <div className="results-pane">
       <div className="pane-tabs" role="tablist">
@@ -47,7 +67,14 @@ export function ResultsPane({ tab, onPane }: Props) {
               key={result.key}
               style={single ? undefined : { height: Math.min(STACKED_GRID_MAX_HEIGHT, naturalGridHeight(result.rowCount)) }}
             >
-              <Grid viewKey={result.key} columns={result.columns} rows={rowStore.get(result.key) ?? NO_ROWS} rowCount={result.rowCount} />
+              <Grid
+                viewKey={result.key}
+                columns={result.columns}
+                rows={rowStore.get(result.key) ?? NO_ROWS}
+                rowCount={result.rowCount}
+                onView={view}
+                onSave={save}
+              />
             </div>
           ))}
         </div>
@@ -60,6 +87,7 @@ export function ResultsPane({ tab, onPane }: Props) {
           ))}
         </div>
       )}
+      {viewed && <ValueViewer viewed={viewed} onClose={() => setViewed(null)} />}
     </div>
   )
 }

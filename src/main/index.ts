@@ -1,5 +1,8 @@
-import { join } from 'node:path'
-import { app, BrowserWindow, dialog, ipcMain, MessageChannelMain, shell, utilityProcess } from 'electron'
+import { randomBytes } from 'node:crypto'
+import { open, rename, rm } from 'node:fs/promises'
+import type { FileHandle } from 'node:fs/promises'
+import { basename, join } from 'node:path'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, MessageChannelMain, shell, utilityProcess } from 'electron'
 import type { UtilityProcess } from 'electron'
 import { installMenu } from './menu'
 
@@ -46,6 +49,12 @@ function createWindow(): void {
   window.once('ready-to-show', () => window.show())
   window.on('closed', () => {
     if (mainWindow === window) mainWindow = null
+    void abandonExports()
+  })
+  // The page that was writing them is gone, so nothing will finish these files.
+  window.webContents.on('render-process-gone', () => void abandonExports())
+  window.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) void abandonExports()
   })
 
   // The app is a single local page: nothing may navigate it away or open child windows.
@@ -99,7 +108,96 @@ ipcMain.handle('dialog:database', async (event, mode: unknown): Promise<string |
   return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]
 })
 
-app.on('before-quit', () => {
+ipcMain.on('clipboard:write', (event, text: unknown) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents || typeof text !== 'string') return
+  clipboard.writeText(text)
+})
+
+// --- Save Results As: the page sends the text, and it goes only to the file the user picked ---
+
+interface OpenExport {
+  path: string
+  /** Written here first, so a failed save does not leave half a file under the chosen name. */
+  partPath: string
+  file: FileHandle
+}
+
+const exportsOpen = new Map<number, OpenExport>()
+let nextExportId = 1
+
+/** Files being closed, renamed or removed right now. Quitting waits for them. */
+const exportsEnding = new Set<Promise<void>>()
+
+function endExport(id: number, keep: boolean): Promise<void> {
+  const ending = finishExport(id, keep)
+  exportsEnding.add(ending)
+  const done = (): void => void exportsEnding.delete(ending)
+  ending.then(done, done)
+  return ending
+}
+
+async function finishExport(id: number, keep: boolean): Promise<void> {
+  const open = exportsOpen.get(id)
+  if (!open) throw new Error('This file is no longer open for saving.')
+  exportsOpen.delete(id)
+  try {
+    await open.file.close()
+    if (keep) await rename(open.partPath, open.path)
+  } catch (error) {
+    await rm(open.partPath, { force: true }).catch(() => {})
+    throw error
+  }
+  if (!keep) await rm(open.partPath, { force: true })
+}
+
+/** Throws away every file that is still being written. */
+async function abandonExports(): Promise<void> {
+  await Promise.allSettled([...exportsOpen.keys()].map((id) => endExport(id, false)))
+}
+
+ipcMain.handle('export:start', async (event, suggestedName: unknown): Promise<{ id: number; path: string } | null> => {
+  const window = mainWindow
+  if (!window || event.sender !== window.webContents) return null
+  const result = await dialog.showSaveDialog(window, {
+    title: 'Save Results As',
+    defaultPath: typeof suggestedName === 'string' ? basename(suggestedName) : 'results.csv',
+    filters: [
+      { name: 'CSV (comma-separated)', extensions: ['csv'] },
+      { name: 'Tab-separated', extensions: ['tsv', 'txt'] },
+      { name: 'JSON', extensions: ['json'] }
+    ]
+  })
+  if (result.canceled || !result.filePath) return null
+  const path = result.filePath
+  // A name of its own, so it cannot be a file that is already there or one another save is writing.
+  const partPath = `${path}.${randomBytes(6).toString('hex')}.part`
+  const file = await open(partPath, 'wx')
+  const id = nextExportId++
+  exportsOpen.set(id, { path, partPath, file })
+  return { id, path }
+})
+
+ipcMain.handle('export:write', async (event, id: unknown, text: unknown): Promise<void> => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) return
+  const open = typeof id === 'number' ? exportsOpen.get(id) : undefined
+  if (!open || typeof text !== 'string') throw new Error('This file is no longer open for saving.')
+  await open.file.write(text)
+})
+
+ipcMain.handle('export:end', async (event, id: unknown, keep: unknown): Promise<void> => {
+  if (!mainWindow || event.sender !== mainWindow.webContents || typeof id !== 'number') return
+  await endExport(id, keep === true)
+})
+
+app.on('before-quit', (event) => {
+  // Half-written files are removed first; that takes a moment, so the quit waits for it.
+  if (exportsOpen.size > 0 || exportsEnding.size > 0) {
+    event.preventDefault()
+    void abandonExports()
+      .then(() => Promise.allSettled([...exportsEnding]))
+      .then(() => app.quit())
+    return
+  }
   quitting = true
   engine?.kill()
 })

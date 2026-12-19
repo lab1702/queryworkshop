@@ -1,7 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import type { CatalogDatabase, CatalogObject, ScriptAction } from '../../../shared/protocol'
 import type { EngineInfo, UnavailableDatabase } from '../state'
+import { ContextMenu } from './ContextMenu'
+import type { MenuItem, MenuState } from './ContextMenu'
 
 export interface DatabaseActions {
   open(mode: 'open' | 'readOnly' | 'create'): void
@@ -22,14 +24,6 @@ interface Props {
   catalog: CatalogDatabase[]
   unavailable: UnavailableDatabase[]
   actions: DatabaseActions
-}
-
-type MenuItem = { label: string; run(): void } | 'separator'
-
-interface MenuState {
-  x: number
-  y: number
-  items: MenuItem[]
 }
 
 interface NodeProps {
@@ -124,78 +118,6 @@ function TreeNode(props: NodeProps) {
       </div>
       {open && children}
     </>
-  )
-}
-
-/** A right-click menu. Closes on a choice, Escape, a click elsewhere, or when the window loses focus. */
-function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): void }) {
-  const ref = useRef<HTMLDivElement>(null)
-  const [position, setPosition] = useState({ left: menu.x, top: menu.y })
-  const returnFocus = useRef<Element | null>(null)
-
-  useLayoutEffect(() => {
-    const element = ref.current!
-    returnFocus.current = document.activeElement
-    // Keep the whole menu inside the window.
-    setPosition({
-      left: Math.max(0, Math.min(menu.x, window.innerWidth - element.offsetWidth - 4)),
-      top: Math.max(0, Math.min(menu.y, window.innerHeight - element.offsetHeight - 4))
-    })
-    element.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
-  }, [menu])
-
-  useEffect(() => {
-    const onPointerDown = (event: PointerEvent): void => {
-      if (!ref.current?.contains(event.target as Node)) onClose()
-    }
-    window.addEventListener('pointerdown', onPointerDown, true)
-    window.addEventListener('blur', onClose)
-    window.addEventListener('resize', onClose)
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown, true)
-      window.removeEventListener('blur', onClose)
-      window.removeEventListener('resize', onClose)
-    }
-  }, [onClose])
-
-  const close = (): void => {
-    onClose()
-    if (returnFocus.current instanceof HTMLElement) returnFocus.current.focus()
-  }
-
-  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])
-    const index = items.indexOf(document.activeElement as HTMLElement)
-    if (event.key === 'Escape' || event.key === 'Tab') close()
-    else if (event.key === 'ArrowDown') items[(index + 1) % items.length]?.focus()
-    else if (event.key === 'ArrowUp') items[(index - 1 + items.length) % items.length]?.focus()
-    else if (event.key === 'Home') items[0]?.focus()
-    else if (event.key === 'End') items.at(-1)?.focus()
-    else return
-    event.preventDefault()
-    event.stopPropagation()
-  }
-
-  return (
-    <div className="context-menu" role="menu" ref={ref} style={position} onKeyDown={onKeyDown}>
-      {menu.items.map((item, index) =>
-        item === 'separator' ? (
-          <div className="context-menu-separator" role="separator" key={index} />
-        ) : (
-          <button
-            className="context-menu-item"
-            role="menuitem"
-            key={index}
-            onClick={() => {
-              close()
-              item.run()
-            }}
-          >
-            {item.label}
-          </button>
-        )
-      )}
-    </div>
   )
 }
 

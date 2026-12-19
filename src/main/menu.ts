@@ -29,6 +29,8 @@ export function installMenu(getWindow: () => BrowserWindow | null): void {
         command('Open Database &Read-Only…', 'openDatabaseReadOnly'),
         command('New &Database…', 'newDatabase'),
         { type: 'separator' },
+        command('&Save Results As…', 'saveResults'),
+        { type: 'separator' },
         process.platform === 'darwin' ? { role: 'close' } : { role: 'quit', label: 'E&xit' }
       ]
     },

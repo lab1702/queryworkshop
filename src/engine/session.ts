@@ -1,14 +1,19 @@
 import { existsSync } from 'node:fs'
 import { basename, extname, resolve } from 'node:path'
 import {
+  DuckDBArrayType,
   DuckDBConnection,
   DuckDBInstance,
+  DuckDBListType,
+  DuckDBMapType,
   DuckDBResult,
+  DuckDBStructType,
   DuckDBTypeId,
   JsonDuckDBValueConverter,
   ResultReturnType,
   version
 } from '@duckdb/node-api'
+import type { DuckDBType } from '@duckdb/node-api'
 import { joinScript, splitBatches, splitScript } from '../shared/batches'
 import { PREVIEW_ROWS } from '../shared/files'
 import { sameTokens } from '../shared/tokens'
@@ -19,6 +24,7 @@ import type {
   CellValue,
   ColumnInfo,
   FormatResult,
+  NumberShape,
   RunEvent,
   RunRequest,
   RunStatus,
@@ -44,6 +50,28 @@ const NUMERIC_TYPES = new Set<DuckDBTypeId>([
   DuckDBTypeId.DOUBLE,
   DuckDBTypeId.DECIMAL
 ])
+
+/** Where a type has numbers in it, however deeply nested. */
+function numberShape(type: DuckDBType): NumberShape | undefined {
+  if (NUMERIC_TYPES.has(type.typeId)) return 'number'
+  if (type instanceof DuckDBListType || type instanceof DuckDBArrayType) {
+    const list = numberShape(type.valueType)
+    return list && { list }
+  }
+  if (type instanceof DuckDBStructType) {
+    const fields = type.entryNames.flatMap((name, i): [string, NumberShape][] => {
+      const shape = numberShape(type.entryTypes[i])
+      return shape ? [[name, shape]] : []
+    })
+    return fields.length > 0 ? { struct: Object.fromEntries(fields) } : undefined
+  }
+  if (type instanceof DuckDBMapType) {
+    const key = numberShape(type.keyType)
+    const value = numberShape(type.valueType)
+    return key || value ? { map: { key, value } } : undefined
+  }
+  return undefined
+}
 
 interface ActiveRun {
   runId: string
@@ -581,8 +609,10 @@ export class EngineSession {
     const types = result.columnTypes()
     const columns: ColumnInfo[] = names.map((name, i) => ({
       name,
-      type: String(types[i]),
-      align: NUMERIC_TYPES.has(types[i].typeId) ? 'right' : 'left'
+      // A named type such as JSON says VARCHAR of itself; its name is what the user wrote.
+      type: types[i].alias ?? String(types[i]),
+      align: NUMERIC_TYPES.has(types[i].typeId) ? 'right' : 'left',
+      numbers: numberShape(types[i])
     }))
     emit({ ...scope, type: 'resultStart', resultId, columns })
 
