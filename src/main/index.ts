@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto'
-import { open, rename, rm } from 'node:fs/promises'
+import { open, rename, rm, stat } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, MessageChannelMain, shell, utilityProcess } from 'electron'
 import type { UtilityProcess } from 'electron'
+import { MAX_RECENT_FILES } from '../shared/files'
 import { installMenu } from './menu'
 import { isTextEncoding, readTextFile, writeTextFile } from './textFiles'
 
@@ -107,6 +108,24 @@ ipcMain.handle('dialog:database', async (event, mode: unknown): Promise<string |
     filters: DATABASE_FILTERS
   })
   return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]
+})
+
+// The page keeps the list of recent files; the menu that shows it is built here.
+ipcMain.on('recent:set', (event, paths: unknown) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents || !Array.isArray(paths)) return
+  const recent = paths.filter((path): path is string => typeof path === 'string').slice(0, MAX_RECENT_FILES)
+  installMenu(() => mainWindow, recent)
+})
+
+ipcMain.handle('file:gone', async (event, path: unknown): Promise<boolean> => {
+  if (!mainWindow || event.sender !== mainWindow.webContents || typeof path !== 'string') return false
+  const missing = (target: string): Promise<boolean> =>
+    stat(target).then(
+      () => false,
+      (error: NodeJS.ErrnoException) => error.code === 'ENOENT'
+    )
+  // Gone only if the folder can be seen and the file is not in it.
+  return (await missing(path)) && !(await missing(dirname(path)))
 })
 
 const SQL_FILTER = { name: 'SQL Files', extensions: ['sql'] }

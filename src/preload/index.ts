@@ -24,6 +24,13 @@ const api: DuckStudioApi = {
   readTextFile: (path) => invoke('file:read', path),
   writeTextFile: (path, text, encoding) => invoke('file:write', path, text, encoding),
   confirmSave: (name) => invoke('dialog:confirmSave', name),
+  setRecentFiles: (paths) => ipcRenderer.send('recent:set', paths),
+  onOpenRecent: (callback) => {
+    const listener = (_event: unknown, path: string): void => callback(path)
+    ipcRenderer.on('app:openRecent', listener)
+    return () => ipcRenderer.removeListener('app:openRecent', listener)
+  },
+  fileIsGone: (path) => invoke('file:gone', path),
   copyText: (text) => ipcRenderer.send('clipboard:write', text),
   startExport: (suggestedName) => invoke('export:start', suggestedName),
   writeExport: (id, text) => invoke('export:write', id, text),

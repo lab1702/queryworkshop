@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
-import { fileKind, fileName, previewScript, previewStatement } from '../src/shared/files'
+import { MAX_RECENT_FILES, fileKind, fileName, previewScript, previewStatement, withRecent } from '../src/shared/files'
 import type { RunEvent } from '../src/shared/protocol'
 
 describe('fileKind', () => {
@@ -103,5 +103,25 @@ describe('preview queries against real files', () => {
     expect(previewStatement('/x/shop.duckdb')).toBeNull()
     expect(previewStatement("/x/it's.csv")).toBe("SELECT * FROM read_csv('/x/it''s.csv') LIMIT 1000;")
     expect(previewStatement('/x/a*b?[c].csv')).toBe("SELECT * FROM read_csv('/x/a[*]b[?][[]c].csv') LIMIT 1000;")
+  })
+})
+
+describe('withRecent', () => {
+  const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
+
+  it('puts the file first and lists it once', () => {
+    const paths = (list: { path: string }[]): string[] => list.map((entry) => entry.path)
+    const of = (...names: string[]): { path: string }[] => names.map((path) => ({ path }))
+    expect(paths(withRecent([], { path: 'a.sql' }, same))).toEqual(['a.sql'])
+    expect(paths(withRecent(of('a.sql', 'b.sql'), { path: 'c.sql' }, same))).toEqual(['c.sql', 'a.sql', 'b.sql'])
+    expect(paths(withRecent(of('a.sql', 'b.sql', 'c.sql'), { path: 'B.SQL' }, same))).toEqual(['B.SQL', 'a.sql', 'c.sql'])
+  })
+
+  it('drops the oldest once the list is full', () => {
+    const full = Array.from({ length: MAX_RECENT_FILES }, (_, index) => ({ path: `${index}.sql` }))
+    const next = withRecent(full, { path: 'new.sql' }, same).map((entry) => entry.path)
+    expect(next).toHaveLength(MAX_RECENT_FILES)
+    expect(next[0]).toBe('new.sql')
+    expect(next).not.toContain(`${MAX_RECENT_FILES - 1}.sql`)
   })
 })

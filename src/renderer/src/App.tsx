@@ -11,6 +11,7 @@ import { ResultsPane } from './components/ResultsPane'
 import { StatusBar } from './components/StatusBar'
 import { engine } from './engineClient'
 import { letterOf } from './keys'
+import { clearRecent, forgetRecent, noteRecent, publishRecent, recentKind } from './recent'
 import {
   activeGrid,
   dropRows,
@@ -222,6 +223,7 @@ export function App() {
           // A window on a file is only restored if its text was kept, even when that text is empty.
           saveSql(tabId, editor.snapshot(tabId).text)
         }
+        noteRecent(file.path, 'sql')
       } catch (error) {
         failed(`Could not save "${file ? fileName(file.path) : tab.title}"`, error)
         return false
@@ -302,6 +304,7 @@ export function App() {
         const tab = current.tabs.find((t) => t.id === current.activeId)
         const moved = tab && tab.status !== 'running' ? await useTabDatabase(tab.id, result.name) : null
         if (moved && 'error' in moved) return { notice: problem(moved.error) }
+        noteRecent(path, 'database')
         const text = result.alreadyAttached
           ? `"${result.name}" is already open${result.readOnly ? ' (read-only)' : ''}.`
           : `Opened "${result.name}"${result.readOnly ? ' read-only' : ''}.`
@@ -333,7 +336,10 @@ export function App() {
   const openScript = useCallback(async (path: string): Promise<Notice | null> => {
     const openIn = (): boolean => {
       const open = stateRef.current.tabs.find((tab) => tab.file && samePath(tab.file.path, path))
-      if (open) dispatch({ type: 'activate', id: open.id })
+      if (open) {
+        dispatch({ type: 'activate', id: open.id })
+        noteRecent(open.file!.path, 'sql')
+      }
       return open !== undefined
     }
     if (openIn()) return null
@@ -345,6 +351,7 @@ export function App() {
       const id = crypto.randomUUID()
       const kept = stageSql(id, file.text)
       dispatch({ type: 'newTab', id, file: { path, encoding: file.encoding } })
+      noteRecent(path, 'sql')
       if (!kept) {
         // Said again here, because opening the window cleared what the status bar said.
         return {
@@ -615,6 +622,9 @@ export function App() {
         case 'saveFileAs':
           void saveTab(tab.id, true)
           break
+        case 'clearRecent':
+          clearRecent()
+          break
         case 'nextQuery':
         case 'previousQuery': {
           const index = current.tabs.indexOf(tab)
@@ -702,6 +712,27 @@ export function App() {
   }, [state.notice])
 
   useEffect(() => window.duckstudio.onCommand((command) => runCommand(command, 'menu')), [runCommand])
+
+  // File > Open Recent.
+  useEffect(() => publishRecent(), [])
+  useEffect(
+    () =>
+      window.duckstudio.onOpenRecent(async (path) => {
+        if (document.querySelector('dialog[open]')) return
+        // A script that is open in a window is gone to, whatever has become of its file.
+        const open = stateRef.current.tabs.some((tab) => tab.file && samePath(tab.file.path, path))
+        if (!open && (await window.duckstudio.fileIsGone(path).catch(() => false))) {
+          forgetRecent(path)
+          const text = `"${fileName(path)}" is no longer there. It has been taken off the recent list.`
+          dispatch({ type: 'notice', notice: { text, detail: path, error: true } })
+          return
+        }
+        // Opened as what it was last time, which its name need not say.
+        const notice = recentKind(path) === 'database' ? (await attachDatabase(path, 'open')).notice : await openScript(path)
+        if (notice) dispatch({ type: 'notice', notice })
+      }),
+    [attachDatabase, openScript]
+  )
 
   const startsDirty = useCallback((tabId: string) => stateRef.current.tabs.find((tab) => tab.id === tabId)?.dirty ?? false, [])
   const onDirty = useCallback((tabId: string, dirty: boolean) => dispatch({ type: 'tabDirty', tabId, dirty }), [])

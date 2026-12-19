@@ -32,6 +32,17 @@ export function fileName(path: string): string {
   return path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1)
 }
 
+/** How many files File > Open Recent lists. */
+export const MAX_RECENT_FILES = 10
+
+/**
+ * The recent list with `path` put first. A file is listed once, however often
+ * it is opened; `same` says whether two paths are the same file.
+ */
+export function withRecent<T extends { path: string }>(list: T[], file: T, same: (a: string, b: string) => boolean): T[] {
+  return [file, ...list.filter((entry) => !same(entry.path, file.path))].slice(0, MAX_RECENT_FILES)
+}
+
 /** Decides by the file's extension; null for a file DuckStudio does not know how to open. */
 export function fileKind(path: string): FileKind | null {
   let name = fileName(path).toLowerCase()

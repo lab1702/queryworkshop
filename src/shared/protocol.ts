@@ -165,6 +165,7 @@ export type AppCommand =
   | 'openFile'
   | 'saveFile'
   | 'saveFileAs'
+  | 'clearRecent'
 
 /** Exposed on `window.duckstudio` by the preload script. */
 export interface DuckStudioApi {
@@ -182,6 +183,15 @@ export interface DuckStudioApi {
   writeTextFile(path: string, text: string, encoding: TextEncoding): Promise<void>
   /** Asks whether to save a script's changes before its window closes. */
   confirmSave(name: string): Promise<'save' | 'discard' | 'cancel'>
+  /** Tells the main process what File > Open Recent should list, most recent first. */
+  setRecentFiles(paths: string[]): void
+  /** Called when a file is picked from File > Open Recent. Returns a function that removes the listener. */
+  onOpenRecent(callback: (path: string) => void): () => void
+  /**
+   * True when the file is gone although its folder is there. False for a file
+   * that cannot be looked at right now, such as one on a drive that is not connected.
+   */
+  fileIsGone(path: string): Promise<boolean>
   /** Puts text on the clipboard. */
   copyText(text: string): void
   /**

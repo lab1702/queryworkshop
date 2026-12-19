@@ -1,0 +1,180 @@
+/** File > Open Recent in the real app. Menu items are clicked through Electron's menu, as the user's click does. */
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { _electron as electron } from 'playwright-core'
+import type { ElectronApplication, Page } from 'playwright-core'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+const root = resolve(__dirname, '../..')
+
+let app: ElectronApplication
+let page: Page
+let userData: string
+let dir: string
+
+const file = (name: string): string => join(dir, name)
+const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const activeTitle = (): Promise<string> => page.locator('.doc-tabs [role="tab"][aria-selected="true"]').innerText()
+const tabTitles = (): Promise<string[]> => page.locator('.doc-tabs [role="tab"]').allInnerTexts()
+
+async function launch(): Promise<void> {
+  app = await electron.launch({
+    args: [root],
+    cwd: root,
+    env: { ...(process.env as Record<string, string>), DUCKSTUDIO_USER_DATA: userData }
+  })
+  page = await app.firstWindow()
+  await page.locator('.monaco-editor').first().waitFor()
+  await status('DuckDB v')
+}
+
+/** The labels under File > Open Recent, without the number in front and with && read as &. */
+const recent = (): Promise<string[]> =>
+  app.evaluate(({ Menu }) => {
+    const fileMenu = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === 'File')!
+    const submenu = fileMenu.submenu!.items.find((item) => item.label.replace('&', '') === 'Open Recent')!
+    return submenu.submenu!.items
+      .filter((item) => item.type === 'normal')
+      .map((item) => item.label.replace(/^&\d {2}/, '').replaceAll('&&', '\u0000').replace('&', '').replaceAll('\u0000', '&'))
+  })
+
+async function clickRecent(label: string): Promise<void> {
+  await app.evaluate(({ Menu, BrowserWindow }, wanted) => {
+    const fileMenu = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === 'File')!
+    const submenu = fileMenu.submenu!.items.find((item) => item.label.replace('&', '') === 'Open Recent')!
+    const item = submenu.submenu!.items.find((entry) => entry.label.replace(/^&\d {2}/, '').replaceAll('&&', '\u0000').replace('&', '').replaceAll('\u0000', '&') === wanted)
+    if (!item) throw new Error(`No recent item ${wanted}`)
+    item.click(undefined, BrowserWindow.getAllWindows()[0], undefined)
+  }, label)
+}
+
+async function open(...paths: string[]): Promise<void> {
+  await app.evaluate(({ dialog }, filePaths) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths })
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: filePaths[0] })
+  }, paths)
+  await page.keyboard.press('ControlOrMeta+O')
+}
+
+beforeAll(async () => {
+  userData = mkdtempSync(join(tmpdir(), 'duckstudio-e2e-'))
+  dir = mkdtempSync(join(tmpdir(), 'duckstudio-recent-'))
+  writeFileSync(file('one.sql'), 'select 1;')
+  writeFileSync(file('two & more.sql'), 'select 2;')
+  writeFileSync(file('data.csv'), 'a\n1\n')
+  await launch()
+})
+
+afterAll(async () => {
+  await app?.close()
+  rmSync(userData, { recursive: true, force: true, maxRetries: 5 })
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+})
+
+describe('Open Recent', () => {
+  it('starts with nothing to offer', async () => {
+    expect(await recent()).toEqual(['No Recent Files'])
+  })
+
+  it('lists scripts and databases as they are opened, most recent first, but not data files', async () => {
+    await open(file('one.sql'))
+    await expect.poll(recent).toEqual([file('one.sql'), 'Clear Recent Files'])
+    await open(file('two & more.sql'), file('data.csv'))
+    await expect.poll(recent).toEqual([file('two & more.sql'), file('one.sql'), 'Clear Recent Files'])
+    await open(file('made.duckdb'))
+    // A database file that is not there is not opened by Open, so make one.
+    await status('Could not open "made.duckdb"')
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+    }, file('made.duckdb'))
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('app:command', 'newDatabase'))
+    await status('Opened "made"')
+    await expect.poll(recent).toEqual([file('made.duckdb'), file('two & more.sql'), file('one.sql'), 'Clear Recent Files'])
+  })
+
+  it('moves a file to the top when it is opened again or saved under a new name', async () => {
+    await open(file('one.sql'))
+    await expect.poll(async () => (await recent())[0]).toBe(file('one.sql'))
+    await expect.poll(activeTitle).toBe('one.sql')
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+    }, file('three.sql'))
+    await page.keyboard.press('ControlOrMeta+Shift+S')
+    await expect.poll(activeTitle).toBe('three.sql')
+    expect((await recent()).slice(0, 2)).toEqual([file('three.sql'), file('one.sql')])
+  })
+
+  it('opens the file picked from the menu', async () => {
+    await clickRecent(file('one.sql'))
+    await expect.poll(activeTitle).toBe('one.sql')
+    expect((await recent())[0]).toBe(file('one.sql'))
+  })
+
+  it('is still there after a restart, and goes to a database that is open', async () => {
+    await app.close()
+    await launch()
+    const expected = [file('one.sql'), file('three.sql'), file('made.duckdb'), file('two & more.sql'), 'Clear Recent Files']
+    await expect.poll(recent).toEqual(expected)
+    // The database was open when the app closed, so it is open again; picking it says so.
+    await page.locator('.explorer-tree .tree-label', { hasText: /^made$/ }).waitFor()
+    await clickRecent(file('made.duckdb'))
+    await status('"made" is already open')
+    expect((await recent())[0]).toBe(file('made.duckdb'))
+  })
+
+  it('opens a database from the list again after it was detached', async () => {
+    await page.locator('.monaco-editor').first().click()
+    await page.keyboard.press('ControlOrMeta+A')
+    await page.keyboard.insertText('use memory; detach made;')
+    await page.keyboard.press('F5')
+    await status('Query executed successfully.')
+    await page.locator('.explorer-tree .tree-label', { hasText: /^made$/ }).waitFor({ state: 'detached' })
+    await clickRecent(file('made.duckdb'))
+    await status('Opened "made".')
+    await page.locator('.explorer-tree .tree-label', { hasText: /^made$/ }).waitFor()
+  })
+
+  it('reopens a script saved under a name that does not end in .sql', async () => {
+    await page.keyboard.press('ControlOrMeta+N')
+    await page.keyboard.insertText('select 99 as odd_name;')
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+    }, file('notes.txt'))
+    await page.keyboard.press('ControlOrMeta+S')
+    await expect.poll(activeTitle).toBe('notes.txt')
+    await page.keyboard.press('ControlOrMeta+F4')
+    await expect.poll(tabTitles).not.toContain('notes.txt')
+    await clickRecent(file('notes.txt'))
+    await expect.poll(activeTitle).toBe('notes.txt')
+  })
+
+  it('goes to the window of a script whose file has since been deleted, and keeps it listed', async () => {
+    rmSync(file('notes.txt'))
+    await page.locator('.doc-tabs [role="tab"]').first().click()
+    await clickRecent(file('notes.txt'))
+    await expect.poll(activeTitle).toBe('notes.txt')
+    expect(await recent()).toContain(file('notes.txt'))
+  })
+
+  it('takes a file that is gone off the list and says so', async () => {
+    // Not open in any window, or the window would be gone to instead.
+    await page.locator('.doc-tabs [role="tab"]', { hasText: 'two & more.sql' }).click()
+    await page.keyboard.press('ControlOrMeta+F4')
+    await expect.poll(tabTitles).not.toContain('two & more.sql')
+    rmSync(file('two & more.sql'))
+    const tabs = await tabTitles()
+    await clickRecent(file('two & more.sql'))
+    await status('"two & more.sql" is no longer there')
+    await expect.poll(recent).not.toContain(file('two & more.sql'))
+    expect(await tabTitles()).toEqual(tabs)
+  })
+
+  it('forgets everything on Clear Recent Files', async () => {
+    await clickRecent('Clear Recent Files')
+    await expect.poll(recent).toEqual(['No Recent Files'])
+    await app.close()
+    await launch()
+    expect(await recent()).toEqual(['No Recent Files'])
+  })
+})

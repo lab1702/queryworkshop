@@ -14,6 +14,7 @@ query, press F5 and read the grid.
   (Ctrl+Shift+S) write the query window to a `.sql` file. A window on a file is named after it,
   shows `*` while it has unsaved changes, and asks before it closes with them. A file keeps the
   encoding (UTF-8, with or without a mark, or UTF-16) and the line endings it came in
+- File > Open Recent lists the last ten scripts and database files you opened or saved
 - Open Database, Open Database Read-Only and New Database, from the File menu or by
   right-clicking in Object Explorer; several files can be open side by side
 - A database dropdown per query window, as in SSMS; `USE` in a script moves it too
@@ -70,7 +71,7 @@ name to keep its spelling.
 
 ## Not yet
 
-A recent-files list, export to Parquet, graphical query plans, installers.
+Export to Parquet, graphical query plans, installers.
 
 ## Development
 

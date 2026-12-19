@@ -9,13 +9,19 @@ import type { AppCommand } from '../shared/protocol'
  * renderer also ignores a menu command that immediately follows the same
  * command from the keyboard.
  */
-export function installMenu(getWindow: () => BrowserWindow | null): void {
+export function installMenu(getWindow: () => BrowserWindow | null, recent: string[] = []): void {
   const command = (label: string, id: AppCommand, accelerator?: string): MenuItemConstructorOptions => ({
     label,
     accelerator,
     registerAccelerator: false,
     click: () => getWindow()?.webContents.send('app:command', id)
   })
+
+  const recentItems: MenuItemConstructorOptions[] = recent.map((path, index) => ({
+    // An & in a label marks the next letter as its shortcut; doubled, it is just an &.
+    label: `${index < 9 ? `&${index + 1}  ` : ''}${path.replaceAll('&', '&&')}`,
+    click: () => getWindow()?.webContents.send('app:openRecent', path)
+  }))
 
   const template: MenuItemConstructorOptions[] = [
     ...(process.platform === 'darwin' ? [{ role: 'appMenu' } as MenuItemConstructorOptions] : []),
@@ -24,6 +30,13 @@ export function installMenu(getWindow: () => BrowserWindow | null): void {
       submenu: [
         command('&New Query', 'newQuery', 'CmdOrCtrl+N'),
         command('&Open…', 'openFile', 'CmdOrCtrl+O'),
+        {
+          label: 'Open &Recent',
+          submenu:
+            recent.length === 0
+              ? [{ label: 'No Recent Files', enabled: false }]
+              : [...recentItems, { type: 'separator' }, command('&Clear Recent Files', 'clearRecent')]
+        },
         command('&Save', 'saveFile', 'CmdOrCtrl+S'),
         command('Save &As…', 'saveFileAs', 'CmdOrCtrl+Shift+S'),
         command('&Close Query', 'closeQuery', 'CmdOrCtrl+F4'),
