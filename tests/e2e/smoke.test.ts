@@ -1,0 +1,143 @@
+/**
+ * Launches the built app and drives it like a user: type a query, press F5,
+ * read the grid. Run with `npm run test:e2e` (builds first).
+ */
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { _electron as electron } from 'playwright-core'
+import type { ElectronApplication, Page } from 'playwright-core'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+const root = resolve(__dirname, '../..')
+const screenshots = join(root, 'test-results')
+
+let app: ElectronApplication
+let page: Page
+let userData: string
+const consoleErrors: string[] = []
+
+async function replaceScript(sql: string): Promise<void> {
+  await page.locator('.monaco-editor').first().click()
+  await page.keyboard.press('ControlOrMeta+A')
+  await page.keyboard.press('Delete')
+  await page.keyboard.insertText(sql)
+}
+
+beforeAll(async () => {
+  mkdirSync(screenshots, { recursive: true })
+  userData = mkdtempSync(join(tmpdir(), 'duckstudio-e2e-'))
+  app = await electron.launch({
+    args: [root],
+    cwd: root,
+    env: { ...(process.env as Record<string, string>), DUCKSTUDIO_USER_DATA: userData }
+  })
+  page = await app.firstWindow()
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text())
+  })
+  page.on('pageerror', (error) => consoleErrors.push(String(error)))
+  await page.locator('.monaco-editor').first().waitFor()
+  await page.locator('.status-bar', { hasText: 'DuckDB v' }).waitFor()
+})
+
+afterAll(async () => {
+  await app?.close()
+  if (userData) rmSync(userData, { recursive: true, force: true, maxRetries: 5 })
+})
+
+describe('DuckStudio', () => {
+  it('connects to an in-memory database on launch', async () => {
+    await expect(page.locator('.status-bar').innerText()).resolves.toContain('(in-memory)')
+    await expect(page.locator('.explorer-tree').innerText()).resolves.toContain('memory')
+  })
+
+  it('runs the script on F5 and shows the result grid', async () => {
+    await replaceScript("select 42 as answer, 'duck' as name, null as nothing")
+    await page.keyboard.press('F5')
+    await page.locator('.status-bar', { hasText: 'Query executed successfully.' }).waitFor()
+    expect(await page.locator('.grid-hcell').allInnerTexts()).toEqual(['answer', 'name', 'nothing'])
+    expect(await page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['42', 'duck', 'NULL'])
+    await expect(page.locator('.status-bar').innerText()).resolves.toMatch(/\b1 row$/)
+    await page.screenshot({ path: join(screenshots, 'query.png') })
+  })
+
+  it('runs only the selection when there is one', async () => {
+    await replaceScript('select 1 as first_only\nselect broken from')
+    await page.keyboard.press('ControlOrMeta+Home')
+    await page.keyboard.press('Shift+End')
+    await page.keyboard.press('ControlOrMeta+E')
+    await page.locator('.status-bar', { hasText: 'Query executed successfully.' }).waitFor()
+    expect(await page.locator('.grid-hcell').allInnerTexts()).toEqual(['first_only'])
+  })
+
+  it('shows several result sets, messages, and new tables in Object Explorer', async () => {
+    await replaceScript(
+      'create table ducks(id int, name varchar);\n' +
+        "insert into ducks values (1, 'Mallard'), (2, 'Pekin');\n" +
+        'select * from ducks order by id;\n' +
+        'select count(*) as n from ducks;'
+    )
+    await page.keyboard.press('F5')
+    await page.locator('.status-bar', { hasText: 'Query executed successfully.' }).waitFor()
+    expect(await page.locator('.grid').count()).toBe(2)
+    await page.locator('.explorer-tree', { hasText: 'main.ducks' }).waitFor()
+
+    await page.getByRole('tab', { name: 'Messages' }).click()
+    const messages = await page.getByTestId('messages').innerText()
+    expect(messages).toContain('(2 rows affected)')
+    expect(messages).toContain('(2 rows)')
+    await page.screenshot({ path: join(screenshots, 'multi.png') })
+  })
+
+  it('switches to Messages and reports the error when a query fails', async () => {
+    await replaceScript('select * from no_such_table')
+    await page.keyboard.press('F5')
+    await page.locator('.status-bar', { hasText: 'Query completed with errors.' }).waitFor()
+    await expect(page.getByTestId('messages').innerText()).resolves.toContain('no_such_table')
+  })
+
+  it('runs a script with a comment header and GO separators', async () => {
+    await replaceScript("-- nightly load\nGO\nselect 'line1' || chr(10) || 'line2' as two_lines\nGO\n-- done")
+    await page.keyboard.press('F5')
+    await page.locator('.status-bar', { hasText: 'Query executed successfully.' }).waitFor()
+    expect(await page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['line1↵line2'])
+  })
+
+  it('keeps the grid scroll position when switching to Messages and back', async () => {
+    await replaceScript('select * from range(5000)')
+    await page.keyboard.press('F5')
+    await page.locator('.status-bar', { hasText: 'Query executed successfully.' }).waitFor()
+    await page.locator('.grid').evaluate((grid) => grid.scrollTo(0, 22 * 3000))
+    await page.locator('.grid-rownum', { hasText: /^3001$/ }).waitFor()
+    await page.getByRole('tab', { name: 'Messages' }).click()
+    await page.getByRole('tab', { name: 'Results' }).click()
+    await page.locator('.grid-rownum', { hasText: /^3001$/ }).waitFor()
+  })
+
+  it('cancels a long query from the toolbar', async () => {
+    await replaceScript('select count(*) from range(100000000000) t(i) where i % 7 = 3')
+    await page.keyboard.press('F5')
+    await page.locator('.status-bar', { hasText: 'Executing query' }).waitFor()
+    await page.getByRole('button', { name: 'Cancel Executing Query' }).click()
+    await page.locator('.status-bar', { hasText: 'Query was cancelled.' }).waitFor()
+  })
+
+  it('opens a new query tab with Ctrl+N and hides results with Ctrl+R', async () => {
+    await page.keyboard.press('ControlOrMeta+N')
+    await page.locator('.doc-tab', { hasText: 'SQLQuery2.sql' }).waitFor()
+    expect(await page.locator('.doc-tab').count()).toBe(2)
+    await page.keyboard.press('Control+Tab')
+    await expect(page.locator('.doc-tab.is-active').innerText()).resolves.toContain('SQLQuery1.sql')
+    await page.keyboard.press('Control+Shift+Tab')
+    await expect(page.locator('.doc-tab.is-active').innerText()).resolves.toContain('SQLQuery2.sql')
+    await page.keyboard.press('ControlOrMeta+R')
+    expect(await page.locator('.results-pane').count()).toBe(0)
+    await page.keyboard.press('ControlOrMeta+R')
+    expect(await page.locator('.results-pane').count()).toBe(1)
+  })
+
+  it('logs no errors to the console', () => {
+    expect(consoleErrors).toEqual([])
+  })
+})

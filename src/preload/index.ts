@@ -1,0 +1,24 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import { ENGINE_PORT_MESSAGE } from '../shared/protocol'
+import type { AppCommand, DuckStudioApi } from '../shared/protocol'
+
+const api: DuckStudioApi = {
+  platform: process.platform,
+  connectEngine: () => ipcRenderer.send('engine:connect'),
+  onCommand: (callback) => {
+    const listener = (_event: unknown, command: AppCommand): void => callback(command)
+    ipcRenderer.on('app:command', listener)
+    return () => ipcRenderer.removeListener('app:command', listener)
+  },
+  onEngineExited: (callback) => {
+    ipcRenderer.on('engine:exited', () => callback())
+  }
+}
+
+contextBridge.exposeInMainWorld('duckstudio', api)
+
+// Message ports cannot cross the context bridge, so the engine port is passed
+// on to the page with window.postMessage.
+ipcRenderer.on('engine:port', (event) => {
+  window.postMessage({ type: ENGINE_PORT_MESSAGE }, '*', event.ports)
+})

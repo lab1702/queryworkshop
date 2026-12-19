@@ -1,0 +1,58 @@
+import { useEffect, useState } from 'react'
+import type { EngineInfo, QueryTab } from '../state'
+
+interface Props {
+  engine: EngineInfo
+  tab: QueryTab
+}
+
+function clock(ms: number): string {
+  const total = Math.floor(ms / 1000)
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `${pad(Math.floor(total / 3600))}:${pad(Math.floor(total / 60) % 60)}:${pad(total % 60)}`
+}
+
+function statusText(engine: EngineInfo, tab: QueryTab): string {
+  switch (tab.status) {
+    case 'running':
+      return 'Executing query…'
+    case 'ok':
+      return 'Query executed successfully.'
+    case 'error':
+      return 'Query completed with errors.'
+    case 'cancelled':
+      return 'Query was cancelled.'
+    case 'idle':
+      if (engine.state === 'connecting') return 'Connecting…'
+      return engine.state === 'failed' ? 'Disconnected.' : 'Connected.'
+  }
+}
+
+/** The yellow SSMS-style bar under the query window. */
+export function StatusBar({ engine, tab }: Props) {
+  const running = tab.status === 'running'
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!running) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 500)
+    return () => clearInterval(timer)
+  }, [running])
+
+  const elapsed = running && tab.startedAt !== null ? Math.max(0, now - tab.startedAt) : tab.elapsedMs
+  const rows = tab.results.reduce((sum, result) => sum + result.rowCount, 0)
+
+  return (
+    <div className={`status-bar status-${tab.status}`}>
+      {/* Only the state is a live region: the clock and row count change too often to announce. */}
+      <span className="status-text" role="status">{statusText(engine, tab)}</span>
+      <span className="status-spacer" />
+      <span className="status-item">{engine.database === ':memory:' ? '(in-memory)' : engine.database || '—'}</span>
+      <span className="status-item">{engine.version ? `DuckDB ${engine.version}` : '—'}</span>
+      <span className="status-item" title={elapsed !== null ? `${elapsed.toLocaleString('en-US')} ms` : undefined}>
+        {clock(elapsed ?? 0)}
+      </span>
+      <span className="status-item">{rows.toLocaleString('en-US')} {rows === 1 ? 'row' : 'rows'}</span>
+    </div>
+  )
+}

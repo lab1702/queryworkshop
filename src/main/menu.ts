@@ -1,0 +1,60 @@
+import { app, Menu } from 'electron'
+import type { BrowserWindow, MenuItemConstructorOptions } from 'electron'
+import type { AppCommand } from '../shared/protocol'
+
+/**
+ * Builds the application menu. The shortcuts shown here are handled by the
+ * renderer's own key listener, so they are displayed but not registered
+ * (`registerAccelerator: false`). That flag has no effect on macOS, so the
+ * renderer also ignores a menu command that immediately follows the same
+ * command from the keyboard.
+ */
+export function installMenu(getWindow: () => BrowserWindow | null): void {
+  const command = (label: string, id: AppCommand, accelerator?: string): MenuItemConstructorOptions => ({
+    label,
+    accelerator,
+    registerAccelerator: false,
+    click: () => getWindow()?.webContents.send('app:command', id)
+  })
+
+  const template: MenuItemConstructorOptions[] = [
+    ...(process.platform === 'darwin' ? [{ role: 'appMenu' } as MenuItemConstructorOptions] : []),
+    {
+      label: '&File',
+      submenu: [
+        command('&New Query', 'newQuery', 'CmdOrCtrl+N'),
+        command('&Close Query', 'closeQuery', 'CmdOrCtrl+F4'),
+        { type: 'separator' },
+        process.platform === 'darwin' ? { role: 'close' } : { role: 'quit', label: 'E&xit' }
+      ]
+    },
+    { role: 'editMenu' },
+    {
+      label: '&Query',
+      submenu: [
+        command('E&xecute', 'execute', 'F5'),
+        // Electron has no accelerator name for the Break key, so the hint is part of the label.
+        command('&Cancel Executing Query (Alt+Break)', 'cancel')
+      ]
+    },
+    {
+      label: '&View',
+      submenu: [
+        command('&Results Pane', 'toggleResults', 'CmdOrCtrl+R'),
+        { type: 'separator' },
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+        { role: 'toggleDevTools' }
+      ]
+    },
+    {
+      role: 'help',
+      submenu: [{ label: `DuckStudio ${app.getVersion()}`, enabled: false }]
+    }
+  ]
+
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}

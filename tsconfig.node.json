@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "types": ["node"] },
+  "include": [
+    "electron.vite.config.mts",
+    "vitest.config.mts",
+    "vitest.e2e.config.mts",
+    "src/main",
+    "src/engine",
+    "src/preload",
+    "src/shared",
+    "tests"
+  ]
+}
