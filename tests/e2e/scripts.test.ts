@@ -243,4 +243,72 @@ describe('script files', () => {
     expect(readFileSync(file('second.sql'), 'utf8')).toMatch(/^select 22;\r?\n-- unsaved$/)
     expect(existsSync(file('fresh.sql'))).toBe(true)
   })
+
+  it('asks before saving over a file another program has changed, and Cancel leaves the file alone', async () => {
+    writeFileSync(file('shared.sql'), 'select 5;\n')
+    await pick(file('shared.sql'))
+    await page.keyboard.press('ControlOrMeta+O')
+    await expect.poll(activeTitle).toBe('shared.sql')
+    // Another program saves the file while it is open here.
+    writeFileSync(file('shared.sql'), 'select 5; -- theirs\n')
+    await type('-- mine')
+    await expect.poll(activeTitle).toBe('shared.sql*')
+
+    // 1 is Cancel.
+    await answer(1)
+    await page.keyboard.press('ControlOrMeta+S')
+    await expect.poll(asked).toBe(1)
+    expect(readFileSync(file('shared.sql'), 'utf8')).toBe('select 5; -- theirs\n')
+    expect(await activeTitle()).toBe('shared.sql*')
+
+    // 0 is Overwrite.
+    await answer(0)
+    await page.keyboard.press('ControlOrMeta+S')
+    await expect.poll(() => readFileSync(file('shared.sql'), 'utf8')).toBe('select 5;\n-- mine')
+    await expect.poll(activeTitle).toBe('shared.sql')
+    expect(await asked()).toBe(1)
+
+    // The file is now as this window left it, so the next save does not ask.
+    await answer(1)
+    await type('\n-- more')
+    await page.keyboard.press('ControlOrMeta+S')
+    await expect.poll(() => readFileSync(file('shared.sql'), 'utf8')).toBe('select 5;\n-- mine\n-- more')
+    expect(await asked()).toBe(0)
+  })
+
+  it('shows a file as it is now after a restart, when its window had no changes of its own', async () => {
+    await expect.poll(activeTitle).toBe('shared.sql')
+    await page.waitForTimeout(700)
+    await app.close()
+    writeFileSync(file('shared.sql'), 'select 77 as theirs;\n')
+    await launch()
+    await expect.poll(editorText).toContain('select 77 as theirs;')
+    expect(await activeTitle()).toBe('shared.sql')
+    expect(await editorText()).not.toContain('-- mine')
+
+    // What is shown is what the file holds, so saving a change to it does not ask.
+    await answer(1)
+    await type('-- after')
+    await page.keyboard.press('ControlOrMeta+S')
+    await expect.poll(() => readFileSync(file('shared.sql'), 'utf8')).toBe('select 77 as theirs;\n-- after')
+    expect(await asked()).toBe(0)
+  })
+
+  it('keeps unsaved changes after a restart although the file changed, and asks when they are saved', async () => {
+    await type('\n-- unsaved')
+    await expect.poll(activeTitle).toBe('shared.sql*')
+    await page.waitForTimeout(700)
+    await app.close()
+    writeFileSync(file('shared.sql'), 'select 88 as theirs;\n')
+    await launch()
+    await expect.poll(activeTitle).toBe('shared.sql*')
+    await expect.poll(editorText).toContain('-- unsaved')
+    expect(await editorText()).not.toContain('select 88')
+
+    await answer(1)
+    await page.keyboard.press('ControlOrMeta+S')
+    await expect.poll(asked).toBe(1)
+    expect(readFileSync(file('shared.sql'), 'utf8')).toBe('select 88 as theirs;\n')
+    expect(await activeTitle()).toBe('shared.sql*')
+  })
 })

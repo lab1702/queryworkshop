@@ -4,7 +4,9 @@
  * requests and results then flow directly between renderer and engine.
  */
 import type { MessagePortMain } from 'electron'
-import type { EngineEvent, EngineRequest } from '../shared/protocol'
+import { ENGINE_SHUTDOWN, ENGINE_SHUTDOWN_DONE } from '../shared/protocol'
+import type { EngineEvent, EngineRequest, RunEvent } from '../shared/protocol'
+import { openTransaction, shutDown } from './closing'
 import { EngineSession } from './session'
 
 let port: MessagePortMain | null = null
@@ -81,11 +83,19 @@ async function handle(request: EngineRequest): Promise<void> {
     return
   }
   switch (request.type) {
-    case 'run':
-      await session.run(request, post)
+    case 'run': {
+      // The end of the run is held back until it is known whether it left a transaction open.
+      let end: Extract<RunEvent, { type: 'runEnd' }> | undefined
+      await session.run(request, (event) => {
+        if (event.type === 'runEnd') end = event
+        else post(event)
+      })
+      // Asking gives the tab no connection: one that was closed meanwhile, or refused its database, stays without.
+      if (end) post({ ...end, transaction: await openTransaction(session, request.tabId) })
       await pushCatalog(session, false)
-      void pushVocabulary(session, false)
+      track(pushVocabulary(session, false))
       break
+    }
     case 'cancel':
       session.cancel(request.tabId, request.runId)
       break
@@ -125,9 +135,43 @@ async function handle(request: EngineRequest): Promise<void> {
   }
 }
 
+/** Requests that are being worked on. Shutting down waits for them to let go of their connections. */
+const working = new Set<Promise<void>>()
+let shuttingDown = false
+
+function track(work: Promise<void>): void {
+  working.add(work)
+  void work.then(() => working.delete(work))
+}
+
+/**
+ * Closes every database, so that what was committed is in the files themselves
+ * and not only in their .wal files, then tells the main process and ends.
+ */
+async function shutdown(): Promise<void> {
+  if (shuttingDown) return
+  shuttingDown = true
+  // Nothing more is taken from the page, and nothing more is said to it.
+  port?.close()
+  port = null
+  try {
+    await shutDown(await sessionReady, working)
+  } catch (error) {
+    // The database never opened, or would not close. There is nothing more to do about it here.
+    console.error('Engine shutdown failed:', error)
+  }
+  process.parentPort.postMessage({ type: ENGINE_SHUTDOWN_DONE })
+  // Not at once: the answer must be on its way first.
+  setTimeout(() => process.exit(0), 50)
+}
+
 process.parentPort.on('message', (message) => {
+  if ((message.data as { type?: unknown } | null)?.type === ENGINE_SHUTDOWN) {
+    void shutdown()
+    return
+  }
   const [newPort] = message.ports
-  if (!newPort) return
+  if (!newPort || shuttingDown) return
 
   // A new port means the renderer (re)connected; the old one is dead, and so
   // is every run it started: the new page knows nothing about them.
@@ -135,9 +179,12 @@ process.parentPort.on('message', (message) => {
   port?.close()
   port = newPort
   newPort.on('message', (event) => {
-    handle(event.data as EngineRequest).catch((error) => {
-      console.error('Engine request failed:', error)
-    })
+    if (shuttingDown) return
+    track(
+      handle(event.data as EngineRequest).catch((error) => {
+        console.error('Engine request failed:', error)
+      })
+    )
   })
   newPort.start()
 
@@ -145,8 +192,8 @@ process.parentPort.on('message', (message) => {
     (session) => {
       if (port !== newPort) return
       post({ type: 'ready', duckdbVersion: session.duckdbVersion, database: session.database })
-      void pushCatalog(session, true)
-      void pushVocabulary(session, true)
+      track(pushCatalog(session, true))
+      track(pushVocabulary(session, true))
     },
     (error) => {
       if (port !== newPort) return

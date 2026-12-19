@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { fileKind, fileName, previewScript } from '../../shared/files'
+import { sameStamp } from '../../shared/protocol'
 import type { AppCommand, AttachResult, ExportResult } from '../../shared/protocol'
 import { exportEnd, exportRows, exportStart, formatOf } from '../../shared/results'
 import { Editor } from './components/Editor'
@@ -12,8 +13,11 @@ import { StatusBar } from './components/StatusBar'
 import { engine } from './engineClient'
 import { letterOf } from './keys'
 import { clearRecent, forgetRecent, noteRecent, publishRecent, recentKind } from './recent'
+import { inTurns } from './turns'
 import {
   activeGrid,
+  attachNames,
+  closeRisks,
   dropRows,
   forgetSql,
   initialState,
@@ -30,7 +34,7 @@ import {
   stageSql
 } from './state'
 import type { Notice, ResultSet } from './state'
-import type { AppState } from './state'
+import type { AppState, TabFile } from './state'
 
 const isMac = window.querywright.platform === 'darwin'
 
@@ -191,21 +195,25 @@ export function App() {
   }, [state.engine.state, state.catalog, state.unavailable])
 
   const tabsSignature = state.tabs
-    .map((tab) => `${tab.id}\n${tab.title}\n${tab.database}\n${tab.file?.path}\n${tab.file?.encoding}\n${tab.dirty}`)
+    .map((tab) => `${tab.id}\n${tab.title}\n${tab.database}\n${tab.file?.path}\n${tab.file?.encoding}\n${tab.file?.stamp?.mtimeMs}\n${tab.file?.stamp?.size}\n${tab.dirty}`)
     .join('\n')
   useEffect(() => {
     saveTabs(stateRef.current)
   }, [tabsSignature, state.activeId, state.nextNumber])
 
-  /**
-   * Saves a query window's text to its file, asking for a file first if it has
-   * none or `as` is set. Resolves to whether it was saved.
-   */
-  const saveTab = useCallback(
+  // A save that has been written but is not in the state yet: the file as the state
+  // had it then, and as the save left it. The next save must go by the second, or it
+  // would take its own earlier write for another program's.
+  const written = useRef(new Map<string, { before: TabFile | null; after: TabFile }>())
+  const saveNow = useCallback(
     async (tabId: string, as: boolean): Promise<boolean> => {
       const tab = stateRef.current.tabs.find((t) => t.id === tabId)
       if (!tab) return false
-      let file = tab.file
+      const last = written.current.get(tabId)
+      const current = last && last.before === tab.file ? last.after : tab.file
+      let file = current
+      // How the file should look if nobody else has touched it. Not known for a file this window was never on.
+      let expected = current?.stamp
       try {
         if (!file || as) {
           const path = await window.querywright.chooseSavePath(tab.title)
@@ -217,14 +225,25 @@ export function App() {
             dispatch({ type: 'notice', notice: { text, detail: path, error: true } })
             return false
           }
-          file = { path, encoding: tab.file?.encoding ?? 'utf8' }
+          file = { path, encoding: current?.encoding ?? 'utf8' }
+          // The Save As dialog has already asked about a file that is there.
+          expected = undefined
         }
         const editor = editorRef.current
         if (!editor) return false
         // What is written is the text as it is now; typing while the file is being written stays unsaved.
         const { text, version } = editor.snapshot(tabId)
-        await window.querywright.writeTextFile(file.path, text, file.encoding)
-        if (stateRef.current.tabs.some((t) => t.id === tabId)) {
+        let outcome = await window.querywright.writeTextFile(file.path, text, file.encoding, expected)
+        if (!outcome.written) {
+          // Another program changed the file. Nothing was written; the user says which text stays.
+          if (!(await window.querywright.confirmOverwrite(fileName(file.path)))) return false
+          outcome = await window.querywright.writeTextFile(file.path, text, file.encoding)
+          if (!outcome.written) return false
+        }
+        file = { ...file, stamp: outcome.stamp }
+        const open = stateRef.current.tabs.find((t) => t.id === tabId)
+        if (open) {
+          written.current.set(tabId, { before: open.file, after: file })
           dispatch({ type: 'tabFile', tabId, file })
           editor.markSaved(tabId, version)
           // A window on a file is only restored if its text was kept, even when that text is empty.
@@ -239,6 +258,17 @@ export function App() {
       return true
     },
     [failed]
+  )
+
+  /**
+   * Saves a query window's text to its file, asking for a file first if it has
+   * none or `as` is set. Resolves to whether it was saved. Saves of one window
+   * take turns: two at once would each write over the file the other knew.
+   */
+  const saveTurns = useRef(inTurns<boolean>())
+  const saveTab = useCallback(
+    (tabId: string, as: boolean): Promise<boolean> => saveTurns.current(tabId, () => saveNow(tabId, as)),
+    [saveNow]
   )
 
   const closing = useRef(new Set<string>())
@@ -262,6 +292,7 @@ export function App() {
       engine.send({ type: 'closeTab', tabId })
       dropRows(current)
       forgetSql(tabId)
+      written.current.delete(tabId)
       dispatch({ type: 'closeTab', id: tabId, replacementId: crypto.randomUUID() })
     },
     [saveTab]
@@ -305,7 +336,8 @@ export function App() {
           readOnly: mode === 'readOnly',
           create: mode === 'create',
           // A database that is not available keeps its name: query windows still refer to it.
-          reserved: stateRef.current.unavailable.map((entry) => entry.name)
+          // If this is its file, it comes back under that name.
+          ...attachNames(stateRef.current.unavailable, path)
         })
         const current = stateRef.current
         const tab = current.tabs.find((t) => t.id === current.activeId)
@@ -357,7 +389,7 @@ export function App() {
       const file = await window.querywright.readTextFile(path)
       const id = crypto.randomUUID()
       const kept = stageSql(id, file.text)
-      dispatch({ type: 'newTab', id, file: { path, encoding: file.encoding } })
+      dispatch({ type: 'newTab', id, file: { path, encoding: file.encoding, stamp: file.stamp } })
       noteRecent(path, 'sql')
       if (!kept) {
         // Said again here, because opening the window cleared what the status bar said.
@@ -381,6 +413,34 @@ export function App() {
       // The new window is in the state by the time anything else can run, so the check above takes over.
       setTimeout(() => opening.current.delete(key), 0)
     }
+  }, [])
+
+  // A query window on a file comes back with the text it had. If another program has changed
+  // the file since, a window without changes of its own shows the file as it is now. One with
+  // changes keeps them: saving it asks first. Looked into after the window is up, not before.
+  useEffect(() => {
+    const refresh = async (tabId: string): Promise<void> => {
+      const found = (): TabFile | null => {
+        const tab = stateRef.current.tabs.find((t) => t.id === tabId)
+        return tab && !tab.dirty ? tab.file : null
+      }
+      const kept = found()
+      if (!kept) return
+      const onDisk = await window.querywright.fileStamp(kept.path)
+      // A file that is gone or out of reach leaves the window as it is.
+      if (!onDisk || (kept.stamp && sameStamp(kept.stamp, onDisk))) return
+      const file = await window.querywright.readTextFile(kept.path)
+      // Meanwhile the window may have been typed in, closed or saved elsewhere.
+      const now = found()
+      if (!now || now.path !== kept.path || !editorRef.current?.reload(tabId, file.text)) return
+      dispatch({ type: 'tabFile', tabId, file: { path: kept.path, encoding: file.encoding, stamp: file.stamp } })
+      if (file.converted) {
+        const text = `"${fileName(kept.path)}" is not UTF-8. It was read as Windows-1252 and will be saved as UTF-8.`
+        dispatch({ type: 'notice', notice: { text, detail: `${kept.path}\n${text}`, error: true } })
+      }
+    }
+    // A file that cannot be read now is not a problem to report: the window still has its text.
+    for (const tab of stateRef.current.tabs) void refresh(tab.id).catch(() => {})
   }, [])
 
   /** Asks for a database file and opens it. */
@@ -769,6 +829,15 @@ export function App() {
     return () => {
       sqlStorage.onFull = null
     }
+  }, [])
+
+  // Before the window closes, the main process asks what would be lost.
+  useEffect(() => {
+    window.querywright.onCloseRequested(() => {
+      // What was typed a moment ago is kept first, or is known not to fit.
+      editorRef.current?.flushSaves()
+      return closeRisks(stateRef.current.tabs)
+    })
   }, [])
 
   // "Formatted." is only news for a moment; a problem stays until the next action.

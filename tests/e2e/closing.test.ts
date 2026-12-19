@@ -1,0 +1,155 @@
+/**
+ * Closing the real app: silently when nothing would be lost, after one
+ * question when something would, and with every database file written and
+ * released. The native question is replaced by a stub that gives a prepared
+ * answer and remembers what was asked.
+ */
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { _electron as electron } from 'playwright-core'
+import type { ElectronApplication, Page } from 'playwright-core'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+const root = resolve(__dirname, '../..')
+
+let app: ElectronApplication
+let page: Page
+let userData: string
+let dataDir: string
+let databaseFile: string
+/** Resolves when the app's process has ended. */
+let exited: Promise<void>
+
+interface Asked {
+  asked?: { message: string; detail: string }[]
+}
+
+/**
+ * Starts the app. The question before closing is answered with these buttons, one
+ * after the other and the last one from then on: 0 Cancel, 1 Close Anyway.
+ */
+async function launch(...buttons: number[]): Promise<void> {
+  app = await electron.launch({
+    args: [root],
+    cwd: root,
+    env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
+  })
+  const child = app.process()
+  exited = new Promise((done) => child.once('exit', () => done()))
+  await app.evaluate(
+    ({ dialog }, { path, responses }) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath: path })
+      const state = globalThis as Asked
+      state.asked = []
+      dialog.showMessageBox = (async (_window: unknown, options: { message: string; detail?: string }) => {
+        state.asked!.push({ message: options.message, detail: options.detail ?? '' })
+        return { response: responses.length > 1 ? responses.shift()! : responses[0], checkboxChecked: false }
+      }) as unknown as typeof dialog.showMessageBox
+    },
+    { path: databaseFile, responses: buttons }
+  )
+  page = await app.firstWindow()
+  await page.locator('.monaco-editor').first().waitFor()
+  await page.locator('.status-bar', { hasText: 'DuckDB v' }).waitFor()
+}
+
+const asked = (): Promise<{ message: string; detail: string }[]> => app.evaluate(() => (globalThis as Asked).asked ?? [])
+
+async function typeScript(sql: string): Promise<void> {
+  await page.locator('.monaco-editor').first().click()
+  await page.keyboard.press('ControlOrMeta+A')
+  await page.keyboard.press('Delete')
+  await page.keyboard.insertText(sql)
+}
+
+async function runScript(sql: string): Promise<void> {
+  await typeScript(sql)
+  await page.keyboard.press('F5')
+  await page.locator('.status-bar', { hasText: /Query (executed|completed)/ }).waitFor()
+}
+
+/** What the window's close button does. */
+const closeWindow = (): Promise<void> => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
+
+/** File > Exit. The answer may never come: the app is on its way out. */
+const quit = (): void => void app.evaluate(({ app }) => app.quit()).catch(() => undefined)
+
+const windowCount = (): Promise<number> => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)
+
+beforeAll(() => {
+  userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
+  dataDir = mkdtempSync(join(tmpdir(), 'querywright-e2e-data-'))
+  databaseFile = join(dataDir, 'ledger.duckdb')
+})
+
+afterAll(async () => {
+  await app?.close().catch(() => undefined)
+  for (const dir of [userData, dataDir]) rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+})
+
+describe('closing the app', () => {
+  it('quits without a question when nothing is at risk, and leaves no .wal file behind', async () => {
+    await launch(0)
+    await page.locator('.tree-row', { hasText: 'Local' }).first().click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'New Database…', exact: true }).click()
+    await page.locator('.status-bar', { hasText: 'Opened "ledger".' }).waitFor()
+    await runScript('create table entries as select * from range(1000) r(id); insert into entries values (-1);')
+    // Unsaved query text is no reason to ask: it is there again at the next launch.
+    await typeScript('select count(*) as n from entries')
+    expect(existsSync(`${databaseFile}.wal`)).toBe(true)
+
+    // The stub answers Cancel, so the app only ends if the question is never asked.
+    quit()
+    await exited
+    expect(existsSync(databaseFile)).toBe(true)
+    expect(existsSync(`${databaseFile}.wal`)).toBe(false)
+  })
+
+  it('has the query text and the committed rows at the next launch', async () => {
+    await launch(0)
+    await page.locator('.tree-label', { hasText: /^ledger$/ }).waitFor()
+    await page.locator('.monaco-editor').first().click()
+    await page.keyboard.press('F5')
+    await page.locator('.status-bar', { hasText: 'Query executed successfully.' }).waitFor()
+    expect(await page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['1001'])
+  })
+
+  it('asks once before closing with a transaction open, and stays open on Cancel', async () => {
+    await runScript('begin; insert into entries values (-2);')
+    await closeWindow()
+    await expect.poll(async () => (await asked()).length).toBe(1)
+    const [question] = await asked()
+    expect(question.message).toBe('Close Querywright?')
+    expect(question.detail).toBe('1 query window has an open transaction. It will be rolled back.')
+    expect(await windowCount()).toBe(1)
+
+    // The transaction is still there to be committed.
+    await runScript('commit; select count(*) as n from entries;')
+    expect(await page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['1002'])
+  })
+
+  it('closes without a question once the transaction has ended', async () => {
+    await runScript('begin; delete from entries where id = -2; rollback;')
+    quit()
+    await exited
+    expect(existsSync(`${databaseFile}.wal`)).toBe(false)
+  })
+
+  it('asks before closing with a query running, and closes on Close Anyway', async () => {
+    await launch(0, 1)
+    await typeScript('select count(*) from range(100000000000) a, range(1000) b')
+    await page.keyboard.press('F5')
+    await page.locator('.status-bar', { hasText: 'Executing query…' }).waitFor()
+    await closeWindow()
+    await expect.poll(async () => (await asked()).length).toBe(1)
+    expect(await asked()).toEqual([
+      { message: 'Close Querywright?', detail: '1 query window is running a query. It will be cancelled.' }
+    ])
+    expect(await windowCount()).toBe(1)
+
+    // Asked again, and this time the answer is to close: the query is cancelled and the app ends.
+    quit()
+    await exited
+  })
+})

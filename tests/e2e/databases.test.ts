@@ -2,7 +2,7 @@
  * Opening, creating, reopening and detaching database files in the real app.
  * The native file dialogs are replaced by stubs that return a prepared path.
  */
-import { mkdtempSync, renameSync, rmSync } from 'node:fs'
+import { mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { _electron as electron } from 'playwright-core'
@@ -53,7 +53,8 @@ const treeText = (): Promise<string> => page.locator('.explorer-tree').innerText
 
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
-  dataDir = mkdtempSync(join(tmpdir(), 'querywright-e2e-data-'))
+  // As a file dialog would give it: the temporary folder is often reached through a link or a short name.
+  dataDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'querywright-e2e-data-')))
   databaseFile = join(dataDir, 'shop.duckdb')
   await launch()
 })
@@ -149,6 +150,32 @@ describe('database files', () => {
     await status('Opened "shop".')
     await runScript('select count(*) as n from items')
     await status('Query executed successfully.')
+  })
+
+  it('opens a database that is not available under its own name when its file is opened again', async () => {
+    await app.close()
+    const parked = `${databaseFile}.parked`
+    renameSync(databaseFile, parked)
+    await launch()
+    await page.locator('.tree-row', { hasText: 'not available' }).waitFor()
+    expect(await currentDatabase()).toBe('shop')
+
+    // The file comes back, and is opened as any file is rather than with Try Again.
+    renameSync(parked, databaseFile)
+    await page.keyboard.press('ControlOrMeta+O')
+    await status('Opened "shop".')
+    await expect.poll(treeText).not.toContain('not available')
+    expect(await treeText()).not.toContain('shop_2')
+    expect(await currentDatabase()).toBe('shop')
+    await runScript('select count(*) as n from items')
+    await status('Query executed successfully.')
+
+    // And it is remembered under that name.
+    await app.close()
+    await launch()
+    await page.locator('.tree-row', { hasText: 'main.items' }).waitFor()
+    expect(await treeText()).not.toContain('shop_2')
+    expect(await currentDatabase()).toBe('shop')
   })
 
   it('forgets an unavailable database when asked', async () => {

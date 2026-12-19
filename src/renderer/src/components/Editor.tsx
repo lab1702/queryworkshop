@@ -8,7 +8,7 @@ import { complete } from '../../../shared/completion'
 import type { CompletionKind } from '../../../shared/completion'
 import type { CatalogDatabase, FormatResult, Vocabulary } from '../../../shared/protocol'
 import { scanSql } from '../../../shared/tokens'
-import { loadSql, saveSql, unstageSql } from '../state'
+import { loadSql, saveSql, stageSql, unstageSql } from '../state'
 
 self.MonacoEnvironment = {
   getWorker: () => new EditorWorker()
@@ -24,6 +24,13 @@ export interface EditorHandle {
   snapshot(tabId: string): { text: string; version: number | null }
   /** Says the text `snapshot` returned is now what the tab's file holds. */
   markSaved(tabId: string, version: number | null): void
+  /**
+   * Replaces a tab's text with what its file holds now, as if it had just been
+   * opened. Does nothing, and returns false, for a tab with unsaved changes.
+   */
+  reload(tabId: string, text: string): boolean
+  /** Keeps every tab's text for the next launch now, without waiting for a pause in typing. */
+  flushSaves(): void
 }
 
 interface Props {
@@ -82,6 +89,15 @@ export function Editor(props: Props) {
   const viewStates = useRef(new Map<string, monaco.editor.ICodeEditorViewState | null>())
   const shownTab = useRef<string | null>(null)
   const pendingSaves = useRef(new Map<string, number>())
+  const flushSaves = (): void => {
+    const saves = pendingSaves.current
+    for (const [tabId, timer] of saves) {
+      clearTimeout(timer)
+      const model = monaco.editor.getModel(modelUri(tabId))
+      if (model) saveSql(tabId, model.getValue())
+    }
+    saves.clear()
+  }
 
   useImperativeHandle(ref, () => ({
     getRunText() {
@@ -111,11 +127,27 @@ export function Editor(props: Props) {
       if (!model) return dirtyRef.current.onDirty(tabId, false)
       savedVersions.current.set(tabId, version ?? model.getAlternativeVersionId())
       reportDirty(tabId, model)
-    }
+    },
+    reload(tabId, text) {
+      const model = monaco.editor.getModel(modelUri(tabId))
+      // A tab that has not been shown yet gets the text when it is.
+      if (!model) {
+        stageSql(tabId, text)
+        return true
+      }
+      if (model.getAlternativeVersionId() !== savedVersions.current.get(tabId)) return false
+      if (model.getValue() !== text) model.setValue(text)
+      savedVersions.current.set(tabId, model.getAlternativeVersionId())
+      reportDirty(tabId, model)
+      clearTimeout(pendingSaves.current.get(tabId))
+      pendingSaves.current.delete(tabId)
+      saveSql(tabId, text)
+      return true
+    },
+    flushSaves
   }))
 
   useEffect(() => {
-    const saves = pendingSaves.current
     const editor = monaco.editor.create(hostRef.current!, {
       model: null,
       language: 'sql',
@@ -224,14 +256,6 @@ export function Editor(props: Props) {
       })
     ]
 
-    const flushSaves = (): void => {
-      for (const [tabId, timer] of saves) {
-        clearTimeout(timer)
-        const model = monaco.editor.getModel(modelUri(tabId))
-        if (model) saveSql(tabId, model.getValue())
-      }
-      saves.clear()
-    }
     window.addEventListener('beforeunload', flushSaves)
 
     return () => {

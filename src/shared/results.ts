@@ -130,15 +130,41 @@ function jsonValue(value: CellValue, numbers: NumberShape | undefined): string {
   return JSON.stringify(value)
 }
 
+/**
+ * Valid JSON without its line breaks and the indentation that follows them.
+ * Outside a string they mean nothing, and valid JSON has none inside a string.
+ * Walked by hand: a pattern that matches a whole string fails on a very long one.
+ */
+function onOneLine(json: string): string {
+  const kept: string[] = []
+  let from = 0
+  for (let at = 0; at < json.length; ) {
+    const char = json[at]
+    if (char === '"') {
+      // On to the quote that closes the string; one after a backslash is part of it.
+      for (at++; at < json.length && json[at] !== '"'; at++) if (json[at] === '\\') at++
+      at++
+    } else if (char === '\r' || char === '\n') {
+      kept.push(json.slice(from, at))
+      while (json[at] === '\r' || json[at] === '\n') at++
+      while (json[at] === ' ' || json[at] === '\t') at++
+      from = at
+    } else at++
+  }
+  kept.push(json.slice(from))
+  return kept.join('')
+}
+
 /** The text of a JSON column's value, to put into a JSON file as the value it describes. */
 function embeddedJson(text: string): string {
   try {
-    const parsed: unknown = JSON.parse(text)
-    // Kept as written, which keeps numbers exact, unless that would break the one-row-per-line layout.
-    return /[\r\n]/.test(text) ? JSON.stringify(parsed) : text.trim()
+    JSON.parse(text)
   } catch {
     return JSON.stringify(text)
   }
+  // Kept as written, which keeps numbers exact. Only the line breaks go, for the one-row-per-line layout.
+  const json = text.trim()
+  return /[\r\n]/.test(json) ? onOneLine(json) : json
 }
 
 /** What a file starts with, before any row. */

@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { ENGINE_PORT_MESSAGE } from '../shared/protocol'
+import type { CloseRisks } from '../shared/closing'
 import type { AppCommand, QuerywrightApi } from '../shared/protocol'
 
 /**
@@ -15,6 +16,9 @@ async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
   }
 }
 
+/** Says what closing would lose. Null until the page has loaded far enough to know. */
+let reportCloseRisks: (() => CloseRisks) | null = null
+
 const api: QuerywrightApi = {
   platform: process.platform,
   pathForFile: (file) => webUtils.getPathForFile(file),
@@ -22,7 +26,9 @@ const api: QuerywrightApi = {
   chooseFiles: () => invoke('dialog:open'),
   chooseSavePath: (suggestedName) => invoke('dialog:saveScript', suggestedName),
   readTextFile: (path) => invoke('file:read', path),
-  writeTextFile: (path, text, encoding) => invoke('file:write', path, text, encoding),
+  fileStamp: (path) => invoke('file:stamp', path),
+  writeTextFile: (path, text, encoding, expected) => invoke('file:write', path, text, encoding, expected),
+  confirmOverwrite: (name) => invoke('dialog:confirmOverwrite', name),
   confirmSave: (name) => invoke('dialog:confirmSave', name),
   setActualPlan: (on) => ipcRenderer.send('menu:actualPlan', on),
   setRecentFiles: (paths) => ipcRenderer.send('recent:set', paths),
@@ -45,8 +51,22 @@ const api: QuerywrightApi = {
   },
   onEngineExited: (callback) => {
     ipcRenderer.on('engine:exited', () => callback())
+  },
+  onCloseRequested: (report) => {
+    reportCloseRisks = report
   }
 }
+
+// Always answered, and at once: the window stays open until the answer is in.
+ipcRenderer.on('app:closing', (_event, question: unknown) => {
+  let risks: CloseRisks | null = null
+  try {
+    risks = reportCloseRisks?.() ?? null
+  } catch {
+    // A page that cannot say is closed as if nothing were at risk.
+  }
+  ipcRenderer.send('app:closeRisks', question, risks)
+})
 
 contextBridge.exposeInMainWorld('querywright', api)
 

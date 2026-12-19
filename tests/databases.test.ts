@@ -180,6 +180,84 @@ describe('current database of a tab', () => {
     expect((await run('insert into t values (1)')).end).toMatchObject({ status: 'ok', database: 'sales' })
   })
 
+  it('goes to the database, not to a schema of the same name in the database it is leaving', async () => {
+    await run('create table orders(id int)', 'setup', 'sales')
+    await run('create schema sales; use memory.sales; create table orders(id int)', 'setup-home')
+    // A new query window that asks for the database.
+    const dropped = await run('select current_database(), current_schema(); drop table orders', 'restored', 'sales')
+    expect(dropped.end).toMatchObject({ status: 'ok', database: 'sales' })
+    expect(dropped.events).toContainEqual(expect.objectContaining({ type: 'rows', rows: [['sales', 'main']] }))
+    const tables = async (): Promise<string[]> =>
+      (await session.catalog()).flatMap((database) =>
+        database.objects.map((object) => `${database.name}.${object.schema}.${object.name}`)
+      )
+    expect(await tables()).toEqual(['memory.sales.orders'])
+    // The database dropdown of a window that is open already.
+    expect(await session.useDatabase('open', 'sales')).toBe('sales')
+    await run('create table made_here(i int)', 'open')
+    expect(await tables()).toEqual(['memory.sales.orders', 'sales.main.made_here'])
+    // Tabs moved off a database and back, as reopening it read-only does.
+    await session.setReadOnly('sales', true)
+    expect((await run('select current_database(), current_schema()', 'open')).events).toContainEqual(
+      expect.objectContaining({ type: 'rows', rows: [['sales', 'main']] })
+    )
+  })
+
+  it('goes to a database named like a schema that every database has', async () => {
+    const attached = await session.attach({ path: file('information_schema.duckdb'), readOnly: false, create: true })
+    expect(attached.name).toBe('information_schema')
+    expect(await session.useDatabase('open', 'information_schema')).toBe('information_schema')
+    expect((await run('create table made_here(i int)', 'open')).end).toMatchObject({
+      status: 'ok',
+      database: 'information_schema'
+    })
+    const made = await run('create table also_here(i int)', 'restored', 'information_schema')
+    expect(made.end).toMatchObject({ status: 'ok', database: 'information_schema' })
+    const database = (await session.catalog()).find((entry) => entry.name === 'information_schema')
+    expect(database?.objects.map((object) => `${object.schema}.${object.name}`)).toEqual(['main.also_here', 'main.made_here'])
+  })
+
+  it('sends tabs home to the home database, not to a schema called after it', async () => {
+    await session.useDatabase('tab', 'sales')
+    await run('create schema memory')
+    await session.detach('sales')
+    const home = await run('select current_database(), current_schema()')
+    expect(home.end).toMatchObject({ status: 'ok', database: 'memory' })
+    expect(home.events).toContainEqual(expect.objectContaining({ type: 'rows', rows: [['memory', 'main']] }))
+  })
+
+  it('leaves a tab where it was when the database it is sent to is not attached', async () => {
+    await run('create schema nowhere; create schema elsewhere; use memory.elsewhere')
+    await expect(session.useDatabase('tab', 'nowhere')).rejects.toThrow(/not attached/)
+    expect((await run('select current_database(), current_schema()')).events).toContainEqual(
+      expect.objectContaining({ type: 'rows', rows: [['memory', 'elsewhere']] })
+    )
+    // A new query window that asks for it runs nothing.
+    const stale = await run('create table made_here(i int)', 'stale', 'nowhere')
+    expect(stale.end).toMatchObject({ status: 'error', database: 'nowhere' })
+    expect(texts(stale.events)[0]).toContain('Database "nowhere" is not attached, so nothing was run')
+    expect((await session.catalog()).flatMap((database) => database.objects)).toEqual([])
+  })
+
+  it('leaves the search path alone when the database a tab is sent to is not attached', async () => {
+    await run("create schema a; create schema b; create schema zzz; create table b.only_in_b(i int); set search_path = 'a,b'")
+    const path = async (): Promise<unknown> =>
+      (await run("select current_setting('search_path')")).events.flatMap((event) => (event.type === 'rows' ? event.rows : []))[0][0]
+    const before = await path()
+    // The name is a schema here, and no database.
+    await expect(session.useDatabase('tab', 'zzz')).rejects.toThrow(/not attached/)
+    expect(await path()).toBe(before)
+    expect((await run('select count(*) from only_in_b')).end.status).toBe('ok')
+  })
+
+  it('keeps a script free to pick a schema with USE', async () => {
+    await run('create schema sales.archive', 'setup')
+    expect((await run('use sales.archive; create table old(i int)')).end).toMatchObject({ status: 'ok', database: 'sales' })
+    expect((await run('select current_schema()')).events).toContainEqual(
+      expect.objectContaining({ type: 'rows', rows: [['archive']] })
+    )
+  })
+
   it('rejects a database that is not attached, and a tab that is busy', async () => {
     await expect(session.useDatabase('tab', 'nowhere')).rejects.toThrow()
     expect((await run('select 1')).end.database).toBe('memory')

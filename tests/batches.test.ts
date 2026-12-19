@@ -20,6 +20,33 @@ describe('splitBatches', () => {
     expect(sqlOf('select 1\r\nGO;\r\nselect 2\r\ngo -- next\r\nselect 3')).toEqual(['select 1', 'select 2', 'select 3'])
   })
 
+  it('keeps Windows line endings inside a batch as they were typed', () => {
+    expect(splitBatches('select 1,\r\n  2\r\nGO\r\n\r\nselect 3\r\n')).toEqual([
+      { sql: 'select 1,\r\n  2', startLine: 1 },
+      { sql: '\r\nselect 3\r\n', startLine: 4 }
+    ])
+  })
+
+  it('keeps a Windows line ending inside a string, a dollar-quoted string and a quoted identifier', () => {
+    expect(sqlOf("select 'a\r\nb'")).toEqual(["select 'a\r\nb'"])
+    expect(sqlOf('select $$a\r\nb$$\r\nGO\r\nselect $tag$x\r\nGO\r\n$tag$')).toEqual([
+      'select $$a\r\nb$$',
+      'select $tag$x\r\nGO\r\n$tag$'
+    ])
+    expect(sqlOf('select 1 as "x\r\nGO\r\ny"\r\nGO\r\nselect 2')).toEqual(['select 1 as "x\r\nGO\r\ny"', 'select 2'])
+  })
+
+  it('keeps each line ending where a script mixes them', () => {
+    expect(splitBatches("select 'a\nb\r\nc'\nGO\r\nselect 2\r\n-- end\n")).toEqual([
+      { sql: "select 'a\nb\r\nc'", startLine: 1 },
+      { sql: 'select 2\r\n-- end\n', startLine: 5 }
+    ])
+  })
+
+  it('does not take a carriage return alone for a line ending', () => {
+    expect(splitBatches('select 1\rGO\rselect 2')).toEqual([{ sql: 'select 1\rGO\rselect 2', startLine: 1 }])
+  })
+
   it('drops blank batches', () => {
     expect(sqlOf('GO\n\nGO\nselect 1\nGO\n  \n')).toEqual(['select 1'])
     expect(splitBatches('')).toEqual([])
@@ -93,11 +120,36 @@ describe('splitScript', () => {
     for (const script of scripts) expect(joinScript(splitScript(script))).toBe(script)
   })
 
+  it('puts a script back together with the line endings it had', () => {
+    const scripts = [
+      'select 1\r\nGO\r\nselect 2\r\n',
+      'select 1\r\nGO\r\nselect 2',
+      "select 'a\r\nGO\r\nb'\r\ngo -- next\r\n\r\nselect $$x\r\ny$$\r\nGO",
+      'select 1\nGO\r\nselect 2\r\n\nGO\n\r\n',
+      'GO\r\nGO\n-- only a comment\r\n',
+      'select 1\rGO\rselect 2\r',
+      '\r\n',
+      '\n\n'
+    ]
+    for (const script of scripts) expect(joinScript(splitScript(script))).toBe(script)
+  })
+
+  it('keeps the line ending after each part, which a reformatted batch is joined with', () => {
+    const parts = splitScript('select  1\r\nGO\r\nselect 2')
+    expect(parts).toEqual([
+      { kind: 'batch', sql: 'select  1', startLine: 1, hasCode: true, end: '\r\n' },
+      { kind: 'separator', text: 'GO', end: '\r\n' },
+      { kind: 'batch', sql: 'select 2', startLine: 3, hasCode: true, end: '' }
+    ])
+    if (parts[0].kind === 'batch') parts[0].sql = 'SELECT 1'
+    expect(joinScript(parts)).toBe('SELECT 1\r\nGO\r\nselect 2')
+  })
+
   it('marks which batches have a statement', () => {
     expect(splitScript('-- header\nGO\nselect 1')).toEqual([
-      { kind: 'batch', sql: '-- header', startLine: 1, hasCode: false },
-      { kind: 'separator', text: 'GO' },
-      { kind: 'batch', sql: 'select 1', startLine: 3, hasCode: true }
+      { kind: 'batch', sql: '-- header', startLine: 1, hasCode: false, end: '\n' },
+      { kind: 'separator', text: 'GO', end: '\n' },
+      { kind: 'batch', sql: 'select 1', startLine: 3, hasCode: true, end: '' }
     ])
   })
 })
