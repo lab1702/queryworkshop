@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "A DuckDB IDE that feels like SQL Server Management Studio",
   "license": "MIT",
+  "author": "Lars Bernhardsson",
   "private": true,
   "main": "./out/main/index.js",
   "scripts": {
