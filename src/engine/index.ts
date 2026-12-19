@@ -10,7 +10,7 @@ import { EngineSession } from './session'
 let port: MessagePortMain | null = null
 let lastCatalog = ''
 
-const sessionReady = EngineSession.open(process.env.DUCKSTUDIO_DATABASE || ':memory:')
+const sessionReady = EngineSession.open(':memory:')
 // Reported to the renderer when it connects; this only keeps the rejection handled.
 sessionReady.catch(() => undefined)
 
@@ -34,6 +34,19 @@ async function pushCatalog(session: EngineSession, force: boolean): Promise<void
   }
 }
 
+/** Runs a task and answers the request with its result or its error. */
+async function reply(requestId: string, task: () => Promise<unknown>, refresh?: EngineSession): Promise<void> {
+  try {
+    const value = await task()
+    // The tree should already show the change by the time the reply arrives.
+    if (refresh) await pushCatalog(refresh, false)
+    post({ type: 'reply', requestId, ok: true, value: value ?? null })
+  } catch (error) {
+    if (refresh) await pushCatalog(refresh, false)
+    post({ type: 'reply', requestId, ok: false, error: error instanceof Error ? error.message : String(error) })
+  }
+}
+
 async function handle(request: EngineRequest): Promise<void> {
   let session: EngineSession
   try {
@@ -43,9 +56,11 @@ async function handle(request: EngineRequest): Promise<void> {
     if (request.type === 'run') {
       const scope = { tabId: request.tabId, runId: request.runId }
       post({ ...scope, type: 'message', severity: 'error', text: openFailure(error) })
-      post({ ...scope, type: 'runEnd', status: 'error', elapsedMs: 0 })
+      post({ ...scope, type: 'runEnd', status: 'error', elapsedMs: 0, database: request.database ?? 'memory' })
     } else if (request.type === 'format') {
       post({ type: 'formatted', requestId: request.requestId, sql: request.sql, problems: [openFailure(error)] })
+    } else if ('requestId' in request) {
+      post({ type: 'reply', requestId: request.requestId, ok: false, error: openFailure(error) })
     }
     return
   }
@@ -69,6 +84,18 @@ async function handle(request: EngineRequest): Promise<void> {
       }
       break
     }
+    case 'attach':
+      await reply(request.requestId, () => session.attach(request), session)
+      break
+    case 'detach':
+      await reply(request.requestId, () => session.detach(request.name), session)
+      break
+    case 'setReadOnly':
+      await reply(request.requestId, () => session.setReadOnly(request.name, request.readOnly), session)
+      break
+    case 'useDatabase':
+      await reply(request.requestId, () => session.useDatabase(request.tabId, request.database))
+      break
     case 'refreshCatalog':
       await pushCatalog(session, true)
       break

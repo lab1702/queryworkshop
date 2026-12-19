@@ -4,12 +4,23 @@ A DuckDB IDE for people who are used to SQL Server Management Studio: Object
 Explorer on the left, tabbed query windows, F5 to execute, Results and Messages
 underneath, and a status bar that tells you what happened.
 
-Status: early. The first milestone works — open the app, type a query, press
-F5, read the grid — against an in-memory database.
+Status: early. You can open the app, open or create database files, type a
+query, press F5 and read the grid.
 
 ## What works today
 
 - In-memory DuckDB session on launch, no connect dialog
+- Open Database (Ctrl+O), Open Database Read-Only and New Database, from the File menu or by
+  right-clicking in Object Explorer; several files can be open side by side
+- A database dropdown per query window, as in SSMS; `USE` in a script moves it too
+- Right-click a database to reopen it read-only or read-write, or to detach it, which releases
+  the file so other programs can open it
+- The databases you had open are opened again, in the same mode, on the next launch; one whose
+  file cannot be opened stays listed as "not available" until you try again or forget it
+- A query never runs in a different database from the one its window shows: if that database
+  is gone, nothing runs and the message says so
+- A file cannot be detached or reopened while a query is running or a query window has an open
+  transaction, because DuckDB would keep the file locked
 - Query tabs, each with its own connection (temporary tables stay per tab)
 - F5 or Ctrl+E runs the selection, or the whole script when nothing is selected
 - Multi-statement scripts with one grid per result set; `GO` is accepted as a batch separator
@@ -36,7 +47,7 @@ name to keep its spelling.
 
 ## Not yet
 
-Opening and attaching database files, drag-and-drop of CSV/Parquet files,
+Drag-and-drop of CSV/Parquet files, a recent-files list,
 catalog-aware completion, copy with headers and export, right-click scripting
 (Select Top 1000, Script as CREATE), graphical query plans, installers.
 

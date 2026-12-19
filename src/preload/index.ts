@@ -4,6 +4,7 @@ import type { AppCommand, DuckStudioApi } from '../shared/protocol'
 
 const api: DuckStudioApi = {
   platform: process.platform,
+  chooseDatabase: (mode) => ipcRenderer.invoke('dialog:database', mode),
   connectEngine: () => ipcRenderer.send('engine:connect'),
   onCommand: (callback) => {
     const listener = (_event: unknown, command: AppCommand): void => callback(command)

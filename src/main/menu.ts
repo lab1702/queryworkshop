@@ -25,6 +25,10 @@ export function installMenu(getWindow: () => BrowserWindow | null): void {
         command('&New Query', 'newQuery', 'CmdOrCtrl+N'),
         command('&Close Query', 'closeQuery', 'CmdOrCtrl+F4'),
         { type: 'separator' },
+        command('&Open Database…', 'openDatabase', 'CmdOrCtrl+O'),
+        command('Open Database &Read-Only…', 'openDatabaseReadOnly'),
+        command('New &Database…', 'newDatabase'),
+        { type: 'separator' },
         process.platform === 'darwin' ? { role: 'close' } : { role: 'quit', label: 'E&xit' }
       ]
     },

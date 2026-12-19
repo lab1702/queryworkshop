@@ -28,6 +28,9 @@ export interface CatalogObject {
 
 export interface CatalogDatabase {
   name: string
+  /** The database file, or null for an in-memory database. */
+  path: string | null
+  readOnly: boolean
   objects: CatalogObject[]
 }
 
@@ -39,6 +42,33 @@ export interface RunRequest {
   tabId: string
   runId: string
   sql: string
+  /**
+   * The database the tab expects to be in. Used only when the engine has to
+   * make the tab a new connection; an existing connection keeps its own.
+   */
+  database?: string
+}
+
+/** Requests about databases and connections. Each is answered by one `reply` event. */
+export type AdminRequest =
+  | {
+      type: 'attach'
+      path: string
+      readOnly: boolean
+      create: boolean
+      alias?: string
+      /** Names the new database must not be given, because they mean another database to the user. */
+      reserved?: string[]
+    }
+  | { type: 'detach'; name: string }
+  | { type: 'setReadOnly'; name: string; readOnly: boolean }
+  | { type: 'useDatabase'; tabId: string; database: string }
+
+export interface AttachResult {
+  name: string
+  readOnly: boolean
+  /** True when the file was attached already and nothing was done. */
+  alreadyAttached: boolean
 }
 
 export interface FormatResult {
@@ -51,6 +81,7 @@ export interface FormatResult {
 export type EngineRequest =
   | RunRequest
   | { type: 'format'; requestId: string; sql: string }
+  | (AdminRequest & { requestId: string })
   | { type: 'cancel'; tabId: string; runId: string }
   | { type: 'closeTab'; tabId: string }
   | { type: 'refreshCatalog' }
@@ -65,7 +96,8 @@ export type RunEvent =
   | (RunScoped & { type: 'rows'; resultId: number; rows: CellValue[][] })
   | (RunScoped & { type: 'resultEnd'; resultId: number; rowCount: number; truncated: boolean })
   | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string })
-  | (RunScoped & { type: 'runEnd'; status: RunStatus; elapsedMs: number })
+  /** `database` is the tab's current database once the run is over; a script may have changed it. */
+  | (RunScoped & { type: 'runEnd'; status: RunStatus; elapsedMs: number; database: string })
 
 export type EngineEvent =
   | RunEvent
@@ -73,6 +105,8 @@ export type EngineEvent =
   | { type: 'fatal'; text: string }
   | { type: 'catalog'; catalog: CatalogDatabase[] }
   | ({ type: 'formatted'; requestId: string } & FormatResult)
+  | { type: 'reply'; requestId: string; ok: true; value: unknown }
+  | { type: 'reply'; requestId: string; ok: false; error: string }
 
 export type AppCommand =
   | 'execute'
@@ -83,10 +117,15 @@ export type AppCommand =
   | 'previousQuery'
   | 'toggleResults'
   | 'format'
+  | 'openDatabase'
+  | 'openDatabaseReadOnly'
+  | 'newDatabase'
 
 /** Exposed on `window.duckstudio` by the preload script. */
 export interface DuckStudioApi {
   platform: string
+  /** Shows a file dialog. Resolves to the chosen path, or null if the user cancelled. */
+  chooseDatabase(mode: 'open' | 'create'): Promise<string | null>
   /** Asks the main process for a message port to the engine. */
   connectEngine(): void
   /** Returns a function that removes the listener. */

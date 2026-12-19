@@ -1,0 +1,167 @@
+/**
+ * Opening, creating, reopening and detaching database files in the real app.
+ * The native file dialogs are replaced by stubs that return a prepared path.
+ */
+import { mkdtempSync, renameSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { _electron as electron } from 'playwright-core'
+import type { ElectronApplication, Page } from 'playwright-core'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+const root = resolve(__dirname, '../..')
+
+let app: ElectronApplication
+let page: Page
+let userData: string
+let dataDir: string
+let databaseFile: string
+
+async function launch(): Promise<void> {
+  app = await electron.launch({
+    args: [root],
+    cwd: root,
+    env: { ...(process.env as Record<string, string>), DUCKSTUDIO_USER_DATA: userData }
+  })
+  // Whatever dialog the app opens, the user "picks" the test's database file.
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: path })
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+  }, databaseFile)
+  page = await app.firstWindow()
+  await page.locator('.monaco-editor').first().waitFor()
+  await page.locator('.status-bar', { hasText: 'DuckDB v' }).waitFor()
+}
+
+async function runScript(sql: string): Promise<void> {
+  await page.locator('.monaco-editor').first().click()
+  await page.keyboard.press('ControlOrMeta+A')
+  await page.keyboard.press('Delete')
+  await page.keyboard.insertText(sql)
+  await page.keyboard.press('F5')
+  await page.locator('.status-bar', { hasText: /Query (executed|completed)/ }).waitFor()
+}
+
+async function chooseFromMenu(rowText: string, item: string): Promise<void> {
+  await page.locator('.tree-row', { hasText: rowText }).first().click({ button: 'right' })
+  await page.getByRole('menuitem', { name: item, exact: true }).click()
+}
+
+const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const currentDatabase = (): Promise<string> => page.getByLabel('Current database').inputValue()
+const treeText = (): Promise<string> => page.locator('.explorer-tree').innerText()
+
+beforeAll(async () => {
+  userData = mkdtempSync(join(tmpdir(), 'duckstudio-e2e-'))
+  dataDir = mkdtempSync(join(tmpdir(), 'duckstudio-e2e-data-'))
+  databaseFile = join(dataDir, 'shop.duckdb')
+  await launch()
+})
+
+afterAll(async () => {
+  await app?.close()
+  for (const dir of [userData, dataDir]) rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+})
+
+describe('database files', () => {
+  it('creates a database from the Object Explorer menu and puts the query window in it', async () => {
+    await chooseFromMenu('Local', 'New Database…')
+    await status('Opened "shop".')
+    expect(await currentDatabase()).toBe('shop')
+    await page.locator('.tree-label', { hasText: /^shop$/ }).waitFor()
+
+    await runScript('create table items(id int); insert into items values (1), (2);')
+    await page.locator('.tree-row', { hasText: 'main.items' }).waitFor()
+    await expect(page.locator('.status-bar').innerText()).resolves.toContain('shop')
+  })
+
+  it('switches the query window between databases with the dropdown', async () => {
+    await page.getByLabel('Current database').selectOption('memory')
+    await expect.poll(currentDatabase).toBe('memory')
+    await runScript('select count(*) as n from items')
+    await status('Query completed with errors.')
+    await page.getByLabel('Current database').selectOption('shop')
+    await runScript('select count(*) as n from items')
+    await status('Query executed successfully.')
+    expect(await page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['2'])
+  })
+
+  it('follows a USE statement typed in a script', async () => {
+    await runScript('use memory')
+    await expect.poll(currentDatabase).toBe('memory')
+    await runScript('use shop')
+    await expect.poll(currentDatabase).toBe('shop')
+  })
+
+  it('reopens the file read-only, after which writes fail', async () => {
+    await chooseFromMenu('shop', 'Reopen Read-Only')
+    await status('"shop" is now open read-only.')
+    await page.locator('.tree-row', { hasText: 'read-only' }).waitFor()
+    expect(await currentDatabase()).toBe('shop')
+    await runScript('insert into items values (3)')
+    await status('Query completed with errors.')
+    await expect(page.getByTestId('messages').innerText()).resolves.toContain('read-only')
+  })
+
+  it('reopens the same databases, in the same mode, on the next launch', async () => {
+    await app.close()
+    await launch()
+    await page.locator('.tree-row', { hasText: 'read-only' }).waitFor()
+    expect(await currentDatabase()).toBe('shop')
+    await runScript('select count(*) as n from items')
+    await status('Query executed successfully.')
+    expect(await page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['2'])
+  })
+
+  it('detaches the database, releasing the file and moving the query window home', async () => {
+    await chooseFromMenu('shop', 'Detach (Release File)')
+    await status('Detached "shop".')
+    await expect.poll(treeText).not.toContain('shop')
+    expect(await currentDatabase()).toBe('memory')
+  })
+
+  it('opens an existing database with Ctrl+O', async () => {
+    await page.keyboard.press('ControlOrMeta+O')
+    await status('Opened "shop".')
+    expect(await currentDatabase()).toBe('shop')
+    await page.locator('.tree-row', { hasText: 'main.items' }).waitFor()
+    // Already open: asking again changes nothing.
+    await page.keyboard.press('ControlOrMeta+O')
+    await status('"shop" is already open.')
+  })
+
+  it('keeps a database whose file cannot be opened on the list, and runs nothing against it', async () => {
+    await app.close()
+    const parked = `${databaseFile}.parked`
+    renameSync(databaseFile, parked)
+    await launch()
+    await status(/Could not reopen "shop"/)
+    await page.locator('.tree-row', { hasText: 'not available' }).waitFor()
+    // The query window still says shop, and refuses to run somewhere else instead.
+    expect(await currentDatabase()).toBe('shop')
+    await runScript('select count(*) as n from items')
+    await expect(page.getByTestId('messages').innerText()).resolves.toContain('"shop" is not attached')
+    expect(await currentDatabase()).toBe('shop')
+
+    // The file comes back (a drive is plugged in again): Try Again opens it.
+    renameSync(parked, databaseFile)
+    await chooseFromMenu('not available', 'Try Again')
+    await status('Opened "shop".')
+    await runScript('select count(*) as n from items')
+    await status('Query executed successfully.')
+  })
+
+  it('forgets an unavailable database when asked', async () => {
+    await app.close()
+    rmSync(databaseFile)
+    await launch()
+    await page.locator('.tree-row', { hasText: 'not available' }).waitFor()
+    await chooseFromMenu('not available', 'Forget')
+    await expect.poll(treeText).not.toContain('shop')
+    await page.getByLabel('Current database').selectOption('memory')
+    await expect.poll(currentDatabase).toBe('memory')
+    await app.close()
+    await launch()
+    await expect(treeText()).resolves.not.toContain('shop')
+  })
+})

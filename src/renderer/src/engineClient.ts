@@ -1,5 +1,5 @@
 import { ENGINE_PORT_MESSAGE } from '../../shared/protocol'
-import type { EngineEvent, EngineRequest, FormatResult } from '../../shared/protocol'
+import type { AdminRequest, EngineEvent, EngineRequest, FormatResult } from '../../shared/protocol'
 
 type Listener = (event: EngineEvent) => void
 
@@ -14,6 +14,12 @@ class EngineClient {
   private readonly queue: EngineRequest[] = []
   private readonly listeners = new Set<Listener>()
   private readonly formats = new Map<string, { sql: string; resolve(result: FormatResult): void }>()
+  private readonly replies = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>()
+  /**
+   * Called each time a connection to the engine opens. What it sends reaches
+   * the engine ahead of every request that was waiting for the connection.
+   */
+  onConnected: (() => void) | null = null
 
   constructor() {
     window.addEventListener('message', (event) => {
@@ -24,6 +30,7 @@ class EngineClient {
       this.port = port
       this.connecting = false
       port.onmessage = (message) => this.emit(message.data as EngineEvent)
+      this.onConnected?.()
       for (const request of this.queue.splice(0)) port.postMessage(request)
     })
 
@@ -60,6 +67,15 @@ class EngineClient {
     })
   }
 
+  /** Sends a request about databases and resolves with the engine's answer, or rejects with its error. */
+  request<T = void>(request: AdminRequest): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const requestId = crypto.randomUUID()
+      this.replies.set(requestId, { resolve: resolve as (value: unknown) => void, reject })
+      this.send({ ...request, requestId })
+    })
+  }
+
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
@@ -71,10 +87,19 @@ class EngineClient {
       this.formats.delete(event.requestId)
       return
     }
+    if (event.type === 'reply') {
+      const pending = this.replies.get(event.requestId)
+      this.replies.delete(event.requestId)
+      if (event.ok) pending?.resolve(event.value)
+      else pending?.reject(new Error(event.error))
+      return
+    }
     if (event.type === 'fatal') {
       // The engine is gone or never opened its database: nothing will answer these.
       for (const pending of this.formats.values()) pending.resolve({ sql: pending.sql, problems: [event.text] })
       this.formats.clear()
+      for (const pending of this.replies.values()) pending.reject(new Error(event.text))
+      this.replies.clear()
     }
     for (const listener of this.listeners) listener(event)
   }

@@ -50,7 +50,9 @@ export function StatusBar({ engine, tab, notice }: Props) {
         {notice ? notice.text : statusText(engine, tab)}
       </span>
       <span className="status-spacer" />
-      <span className="status-item">{engine.database === ':memory:' ? '(in-memory)' : engine.database || '—'}</span>
+      <span className="status-item" title="Current database of this query window">
+        {tab.database}
+      </span>
       <span className="status-item">{engine.version ? `DuckDB ${engine.version}` : '—'}</span>
       <span className="status-item" title={elapsed !== null ? `${elapsed.toLocaleString('en-US')} ms` : undefined}>
         {clock(elapsed ?? 0)}

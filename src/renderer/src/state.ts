@@ -20,6 +20,8 @@ export type TabStatus = 'idle' | 'running' | 'ok' | 'error' | 'cancelled'
 export interface QueryTab {
   id: string
   title: string
+  /** The tab's current database, as in the dropdown of an SSMS query window. */
+  database: string
   runId: string | null
   status: TabStatus
   results: ResultSet[]
@@ -51,11 +53,17 @@ export interface AppState {
   resultsVisible: boolean
   engine: EngineInfo
   catalog: CatalogDatabase[]
+  /** Database files that should be open but could not be opened. */
+  unavailable: UnavailableDatabase[]
 }
 
 export type Action =
   | { type: 'engine'; event: EngineEvent; now: number }
-  | { type: 'newTab'; id: string }
+  | { type: 'newTab'; id: string; database?: string }
+  | { type: 'setTabDatabase'; tabId: string; database: string }
+  | { type: 'databaseDetached'; name: string; home: string }
+  | { type: 'unavailable'; databases: UnavailableDatabase[] }
+  | { type: 'forgetDatabase'; path: string }
   | { type: 'closeTab'; id: string; replacementId: string }
   | { type: 'activate'; id: string }
   | { type: 'runStarted'; tabId: string; runId: string; now: number }
@@ -107,19 +115,76 @@ export function forgetSql(tabId: string): void {
   localStorage.removeItem(sqlKey(tabId))
 }
 
+export interface SavedDatabase {
+  name: string
+  path: string
+  readOnly: boolean
+}
+
+export interface UnavailableDatabase extends SavedDatabase {
+  /** Why it could not be opened. */
+  error: string
+}
+
+function samePath(a: string, b: string): boolean {
+  return window.duckstudio.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
+function notAttached(databases: UnavailableDatabase[], catalog: CatalogDatabase[]): UnavailableDatabase[] {
+  return databases.filter((entry) => !catalog.some(({ path }) => path !== null && samePath(path, entry.path)))
+}
+
+const DATABASES_KEY = 'duckstudio.databases'
+
+/** The database files that were attached when the app was last used. */
+export function loadDatabases(): SavedDatabase[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(DATABASES_KEY) ?? '[]')
+    if (!Array.isArray(saved)) return []
+    return saved.filter(
+      (entry): entry is SavedDatabase =>
+        typeof entry?.name === 'string' && typeof entry?.path === 'string' && typeof entry?.readOnly === 'boolean'
+    )
+  } catch {
+    return []
+  }
+}
+
+/** Takes a database file off the remembered list right away, whatever state the engine is in. */
+export function forgetSavedDatabase(path: string): void {
+  const kept = loadDatabases().filter((entry) => !samePath(entry.path, path))
+  localStorage.setItem(DATABASES_KEY, JSON.stringify(kept))
+}
+
+/**
+ * Remembers the open database files. One that could not be opened stays on
+ * the list, so a drive that was unplugged once does not make the app forget it.
+ */
+export function saveDatabases(catalog: CatalogDatabase[], unavailable: UnavailableDatabase[]): void {
+  const files: SavedDatabase[] = catalog.flatMap(({ name, path, readOnly }) =>
+    path === null ? [] : [{ name, path, readOnly }]
+  )
+  for (const { name, path, readOnly } of notAttached(unavailable, catalog)) files.push({ name, path, readOnly })
+  localStorage.setItem(DATABASES_KEY, JSON.stringify(files))
+}
+
 export function saveTabs(state: AppState): void {
   const saved = {
-    tabs: state.tabs.map(({ id, title }) => ({ id, title })),
+    tabs: state.tabs.map(({ id, title, database }) => ({ id, title, database })),
     activeId: state.activeId,
     nextNumber: state.nextNumber
   }
   localStorage.setItem(TABS_KEY, JSON.stringify(saved))
 }
 
-function blankTab(id: string, number: number): QueryTab {
+/** Name of the database every session starts with. */
+const DEFAULT_DATABASE = 'memory'
+
+function blankTab(id: string, number: number, database = DEFAULT_DATABASE): QueryTab {
   return {
     id,
     title: `SQLQuery${number}.sql`,
+    database,
     runId: null,
     status: 'idle',
     results: [],
@@ -135,17 +200,21 @@ export function initialState(): AppState {
     notice: null,
     resultsVisible: true,
     engine: { state: 'connecting', version: '', database: '' },
-    catalog: []
+    catalog: [],
+    unavailable: []
   }
   try {
     const saved = JSON.parse(localStorage.getItem(TABS_KEY) ?? 'null') as {
-      tabs?: { id: string; title: string }[]
+      tabs?: { id: string; title: string; database?: unknown }[]
       activeId?: string
       nextNumber?: number
     } | null
     const tabs = (saved?.tabs ?? [])
       .filter((tab) => typeof tab?.id === 'string' && typeof tab?.title === 'string')
-      .map((tab) => ({ ...blankTab(tab.id, 0), title: tab.title }))
+      .map((tab) => ({
+        ...blankTab(tab.id, 0, typeof tab.database === 'string' ? tab.database : DEFAULT_DATABASE),
+        title: tab.title
+      }))
     if (tabs.length > 0) {
       const activeId = tabs.some((tab) => tab.id === saved?.activeId) ? saved!.activeId! : tabs[0].id
       const nextNumber = Number.isInteger(saved?.nextNumber) ? saved!.nextNumber! : tabs.length + 1
@@ -167,9 +236,10 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
     case 'ready':
       return { ...state, engine: { state: 'ready', version: event.duckdbVersion, database: event.database } }
     case 'catalog':
-      return { ...state, catalog: event.catalog }
+      return { ...state, catalog: event.catalog, unavailable: notAttached(state.unavailable, event.catalog) }
     case 'formatted':
-      // Answered through the engine client's promise, not through state.
+    case 'reply':
+      // Answered through the engine client's promises, not through state.
       return state
     case 'fatal':
       return {
@@ -236,6 +306,7 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
           ...tab,
           status: event.status,
           elapsedMs: event.elapsedMs,
+          database: event.database,
           // Like SSMS: show Messages when something went wrong or there is no grid to show.
           pane: event.status === 'error' || tab.results.length === 0 ? 'messages' : tab.pane
         }
@@ -247,8 +318,23 @@ export function reducer(state: AppState, action: Action): AppState {
   switch (action.type) {
     case 'engine':
       return applyEngineEvent(state, action.event, action.now)
+    case 'unavailable':
+      return { ...state, unavailable: notAttached(action.databases, state.catalog) }
+    case 'forgetDatabase':
+      return { ...state, unavailable: state.unavailable.filter((entry) => entry.path !== action.path) }
+    case 'setTabDatabase':
+      return updateTab(state, action.tabId, (tab) => ({ ...tab, database: action.database }))
+    case 'databaseDetached':
+      return {
+        ...state,
+        tabs: state.tabs.map((tab) =>
+          tab.database.toLowerCase() === action.name.toLowerCase() ? { ...tab, database: action.home } : tab
+        )
+      }
     case 'newTab': {
-      const tab = blankTab(action.id, state.nextNumber)
+      // A new query window starts in the database of the one you were in, as in SSMS.
+      const current = state.tabs.find((tab) => tab.id === state.activeId)
+      const tab = blankTab(action.id, state.nextNumber, action.database ?? current?.database)
       return { ...state, notice: null, tabs: [...state.tabs, tab], activeId: tab.id, nextNumber: state.nextNumber + 1 }
     }
     case 'closeTab': {
@@ -257,7 +343,7 @@ export function reducer(state: AppState, action: Action): AppState {
       const tabs = state.tabs.filter((tab) => tab.id !== action.id)
       if (tabs.length === 0) {
         // Never leave the window without a query tab.
-        const tab = blankTab(action.replacementId, state.nextNumber)
+        const tab = blankTab(action.replacementId, state.nextNumber, state.tabs[index].database)
         return { ...state, notice: null, tabs: [tab], activeId: tab.id, nextNumber: state.nextNumber + 1 }
       }
       const activeId =

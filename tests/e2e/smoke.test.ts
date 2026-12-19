@@ -59,8 +59,9 @@ afterAll(async () => {
 
 describe('DuckStudio', () => {
   it('connects to an in-memory database on launch', async () => {
-    await expect(page.locator('.status-bar').innerText()).resolves.toContain('(in-memory)')
-    await expect(page.locator('.explorer-tree').innerText()).resolves.toContain('memory')
+    await expect(page.locator('.status-bar').innerText()).resolves.toContain('memory')
+    await expect(page.getByLabel('Current database').inputValue()).resolves.toBe('memory')
+    await page.locator('.explorer-tree .tree-label', { hasText: /^memory$/ }).waitFor()
   })
 
   it('runs the script on F5 and shows the result grid', async () => {

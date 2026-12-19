@@ -123,13 +123,51 @@ button {
   min-width: 140px;
   max-width: 320px;
   height: 22px;
-  padding: 0 8px;
-  line-height: 20px;
+  padding: 0 4px;
+  font: inherit;
+  color: inherit;
   background: var(--surface);
   border: 1px solid var(--border);
-  overflow: hidden;
-  text-overflow: ellipsis;
+  border-radius: 0;
+}
+
+.database-box:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+/* --- right-click menu --- */
+.context-menu {
+  position: fixed;
+  z-index: 100;
+  min-width: 190px;
+  padding: 3px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.2);
+}
+
+.context-menu-item {
+  display: block;
+  width: 100%;
+  padding: 4px 22px 4px 12px;
+  text-align: left;
   white-space: nowrap;
+  background: transparent;
+  border: none;
+  cursor: default;
+}
+
+.context-menu-item:hover,
+.context-menu-item:focus-visible {
+  background: var(--hover);
+  outline: none;
+}
+
+.context-menu-separator {
+  height: 1px;
+  margin: 3px 0;
+  background: var(--border-soft);
 }
 
 /* --- layout --- */

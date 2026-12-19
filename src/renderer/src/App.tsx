@@ -1,13 +1,25 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
-import type { AppCommand } from '../../shared/protocol'
+import type { AppCommand, AttachResult } from '../../shared/protocol'
 import { Editor } from './components/Editor'
 import type { EditorHandle } from './components/Editor'
 import { ObjectExplorer } from './components/ObjectExplorer'
+import type { DatabaseActions } from './components/ObjectExplorer'
 import { ResultsPane } from './components/ResultsPane'
 import { StatusBar } from './components/StatusBar'
 import { engine } from './engineClient'
-import { dropRows, forgetSql, initialState, reducer, resultKey, rowStore, saveTabs } from './state'
+import {
+  dropRows,
+  forgetSql,
+  initialState,
+  forgetSavedDatabase,
+  loadDatabases,
+  reducer,
+  resultKey,
+  rowStore,
+  saveDatabases,
+  saveTabs
+} from './state'
 import type { AppState } from './state'
 
 const isMac = window.duckstudio.platform === 'darwin'
@@ -50,6 +62,7 @@ function commandForKey(event: KeyboardEvent): AppCommand | null {
     if (letter === 'e') return 'execute'
     if (letter === 'r') return 'toggleResults'
     if (letter === 'n') return 'newQuery'
+    if (letter === 'o') return 'openDatabase'
   }
   return null
 }
@@ -96,9 +109,54 @@ export function App() {
   const activeTab = state.tabs.find((tab) => tab.id === state.activeId) ?? state.tabs[0]
   const running = activeTab.status === 'running'
 
+  const failed = useCallback((what: string, error: unknown) => {
+    const text = error instanceof Error ? error.message : String(error)
+    dispatch({ type: 'notice', notice: { text: `${what}: ${text.split('\n')[0]}`, detail: text, error: true } })
+  }, [])
+
+  /**
+   * A fresh engine has nothing attached: open again what was open last time.
+   * Runs as the connection opens, so these requests reach the engine before
+   * any query does, and a query never finds its database missing.
+   * While this is under way the catalog is incomplete and must not be saved.
+   */
+  const restoring = useRef(0)
+  const forgotten = useRef(new Set<string>())
+  const restoreDatabases = useCallback(() => {
+    const saved = loadDatabases()
+    if (saved.length === 0) return
+    restoring.current++
+    const attempts = saved.map((database) =>
+      engine
+        .request({ type: 'attach', path: database.path, readOnly: database.readOnly, create: false, alias: database.name })
+        .then(
+          () => null,
+          (error: unknown) => ({ ...database, error: error instanceof Error ? error.message : String(error) })
+        )
+    )
+    void Promise.all(attempts).then((results) => {
+      // Not those the user chose to forget while this was under way.
+      const failed = results.flatMap((result) => (result && !forgotten.current.has(result.path) ? [result] : []))
+      restoring.current--
+      // Those that failed stay listed, so they can be tried again or forgotten.
+      dispatch({ type: 'unavailable', databases: failed })
+      if (failed.length > 0) {
+        dispatch({
+          type: 'notice',
+          notice: {
+            text: `Could not reopen "${failed[0].name}": ${failed[0].error.split('\n')[0]}`,
+            detail: failed.map((entry) => `${entry.name} (${entry.path})\n${entry.error}`).join('\n\n'),
+            error: true
+          }
+        })
+      }
+    })
+  }, [])
+
   // Engine events: rows go to the row store, everything goes through the reducer.
   useEffect(() => {
     const unsubscribe = engine.subscribe((event) => {
+
       if (event.type === 'rows') {
         const tab = stateRef.current.tabs.find((t) => t.id === event.tabId)
         if (!tab || tab.runId !== event.runId) return
@@ -109,11 +167,21 @@ export function App() {
       }
       dispatch({ type: 'engine', event, now: Date.now() })
     })
+    engine.onConnected = restoreDatabases
     engine.connect()
-    return unsubscribe
-  }, [])
+    return () => {
+      engine.onConnected = null
+      unsubscribe()
+    }
+  }, [restoreDatabases])
 
-  const tabsSignature = state.tabs.map((tab) => `${tab.id}\n${tab.title}`).join('\n')
+  // Remember which database files are open, once the engine's list is complete.
+  useEffect(() => {
+    if (state.engine.state !== 'ready' || restoring.current > 0) return
+    saveDatabases(state.catalog, state.unavailable)
+  }, [state.engine.state, state.catalog, state.unavailable])
+
+  const tabsSignature = state.tabs.map((tab) => `${tab.id}\n${tab.title}\n${tab.database}`).join('\n')
   useEffect(() => {
     saveTabs(stateRef.current)
   }, [tabsSignature, state.activeId, state.nextNumber])
@@ -126,6 +194,86 @@ export function App() {
     forgetSql(tabId)
     dispatch({ type: 'closeTab', id: tabId, replacementId: crypto.randomUUID() })
   }, [])
+
+  /** Makes `database` the current database of a tab, if the tab is free to switch. */
+  const switchDatabase = useCallback(
+    async (tabId: string, database: string) => {
+      try {
+        const actual = await engine.request<string>({ type: 'useDatabase', tabId, database })
+        dispatch({ type: 'setTabDatabase', tabId, database: actual })
+      } catch (error) {
+        failed(`Could not switch to "${database}"`, error)
+      }
+    },
+    [failed]
+  )
+
+  /** Asks for a file, attaches it, and puts the active query window in it. */
+  const openDatabase = useCallback(
+    async (mode: 'open' | 'readOnly' | 'create') => {
+      const path = await window.duckstudio.chooseDatabase(mode === 'create' ? 'create' : 'open')
+      if (path === null) return
+      try {
+        const result = await engine.request<AttachResult>({
+          type: 'attach',
+          path,
+          readOnly: mode === 'readOnly',
+          create: mode === 'create',
+          // A database that is not available keeps its name: query windows still refer to it.
+          reserved: stateRef.current.unavailable.map((entry) => entry.name)
+        })
+        const current = stateRef.current
+        const tab = current.tabs.find((t) => t.id === current.activeId)
+        if (tab && tab.status !== 'running') await switchDatabase(tab.id, result.name)
+        const text = result.alreadyAttached
+          ? `"${result.name}" is already open${result.readOnly ? ' (read-only)' : ''}.`
+          : `Opened "${result.name}"${result.readOnly ? ' read-only' : ''}.`
+        dispatch({ type: 'notice', notice: { text, error: false } })
+      } catch (error) {
+        failed('Could not open the database', error)
+      }
+    },
+    [failed, switchDatabase]
+  )
+
+  const databaseActions: DatabaseActions = {
+    open: (mode) => void openDatabase(mode),
+    refresh: () => engine.send({ type: 'refreshCatalog' }),
+    newQuery: (database) => dispatch({ type: 'newTab', id: crypto.randomUUID(), database }),
+    detach: async (name) => {
+      try {
+        await engine.request({ type: 'detach', name })
+        dispatch({ type: 'databaseDetached', name, home: stateRef.current.engine.database || 'memory' })
+        dispatch({ type: 'notice', notice: { text: `Detached "${name}". Its file is released.`, error: false } })
+      } catch (error) {
+        failed(`Could not detach "${name}"`, error)
+      }
+    },
+    retry: async (database) => {
+      try {
+        const { name, path, readOnly } = database
+        const result = await engine.request<AttachResult>({ type: 'attach', path, readOnly, create: false, alias: name })
+        const text = `Opened "${result.name}"${result.readOnly ? ' read-only' : ''}.`
+        dispatch({ type: 'notice', notice: { text, error: false } })
+      } catch (error) {
+        failed(`Could not open "${database.name}"`, error)
+      }
+    },
+    forget: (database) => {
+      forgotten.current.add(database.path)
+      forgetSavedDatabase(database.path)
+      dispatch({ type: 'forgetDatabase', path: database.path })
+    },
+    setReadOnly: async (name, readOnly) => {
+      try {
+        await engine.request({ type: 'setReadOnly', name, readOnly })
+        const text = `"${name}" is now open ${readOnly ? 'read-only' : 'read-write'}.`
+        dispatch({ type: 'notice', notice: { text, error: false } })
+      } catch (error) {
+        failed(`Could not reopen "${name}"`, error)
+      }
+    }
+  }
 
   const lastShortcut = useRef<{ command: AppCommand; source: CommandSource; at: number } | null>(null)
   const runCommand = useCallback(
@@ -149,7 +297,7 @@ export function App() {
           const runId = crypto.randomUUID()
           dropRows(tab)
           dispatch({ type: 'runStarted', tabId: tab.id, runId, now: Date.now() })
-          engine.send({ type: 'run', tabId: tab.id, runId, sql })
+          engine.send({ type: 'run', tabId: tab.id, runId, sql, database: tab.database })
           break
         }
         case 'cancel':
@@ -174,9 +322,18 @@ export function App() {
         case 'format':
           editorRef.current?.format()
           break
+        case 'openDatabase':
+          void openDatabase('open')
+          break
+        case 'openDatabaseReadOnly':
+          void openDatabase('readOnly')
+          break
+        case 'newDatabase':
+          void openDatabase('create')
+          break
       }
     },
-    [closeTab]
+    [closeTab, openDatabase]
   )
 
   useEffect(() => {
@@ -223,6 +380,12 @@ export function App() {
   const stableTabIds = useRef(tabIds)
   if (stableTabIds.current.join('|') !== tabIdsKey) stableTabIds.current = tabIds
 
+  // The tab's own database is listed even if it is not attached (any more), so the box never lies.
+  const attachedNames = state.catalog.map((database) => database.name)
+  const databaseNames = attachedNames.some((name) => name.toLowerCase() === activeTab.database.toLowerCase())
+    ? attachedNames
+    : [activeTab.database, ...attachedNames]
+
   const maxResultsHeight = (): number =>
     Math.max(MIN_RESULTS_HEIGHT, (documentRef.current?.clientHeight ?? 800) - DOCUMENT_FIXED_HEIGHT)
   const maxExplorerWidth = (): number =>
@@ -240,9 +403,20 @@ export function App() {
           New Query
         </button>
         <span className="toolbar-separator" />
-        <span className="database-box" title="Current database">
-          {state.engine.database === ':memory:' ? 'memory' : state.engine.database || '…'}
-        </span>
+        <select
+          className="database-box"
+          title="Current database of this query window"
+          aria-label="Current database"
+          value={activeTab.database}
+          disabled={running}
+          onChange={(e) => void switchDatabase(activeTab.id, e.target.value)}
+        >
+          {databaseNames.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
         <button
           className="tool-button"
           disabled={running}
@@ -276,7 +450,8 @@ export function App() {
           <ObjectExplorer
             engine={state.engine}
             catalog={state.catalog}
-            onRefresh={() => engine.send({ type: 'refreshCatalog' })}
+            unavailable={state.unavailable}
+            actions={databaseActions}
           />
         </div>
         <Splitter

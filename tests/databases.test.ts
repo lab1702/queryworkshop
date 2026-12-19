@@ -1,0 +1,292 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { EngineSession } from '../src/engine/session'
+import type { RunEvent } from '../src/shared/protocol'
+
+let dir: string
+let session: EngineSession
+let runCounter = 0
+const slowQueries: Promise<void>[] = []
+
+type RunEnd = Extract<RunEvent, { type: 'runEnd' }>
+
+async function run(sql: string, tabId = 'tab', database?: string): Promise<{ end: RunEnd; events: RunEvent[] }> {
+  const events: RunEvent[] = []
+  await session.run({ type: 'run', tabId, runId: `run-${++runCounter}`, sql, database }, (event) => events.push(event))
+  return { end: events.at(-1) as RunEnd, events }
+}
+
+const texts = (events: RunEvent[]): string[] =>
+  events.flatMap((event) => (event.type === 'message' ? [event.text] : []))
+const file = (name: string): string => join(dir, name)
+const names = async (): Promise<string[]> => (await session.catalog()).map((database) => database.name)
+
+/**
+ * Starts a query that runs until cancelled, and resolves once it is under way.
+ * The run's own promise is wrapped, because an async function would wait for it.
+ */
+async function startSlowQuery(tabId: string): Promise<{ done: Promise<void> }> {
+  const running = session.run(
+    { type: 'run', tabId, runId: 'slow', sql: 'select count(*) from range(100000000000) t(i) where i % 7 = 3' },
+    () => undefined
+  )
+  slowQueries.push(running)
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  return { done: running }
+}
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'duckstudio-db-'))
+  session = await EngineSession.open(':memory:')
+})
+
+afterEach(async () => {
+  // Closing a session blocks until its queries end, so a test that failed midway must not leave one running.
+  session.cancelAll()
+  await Promise.all(slowQueries.splice(0))
+  session.close()
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+})
+
+describe('attach', () => {
+  it('creates a database file, named after the file, and lists it in the catalog', async () => {
+    const result = await session.attach({ path: file('Sales Data.duckdb'), readOnly: false, create: true })
+    expect(result).toEqual({ name: 'Sales Data', readOnly: false, alreadyAttached: false })
+    expect((await session.catalog()).map(({ name, path, readOnly }) => ({ name, path, readOnly }))).toEqual([
+      { name: 'memory', path: null, readOnly: false },
+      { name: 'Sales Data', path: file('Sales Data.duckdb'), readOnly: false }
+    ])
+  })
+
+  it('refuses a file that does not exist unless asked to create it', async () => {
+    await expect(session.attach({ path: file('missing.duckdb'), readOnly: false, create: false })).rejects.toThrow(
+      /does not exist/
+    )
+    expect(await names()).toEqual(['memory'])
+  })
+
+  it('reports a file that is not a database', async () => {
+    writeFileSync(file('notes.duckdb'), 'this is not a database')
+    await expect(session.attach({ path: file('notes.duckdb'), readOnly: false, create: false })).rejects.toThrow(
+      /not a valid DuckDB database/
+    )
+  })
+
+  it('does nothing when the file is attached already', async () => {
+    await session.attach({ path: file('a.duckdb'), readOnly: false, create: true })
+    expect(await session.attach({ path: file('a.duckdb'), readOnly: true, create: false })).toEqual({
+      name: 'a',
+      readOnly: false,
+      alreadyAttached: true
+    })
+  })
+
+  it('gives two files with the same name different database names', async () => {
+    writeFileSync(file('placeholder'), '')
+    const first = await session.attach({ path: file('data.duckdb'), readOnly: false, create: true })
+    const second = await session.attach({ path: file('data.db'), readOnly: false, create: true })
+    const third = await session.attach({ path: file('memory.duckdb'), readOnly: false, create: true })
+    const fourth = await session.attach({ path: file('main.duckdb'), readOnly: false, create: true })
+    expect([first.name, second.name, third.name, fourth.name]).toEqual(['data', 'data_2', 'memory_2', 'main_2'])
+  })
+
+  it('does not give a new database a reserved name', async () => {
+    const result = await session.attach({ path: file('sales.duckdb'), readOnly: false, create: true, reserved: ['SALES'] })
+    expect(result.name).toBe('sales_2')
+  })
+
+  it('uses the given alias, and handles quotes in names and paths', async () => {
+    const result = await session.attach({ path: file(`it's odd.duckdb`), readOnly: false, create: true, alias: 'my "db"' })
+    expect(result.name).toBe('my "db"')
+    expect((await run('create table "my ""db""".main.t(a int)')).end.status).toBe('ok')
+  })
+
+  it('opens read-only when asked, so writes fail', async () => {
+    await session.attach({ path: file('ro.duckdb'), readOnly: false, create: true })
+    await run('create table ro.main.t as select 1 as a')
+    await session.detach('ro')
+    expect((await session.attach({ path: file('ro.duckdb'), readOnly: true, create: false })).readOnly).toBe(true)
+    expect((await run('select * from ro.main.t')).end.status).toBe('ok')
+    const write = await run('insert into ro.main.t values (2)')
+    expect(write.end.status).toBe('error')
+    expect(texts(write.events)[0]).toContain('read-only')
+  })
+})
+
+describe('current database of a tab', () => {
+  beforeEach(async () => {
+    await session.attach({ path: file('sales.duckdb'), readOnly: false, create: true })
+  })
+
+  it('starts in the home database and is reported at the end of each run', async () => {
+    expect((await run('select 1')).end.database).toBe('memory')
+  })
+
+  it('follows useDatabase, per tab', async () => {
+    // DuckDB matches the name without regard to case; the attached spelling is what comes back.
+    expect(await session.useDatabase('tab-1', 'SALES')).toBe('sales')
+    await run('create table orders(id int)', 'tab-1')
+    expect((await run('select * from orders', 'tab-1')).end).toMatchObject({ status: 'ok', database: 'sales' })
+    expect((await run('select * from orders', 'tab-2')).end).toMatchObject({ status: 'error', database: 'memory' })
+    const sales = (await session.catalog()).find((database) => database.name === 'sales')
+    expect(sales?.objects.map((object) => object.name)).toEqual(['orders'])
+  })
+
+  it('follows a USE statement in a script', async () => {
+    expect((await run('use SALES; select 1')).end.database).toBe('sales')
+    expect((await run('select 1')).end.database).toBe('sales')
+    expect((await run('use memory')).end.database).toBe('memory')
+  })
+
+  it('puts a new connection in the database the tab asks for', async () => {
+    expect((await run('select current_database()', 'restored', 'sales')).end.database).toBe('sales')
+  })
+
+  it('runs nothing when the database the tab asks for is not attached', async () => {
+    await run('create table memory.main.orders as select 1 as id')
+    const stale = await run('delete from orders', 'stale', 'gone')
+    expect(stale.end).toMatchObject({ status: 'error', database: 'gone' })
+    expect(texts(stale.events)[0]).toContain('Database "gone" is not attached, so nothing was run')
+    expect((await run('select count(*) from memory.main.orders', 'other')).events).toContainEqual(
+      expect.objectContaining({ type: 'rows', rows: [[expect.anything()]] })
+    )
+    // Once the window is pointed at a database that exists, it works.
+    expect(await session.useDatabase('stale', 'memory')).toBe('memory')
+    expect((await run('delete from orders', 'stale')).end).toMatchObject({ status: 'ok', database: 'memory' })
+  })
+
+  it('lets a tab roll back after a failed transaction, and keeps it in its database', async () => {
+    await session.useDatabase('tab', 'sales')
+    await run('create table t(a int)')
+    const failed = await run('begin; insert into t values (1); select nope;')
+    expect(failed.end).toMatchObject({ status: 'error', database: 'sales' })
+    expect((await run('select 1')).end).toMatchObject({ status: 'error', database: 'sales' })
+    expect((await run('rollback')).end).toMatchObject({ status: 'ok', database: 'sales' })
+    expect((await run('insert into t values (1)')).end).toMatchObject({ status: 'ok', database: 'sales' })
+  })
+
+  it('rejects a database that is not attached, and a tab that is busy', async () => {
+    await expect(session.useDatabase('tab', 'nowhere')).rejects.toThrow()
+    expect((await run('select 1')).end.database).toBe('memory')
+    const running = await startSlowQuery('busy')
+    await expect(session.useDatabase('busy', 'sales')).rejects.toThrow(/running/)
+    session.cancelAll()
+    await running.done
+  })
+})
+
+describe('detach', () => {
+  beforeEach(async () => {
+    await session.attach({ path: file('sales.duckdb'), readOnly: false, create: true })
+  })
+
+  it('releases the file and moves idle tabs that were on it back home', async () => {
+    await session.useDatabase('tab', 'sales')
+    await run('create table t(a int)')
+    await session.detach('sales')
+    expect(await names()).toEqual(['memory'])
+    expect((await run('select 1')).end).toMatchObject({ status: 'ok', database: 'memory' })
+    // Released: another DuckDB instance can open the file now.
+    const other = await EngineSession.open(file('sales.duckdb'))
+    other.close()
+  })
+
+  it('refuses while a tab on the database is running, and leaves everything as it was', async () => {
+    await session.useDatabase('busy', 'sales')
+    const running = await startSlowQuery('busy')
+    await expect(session.detach('sales')).rejects.toThrow(/query is running/)
+    expect(await names()).toEqual(['memory', 'sales'])
+    session.cancelAll()
+    await running.done
+    await session.detach('sales')
+  })
+
+  it('is not blocked by a tab that another tab stranded by detaching its database', async () => {
+    await session.attach({ path: file('other.duckdb'), readOnly: false, create: true })
+    await session.useDatabase('stranded', 'other')
+    expect((await run('detach other', 'culprit')).end.status).toBe('ok')
+    await session.detach('sales')
+    expect(await names()).toEqual(['memory'])
+    expect((await run('select 1', 'stranded')).end).toMatchObject({ status: 'ok', database: 'memory' })
+  })
+
+  it('refuses to detach the home database and reports an unknown one', async () => {
+    await expect(session.detach('memory')).rejects.toThrow(/cannot be detached/)
+    await expect(session.detach('nowhere')).rejects.toThrow()
+  })
+
+  it('refuses while any query is running, even one that started in another database', async () => {
+    const events: RunEvent[] = []
+    const running = session.run(
+      {
+        type: 'run',
+        tabId: 'roamer',
+        runId: 'roamer',
+        sql: 'use sales; select count(*) from range(100000000000) t(i) where i % 7 = 3'
+      },
+      (event) => events.push(event)
+    )
+    slowQueries.push(running)
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    await expect(session.detach('sales')).rejects.toThrow(/query is running/)
+    await expect(session.setReadOnly('sales', true)).rejects.toThrow(/query is running/)
+  })
+
+  it('refuses while a query window has an open transaction, which would keep the file locked', async () => {
+    await run('create table sales.main.t(a int)')
+    await run('begin; select * from sales.main.t', 'reader')
+    await expect(session.detach('sales')).rejects.toThrow(/open transaction/)
+    await expect(session.setReadOnly('sales', true)).rejects.toThrow(/open transaction/)
+    expect(await names()).toEqual(['memory', 'sales'])
+    await run('commit', 'reader')
+    await session.setReadOnly('sales', true)
+    expect((await session.catalog())[1]).toMatchObject({ name: 'sales', readOnly: true })
+    await session.detach('sales')
+    // The file really is free: it can be attached again.
+    expect((await session.attach({ path: file('sales.duckdb'), readOnly: false, create: false })).name).toBe('sales')
+  })
+
+  it('runs nothing in a tab whose database another tab detached in a script', async () => {
+    await session.useDatabase('victim', 'sales')
+    expect((await run('detach sales', 'other')).end.status).toBe('ok')
+    const next = await run('select 42', 'victim')
+    expect(next.end).toMatchObject({ status: 'error', database: 'sales' })
+    expect(texts(next.events)[0]).toContain('Database "sales" is not attached, so nothing was run')
+    // Picking another database, or opening the file again, puts the tab right.
+    await session.attach({ path: file('sales.duckdb'), readOnly: false, create: false })
+    expect((await run('select 42', 'victim')).end).toMatchObject({ status: 'ok', database: 'sales' })
+    expect((await run('detach sales', 'other')).end.status).toBe('ok')
+    expect(await session.useDatabase('victim', 'memory')).toBe('memory')
+    expect((await run('select 42', 'victim')).end).toMatchObject({ status: 'ok', database: 'memory' })
+  })
+})
+
+describe('setReadOnly', () => {
+  beforeEach(async () => {
+    await session.attach({ path: file('sales.duckdb'), readOnly: false, create: true })
+    await session.useDatabase('tab', 'sales')
+    await run('create table t as select 1 as a')
+  })
+
+  it('reopens the file read-only and back, keeping tabs on it', async () => {
+    await session.setReadOnly('sales', true)
+    expect((await session.catalog())[1]).toMatchObject({ name: 'sales', readOnly: true })
+    expect((await run('select * from t')).end).toMatchObject({ status: 'ok', database: 'sales' })
+    expect((await run('insert into t values (2)')).end.status).toBe('error')
+
+    await session.setReadOnly('sales', false)
+    expect((await session.catalog())[1]).toMatchObject({ name: 'sales', readOnly: false })
+    expect((await run('insert into t values (2)')).end).toMatchObject({ status: 'ok', database: 'sales' })
+  })
+
+  it('refuses for the in-memory database and while a query is running on the file', async () => {
+    await expect(session.setReadOnly('memory', true)).rejects.toThrow(/not a database file/)
+    const running = await startSlowQuery('tab')
+    await expect(session.setReadOnly('sales', true)).rejects.toThrow(/query is running/)
+    session.cancelAll()
+    await running.done
+    expect((await session.catalog())[1]).toMatchObject({ name: 'sales', readOnly: false })
+  })
+})

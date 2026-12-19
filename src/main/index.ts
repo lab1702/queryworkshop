@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { app, BrowserWindow, ipcMain, MessageChannelMain, shell, utilityProcess } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, MessageChannelMain, shell, utilityProcess } from 'electron'
 import type { UtilityProcess } from 'electron'
 import { installMenu } from './menu'
 
@@ -71,6 +71,32 @@ ipcMain.on('engine:connect', (event) => {
   const { port1, port2 } = new MessageChannelMain()
   child.postMessage({ type: 'connect' }, [port1])
   event.sender.postMessage('engine:port', null, [port2])
+})
+
+const DATABASE_FILTERS = [
+  { name: 'DuckDB Database', extensions: ['duckdb', 'db', 'ddb'] },
+  { name: 'All Files', extensions: ['*'] }
+]
+
+// The page asks for a file; only a path the user picked in the dialog goes back.
+ipcMain.handle('dialog:database', async (event, mode: unknown): Promise<string | null> => {
+  const window = mainWindow
+  if (!window || event.sender !== window.webContents) return null
+  if (mode === 'create') {
+    const result = await dialog.showSaveDialog(window, {
+      title: 'New Database',
+      buttonLabel: 'Create',
+      defaultPath: 'database.duckdb',
+      filters: DATABASE_FILTERS
+    })
+    return result.canceled || !result.filePath ? null : result.filePath
+  }
+  const result = await dialog.showOpenDialog(window, {
+    title: 'Open Database',
+    properties: ['openFile'],
+    filters: DATABASE_FILTERS
+  })
+  return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]
 })
 
 app.on('before-quit', () => {

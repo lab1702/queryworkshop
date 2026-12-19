@@ -199,6 +199,8 @@ describe('EngineSession.catalog', () => {
     expect(await target.catalog()).toEqual([
       {
         name: 'memory',
+        path: null,
+        readOnly: false,
         objects: [
           { kind: 'view', schema: 'main', name: 'v', columns: [{ name: 'one', type: 'INTEGER', nullable: true }] },
           {
