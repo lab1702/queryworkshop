@@ -5,7 +5,10 @@
  */
 import type { CellValue, ColumnInfo, NumberShape } from './protocol'
 
-export type ExportFormat = 'csv' | 'tsv' | 'json'
+/** The formats written as text, from the rows in the grid. */
+export type TextFormat = 'csv' | 'tsv' | 'json'
+/** Parquet is written by DuckDB itself. */
+export type ExportFormat = TextFormat | 'parquet'
 
 /** A rectangle of cells; all four edges are inside it. */
 export interface CellRange {
@@ -68,6 +71,7 @@ export function clipboardText(
 export function formatOf(path: string): ExportFormat {
   const extension = /\.([^.\\/]+)$/.exec(path)?.[1].toLowerCase()
   if (extension === 'json') return 'json'
+  if (extension === 'parquet') return 'parquet'
   if (extension === 'tsv' || extension === 'tab' || extension === 'txt') return 'tsv'
   return 'csv'
 }
@@ -138,7 +142,7 @@ function embeddedJson(text: string): string {
 }
 
 /** What a file starts with, before any row. */
-export function exportStart(format: ExportFormat, columns: ColumnInfo[]): string {
+export function exportStart(format: TextFormat, columns: ColumnInfo[]): string {
   if (format === 'json') return '['
   const delimiter = format === 'csv' ? ',' : '\t'
   // The mark at the start tells Excel the file is UTF-8; without it, accented letters come out wrong.
@@ -148,7 +152,7 @@ export function exportStart(format: ExportFormat, columns: ColumnInfo[]): string
 
 /** Rows `from` up to but not including `to`, as they are written to a file. */
 export function exportRows(
-  format: ExportFormat,
+  format: TextFormat,
   columns: ColumnInfo[],
   rows: CellValue[][],
   from: number,
@@ -178,6 +182,6 @@ export function exportRows(
 }
 
 /** What a file ends with, after the last row. */
-export function exportEnd(format: ExportFormat): string {
+export function exportEnd(format: TextFormat): string {
   return format === 'json' ? '\n]\n' : ''
 }

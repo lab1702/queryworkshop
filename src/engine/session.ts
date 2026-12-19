@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, extname, join, resolve } from 'node:path'
 import {
@@ -13,12 +13,13 @@ import {
   DuckDBTypeId,
   JsonDuckDBValueConverter,
   ResultReturnType,
+  StatementType,
   version
 } from '@duckdb/node-api'
 import type { DuckDBType } from '@duckdb/node-api'
 import { joinScript, splitBatches, splitScript } from '../shared/batches'
 import { PREVIEW_ROWS } from '../shared/files'
-import { estimateOf, planFromExplain, planFromProfile, splitStatements } from '../shared/plans'
+import { estimateOf, firstWord, planFromExplain, planFromProfile, splitStatements } from '../shared/plans'
 import { sameTokens } from '../shared/tokens'
 import type {
   AttachResult,
@@ -26,7 +27,9 @@ import type {
   CatalogObject,
   CellValue,
   ColumnInfo,
+  ExportResult,
   FormatResult,
+  ResultSource,
   NumberShape,
   RunEvent,
   RunRequest,
@@ -214,6 +217,8 @@ export class EngineSession {
     const batches = splitBatches(sql)
     let batchLine = 1
     let nextPlanId = 0
+    // The database and schema the script is in: undefined when to be found out, null when it cannot be.
+    let context: string | null | undefined
     // Where DuckDB writes what a query really did, when actual plans are asked for.
     let profile: string | null = null
     try {
@@ -267,18 +272,30 @@ export class EngineSession {
         // Parses the whole batch up front: a syntax error anywhere in a batch
         // stops it before any of its statements run, as in SSMS.
         const extracted = await connection.extractStatements(batch.sql)
+        // The text of each statement, when it is certain which text is which statement's.
+        const pieces = splitStatements(batch.sql)
+        const sources = pieces.length === extracted.count ? pieces : null
         for (let index = 0; index < extracted.count; index++) {
           if (run.cancelled) break batchLoop
           const prepared = await extracted.prepare(index)
           try {
             // A cancel that arrived while preparing interrupted nothing; honour it here.
             if (run.cancelled) break batchLoop
+            // A query can be run again to save its result. Not so what DuckDB turns into a query
+            // itself, as it does a PRAGMA; and anything else might change something.
+            let source: ResultSource | undefined
+            const text = sources?.[index]
+            if (text !== undefined && prepared.statementType === StatementType.SELECT && firstWord(text) !== 'pragma') {
+              // Only another kind of statement can have changed where queries look for their tables.
+              if (context === undefined) context = await this.context(connection)
+              if (context !== null) source = { sql: text, context }
+            } else context = undefined
             // Only a profile written by this statement may be shown for it.
             if (profile) rmSync(profile, { force: true })
             const result = await prepared.stream()
             let cutOff = false
             try {
-              cutOff = await this.emitResult(result, run, scope, nextResultId, emit, info)
+              cutOff = await this.emitResult(result, run, scope, nextResultId, emit, info, source)
               if (result.returnType === ResultReturnType.QUERY_RESULT) nextResultId++
             } finally {
               // An unread streaming result blocks its connection until closed.
@@ -420,6 +437,81 @@ export class EngineSession {
       await connection.run(`USE ${ident(database)}`)
       return this.syncDatabase(tabId, connection)
     })
+  }
+
+  /**
+   * Runs a query again on its tab's connection and writes the whole result to
+   * a Parquet file. The tab is busy meanwhile, and `cancel` stops it. The file
+   * appears under its name only when it is complete.
+   */
+  async exportParquet(request: {
+    tabId: string
+    runId: string
+    source: ResultSource
+    path: string
+    /** The name to write under until the file is complete. */
+    part: string
+    database?: string
+  }): Promise<ExportResult> {
+    const { tabId, runId, source, path, part } = request
+    if (this.runs.has(tabId)) throw new Error('A query is running in this query window. Save the results when it has finished.')
+    let finish = (): void => undefined
+    const finished = new Promise<void>((resolve) => (finish = resolve))
+    const run: ActiveRun = { runId, cancelled: false, closeWhenDone: false, finished, finish }
+    this.runs.set(tabId, run)
+    try {
+      await this.adminQueue
+      const connection = await this.connectionFor(tabId, request.database)
+      run.connection = connection
+      if ((await this.currentDatabase(connection)) === null) throw notAttached(this.databaseOf(tabId))
+      // Run somewhere else, the query could read another table of the same name.
+      const context = await this.context(connection)
+      if (context !== source.context) {
+        throw new Error(
+          `This result is from ${source.context}, and the query window is now in ${context ?? 'a failed transaction'}. ` +
+            'Go back there, or run the query again, before saving it as Parquet.'
+        )
+      }
+      if (await this.inTransaction(connection)) {
+        throw new Error('This query window has an open transaction. Commit it or roll it back before saving results as Parquet.')
+      }
+      // On Windows DuckDB takes either slash; elsewhere a backslash is part of a name.
+      const target = process.platform === 'win32' ? part.replaceAll('\\', '/') : part
+      // The line break ends a comment the query may close with.
+      const extracted = await connection.extractStatements(`COPY (${source.sql}\n) TO ${literal(target)} (FORMAT parquet)`)
+      if (extracted.count !== 1) throw new Error('This result cannot be saved as Parquet: its query could not be read as one statement.')
+      const prepared = await extracted.prepare(0)
+      let rows: number
+      try {
+        if (run.cancelled) return { rows: 0, cancelled: true }
+        // Read-only, so that a query that changes something, as nextval() does, fails instead of doing it twice.
+        await connection.run('BEGIN TRANSACTION READ ONLY')
+        try {
+          rows = (await prepared.run()).rowsChanged
+        } catch (error) {
+          if (!run.cancelled && /read-only mode/i.test(errorText(error))) {
+            throw new Error('This query changes something when it runs, so it cannot be run again to save as Parquet. Save the result as CSV or JSON.')
+          }
+          throw error
+        } finally {
+          await connection.run('ROLLBACK').catch(() => {})
+        }
+      } finally {
+        prepared.destroySync()
+      }
+      if (run.cancelled) return { rows: 0, cancelled: true }
+      renameSync(part, path)
+      return { rows, cancelled: false }
+    } catch (error) {
+      if (run.cancelled) return { rows: 0, cancelled: true }
+      throw error
+    } finally {
+      rmSync(part, { force: true })
+      run.connection = undefined
+      this.runs.delete(tabId)
+      if (run.closeWhenDone) this.dropConnection(tabId)
+      run.finish()
+    }
   }
 
   cancel(tabId: string, runId: string): void {
@@ -657,6 +749,16 @@ export class EngineSession {
     this.instance.closeSync()
   }
 
+  /** The database and schema the connection is in, as `database.schema`; null when it cannot say. */
+  private async context(connection: DuckDBConnection): Promise<string | null> {
+    try {
+      const reader = await connection.runAndReadAll("SELECT current_database() || '.' || current_schema()")
+      return String(reader.getRows()[0][0])
+    } catch {
+      return null
+    }
+  }
+
   /** The plan DuckDB gives for one statement, as JSON. The statement is not run. */
   private async explain(connection: DuckDBConnection, sql: string): Promise<string> {
     // Run as a string, anything after the first statement would be executed. So check there is one only.
@@ -729,7 +831,8 @@ export class EngineSession {
     scope: { tabId: string; runId: string },
     resultId: number,
     emit: Emit,
-    info: (text: string) => void
+    info: (text: string) => void,
+    source?: ResultSource
   ): Promise<boolean> {
     if (result.returnType === ResultReturnType.CHANGED_ROWS) {
       info(`(${plural(result.rowsChanged, 'row')} affected)`)
@@ -746,7 +849,7 @@ export class EngineSession {
       align: NUMERIC_TYPES.has(types[i].typeId) ? 'right' : 'left',
       numbers: numberShape(types[i])
     }))
-    emit({ ...scope, type: 'resultStart', resultId, columns })
+    emit({ ...scope, type: 'resultStart', resultId, columns, source })
 
     let rowCount = 0
     let truncated = false

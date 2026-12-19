@@ -94,6 +94,11 @@ function body(statement: string): string {
   }
 }
 
+/** The word a statement starts with, in lower case. */
+export function firstWord(statement: string): string {
+  return /^[A-Za-z_]+/.exec(body(statement))?.[0].toLowerCase() ?? ''
+}
+
 /** Statements DuckDB cannot explain. */
 const NOT_ESTIMATED = new Set(['attach', 'detach', 'export', 'import', 'pragma', 'load', 'install', 'checkpoint'])
 

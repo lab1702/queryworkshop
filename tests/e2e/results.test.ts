@@ -36,12 +36,17 @@ async function expectCopied(text: string): Promise<void> {
   await app.evaluate(() => delete (globalThis as { copiedText?: string }).copiedText)
 }
 
-/** The next Save dialog "picks" this file. */
+/** The next Save dialog "picks" this file. The formats it offered are kept for `offered`. */
 async function saveTo(path: string): Promise<void> {
   await app.evaluate(({ dialog }, filePath) => {
-    dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+    dialog.showSaveDialog = (async (_window: unknown, options: { filters?: { name: string }[] }) => {
+      ;(globalThis as { savedFilters?: string[] }).savedFilters = (options.filters ?? []).map((filter) => filter.name)
+      return { canceled: false, filePath }
+    }) as unknown as typeof dialog.showSaveDialog
   }, path)
 }
+
+const offered = (): Promise<string[]> => app.evaluate(() => (globalThis as { savedFilters?: string[] }).savedFilters ?? [])
 
 async function menu(target: Locator, item: string): Promise<void> {
   await target.click({ button: 'right' })
@@ -355,6 +360,31 @@ describe('Save Results As', () => {
     await menu(cell(0, 0), 'Save Results As…')
     await page.waitForTimeout(300)
     expect(readdirSync(outDir).sort()).toEqual(before)
+  })
+
+  it('saves as Parquet by running the query again, with every row and type', async () => {
+    await run("select x as id, x::decimal(10,2) as amount, [x] as list from range(3) t(x)")
+    const path = join(outDir, 'out.parquet')
+    await saveTo(path)
+    await menu(cell(0, 0), 'Save Results As…')
+    await status('Ran the query again and saved 3 rows to')
+    expect(await offered()).toContain('Parquet')
+    expect(readdirSync(outDir).filter((name) => name.includes('.parquet'))).toEqual(['out.parquet'])
+    // Read back by DuckDB: the types are those of the query.
+    await run(`select typeof(amount) as t, typeof(list) as l, sum(amount)::varchar as total from '${path.replaceAll('\\', '/')}' group by all`)
+    expect(await cell(0, 0).innerText()).toBe('DECIMAL(10,2)')
+    expect(await cell(0, 1).innerText()).toBe('BIGINT[]')
+    expect(await cell(0, 2).innerText()).toBe('3.00')
+  })
+
+  it('does not offer Parquet for a result that is not of a query, and says why if it is asked for', async () => {
+    await run('create or replace table saved_t (a integer); insert into saved_t values (1), (2) returning a')
+    const path = join(outDir, 'returning.parquet')
+    await saveTo(path)
+    await menu(cell(0, 0), 'Save Results As…')
+    await status('Only the result of a query can be saved as Parquet')
+    expect(await offered()).not.toContain('Parquet')
+    expect(readdirSync(outDir).filter((name) => name.startsWith('returning'))).toEqual([])
   })
 
   it('says there is nothing to save before any query has run', async () => {

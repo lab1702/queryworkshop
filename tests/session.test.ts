@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EngineSession } from '../src/engine/session'
@@ -345,6 +345,131 @@ describe('EngineSession plans', () => {
     const events = await planned(await open(), 'select 1; select * from nope', 'actual')
     expect(ofType(events, 'plan')).toHaveLength(1)
     expect(end(events).status).toBe('error')
+  })
+})
+
+describe('EngineSession.exportParquet', () => {
+  let dir: string
+  const out = (name: string): string => join(dir, name)
+  const HOME = 'memory.main'
+  const save = (target: EngineSession, sql: string, name: string, tabId = 'tab', context = HOME) =>
+    target.exportParquet({ tabId, runId: `export-${++runCounter}`, source: { sql, context }, path: out(name), part: out(`${name}.part`) })
+  const read = async (target: EngineSession, sql: string): Promise<CellValue[][]> => rowsOf(await run(target, sql, 'reader'), 0)
+  const quoted = (name: string): string => `'${out(name).replaceAll('\\', '/')}'`
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'duckstudio-parquet-test-'))
+  })
+  afterEach(() => {
+    session?.close()
+    session = undefined
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  it('says which results are of a query that can be run again', async () => {
+    const target = await open()
+    await run(target, 'create table t (a integer)')
+    const events = await run(target, '-- one\nselect 1 as a; insert into t values (1) returning a; from t;\nGO\nexplain select 1')
+    expect(ofType(events, 'resultStart').map((event) => event.source?.sql)).toEqual(['-- one\nselect 1 as a', undefined, 'from t', undefined])
+    expect(ofType(events, 'resultStart')[0].source?.context).toBe(HOME)
+    // DuckDB runs these as queries, but they cannot be wrapped in a COPY.
+    const pragmas = await run(target, "pragma table_info('t'); pragma database_list; show tables")
+    expect(ofType(pragmas, 'resultStart').map((event) => event.source?.sql)).toEqual([undefined, undefined, 'show tables'])
+  })
+
+  it('writes every row with its type, also past the row limit', async () => {
+    const target = await open(5)
+    const sql = "select x, x::decimal(10,2) as d, [x] as l, {'k': x} as s, map {x: 'v'} as m, interval (x) day as i from range(1000) t(x) -- all"
+    const events = await run(target, sql)
+    expect(ofType(events, 'resultEnd')[0]).toMatchObject({ rowCount: 5, truncated: true })
+    const source = ofType(events, 'resultStart')[0].source!
+    expect(await save(target, source.sql, 'all.parquet', 'tab', source.context)).toEqual({ rows: 1000, cancelled: false })
+    expect(readdirSync(dir)).toEqual(['all.parquet'])
+    expect(await read(target, `select count(*), sum(d)::varchar from ${quoted('all.parquet')}`)).toEqual([['1000', '499500.00']])
+    expect(await read(target, `select typeof(x), typeof(d), typeof(l), typeof(s), typeof(m), typeof(i) from ${quoted('all.parquet')} limit 1`)).toEqual([
+      ['BIGINT', 'DECIMAL(10,2)', 'BIGINT[]', 'STRUCT(k BIGINT)', 'MAP(BIGINT, VARCHAR)', 'INTERVAL']
+    ])
+  })
+
+  it('runs on the connection of the query window, where its temporary tables are', async () => {
+    const target = await open()
+    await run(target, 'create temp table mine as select 7 as seven')
+    expect(await save(target, 'select * from mine', 'mine.parquet')).toMatchObject({ rows: 1 })
+    await expect(save(target, 'select * from mine', 'other.parquet', 'another-tab')).rejects.toThrow(/mine/)
+    expect(readdirSync(dir)).toEqual(['mine.parquet'])
+  })
+
+  it('gives columns of the same name names of their own', async () => {
+    const target = await open()
+    await save(target, 'select 1 as a, 2 as a', 'dup.parquet')
+    expect(await read(target, `select column_name from (describe select * from ${quoted('dup.parquet')})`)).toEqual([['a'], ['a_1']])
+  })
+
+  it('replaces a file that is there, and leaves it alone when the query fails', async () => {
+    const target = await open()
+    await save(target, 'select 1 as a', 'again.parquet')
+    await save(target, 'select 2 as a', 'again.parquet')
+    expect(await read(target, `select a from ${quoted('again.parquet')}`)).toEqual([[2]])
+    await expect(save(target, 'select * from nope', 'again.parquet')).rejects.toThrow(/nope/)
+    expect(await read(target, `select a from ${quoted('again.parquet')}`)).toEqual([[2]])
+    expect(readdirSync(dir)).toEqual(['again.parquet'])
+  })
+
+  it('writes nothing but the one query', async () => {
+    const target = await open()
+    await run(target, 'create table t as select 1 as a')
+    await expect(save(target, "select 1) to 'x.csv'; delete from t; copy (select 2", 'two.parquet')).rejects.toThrow(/one statement/)
+    expect(await read(target, 'select count(*) from t')).toEqual([['1']])
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('refuses when the query window has moved to another database or schema since', async () => {
+    const target = await open()
+    await run(target, "attach ':memory:' as o; create table t as select 'home' as v; create table o.t as select 'other' as v")
+    const events = await run(target, 'select * from t; use o; select * from t')
+    const [first, second] = ofType(events, 'resultStart').map((event) => event.source!)
+    expect([first.context, second.context]).toEqual([HOME, 'o.main'])
+    await expect(save(target, first.sql, 'moved.parquet', 'tab', first.context)).rejects.toThrow(/from memory\.main.*now in o\.main/)
+    expect(await save(target, second.sql, 'there.parquet', 'tab', second.context)).toMatchObject({ rows: 1 })
+    expect(await read(target, `select v from ${quoted('there.parquet')}`)).toEqual([['other']])
+    expect(readdirSync(dir)).toEqual(['there.parquet'])
+  })
+
+  it('does not run a query again that changes something', async () => {
+    const target = await open()
+    await run(target, 'create sequence sq')
+    expect(rowsOf(await run(target, "select nextval('sq') as v"), 0)).toEqual([['1']])
+    await expect(save(target, "select nextval('sq') as v", 'seq.parquet')).rejects.toThrow(/changes something/)
+    expect(rowsOf(await run(target, "select nextval('sq') as v"), 0)).toEqual([['2']])
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('refuses inside an open transaction and leaves it open', async () => {
+    const target = await open()
+    await run(target, 'create table t as select 1 as a; begin; insert into t values (2)')
+    await expect(save(target, 'select * from t', 'tx.parquet')).rejects.toThrow(/open transaction/)
+    expect(rowsOf(await run(target, 'rollback; select count(*) from t'), 0)).toEqual([['1']])
+  })
+
+  it('can be cancelled, leaving no file and a usable query window', async () => {
+    const target = await open()
+    const sql = 'select a.range, b.range from range(100000000) a, range(100) b'
+    const saving = target.exportParquet({ tabId: 'tab', runId: 'slow', source: { sql, context: HOME }, path: out('slow.parquet'), part: out('slow.part') })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    target.cancel('tab', 'slow')
+    expect(await saving).toEqual({ rows: 0, cancelled: true })
+    expect(readdirSync(dir)).toEqual([])
+    expect(rowsOf(await run(target, 'select 1'), 0)).toEqual([[1]])
+  })
+
+  it('keeps the query window busy while it runs, and refuses one that is busy', async () => {
+    const target = await open()
+    const saving = save(target, 'select count(*) from range(30000000) a, range(20) b', 'busy.parquet')
+    expect(messages(await run(target, 'select 1')).join('\n')).toContain('already running')
+    await saving
+    const running = run(target, 'select count(*) from range(30000000) a, range(20) b')
+    await expect(save(target, 'select 1', 'refused.parquet')).rejects.toThrow(/running in this query window/)
+    await running
   })
 })
 

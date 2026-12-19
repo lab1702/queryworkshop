@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, MessageChannelMain, shell, utilityProcess } from 'electron'
 import type { UtilityProcess } from 'electron'
 import { MAX_RECENT_FILES } from '../shared/files'
+import { formatOf } from '../shared/results'
 import { installMenu } from './menu'
 import type { MenuState } from './menu'
 import { isTextEncoding, readTextFile, writeTextFile } from './textFiles'
@@ -14,6 +15,15 @@ if (process.env.DUCKSTUDIO_USER_DATA) app.setPath('userData', process.env.DUCKST
 
 let mainWindow: BrowserWindow | null = null
 let engine: UtilityProcess | null = null
+/** Unfinished Parquet files the engine is writing, by the name they have until they are complete. */
+const engineParts = new Set<string>()
+let partsRemoved: Promise<unknown> = Promise.resolve()
+
+function removeEngineParts(): Promise<unknown> {
+  const parts = [...engineParts]
+  engineParts.clear()
+  return Promise.allSettled(parts.map((part) => rm(part, { force: true })))
+}
 let quitting = false
 
 /** Starts the engine process if it is not running. It owns the DuckDB instance. */
@@ -24,6 +34,8 @@ function ensureEngine(): UtilityProcess {
     stdio: 'inherit'
   })
   child.on('exit', () => {
+    // What it was writing as Parquet is unfinished, and nothing else will remove it.
+    partsRemoved = removeEngineParts()
     if (engine === child) engine = null
     if (!quitting) mainWindow?.webContents.send('engine:exited')
   })
@@ -242,7 +254,7 @@ async function abandonExports(): Promise<void> {
   await Promise.allSettled([...exportsOpen.keys()].map((id) => endExport(id, false)))
 }
 
-ipcMain.handle('export:start', async (event, suggestedName: unknown): Promise<{ id: number; path: string } | null> => {
+ipcMain.handle('export:start', async (event, suggestedName: unknown, parquet: unknown): Promise<{ id: number | null; path: string; part?: string } | null> => {
   const window = mainWindow
   if (!window || event.sender !== window.webContents) return null
   const result = await dialog.showSaveDialog(window, {
@@ -251,17 +263,29 @@ ipcMain.handle('export:start', async (event, suggestedName: unknown): Promise<{ 
     filters: [
       { name: 'CSV (comma-separated)', extensions: ['csv'] },
       { name: 'Tab-separated', extensions: ['tsv', 'txt'] },
-      { name: 'JSON', extensions: ['json'] }
+      { name: 'JSON', extensions: ['json'] },
+      ...(parquet === true ? [{ name: 'Parquet', extensions: ['parquet'] }] : [])
     ]
   })
   if (result.canceled || !result.filePath) return null
   const path = result.filePath
+  // The engine writes Parquet; there is nothing to open here. The name it writes under is
+  // made here, so the file can be removed if the engine does not live to do it.
+  if (formatOf(path) === 'parquet') {
+    const part = `${path}.${randomBytes(6).toString('hex')}.part`
+    engineParts.add(part)
+    return { id: null, path, part }
+  }
   // A name of its own, so it cannot be a file that is already there or one another save is writing.
   const partPath = `${path}.${randomBytes(6).toString('hex')}.part`
   const file = await open(partPath, 'wx')
   const id = nextExportId++
   exportsOpen.set(id, { path, partPath, file })
   return { id, path }
+})
+
+ipcMain.on('export:parquetDone', (event, part: unknown) => {
+  if (mainWindow && event.sender === mainWindow.webContents && typeof part === 'string') engineParts.delete(part)
 })
 
 ipcMain.handle('export:write', async (event, id: unknown, text: unknown): Promise<void> => {
@@ -283,6 +307,13 @@ app.on('before-quit', (event) => {
     void abandonExports()
       .then(() => Promise.allSettled([...exportsEnding]))
       .then(() => app.quit())
+    return
+  }
+  // A Parquet file the engine is writing is removed once the engine is gone and has let go of it.
+  if (engineParts.size > 0 && engine) {
+    event.preventDefault()
+    engine.once('exit', () => void partsRemoved.finally(() => app.quit()))
+    engine.kill()
     return
   }
   quitting = true

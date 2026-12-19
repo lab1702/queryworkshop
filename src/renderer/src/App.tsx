@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { fileKind, fileName, previewScript } from '../../shared/files'
-import type { AppCommand, AttachResult } from '../../shared/protocol'
+import type { AppCommand, AttachResult, ExportResult } from '../../shared/protocol'
 import { exportEnd, exportRows, exportStart, formatOf } from '../../shared/results'
 import { Editor } from './components/Editor'
 import type { EditorHandle } from './components/Editor'
@@ -115,7 +115,8 @@ export function App() {
   const dragStart = useRef(0)
 
   const activeTab = state.tabs.find((tab) => tab.id === state.activeId) ?? state.tabs[0]
-  const running = activeTab.status === 'running'
+  // Also while a result is being saved as Parquet: the engine is running its query again.
+  const running = activeTab.status === 'running' || activeTab.exporting !== null
 
   const failed = useCallback((what: string, error: unknown) => {
     const text = error instanceof Error ? error.message : String(error)
@@ -308,7 +309,7 @@ export function App() {
         })
         const current = stateRef.current
         const tab = current.tabs.find((t) => t.id === current.activeId)
-        const moved = tab && tab.status !== 'running' ? await useTabDatabase(tab.id, result.name) : null
+        const moved = tab && tab.status !== 'running' && !tab.exporting ? await useTabDatabase(tab.id, result.name) : null
         if (moved && 'error' in moved) return { notice: problem(moved.error) }
         noteRecent(path, 'database')
         const text = result.alreadyAttached
@@ -538,6 +539,45 @@ export function App() {
     }
   }
 
+  /**
+   * Parquet is written by DuckDB, which runs the query again for it. That
+   * keeps every type as it is and saves all rows, also those past the row limit.
+   */
+  const saveParquet = useCallback(
+    async (result: ResultSet, path: string, part: string) => {
+      const problem = (text: string): void => dispatch({ type: 'notice', notice: { text, error: true } })
+      const tab = stateRef.current.tabs.find((candidate) => candidate.results.some((other) => other.key === result.key))
+      if (!tab) return problem('These results are no longer there. Run the query again.')
+      if (result.source === undefined) {
+        return problem('Only the result of a query can be saved as Parquet, because DuckDB runs it again to write the file. Save this one as CSV or JSON.')
+      }
+      if (tab.status === 'running' || tab.exporting) {
+        return problem('This query window is busy. Save the results as Parquet when it has finished.')
+      }
+      const runId = crypto.randomUUID()
+      dispatch({ type: 'exporting', tabId: tab.id, runId })
+      try {
+        const saved = await engine.request<ExportResult>({
+          type: 'exportParquet',
+          tabId: tab.id,
+          runId,
+          source: result.source,
+          path,
+          part,
+          database: tab.database
+        })
+        const count = `${saved.rows.toLocaleString('en-US')} ${saved.rows === 1 ? 'row' : 'rows'}`
+        const text = saved.cancelled ? 'Saving the results was cancelled.' : `Ran the query again and saved ${count} to ${path}.`
+        dispatch({ type: 'notice', notice: { text, error: false } })
+      } catch (error) {
+        failed(`Could not save the results to ${path}`, error)
+      } finally {
+        dispatch({ type: 'exporting', tabId: tab.id, runId: null })
+      }
+    },
+    [failed]
+  )
+
   const saveResults = useCallback(
     async (result: ResultSet | undefined) => {
       if (!result) {
@@ -550,25 +590,35 @@ export function App() {
       }
       // Held on to here, so the rows stay the same if the query window runs something else meanwhile.
       const rows = rowStore.get(result.key) ?? []
-      let target: { id: number; path: string } | null
+      let target: { id: number | null; path: string; part?: string } | null
       try {
-        target = await window.duckstudio.startExport('results.csv')
+        target = await window.duckstudio.startExport('results.csv', result.source !== undefined)
       } catch (error) {
         failed('Could not save the results', error)
         return
       }
       if (!target) return
       const format = formatOf(target.path)
+      const { id } = target
+      if (format === 'parquet' || id === null) {
+        const part = target.part ?? `${target.path}.part`
+        try {
+          await saveParquet(result, target.path, part)
+        } finally {
+          window.duckstudio.parquetDone(part)
+        }
+        return
+      }
       try {
-        await window.duckstudio.writeExport(target.id, exportStart(format, result.columns))
+        await window.duckstudio.writeExport(id, exportStart(format, result.columns))
         for (let from = 0; from < rows.length; from += EXPORT_CHUNK_ROWS) {
           const to = Math.min(rows.length, from + EXPORT_CHUNK_ROWS)
-          await window.duckstudio.writeExport(target.id, exportRows(format, result.columns, rows, from, to))
+          await window.duckstudio.writeExport(id, exportRows(format, result.columns, rows, from, to))
         }
-        await window.duckstudio.writeExport(target.id, exportEnd(format))
-        await window.duckstudio.endExport(target.id, true)
+        await window.duckstudio.writeExport(id, exportEnd(format))
+        await window.duckstudio.endExport(id, true)
       } catch (error) {
-        await window.duckstudio.endExport(target.id, false).catch(() => {})
+        await window.duckstudio.endExport(id, false).catch(() => {})
         failed(`Could not save the results to ${target.path}`, error)
         return
       }
@@ -578,7 +628,7 @@ export function App() {
         : `Saved ${count} to ${target.path}.`
       dispatch({ type: 'notice', notice: { text, error: false } })
     },
-    [failed]
+    [failed, saveParquet]
   )
 
   const lastShortcut = useRef<{ command: AppCommand; source: CommandSource; at: number } | null>(null)
@@ -607,7 +657,7 @@ export function App() {
       switch (command) {
         case 'execute':
         case 'estimatedPlan': {
-          if (tab.status === 'running') return
+          if (tab.status === 'running' || tab.exporting) return
           const sql = editorRef.current?.getRunText() ?? ''
           if (sql.trim() === '') return
           const runId = crypto.randomUUID()
@@ -619,6 +669,7 @@ export function App() {
         }
         case 'cancel':
           if (tab.status === 'running' && tab.runId) engine.send({ type: 'cancel', tabId: tab.id, runId: tab.runId })
+          else if (tab.exporting) engine.send({ type: 'cancel', tabId: tab.id, runId: tab.exporting })
           break
         case 'newQuery':
           dispatch({ type: 'newTab', id: crypto.randomUUID() })

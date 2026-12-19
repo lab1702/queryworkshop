@@ -5,6 +5,7 @@ import type {
   ColumnInfo,
   EngineEvent,
   QueryPlan,
+  ResultSource,
   TextEncoding,
   Vocabulary
 } from '../../shared/protocol'
@@ -17,6 +18,8 @@ export interface ResultSet {
   rowCount: number
   done: boolean
   truncated: boolean
+  /** The query the result is of, when it can be run again to save all of the result. */
+  source?: ResultSource
 }
 
 export interface LogMessage {
@@ -47,6 +50,8 @@ export interface QueryTab {
   runId: string | null
   status: TabStatus
   results: ResultSet[]
+  /** Set while a result of this tab is being saved by the engine: the id to cancel it by. */
+  exporting: string | null
   /** True when the last run only estimated plans and ran nothing. */
   planOnly: boolean
   /** The plans of the last run, when it was asked for them. */
@@ -90,6 +95,7 @@ export type Action =
   | { type: 'newTab'; id: string; database?: string; file?: TabFile }
   | { type: 'tabFile'; tabId: string; file: TabFile }
   | { type: 'tabDirty'; tabId: string; dirty: boolean }
+  | { type: 'exporting'; tabId: string; runId: string | null }
   | { type: 'setTabDatabase'; tabId: string; database: string }
   | { type: 'databaseDetached'; name: string; home: string }
   | { type: 'unavailable'; databases: UnavailableDatabase[] }
@@ -273,6 +279,7 @@ function blankTab(id: string, number: number, database = DEFAULT_DATABASE): Quer
     runId: null,
     status: 'idle',
     results: [],
+    exporting: null,
     planOnly: false,
     plans: [],
     messages: [],
@@ -379,7 +386,8 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
               columns: event.columns,
               rowCount: 0,
               done: false,
-              truncated: false
+              truncated: false,
+              source: event.source
             }
           ]
         }
@@ -467,6 +475,12 @@ export function reducer(state: AppState, action: Action): AppState {
     }
     case 'tabFile':
       return updateTab(state, action.tabId, (tab) => ({ ...tab, file: action.file, title: fileName(action.file.path) }))
+    case 'exporting':
+      return {
+        ...updateTab(state, action.tabId, (tab) => ({ ...tab, exporting: action.runId })),
+        // As when a run starts: what the status bar said before would hide that this is going on.
+        notice: action.runId !== null ? null : state.notice
+      }
     case 'tabDirty':
       // Reported on every edit, so nothing changes unless the answer did.
       return state.tabs.some((tab) => tab.id === action.tabId && tab.dirty !== action.dirty)

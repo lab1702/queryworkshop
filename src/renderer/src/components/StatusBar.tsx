@@ -14,6 +14,7 @@ function clock(ms: number): string {
 }
 
 function statusText(engine: EngineInfo, tab: QueryTab): string {
+  if (tab.exporting) return 'Running the query again to save its result as Parquet…'
   switch (tab.status) {
     case 'running':
       return tab.planOnly ? 'Estimating plan…' : 'Executing query…'

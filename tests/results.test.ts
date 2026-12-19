@@ -10,7 +10,7 @@ import {
   isNested,
   uniqueNames
 } from '../src/shared/results'
-import type { ExportFormat } from '../src/shared/results'
+import type { TextFormat } from '../src/shared/results'
 
 const column = (name: string, numeric = false): ColumnInfo => ({
   name,
@@ -28,7 +28,7 @@ const rows: CellValue[][] = [
   [3, 'tab\there', []]
 ]
 
-const file = (format: ExportFormat, cols: ColumnInfo[], data: CellValue[][]): string =>
+const file = (format: TextFormat, cols: ColumnInfo[], data: CellValue[][]): string =>
   exportStart(format, cols) + exportRows(format, cols, data, 0, data.length) + exportEnd(format)
 
 describe('cellText', () => {
@@ -87,6 +87,7 @@ describe('export', () => {
     expect(formatOf('/tmp/a.json')).toBe('json')
     expect(formatOf('a.tsv')).toBe('tsv')
     expect(formatOf('a.txt')).toBe('tsv')
+    expect(formatOf('C:\\out\\a.Parquet')).toBe('parquet')
     expect(formatOf('/some.dir/noextension')).toBe('csv')
     expect(formatOf('a.xlsx')).toBe('csv')
   })

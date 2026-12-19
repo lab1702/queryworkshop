@@ -119,8 +119,28 @@ export type AdminRequest =
   | { type: 'detach'; name: string }
   | { type: 'setReadOnly'; name: string; readOnly: boolean }
   | { type: 'useDatabase'; tabId: string; database: string }
+  /**
+   * Runs a query again in its query window and writes all of its result to a
+   * Parquet file. `runId` is what a `cancel` names. `part` is the name the file
+   * is written under until it is complete. Answered with an `ExportResult`.
+   */
+  | { type: 'exportParquet'; tabId: string; runId: string; source: ResultSource; path: string; part: string; database?: string }
   /** Answered with the script's text. */
   | { type: 'script'; action: ScriptAction; database: string; schema: string; name: string }
+
+/** The query a result is of. */
+export interface ResultSource {
+  sql: string
+  /** The database and schema it ran in. Run anywhere else, it could read other tables of the same name. */
+  context: string
+}
+
+export interface ExportResult {
+  /** Rows written. */
+  rows: number
+  /** True when it was cancelled; no file was written. */
+  cancelled: boolean
+}
 
 export interface AttachResult {
   name: string
@@ -150,7 +170,8 @@ interface RunScoped {
 }
 
 export type RunEvent =
-  | (RunScoped & { type: 'resultStart'; resultId: number; columns: ColumnInfo[] })
+  /** `source` is there when the result is of a query that can be run again to write the result to a file. */
+  | (RunScoped & { type: 'resultStart'; resultId: number; columns: ColumnInfo[]; source?: ResultSource })
   | (RunScoped & { type: 'rows'; resultId: number; rows: CellValue[][] })
   | (RunScoped & { type: 'resultEnd'; resultId: number; rowCount: number; truncated: boolean })
   | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string })
@@ -231,9 +252,13 @@ export interface DuckStudioApi {
   /**
    * Asks where to save results and opens that file for writing. Resolves to
    * null if the user cancelled. The file appears under its name only once
-   * `endExport(id, true)` has succeeded.
+   * `endExport(id, true)` has succeeded. `parquet` says whether to offer
+   * Parquet; for a Parquet file nothing is opened and `id` is null, because
+   * the engine writes it, under the name `part` until it is complete.
    */
-  startExport(suggestedName: string): Promise<{ id: number; path: string } | null>
+  startExport(suggestedName: string, parquet: boolean): Promise<{ id: number | null; path: string; part?: string } | null>
+  /** Says the engine is done with the file it was writing under the name `part`. */
+  parquetDone(part: string): void
   /** Appends text to a file opened by `startExport`. */
   writeExport(id: number, text: string): Promise<void>
   /** Finishes the file, or with `keep` false throws away what was written. */
