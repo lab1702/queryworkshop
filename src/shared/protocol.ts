@@ -49,6 +49,9 @@ export interface RunRequest {
   database?: string
 }
 
+/** The scripts Object Explorer can write for a table or view. */
+export type ScriptAction = 'selectTop' | 'summarize' | 'create' | 'select' | 'insert' | 'drop'
+
 /** Requests about databases and connections. Each is answered by one `reply` event. */
 export type AdminRequest =
   | {
@@ -63,6 +66,8 @@ export type AdminRequest =
   | { type: 'detach'; name: string }
   | { type: 'setReadOnly'; name: string; readOnly: boolean }
   | { type: 'useDatabase'; tabId: string; database: string }
+  /** Answered with the script's text. */
+  | { type: 'script'; action: ScriptAction; database: string; schema: string; name: string }
 
 export interface AttachResult {
   name: string

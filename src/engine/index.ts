@@ -96,6 +96,9 @@ async function handle(request: EngineRequest): Promise<void> {
     case 'useDatabase':
       await reply(request.requestId, () => session.useDatabase(request.tabId, request.database))
       break
+    case 'script':
+      await reply(request.requestId, () => session.script(request))
+      break
     case 'refreshCatalog':
       await pushCatalog(session, true)
       break

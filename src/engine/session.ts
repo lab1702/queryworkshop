@@ -10,6 +10,7 @@ import {
   version
 } from '@duckdb/node-api'
 import { joinScript, splitBatches, splitScript } from '../shared/batches'
+import { PREVIEW_ROWS } from '../shared/files'
 import { sameTokens } from '../shared/tokens'
 import type {
   AttachResult,
@@ -20,7 +21,8 @@ import type {
   FormatResult,
   RunEvent,
   RunRequest,
-  RunStatus
+  RunStatus,
+  ScriptAction
 } from '../shared/protocol'
 
 /** Rows kept per result set. Paging past this is future work; hitting it is reported. */
@@ -122,6 +124,8 @@ export class EngineSession {
   private readonly tabDatabases = new Map<string, string>()
   /** Attach, detach and USE run one at a time, and a run waits for them before it starts. */
   private adminQueue: Promise<unknown> = Promise.resolve()
+  /** Lower-case words that need quotes to be used as a name; read from DuckDB when first needed. */
+  private keywords?: Set<string>
 
   private constructor(
     private readonly instance: DuckDBInstance,
@@ -353,6 +357,125 @@ export class EngineSession {
   /** Lists user databases with their tables, views and columns. */
   catalog(): Promise<CatalogDatabase[]> {
     return this.utility((connection) => this.readCatalog(connection))
+  }
+
+  /**
+   * Writes a script for a table or view, as Object Explorer's right-click menu
+   * offers. Names are qualified with database and schema, so the script means
+   * the same whichever database it is run in. CREATE is the exception: DuckDB
+   * reports it relative to the object's database.
+   */
+  script(request: { action: ScriptAction; database: string; schema: string; name: string }): Promise<string> {
+    return this.utility(async (connection) => {
+      const { action, database, schema, name } = request
+      const rows = async (sql: string, values: string[] = [database, schema, name]): Promise<CellValue[][]> =>
+        (await connection.runAndReadAll(sql, values)).getRowsJson() as CellValue[][]
+
+      const found = await rows(
+        `SELECT 'table', sql FROM duckdb_tables() WHERE database_name = $1 AND schema_name = $2 AND table_name = $3
+         UNION ALL
+         SELECT 'view', sql FROM duckdb_views() WHERE database_name = $1 AND schema_name = $2 AND view_name = $3`
+      )
+      if (found.length === 0) {
+        throw new Error(`"${schema}.${name}" no longer exists in "${database}". Refresh Object Explorer.`)
+      }
+      const [kind, createSql] = found[0] as [string, string | null]
+
+      if (!this.keywords) {
+        // Words that cannot stand as a name without quotes. Words DuckDB lists as unreserved can.
+        const words = await rows(`SELECT keyword_name FROM duckdb_keywords() WHERE keyword_category <> 'unreserved'`, [])
+        this.keywords = new Set(words.map(([word]) => String(word).toLowerCase()))
+      }
+      const keywords = this.keywords
+      const quote = (identifier: string): string =>
+        /^[A-Za-z_][A-Za-z0-9_]*$/.test(identifier) && !keywords.has(identifier.toLowerCase())
+          ? identifier
+          : ident(identifier)
+      const target = [database, schema, name].map(quote).join('.')
+      const format = async (sql: string): Promise<string> => {
+        const formatted = (await rows('SELECT duckdb_format_sql($1)', [sql]))[0]?.[0]
+        if (typeof formatted !== 'string') return sql
+        // The formatter upper-cases a name that is also a keyword (a column called
+        // "first"), which would rename it in the new table. Use its layout only
+        // when layout is all it changed.
+        const squeezed = (text: string): string => text.replace(/\s+/g, '')
+        return sameTokens(sql, formatted) && squeezed(sql) === squeezed(formatted) ? formatted.trim() : sql
+      }
+      const columns = async (): Promise<{ name: string; type: string }[]> =>
+        (
+          await rows(
+            `SELECT column_name, data_type FROM duckdb_columns()
+             WHERE database_name = $1 AND schema_name = $2 AND table_name = $3 ORDER BY column_index`
+          )
+        ).map(([column, type]) => ({ name: String(column), type: String(type) }))
+
+      switch (action) {
+        case 'selectTop':
+          return `SELECT * FROM ${target} LIMIT ${PREVIEW_ROWS};`
+        case 'summarize':
+          return `SUMMARIZE ${target};`
+        case 'drop':
+          return `DROP ${kind === 'view' ? 'VIEW' : 'TABLE'} ${target};`
+        case 'select': {
+          // One column per line, as SSMS writes it, so columns are easy to remove.
+          const list = (await columns()).map((column) => quote(column.name)).join(',\n       ')
+          return `SELECT ${list || '*'}\nFROM ${target};`
+        }
+        case 'insert': {
+          if (kind !== 'table') throw new Error(`"${schema}.${name}" is a view; rows cannot be inserted into it.`)
+          const writable: { name: string; type: string }[] = []
+          for (const column of await columns()) {
+            // A generated column takes no value. DuckDB's catalog does not mark
+            // them, but it refuses to plan an insert into one. Nothing is run.
+            try {
+              const probe = await connection.prepare(`INSERT INTO ${target} (${quote(column.name)}) VALUES (NULL)`)
+              probe.destroySync()
+              writable.push(column)
+            } catch (error) {
+              if (!/generated column/i.test(describeError(error))) writable.push(column)
+            }
+          }
+          const names = writable.map((column) => quote(column.name)).join(', ')
+          // SSMS-style placeholders, to be replaced with values.
+          const values = writable.map((column) => `<${column.name}, ${column.type}>`).join(', ')
+          return `INSERT INTO ${target} (${names})\nVALUES (${values});`
+        }
+        case 'create': {
+          if (typeof createSql !== 'string' || createSql.trim() === '') {
+            throw new Error(`DuckDB has no CREATE statement for "${schema}.${name}".`)
+          }
+          const statements = [createSql]
+          if (kind === 'table') {
+            const indexes = await rows(
+              `SELECT sql FROM duckdb_indexes()
+               WHERE database_name = $1 AND schema_name = $2 AND table_name = $3 AND sql IS NOT NULL ORDER BY index_name`
+            )
+            for (const [sql] of indexes) statements.push(String(sql))
+          }
+          // DuckDB writes "schema.name". If a database has the schema's name too,
+          // that is ambiguous and the script would not run: name the database as well.
+          const clash = await rows(
+            'SELECT 1 FROM duckdb_databases() WHERE lower(database_name) = lower($1) LIMIT 1',
+            [schema]
+          )
+          if (kind === 'table' && clash.length > 0) {
+            for (const [index, statement] of statements.entries()) {
+              const lead = index === 0 ? 'CREATE TABLE ' : ' ON '
+              // Whichever way DuckDB spelled the two names; anything else is left alone.
+              for (const spelling of [schema, ident(schema)].flatMap((s) => [name, ident(name)].map((n) => `${s}.${n}`))) {
+                const at = statement.indexOf(`${lead}${spelling}(`)
+                if (index === 0 ? at !== 0 : at === -1) continue
+                statements[index] = `${statement.slice(0, at)}${lead}${target}${statement.slice(at + lead.length + spelling.length)}`
+                break
+              }
+            }
+          }
+          const formatted: string[] = []
+          for (const statement of statements) formatted.push(await format(statement))
+          return formatted.join('\n\n')
+        }
+      }
+    })
   }
 
   /**

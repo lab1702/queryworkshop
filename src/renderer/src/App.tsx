@@ -253,6 +253,18 @@ export function App() {
     []
   )
 
+  /** Opens a new query window holding `sql`, in `database`, and runs it if asked. */
+  const openQueryWindow = useCallback((sql: string, database: string | undefined, run: boolean) => {
+    const id = crypto.randomUUID()
+    // The editor reads a new window's text from where it is saved.
+    saveSql(id, sql)
+    dispatch({ type: 'newTab', id, database })
+    if (!run) return
+    const runId = crypto.randomUUID()
+    dispatch({ type: 'runStarted', tabId: id, runId, now: Date.now() })
+    engine.send({ type: 'run', tabId: id, runId, sql, database })
+  }, [])
+
   /** Asks for a database file and opens it. */
   const openDatabase = useCallback(
     async (mode: 'open' | 'readOnly' | 'create') => {
@@ -285,13 +297,7 @@ export function App() {
         // The preview needs no particular database, so one that is not attached must not stop it.
         const usable = current.catalog.some((entry) => entry.name.toLowerCase() === active?.toLowerCase())
         const database = attached ?? (usable ? active : current.engine.database || 'memory')
-        const id = crypto.randomUUID()
-        const runId = crypto.randomUUID()
-        // The editor reads a new window's text from where it is saved.
-        saveSql(id, sql)
-        dispatch({ type: 'newTab', id, database })
-        dispatch({ type: 'runStarted', tabId: id, runId, now: Date.now() })
-        engine.send({ type: 'run', tabId: id, runId, sql, database })
+        openQueryWindow(sql, database, true)
       }
 
       const unknown = paths.filter((path) => fileKind(path) === null)
@@ -312,7 +318,7 @@ export function App() {
         dispatch({ type: 'notice', notice: { text: `${shown[0].text} (and ${shown.length - 1} more)`, detail, error: true } })
       }
     },
-    [attachDatabase]
+    [attachDatabase, openQueryWindow]
   )
 
   // Files dragged in from the desktop or a file manager. Handled ahead of the
@@ -355,6 +361,21 @@ export function App() {
     open: (mode) => void openDatabase(mode),
     refresh: () => engine.send({ type: 'refreshCatalog' }),
     newQuery: (database) => dispatch({ type: 'newTab', id: crypto.randomUUID(), database }),
+    script: async (action, database, object) => {
+      try {
+        const sql = await engine.request<string>({
+          type: 'script',
+          action,
+          database,
+          schema: object.schema,
+          name: object.name
+        })
+        // Looking at data runs at once, as in SSMS; a script waits to be read first.
+        openQueryWindow(`${sql}\n`, database, action === 'selectTop' || action === 'summarize')
+      } catch (error) {
+        failed(`Could not script "${object.schema}.${object.name}"`, error)
+      }
+    },
     detach: async (name) => {
       try {
         await engine.request({ type: 'detach', name })

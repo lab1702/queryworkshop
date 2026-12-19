@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
-import type { CatalogDatabase, CatalogObject } from '../../../shared/protocol'
+import type { CatalogDatabase, CatalogObject, ScriptAction } from '../../../shared/protocol'
 import type { EngineInfo, UnavailableDatabase } from '../state'
 
 export interface DatabaseActions {
@@ -8,6 +8,8 @@ export interface DatabaseActions {
   detach(name: string): void
   setReadOnly(name: string, readOnly: boolean): void
   newQuery(database: string): void
+  /** Writes a script for a table or view into a new query window. */
+  script(action: ScriptAction, database: string, object: CatalogObject): void
   /** Tries again to open a database file that could not be opened. */
   retry(database: UnavailableDatabase): void
   /** Stops trying to open it on each launch. */
@@ -233,6 +235,23 @@ export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props)
     return items
   }
 
+  const objectMenu = (database: string, object: CatalogObject): MenuItem[] => {
+    const item = (label: string, action: ScriptAction): MenuItem => ({
+      label,
+      run: () => actions.script(action, database, object)
+    })
+    return [
+      item('Select Top 1000 Rows', 'selectTop'),
+      item('Summarize', 'summarize'),
+      'separator',
+      item('Script as CREATE', 'create'),
+      item('Script as SELECT', 'select'),
+      // Rows go into tables, not views.
+      ...(object.kind === 'table' ? [item('Script as INSERT', 'insert')] : []),
+      item('Script as DROP', 'drop')
+    ]
+  }
+
   const objectNodes = (database: string, objects: CatalogObject[], depth: number): ReactNode =>
     objects.map((object) => {
       const id = nodeId('object', database, object.kind, object.schema, object.name)
@@ -244,6 +263,7 @@ export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props)
           icon={object.kind}
           label={`${object.schema}.${object.name}`}
           startsClosed
+          menu={() => objectMenu(database, object)}
           {...common}
         >
           {object.columns.map((column) => (

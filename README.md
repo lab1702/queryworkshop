@@ -15,6 +15,9 @@ query, press F5 and read the grid.
 - A database dropdown per query window, as in SSMS; `USE` in a script moves it too
 - Right-click a database to reopen it read-only or read-write, or to detach it, which releases
   the file so other programs can open it
+- Right-click a table or view in Object Explorer: Select Top 1000 Rows and Summarize run in a
+  new query window; Script as CREATE, SELECT, INSERT or DROP writes the statement there for you
+  to read first
 - Drag CSV, TSV, JSON or Parquet files onto the window to get a new query window with a
   `SELECT * FROM read_csv('...') LIMIT 1000` query for each, already run; drop a DuckDB database
   file to open it
@@ -51,8 +54,7 @@ name to keep its spelling.
 ## Not yet
 
 A recent-files list,
-catalog-aware completion, copy with headers and export, right-click scripting
-(Select Top 1000, Script as CREATE), graphical query plans, installers.
+catalog-aware completion, copy with headers and export, graphical query plans, installers.
 
 ## Development
 
