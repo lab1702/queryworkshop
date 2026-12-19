@@ -105,6 +105,43 @@ describe('copying from the grid', () => {
     await expectCopied(`bob\tx${eol}cy\ty`)
   })
 
+  it('scrolls when a drag is held past the edge, and keeps selecting', async () => {
+    await run('select x as a, x * 2 as b, x * 3 as c from range(3000) t(x)')
+    const grid = page.locator('.grid')
+    const box = (await grid.boundingBox())!
+    await cell(1, 0).hover()
+    await page.mouse.down()
+    // Held still below the grid: it scrolls on its own.
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height + 12, { steps: 4 })
+    await expect.poll(() => grid.evaluate((element) => element.scrollTop), { timeout: 20_000 }).toBeGreaterThan(22 * 60)
+    // Back inside, the selection ends on the cell under the pointer.
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height - 30, { steps: 2 })
+    const scrollTop = await grid.evaluate((element) => element.scrollTop)
+    await page.waitForTimeout(150)
+    expect(await grid.evaluate((element) => element.scrollTop)).toBe(scrollTop)
+    await page.mouse.up()
+    const last = Number(await page.locator('.grid-cell.is-focus').evaluate((element) => element.parentElement!.dataset.row))
+    expect(last).toBeGreaterThan(60)
+    await page.keyboard.press('ControlOrMeta+C')
+    await expect.poll(async () => (await copied())?.split(eol).length).toBe(last)
+    const lines = (await copied())!.split(eol)
+    expect(lines[0].split('\t')[0]).toBe('1')
+    expect(lines.at(-1)!.split('\t')[0]).toBe(String(last))
+    await app.evaluate(() => delete (globalThis as { copiedText?: string }).copiedText)
+
+    // Dragging back up past the header scrolls to the top again.
+    await page.locator('.grid-cell.is-focus').hover()
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width / 2, box.y - 20, { steps: 4 })
+    await expect.poll(() => grid.evaluate((element) => element.scrollTop), { timeout: 20_000 }).toBe(0)
+    await page.mouse.up()
+    // Once the button is up, moving the pointer changes nothing.
+    await cell(5, 2).hover()
+    await page.waitForTimeout(100)
+    expect(await page.locator('.grid-cell.is-focus').evaluate((element) => element.parentElement!.dataset.row)).toBe('0')
+    await run("select * from (values (1, 'ann', null), (2, 'bob', 'x'), (3, 'cy', 'y')) t(id, name, note) order by id")
+  })
+
   it('selects a column from its header, a row from its number, and everything from the corner', async () => {
     await page.locator('.grid-hcell', { hasText: 'name' }).click()
     await page.keyboard.press('ControlOrMeta+C')

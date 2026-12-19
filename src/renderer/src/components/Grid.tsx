@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type {
   ClipboardEvent as ReactClipboardEvent,
   KeyboardEvent as ReactKeyboardEvent,
@@ -22,6 +22,9 @@ const MIN_COLUMN_WIDTH = 36
 const MAX_AUTO_CHARS = 60
 const SAMPLE_ROWS = 200
 const MAX_CELL_CHARS = 1000
+/** How often a drag held past the edge scrolls the grid, and the most it scrolls each time. */
+const DRAG_SCROLL_MS = 40
+const DRAG_SCROLL_MAX = 240
 
 interface Props {
   /** Identifies the result, to restore its scroll position and column widths after a remount. */
@@ -81,8 +84,8 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
   const [resized, setResized] = useState<Record<number, number>>(() => viewOf(viewKey).resized)
   const [selection, setSelectionState] = useState<GridSelection | null>(() => viewOf(viewKey).selection)
   const [menu, setMenu] = useState<MenuState | null>(null)
-  /** What a drag with the mouse button held is extending. */
-  const dragging = useRef<'cells' | 'rows' | null>(null)
+  /** A drag with the mouse button held: what it extends, where the pointer is, and the timer that scrolls. */
+  const drag = useRef<{ mode: 'cells' | 'rows'; x: number; y: number; timer: number; stop(): void } | null>(null)
 
   const select = (next: GridSelection | null): void => {
     viewOf(viewKey).selection = next
@@ -168,7 +171,7 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
   const selectAll = (): void => {
     // `rows` is added to in place, so its length is right even when this was made for a menu a while ago.
     if (rows.length === 0 || columns.length === 0) return
-    dragging.current = null
+    drag.current?.stop()
     select({ anchor: { row: 0, column: 0 }, focus: { row: rows.length - 1, column: lastColumn }, allRows: true })
   }
 
@@ -181,6 +184,75 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     const eol = window.duckstudio.platform === 'win32' ? '\r\n' : '\n'
     window.duckstudio.copyText(clipboardText(columns, rows, range, headers, eol))
   }
+
+  // What the drag works with, kept current: the drag outlives the render it started in.
+  const live = useRef({ widths, lastRow, lastColumn })
+  live.current = { widths, lastRow, lastColumn }
+
+  /**
+   * Moves the end of the selection to the cell under the pointer. A pointer
+   * past an edge of the cells scrolls the grid that way, faster the further out
+   * it is, and the selection ends at the last cell in view.
+   */
+  const dragStep = (): void => {
+    const scroller = scrollerRef.current
+    const state = drag.current
+    const current = viewOf(viewKey).selection
+    if (!scroller || !state || !current) return
+    const { widths, lastRow, lastColumn } = live.current
+    const box = scroller.getBoundingClientRect()
+    const top = box.top + HEADER_HEIGHT
+    const bottom = box.top + scroller.clientHeight
+    const left = box.left + ROW_NUMBER_WIDTH
+    const right = box.left + scroller.clientWidth
+    const speed = (over: number): number => Math.min(DRAG_SCROLL_MAX, 6 + Math.round(over))
+    if (state.y < top) scroller.scrollTop -= speed(top - state.y)
+    else if (state.y >= bottom) scroller.scrollTop += speed(state.y - bottom)
+    if (state.mode === 'cells') {
+      if (state.x < left) scroller.scrollLeft -= speed(left - state.x)
+      else if (state.x >= right) scroller.scrollLeft += speed(state.x - right)
+    }
+
+    const y = Math.max(top, Math.min(bottom - 1, state.y)) - top + scroller.scrollTop
+    const row = Math.max(0, Math.min(lastRow, Math.floor(y / ROW_HEIGHT)))
+    let column = lastColumn
+    if (state.mode === 'cells') {
+      const x = Math.max(left, Math.min(right - 1, state.x)) - left + scroller.scrollLeft
+      let edge = 0
+      column = 0
+      while (column < lastColumn && x >= edge + widths[column]) edge += widths[column++]
+    }
+    if (row !== current.focus.row || column !== current.focus.column) {
+      select({ anchor: current.anchor, focus: { row, column } })
+    }
+  }
+
+  const startDrag = (mode: 'cells' | 'rows', x: number, y: number): void => {
+    drag.current?.stop()
+    const move = (event: MouseEvent): void => {
+      const state = drag.current
+      if (!state) return
+      // The button was let go somewhere that did not tell us.
+      if ((event.buttons & 1) === 0) return state.stop()
+      state.x = event.clientX
+      state.y = event.clientY
+      dragStep()
+    }
+    const stop = (): void => {
+      window.clearInterval(drag.current?.timer)
+      window.removeEventListener('mousemove', move)
+      window.removeEventListener('mouseup', stop)
+      window.removeEventListener('blur', stop)
+      drag.current = null
+    }
+    window.addEventListener('mousemove', move)
+    window.addEventListener('mouseup', stop)
+    window.addEventListener('blur', stop)
+    // The timer keeps the grid scrolling while the pointer is held still past an edge.
+    drag.current = { mode, x, y, timer: window.setInterval(dragStep, DRAG_SCROLL_MS), stop }
+  }
+
+  useEffect(() => () => drag.current?.stop(), [])
 
   const onBodyMouseDown = (event: ReactMouseEvent<HTMLDivElement>): void => {
     const target = targetOf(event)
@@ -196,32 +268,15 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
       if (inside && range && range.left === 0 && range.right === lastColumn) return
     }
     const rowWise = target.column === null
-    if (!secondary) {
-      dragging.current = rowWise ? 'rows' : 'cells'
-      window.addEventListener('mouseup', () => (dragging.current = null), { once: true })
-    }
+    if (!secondary) startDrag(rowWise ? 'rows' : 'cells', event.clientX, event.clientY)
     if (event.shiftKey && selection && !secondary) select({ anchor: selection.anchor, focus: cell })
     else select({ anchor: { row: cell.row, column: rowWise ? 0 : cell.column }, focus: cell })
-  }
-
-  const onBodyMouseOver = (event: ReactMouseEvent<HTMLDivElement>): void => {
-    if (!dragging.current || !selection) return
-    if ((event.buttons & 1) === 0) {
-      dragging.current = null
-      return
-    }
-    const target = targetOf(event)
-    if (!target) return
-    const column = dragging.current === 'rows' ? lastColumn : (target.column ?? selection.focus.column)
-    if (target.row !== selection.focus.row || column !== selection.focus.column) {
-      select({ anchor: selection.anchor, focus: { row: target.row, column } })
-    }
   }
 
   const onHeaderMouseDown = (event: ReactMouseEvent<HTMLDivElement>, column: number): void => {
     if (event.button !== 0 || rowCount === 0 || (event.target as HTMLElement).classList.contains('grid-resizer')) return
     const anchorColumn = event.shiftKey && selection ? selection.anchor.column : column
-    dragging.current = null
+    drag.current?.stop()
     select({ anchor: { row: 0, column: anchorColumn }, focus: { row: lastRow, column }, allRows: true })
   }
 
@@ -348,7 +403,6 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
           className="grid-body"
           style={{ width: totalWidth, height: rowCount * ROW_HEIGHT }}
           onMouseDown={onBodyMouseDown}
-          onMouseOver={onBodyMouseOver}
           onDoubleClick={(event) => {
             const target = targetOf(event)
             if (target && target.column !== null) onView(viewKey, { row: target.row, column: target.column })
