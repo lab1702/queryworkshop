@@ -13,6 +13,15 @@ import { isTextEncoding, readTextFile, writeTextFile } from './textFiles'
 // Lets tests run against a throwaway profile.
 if (process.env.QUERYWRIGHT_USER_DATA) app.setPath('userData', process.env.QUERYWRIGHT_USER_DATA)
 
+// One instance to a profile: two would overwrite each other's saved query windows.
+const firstInstance = app.requestSingleInstanceLock()
+if (!firstInstance) app.quit()
+app.on('second-instance', () => {
+  if (!mainWindow) return
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.focus()
+})
+
 let mainWindow: BrowserWindow | null = null
 let engine: UtilityProcess | null = null
 /** Unfinished Parquet files the engine is writing, by the name they have until they are complete. */
@@ -31,7 +40,10 @@ function ensureEngine(): UtilityProcess {
   if (engine) return engine
   const child = utilityProcess.fork(join(__dirname, 'engine.js'), [], {
     serviceName: 'Querywright Engine',
-    stdio: 'inherit'
+    stdio: 'inherit',
+    // Relative paths in SQL are relative to this. Installed, the app starts in its own folder
+    // (or in / on macOS), where a file would be lost at the next update or could not be made.
+    ...(app.isPackaged ? { cwd: app.getPath('home') } : {})
   })
   child.on('exit', () => {
     // What it was writing as Parquet is unfinished, and nothing else will remove it.
@@ -52,6 +64,10 @@ function createWindow(): void {
     show: false,
     title: 'Querywright',
     backgroundColor: '#eeeef2',
+    // Elsewhere the icon comes with the executable.
+    ...(process.platform === 'linux'
+      ? { icon: app.isPackaged ? join(process.resourcesPath, 'icon.png') : join(__dirname, '../../build/icon.png') }
+      : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -325,6 +341,7 @@ app.on('window-all-closed', () => {
 })
 
 void app.whenReady().then(() => {
+  if (!firstInstance) return
   installMenu(() => mainWindow)
   createWindow()
   app.on('activate', () => {

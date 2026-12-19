@@ -1,0 +1,55 @@
+# Installers: `npm run dist` builds the one for the platform it runs on, into dist/.
+appId: org.querywright.app
+productName: Querywright
+copyright: Copyright © Lars Bernhardsson
+directories:
+  output: dist
+  buildResources: build
+files:
+  - out/**
+  - package.json
+# DuckDB's library is loaded by the operating system, which cannot read it from inside the archive.
+asarUnpack:
+  - node_modules/@duckdb/**
+# The licences of this app and of what is built into its page, and the icon Linux windows show.
+extraResources:
+  - from: LICENSE
+    to: LICENSE.txt
+  - from: node_modules/monaco-editor/LICENSE
+    to: licenses/monaco-editor.LICENSE.txt
+  - from: node_modules/monaco-editor/ThirdPartyNotices.txt
+    to: licenses/monaco-editor.ThirdPartyNotices.txt
+  - from: node_modules/react/LICENSE
+    to: licenses/react.LICENSE.txt
+  - from: node_modules/react-dom/LICENSE
+    to: licenses/react-dom.LICENSE.txt
+  - from: build/icon.png
+    to: icon.png
+# The DuckDB bindings come built for each platform; there is nothing to compile.
+npmRebuild: false
+publish: null
+artifactName: ${productName}-${version}-${os}-${arch}.${ext}
+
+win:
+  target:
+    - target: nsis
+      arch: x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+
+mac:
+  category: public.app-category.developer-tools
+  target:
+    - target: dmg
+      arch: arm64
+  # Not signed with a certificate. An Apple Silicon Mac runs nothing without a
+  # signature at all, so the app gets an ad-hoc one.
+  identity: '-'
+
+linux:
+  category: Development
+  target:
+    - target: AppImage
+      arch: x64

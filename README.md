@@ -72,10 +72,6 @@ worth knowing: an unquoted name that is also a keyword (`first`, `key`,
 becomes `SELECT a AS FIRST` and the column is then called `FIRST`. Quote the
 name to keep its spelling.
 
-## Not yet
-
-Installers.
-
 ## Development
 
 Requires Node.js 22 or later.
@@ -87,6 +83,32 @@ npm test           # unit tests (statement batching, engine)
 npm run test:e2e   # builds, launches the app, and drives it
 npm run typecheck
 ```
+
+## Installers
+
+`npm run dist` builds the installer for the platform it runs on, into `dist/`:
+
+| Platform | File | Notes |
+|---|---|---|
+| Windows (x64) | `Querywright-<version>-win-x64.exe` | Installs for the current user by default, without administrator rights; it also offers an all-users install, which asks for them |
+| macOS (Apple Silicon) | `Querywright-<version>-mac-arm64.dmg` | |
+| Linux (x64) | `Querywright-<version>-linux-x86_64.AppImage` | Make it executable and run it; needs FUSE 2 (`libfuse2`; on Ubuntu 24.04 and later `sudo apt install libfuse2t64`) |
+
+The installers are not signed with a certificate, so the operating system asks
+before running them. On Windows, SmartScreen shows "Windows protected your PC":
+choose More info, then Run anyway. On macOS, try to open the app once (it is
+blocked), then choose Open Anyway under System Settings > Privacy & Security.
+
+In the installed app, a relative path in SQL, as in `COPY t TO 'out.csv'`, is
+relative to your home folder. Starting the app a second time brings the window
+that is already open to the front.
+
+`npm run test:dist` builds the app as an installer would lay it out and checks
+that it starts and runs a query. `npm run icon` redraws `build/icon.png` from
+`build/icon.svg`.
+
+Pushing a tag such as `v0.1.0` has GitHub Actions build all three and attach
+them to a draft release (`.github/workflows/release.yml`).
 
 ## How it is put together
 

@@ -13,7 +13,11 @@
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
-    "test:e2e": "electron-vite build && vitest run --config vitest.e2e.config.mts"
+    "test:e2e": "electron-vite build && vitest run --config vitest.e2e.config.mts",
+    "icon": "electron scripts/icon.cjs",
+    "dist": "electron-vite build && electron-builder",
+    "dist:dir": "electron-vite build && electron-builder --dir",
+    "test:dist": "node scripts/test-dist.cjs"
   },
   "dependencies": {
     "@duckdb/node-api": "^2.0.1-r.1"
@@ -24,6 +28,7 @@
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^6.3.1",
     "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "monaco-editor": "^0.58.0",
     "playwright-core": "^1.66.1",
