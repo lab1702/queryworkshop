@@ -58,8 +58,8 @@ describe('connections left from before a reload', () => {
 })
 
 describe('a database that could not be reopened either way', () => {
-  const sales: CatalogDatabase = { name: 'sales', path: '\\\\server\\share\\sales.duckdb', readOnly: false, objects: [] }
-  const memory: CatalogDatabase = { name: 'memory', path: null, readOnly: false, objects: [] }
+  const sales: CatalogDatabase = { name: 'sales', path: '\\\\server\\share\\sales.duckdb', readOnly: false, objects: [], macros: [] }
+  const memory: CatalogDatabase = { name: 'memory', path: null, readOnly: false, objects: [], macros: [] }
   const error = 'IO Error: Cannot open file'
 
   it('stays remembered as not available, in the mode it was open in', () => {

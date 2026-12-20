@@ -47,6 +47,27 @@ export interface CatalogObject {
   columns: CatalogColumn[]
 }
 
+/** One parameter of a macro, as DuckDB lists it. */
+export interface MacroParameter {
+  name: string
+  /** The type the macro declares for it, or null when it declares none. */
+  type: string | null
+}
+
+/**
+ * A macro made with CREATE MACRO. Overloads of one name are one macro, as DuckDB
+ * makes them in one statement and drops them together. DuckDB does not say which
+ * parameters have defaults here; `script` finds that out when it is asked for one.
+ */
+export interface CatalogMacro {
+  schema: string
+  name: string
+  /** True for a table macro, used after FROM; false for one used in an expression. */
+  table: boolean
+  /** Each overload's parameters, in order. */
+  overloads: MacroParameter[][]
+}
+
 export interface CatalogDatabase {
   name: string
   /** The database file, or null for an in-memory database. */
@@ -60,6 +81,7 @@ export interface CatalogDatabase {
    */
   reopenable?: false
   objects: CatalogObject[]
+  macros: CatalogMacro[]
 }
 
 export type RunStatus = 'ok' | 'error' | 'cancelled'
@@ -120,6 +142,9 @@ export interface Vocabulary {
 /** The scripts Object Explorer can write for a table or view. */
 export type ScriptAction = 'selectTop' | 'summarize' | 'create' | 'select' | 'insert' | 'drop'
 
+/** The scripts Object Explorer can write for a macro. */
+export type MacroScriptAction = 'create' | 'select' | 'drop'
+
 /** Requests about databases and connections. Each is answered by one `reply` event. */
 export type AdminRequest =
   | {
@@ -147,6 +172,8 @@ export type AdminRequest =
   | { type: 'exportParquet'; tabId: string; runId: string; source: ResultSource; path: string; part: string; database?: string }
   /** Answered with the script's text. */
   | { type: 'script'; action: ScriptAction; database: string; schema: string; name: string }
+  /** Answered with the script's text. A table macro and another macro may have the same name: `table` says which. */
+  | { type: 'scriptMacro'; action: MacroScriptAction; database: string; schema: string; name: string; table: boolean }
 
 /** The query a result is of. */
 export interface ResultSource {

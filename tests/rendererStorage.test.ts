@@ -44,7 +44,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-const database = (name: string, path: string | null): CatalogDatabase => ({ name, path, readOnly: false, objects: [] })
+const database = (name: string, path: string | null): CatalogDatabase => ({ name, path, readOnly: false, objects: [], macros: [] })
 
 describe('storage that is full', () => {
   it('does not stop the list of query windows from being saved again later', () => {

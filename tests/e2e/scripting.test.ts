@@ -1,4 +1,4 @@
-/** Object Explorer's right-click scripts for tables and views, in the real app. */
+/** Object Explorer's right-click scripts for tables, views and macros, in the real app. */
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -44,7 +44,8 @@ beforeAll(async () => {
   await page.locator('.monaco-editor').first().click()
   await page.keyboard.insertText(
     'create table people(id integer, name varchar); insert into people values (1, $$ann$$), (2, $$bob$$); ' +
-      'create view adults as select * from people where id > 1;'
+      'create view adults as select * from people where id > 1; ' +
+      'create macro add_tax(x, rate := 0.2) as x * (1 + rate); create macro first_n(n) as table select * from people limit n;'
   )
   await page.keyboard.press('F5')
   await status('Query executed successfully.')
@@ -101,6 +102,26 @@ describe('right-click scripting', () => {
     await page.getByRole('menuitem', { name: 'Script as DROP', exact: true }).click()
     await expect.poll(editorText).toContain('DROP VIEW memory.main.adults;')
     await neverRan()
+  })
+
+  it('lists macros under Macros, and writes their scripts without running them', async () => {
+    // The folder starts open, as Tables and Views do.
+    await page.locator('.tree-row', { hasText: 'Macros' }).first().waitFor()
+    await page.locator('.tree-row', { hasText: 'main.first_n' }).first().click({ button: 'right' })
+    const items = await page.getByRole('menuitem').allInnerTexts()
+    expect(items).toEqual(['Script as CREATE', 'Script as SELECT', 'Script as DROP'])
+    await page.getByRole('menuitem', { name: 'Script as SELECT', exact: true }).click()
+    await expect.poll(editorText).toContain('FROM memory.main.first_n(<n>);')
+    await neverRan()
+    await choose('main.add_tax', 'Script as CREATE')
+    await expect.poll(editorText).toContain('CREATE MACRO main.add_tax(x, rate := 0.2) AS (x * (1 + rate));')
+    await neverRan()
+    await choose('main.add_tax', 'Script as DROP')
+    await expect.poll(editorText).toContain('DROP MACRO memory.main.add_tax;')
+    await neverRan()
+    // Opened, a macro shows how it is called.
+    await page.locator('.tree-row', { hasText: 'main.add_tax' }).first().click()
+    await page.locator('.tree-row', { hasText: 'add_tax(x, rate)' }).waitFor()
   })
 
   it('opens the menu from the keyboard as well', async () => {

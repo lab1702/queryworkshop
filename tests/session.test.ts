@@ -1291,7 +1291,9 @@ describe('EngineSession.catalog', () => {
               { name: 'name', type: 'VARCHAR', nullable: true }
             ]
           }
-        ]
+        ],
+        // DuckDB's own macros are not the user's, and are not listed.
+        macros: []
       }
     ])
   })

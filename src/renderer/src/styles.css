@@ -404,6 +404,16 @@ button {
   background: #8b6bb5;
 }
 
+.icon-macro,
+.icon-table-macro {
+  background: #c0504d;
+}
+
+/* A table macro is square, as a table is; one used in an expression is round. */
+.icon-macro {
+  border-radius: 50%;
+}
+
 .icon-column {
   width: 7px;
   height: 7px;

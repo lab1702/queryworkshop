@@ -49,6 +49,11 @@ query, press F5 and read the grid.
 - Right-click a table or view in Object Explorer: Select Top 1000 Rows and Summarize run in a
   new query window; Script as CREATE, SELECT, INSERT or DROP writes the statement there for you
   to read first
+- Macros made with `CREATE MACRO` are listed under each database's Macros folder, table macros
+  marked as such; open one to see how it is called. Right-click it for Script as CREATE, SELECT
+  or DROP. DuckDB's catalog does not keep a parameter's default, so Script as CREATE and SELECT ask DuckDB
+  for it with a call no overload can take, which it turns down before it looks at the macro's
+  body: nothing the macro reads is opened. When DuckDB will not say, the script says so at the top
 - Drag `.sql` files onto the window to open them; drag CSV, TSV, JSON or Parquet files onto the window to get a new query window with a
   `SELECT * FROM system.main.read_csv('...') LIMIT 1000` query for each, already run (the full
   name means a database you have open cannot put a `read_csv` of its own in place of DuckDB's); drop a DuckDB database
@@ -89,7 +94,7 @@ query, press F5 and read the grid.
   as a STRUCT; a TIMESTAMP_S or TIMESTAMP_MS as TIMESTAMP; an array of fixed length as a list;
   and a TIME WITH TIME ZONE as the same time in UTC
 - Messages tab with row counts and DuckDB's error text
-- Object Explorer listing databases, tables, views and columns, refreshed after each run
+- Object Explorer listing databases, tables, views, columns and macros, refreshed after each run
 - Format SQL (Shift+Alt+F, or Ctrl+K Ctrl+D) with DuckDB's own formatter, the one the DuckDB CLI ships
   with; formats the selection if there is one, keeps `GO` lines, and leaves SQL that does not parse alone
 - Ctrl+R toggles the results pane; Ctrl+N opens a new query; Ctrl+F4 closes it
@@ -120,7 +125,7 @@ saves all of it. That is refused once the query window is in another time zone
 than when the query ran, which could change the instants, dates and hours. A
 query that takes numbers from a temporary sequence cannot be saved as Parquet,
 which is only found out by running it: the sequence has moved on by then.
-Temporary tables and views work, but Object Explorer does not list them yet:
+Temporary tables, views and macros work, but Object Explorer does not list them yet:
 they are private to the tab that made them.
 
 Ctrl+Tab and Ctrl+Shift+Tab move between query tabs. In the editor Tab indents,

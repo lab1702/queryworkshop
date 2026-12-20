@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
-import type { CatalogDatabase, CatalogObject, ScriptAction } from '../../../shared/protocol'
+import type { CatalogDatabase, CatalogMacro, CatalogObject, MacroScriptAction, ScriptAction } from '../../../shared/protocol'
 import type { EngineInfo, UnavailableDatabase } from '../state'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem, MenuState } from './ContextMenu'
@@ -12,6 +12,8 @@ export interface DatabaseActions {
   newQuery(database: string): void
   /** Writes a script for a table or view into a new query window. */
   script(action: ScriptAction, database: string, object: CatalogObject): void
+  /** Writes a script for a macro into a new query window. */
+  scriptMacro(action: MacroScriptAction, database: string, macro: CatalogMacro): void
   /** Tries again to open a database file that could not be opened. */
   retry(database: UnavailableDatabase): void
   /** Stops trying to open it on each launch. */
@@ -213,7 +215,13 @@ function TreeNode(props: NodeProps) {
   )
 }
 
-/** The SSMS-style tree on the left: connection, databases, tables and views, columns. */
+/** How a macro's overload is shown: its name and parameters, with the types it declares. */
+export function macroSignature(macro: CatalogMacro, parameters: CatalogMacro['overloads'][number]): string {
+  const list = parameters.map((parameter) => (parameter.type === null ? parameter.name : `${parameter.name} ${parameter.type}`))
+  return `${macro.name}(${list.join(', ')})`
+}
+
+/** The SSMS-style tree on the left: connection, databases, tables, views and macros, columns. */
 export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props) {
   const [toggled, setToggled] = useState<Set<string>>(new Set())
   const [menu, setMenu] = useState<MenuState | null>(null)
@@ -276,6 +284,51 @@ export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props)
       item('Script as DROP', 'drop')
     ]
   }
+
+  const macroMenu = (database: string, macro: CatalogMacro): MenuItem[] => {
+    const item = (label: string, action: MacroScriptAction): MenuItem => ({
+      label,
+      run: () => act().scriptMacro(action, database, macro)
+    })
+    return [item('Script as CREATE', 'create'), item('Script as SELECT', 'select'), item('Script as DROP', 'drop')]
+  }
+
+  const macroNodes = (database: string, macros: CatalogMacro[], depth: number): ReactNode =>
+    macros.map((macro, index) => {
+      // A table macro and another macro can share a name.
+      const id = nodeId('macro', database, macro.table ? 'table' : 'scalar', macro.schema, macro.name)
+      return (
+        <TreeNode
+          key={id}
+          id={id}
+          depth={depth}
+          position={index + 1}
+          of={macros.length}
+          icon={macro.table ? 'table-macro' : 'macro'}
+          label={`${macro.schema}.${macro.name}`}
+          detail={macro.table ? 'table' : undefined}
+          startsClosed
+          menu={() => macroMenu(database, macro)}
+          {...common}
+        >
+          {/* Each overload, with its parameters. DuckDB does not list their defaults. */}
+          {toggled.has(id)
+            ? macro.overloads.map((parameters, at) => (
+                <TreeNode
+                  key={at}
+                  id={nodeId('overload', id, String(at))}
+                  depth={depth + 1}
+                  position={at + 1}
+                  of={macro.overloads.length}
+                  icon="column"
+                  label={macroSignature(macro, parameters)}
+                  {...common}
+                />
+              ))
+            : null}
+        </TreeNode>
+      )
+    })
 
   const objectNodes = (database: string, objects: CatalogObject[], depth: number): ReactNode =>
     objects.map((object, index) => {
@@ -348,7 +401,7 @@ export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props)
                 id={nodeId('folder', database.name, 'tables')}
                 depth={2}
                 position={1}
-                of={2}
+                of={3}
                 icon="folder"
                 label="Tables"
                 {...common}
@@ -359,12 +412,23 @@ export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props)
                 id={nodeId('folder', database.name, 'views')}
                 depth={2}
                 position={2}
-                of={2}
+                of={3}
                 icon="folder"
                 label="Views"
                 {...common}
               >
                 {objectNodes(database.name, views, 3)}
+              </TreeNode>
+              <TreeNode
+                id={nodeId('folder', database.name, 'macros')}
+                depth={2}
+                position={3}
+                of={3}
+                icon="folder"
+                label="Macros"
+                {...common}
+              >
+                {macroNodes(database.name, database.macros, 3)}
               </TreeNode>
             </TreeNode>
           )

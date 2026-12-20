@@ -883,6 +883,17 @@ export function App() {
         failed(`Could not script "${object.schema}.${object.name}"`, error)
       }
     },
+    scriptMacro: async (action, database, macro) => {
+      try {
+        const { schema, name, table } = macro
+        const sql = await engine.request<string>({ type: 'scriptMacro', action, database, schema, name, table })
+        // Every script of a macro waits to be read: a call has values to fill in first.
+        const kept = openQueryWindow(`${sql}\n`, database, false)
+        if (!kept) dispatch({ type: 'notice', notice: STORAGE_FULL })
+      } catch (error) {
+        failed(`Could not script "${macro.schema}.${macro.name}"`, error)
+      }
+    },
     detach: async (name) => {
       try {
         await engine.request({ type: 'detach', name })

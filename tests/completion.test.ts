@@ -131,7 +131,8 @@ describe('where a table is expected', () => {
             { name: 'gone', type: 'INTEGER', nullable: true }
           ]
         }
-      ]
+      ],
+      macros: []
     }
     const overrides = { catalog: [...context.catalog, go], database: 'batches' }
     expect(at('select * from |', overrides).items.find((item) => item.label === 'Go')?.insertText).toBe('"Go"')
@@ -466,7 +467,7 @@ describe('the review findings', () => {
     const object = (schema: string, columns: string[]) =>
       ({ kind: 'table', schema, name: 'raw', columns: columns.map(column) }) as const
     const catalog = [
-      { name: 'memory', path: null, readOnly: false, objects: [object('zeta', ['z']), object('alpha', ['a'])] }
+      { name: 'memory', path: null, readOnly: false, objects: [object('zeta', ['z']), object('alpha', ['a'])], macros: [] }
     ]
     expect(labels('select | from raw', 'column', { catalog })).toEqual(['a'])
     catalog[0].objects.push(object('main', ['m']))

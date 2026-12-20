@@ -171,13 +171,14 @@ describe('the row of Object Explorer that Tab stops at', () => {
     setReadOnly: never,
     newQuery: never,
     script: never,
+    scriptMacro: never,
     retry: never,
     forget: never,
     refresh: never
   }
   const table = (name: string): CatalogDatabase['objects'][number] => ({ kind: 'table', schema: 'main', name, columns: [] })
   const catalog: CatalogDatabase[] = [
-    { name: 'memory', path: null, readOnly: false, objects: [table('ducks'), table('geese'), table('swans')] }
+    { name: 'memory', path: null, readOnly: false, objects: [table('ducks'), table('geese'), table('swans')], macros: [] }
   ]
   const html = renderToStaticMarkup(
     createElement(ObjectExplorer, {
@@ -190,10 +191,10 @@ describe('the row of Object Explorer that Tab stops at', () => {
   const items = tagsWith(html, 'role="treeitem"')
 
   it('is one row, the first, however many rows there are', () => {
-    expect(items).toHaveLength(8)
+    expect(items).toHaveLength(9)
     expect(items.filter((tag) => tag.includes('tabindex="0"'))).toHaveLength(1)
     expect(items[0]).toContain('tabindex="0"')
-    expect(items.filter((tag) => tag.includes('tabindex="-1"'))).toHaveLength(7)
+    expect(items.filter((tag) => tag.includes('tabindex="-1"'))).toHaveLength(8)
   })
 
   it('says where each row is among its siblings', () => {
@@ -202,11 +203,12 @@ describe('the row of Object Explorer that Tab stops at', () => {
     expect(items.map(place)).toEqual([
       '1: 1 of 1', // Local
       '2: 1 of 2', // memory
-      '3: 1 of 2', // Tables
+      '3: 1 of 3', // Tables
       '4: 1 of 3',
       '4: 2 of 3',
       '4: 3 of 3',
-      '3: 2 of 2', // Views
+      '3: 2 of 3', // Views
+      '3: 3 of 3', // Macros
       '2: 2 of 2' // gone
     ])
   })
@@ -366,8 +368,8 @@ describe('the colours of the style sheet', () => {
     expect(root).toMatch(/color-scheme: light;[\s\S]*@media \(prefers-color-scheme: dark\) \{\s*color-scheme: dark;/)
     const rest = css.slice(css.indexOf('\n}', css.indexOf(':root {')))
     const literals = rest.match(/#[0-9a-f]{3,8}\b|rgba?\(/gi) ?? []
-    // The six icons of Object Explorer: mid-tone fills that read on either background.
-    expect(literals).toHaveLength(6)
+    // The icons of Object Explorer: mid-tone fills that read on either background. Both kinds of macro share one.
+    expect(literals).toHaveLength(7)
   })
 
   it('frames a grid that the keyboard is in', () => {

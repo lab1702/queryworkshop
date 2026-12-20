@@ -339,6 +339,7 @@ describe('ObjectExplorer', () => {
     setReadOnly: never,
     newQuery: never,
     script: never,
+    scriptMacro: never,
     retry: never,
     forget: never,
     refresh: never
@@ -356,6 +357,15 @@ describe('ObjectExplorer', () => {
           columns: [{ name: 'feather_count', type: 'INTEGER', nullable: true }]
         },
         { kind: 'view', schema: 'main', name: 'geese', columns: [{ name: 'honk', type: 'VARCHAR', nullable: false }] }
+      ],
+      macros: [
+        { schema: 'main', name: 'quack', table: false, overloads: [[{ name: 'times', type: 'INTEGER' }]] },
+        {
+          schema: 'main',
+          name: 'flock',
+          table: true,
+          overloads: [[], [{ name: 'size', type: null }]]
+        }
       ]
     }
   ]
@@ -377,6 +387,22 @@ describe('ObjectExplorer', () => {
     expect(html).toMatch(/aria-expanded="false"[^>]*>(?:(?!tree-row).)*main\.ducks/)
     expect(html).not.toContain('feather_count')
     expect(html).not.toContain('honk')
+  })
+
+  it('lists macros in a folder of their own, closed, and says which are table macros', () => {
+    const html = renderToStaticMarkup(
+      createElement(ObjectExplorer, {
+        engine: { state: 'ready', version: '1.2.3', database: 'memory' },
+        catalog,
+        unavailable: [],
+        actions
+      })
+    )
+    expect(html).toMatch(/aria-setsize="3"[^>]*>(?:(?!tree-row).)*>Macros</)
+    expect(html).toMatch(/aria-expanded="false"[^>]*>(?:(?!tree-row).)*icon-macro(?:(?!tree-row).)*main\.quack/)
+    expect(html).toMatch(/icon-table-macro(?:(?!tree-row).)*main\.flock<\/span><span class="tree-detail">table</)
+    // The overloads are not there until a macro is opened.
+    expect(html).not.toContain('quack(')
   })
 })
 

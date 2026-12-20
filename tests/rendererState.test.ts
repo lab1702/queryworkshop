@@ -139,7 +139,7 @@ describe('the engine stopping', () => {
     let state = withResult('one', 2)
     state = reducer(state, { type: 'newTab', id: 'second' })
     state = engine(state, { type: 'ready', duckdbVersion: 'v1', database: 'memory' })
-    state = engine(state, { type: 'catalog', catalog: [{ name: 'memory', path: null, readOnly: false, objects: [] }] })
+    state = engine(state, { type: 'catalog', catalog: [{ name: 'memory', path: null, readOnly: false, objects: [], macros: [] }] })
     state = engine(state, stopped, 70)
 
     expect(state.engine.state).toBe('failed')
@@ -397,7 +397,7 @@ describe('a query window\'s text', () => {
 })
 
 describe('the database files to open again', () => {
-  const database = (name: string, path: string | null, readOnly = false): CatalogDatabase => ({ name, path, readOnly, objects: [] })
+  const database = (name: string, path: string | null, readOnly = false): CatalogDatabase => ({ name, path, readOnly, objects: [], macros: [] })
   const missing: UnavailableDatabase = { name: 'stock', path: 'E:\\data\\stock.duckdb', readOnly: true, error: 'The file does not exist.' }
 
   it('include one that could not be opened, without the reason', () => {
