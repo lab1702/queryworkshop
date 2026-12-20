@@ -343,6 +343,24 @@ describe('detach', () => {
     expect((await run('select 1', 'stranded')).end).toMatchObject({ status: 'ok', database: 'memory' })
   })
 
+  it('saves nothing as Parquet for a window that is moved while its database is being detached, and says why', async () => {
+    await session.useDatabase('tab', 'sales')
+    await run('create table t as select 1 as a')
+    const detaching = session.detach('sales')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const saving = session.exportParquet({
+      tabId: 'tab',
+      runId: 'late-export',
+      source: { sql: 'select * from t', context: 'sales.main' },
+      path: file('late.parquet'),
+      part: file('late.parquet.part'),
+      database: 'sales'
+    })
+    // What is said is about the result, not about a script that was sent.
+    await expect(saving).rejects.toThrow(/This result is from sales\.main, and the query window is now in memory\.main/)
+    await detaching
+  })
+
   it('runs nothing for a script that arrives while its database is being detached', async () => {
     await run('create table memory.main.t as select 1 as a', 'home')
     await session.useDatabase('tab', 'sales')

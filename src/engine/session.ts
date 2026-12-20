@@ -722,10 +722,10 @@ export class EngineSession {
       await this.adminQueue
       const connection = await this.connectionFor(tabId, request.database)
       run.connection = connection
-      this.requireStillIn(tabId, request.database)
       await this.rejoin(tabId, connection)
       if ((await this.currentDatabase(connection)) === null) throw notAttached(this.databaseOf(tabId))
-      // Run somewhere else, the query could read another table of the same name.
+      // Run somewhere else, the query could read another table of the same name. This also
+      // refuses a window that a detach under way has moved since the save was asked for.
       const context = await this.context(connection)
       if (context !== source.context) {
         throw new Error(
