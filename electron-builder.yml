@@ -11,7 +11,8 @@ files:
 # DuckDB's library is loaded by the operating system, which cannot read it from inside the archive.
 asarUnpack:
   - node_modules/@duckdb/**
-# The licences of this app and of what is built into its page, and the icon Linux windows show.
+# The licences of this app, of what is built into its page and of DuckDB, and the icon Linux
+# windows show. Electron's own licence and Chromium's are kept with the app by electron-builder.
 extraResources:
   - from: LICENSE
     to: LICENSE.txt
@@ -23,10 +24,21 @@ extraResources:
     to: licenses/react.LICENSE.txt
   - from: node_modules/react-dom/LICENSE
     to: licenses/react-dom.LICENSE.txt
+  - from: node_modules/scheduler/LICENSE
+    to: licenses/scheduler.LICENSE.txt
+  # Built into Monaco, whose own notices do not mention it.
+  - from: node_modules/dompurify/LICENSE
+    to: licenses/dompurify.LICENSE.txt
+  - from: node_modules/@duckdb/node-bindings/LICENSE
+    to: licenses/duckdb.LICENSE.txt
+  - from: node_modules/detect-libc/LICENSE
+    to: licenses/detect-libc.LICENSE.txt
   - from: build/icon.png
     to: icon.png
 # The DuckDB bindings come built for each platform; there is nothing to compile.
 npmRebuild: false
+# So the build stops unless the one for the platform and processor being packed is in the app.
+afterPack: ./scripts/check-binding.cjs
 publish: null
 artifactName: ${productName}-${version}-${os}-${arch}.${ext}
 

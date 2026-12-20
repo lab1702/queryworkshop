@@ -70,16 +70,32 @@ function Node({ label, value, depth }: { label: string; value: CellValue; depth:
 }
 
 /**
+ * Whether a key press in the viewer closes it. Enter closes what Enter opened,
+ * wherever the keyboard is, except on a button, which Enter presses. A key
+ * still held down from opening the viewer does not count.
+ */
+export function closesViewer(
+  event: { key: string; repeat: boolean; ctrlKey: boolean; metaKey: boolean; altKey: boolean },
+  onButton: boolean
+): boolean {
+  return event.key === 'Enter' && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey && !onButton
+}
+
+/**
  * Shows one cell's whole value: a list, struct or map as a tree that opens and
  * closes, anything else as text that is not cut off.
  */
 export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(): void }) {
   const ref = useRef<HTMLDialogElement>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
   const { column, row, value } = viewed
 
   useEffect(() => {
     const dialog = ref.current!
     if (!dialog.open) dialog.showModal()
+    // The keyboard goes to the value, so the arrow keys, Page Down and Space scroll a long
+    // one at once. Enter still closes the viewer from there: see `closesViewer`.
+    bodyRef.current?.focus()
   }, [])
 
   // A JSON column arrives as text; it is shown as the tree it describes.
@@ -105,13 +121,23 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
   const copy = (): void => window.querywright.copyText(isNested(value) ? JSON.stringify(value, null, 2) : cellText(value))
 
   return (
-    <dialog className="value-viewer" ref={ref} onClose={onClose} aria-label={`Value of ${column.name}, row ${row + 1}`}>
+    <dialog
+      className="value-viewer"
+      ref={ref}
+      onClose={onClose}
+      onKeyDown={(event) => {
+        if (!closesViewer(event, (event.target as HTMLElement).closest('button') !== null)) return
+        event.preventDefault()
+        ref.current?.close()
+      }}
+      aria-label={`Value of ${column.name}, row ${row + 1}`}
+    >
       <div className="value-viewer-head">
         <span className="value-viewer-name">{column.name}</span>
         <span className="value-viewer-type">{column.type}</span>
         <span className="value-viewer-row">Row {(row + 1).toLocaleString('en-US')}</span>
       </div>
-      <div className="value-viewer-body" tabIndex={0}>
+      <div className="value-viewer-body" ref={bodyRef} tabIndex={0}>
         {isNested(tree) ? (
           <div className="value-tree">
             <Node label={column.name} value={tree} depth={0} />
@@ -124,7 +150,7 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
       </div>
       <div className="value-viewer-foot">
         <button onClick={copy}>Copy</button>
-        <button onClick={() => ref.current?.close()} autoFocus>
+        <button onClick={() => ref.current?.close()}>
           Close
         </button>
       </div>

@@ -7,6 +7,7 @@
  * written SQL is the normal case, so nothing here may fail on it.
  */
 import type { CatalogColumn, CatalogDatabase, CatalogObject, Vocabulary } from './protocol'
+import { LINE_BLANKS, dollarTagAt, isBlank, lineCommentEnd, wordAt } from './tokens'
 
 export type CompletionKind = 'column' | 'table' | 'view' | 'schema' | 'database' | 'function' | 'keyword' | 'alias'
 
@@ -46,9 +47,10 @@ interface Token {
   end: number
 }
 
-const WORD = /[A-Za-z_\u0080-\uffff][A-Za-z0-9_$\u0080-\uffff]*/y
 const NUMBER = /(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/y
-const DOLLAR_TAG = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/y
+/** A line with nothing on it before GO, and nothing after it but a semicolon and a line comment. */
+const BEFORE_GO = new RegExp(`^[${LINE_BLANKS}]*$`)
+const AFTER_GO = new RegExp(`^[${LINE_BLANKS}]*;?[${LINE_BLANKS}]*(--.*)?\\r?$`)
 
 function matchAt(pattern: RegExp, text: string, index: number): string | null {
   pattern.lastIndex = index
@@ -60,7 +62,7 @@ function aloneOnLine(sql: string, start: number, end: number): boolean {
   const lineStart = sql.lastIndexOf('\n', start - 1) + 1
   let lineEnd = sql.indexOf('\n', end)
   if (lineEnd === -1) lineEnd = sql.length
-  return /^[ \t]*$/.test(sql.slice(lineStart, start)) && /^[ \t]*;?[ \t]*(--.*)?\r?$/.test(sql.slice(end, lineEnd))
+  return BEFORE_GO.test(sql.slice(lineStart, start)) && AFTER_GO.test(sql.slice(end, lineEnd))
 }
 
 /**
@@ -79,11 +81,10 @@ function lex(sql: string, offset: number): { tokens: Token[]; blocked: boolean }
   while (i < length) {
     const ch = sql[i]
     const next = sql[i + 1]
-    if (/\s/.test(ch)) {
+    if (isBlank(ch)) {
       i++
     } else if (ch === '-' && next === '-') {
-      let end = sql.indexOf('\n', i)
-      if (end === -1) end = length
+      const end = lineCommentEnd(sql, i)
       // A line comment has no closing mark: its end is still inside it.
       if (covers(i + 1, end, false)) blocked = true
       i = end
@@ -130,15 +131,15 @@ function lex(sql: string, offset: number): { tokens: Token[]; blocked: boolean }
           : { kind: 'string', value: body, word: '', start: i, end: j }
       )
       i = j
-    } else if (ch === '$' && matchAt(DOLLAR_TAG, sql, i)) {
-      const tag = matchAt(DOLLAR_TAG, sql, i)!
+    } else if (dollarTagAt(sql, i) !== null) {
+      const tag = dollarTagAt(sql, i)!
       const close = sql.indexOf(tag, i + tag.length)
       const end = close === -1 ? length : close + tag.length
       if (covers(i, end, close !== -1)) blocked = true
       tokens.push({ kind: 'string', value: '', word: '', start: i, end })
       i = end
     } else {
-      const word = matchAt(WORD, sql, i)
+      const word = wordAt(sql, i)
       const number = word ? null : matchAt(NUMBER, sql, i)
       if (word) {
         const end = i + word.length
@@ -191,19 +192,33 @@ const TABLE_INTRODUCERS = new Set([
 const FROM_INSIDE = new Set(['extract', 'trim', 'substring', 'overlay', 'position'])
 
 /**
+ * For each token, the index of the open bracket it is directly inside, or -1
+ * when it is inside none. A semicolon ends every bracket still open. Worked
+ * out once for the whole script: looking back from each FROM instead takes
+ * seconds on one long statement with thousands of them.
+ */
+function enclosingBrackets(tokens: Token[]): Int32Array {
+  const inside = new Int32Array(tokens.length)
+  const open: number[] = []
+  for (let i = 0; i < tokens.length; i++) {
+    if (isPunct(tokens[i], ')')) open.pop()
+    else if (isPunct(tokens[i], ';')) open.length = 0
+    inside[i] = open.at(-1) ?? -1
+    if (isPunct(tokens[i], '(')) open.push(i)
+  }
+  return inside
+}
+
+/**
  * Whether the FROM at token `index` names a table. It does not in
  * "x IS DISTINCT FROM y" or inside the brackets of extract() and its kin.
+ * `inside` is what `enclosingBrackets` gives for the tokens.
  */
-function introducesTable(tokens: Token[], index: number): boolean {
+function introducesTable(tokens: Token[], inside: Int32Array, index: number): boolean {
   if (tokens[index].word !== 'from') return true
   if (tokens[index - 1]?.word === 'distinct' && ['is', 'not'].includes(tokens[index - 2]?.word ?? '')) return false
-  let depth = 0
-  for (let i = index - 1; i >= 0; i--) {
-    if (isPunct(tokens[i], ';')) break
-    if (isPunct(tokens[i], ')')) depth++
-    else if (isPunct(tokens[i], '(') && --depth < 0) return !FROM_INSIDE.has(tokens[i - 1]?.word ?? '')
-  }
-  return true
+  const open = inside[index]
+  return open === -1 || !FROM_INSIDE.has(tokens[open - 1]?.word ?? '')
 }
 
 /** Words that start a clause, for telling which clause a comma belongs to. */
@@ -241,9 +256,22 @@ function skipBrackets(tokens: Token[], open: number, end: number): number {
   return end
 }
 
+/**
+ * The index after a bracketed list of names that starts at `open`, as the
+ * column names of a WITH query are; -1 when the bracket holds anything else.
+ * It stops at the first thing that is not a name, so calls nested in each
+ * other after commas are each looked at once and not once per level.
+ */
+function skipNames(tokens: Token[], open: number, end: number): number {
+  let i = open + 1
+  while (i < end && (isName(tokens[i]) || isPunct(tokens[i], ','))) i++
+  return i < end && isPunct(tokens[i], ')') ? i + 1 : -1
+}
+
 /** Finds the tables a statement reads from or writes to, and the names it defines in WITH. */
 function readStatement(
   tokens: Token[],
+  inside: Int32Array,
   start: number,
   end: number,
   reserved: Set<string>
@@ -297,7 +325,7 @@ function readStatement(
     const using = token.word === 'using' && !isPunct(tokens[i + 1], '(') && tokens[i + 1]?.word !== 'sample'
     if (
       using ||
-      (token.word === 'from' && introducesTable(tokens, i)) ||
+      (token.word === 'from' && introducesTable(tokens, inside, i)) ||
       token.word === 'join' ||
       token.word === 'update' ||
       token.word === 'into'
@@ -307,14 +335,19 @@ function readStatement(
       while ((token.word === 'from' || using) && next < end && isPunct(tokens[next], ',')) {
         next = readReference(next + 1, token.word)
       }
-    } else if (tokens[i + 1]?.word === 'as' && i + 1 < end && !reserved.has(token.word)) {
-      // WITH name AS (...), other AS MATERIALIZED (...)
+    } else if (!reserved.has(token.word)) {
+      // WITH name AS (...), other AS MATERIALIZED (...), third(a, b) AS (...)
       const before = tokens[i - 1]
       const introduced = i === start || before?.word === 'with' || before?.word === 'recursive' || isPunct(before, ',')
-      let j = i + 2
+      if (!introduced) continue
+      let j = i + 1
+      // The names the query's columns go by.
+      if (isPunct(tokens[j], '(')) j = skipNames(tokens, j, end)
+      if (j === -1 || tokens[j]?.word !== 'as' || j >= end) continue
+      j++
       if (tokens[j]?.word === 'not') j++
       if (tokens[j]?.word === 'materialized') j++
-      if (introduced && j < end && isPunct(tokens[j], '(')) {
+      if (j < end && isPunct(tokens[j], '(')) {
         ctes.push({ name: token.value, open: j, close: skipBrackets(tokens, j, end) - 1 })
       }
     }
@@ -470,6 +503,7 @@ const NOTHING = (offset: number): Completion => ({ from: offset, to: offset, ite
 export function complete(sql: string, offset: number, context: CompletionContext): Completion {
   const { tokens, blocked } = lex(sql, offset)
   if (blocked) return NOTHING(offset)
+  const inside = enclosingBrackets(tokens)
 
   // The word being typed, if the cursor is in or at the end of one.
   let from = offset
@@ -499,7 +533,7 @@ export function complete(sql: string, offset: number, context: CompletionContext
   while (start > 0 && !isPunct(tokens[start - 1], ';')) start--
   let end = Math.max(before + 1, 0)
   while (end < tokens.length && !isPunct(tokens[end], ';')) end++
-  const { references, ctes } = readStatement(tokens, start, end, suggestions.reservedWords)
+  const { references, ctes } = readStatement(tokens, inside, start, end, suggestions.reservedWords)
 
   // After AS comes a new name, which only the user knows.
   if (previous?.word === 'as' && qualifiers.length === 0) return NOTHING(offset)
@@ -511,7 +545,10 @@ export function complete(sql: string, offset: number, context: CompletionContext
       if (isPunct(tokens[i], ')')) depth++
       else if (isPunct(tokens[i], '(')) {
         if (--depth < 0) return null
-      } else if (depth === 0 && CLAUSE_WORDS.has(tokens[i].word)) return tokens[i].word
+      } else if (depth === 0 && CLAUSE_WORDS.has(tokens[i].word) && introducesTable(tokens, inside, i)) {
+        // The FROM of "a IS DISTINCT FROM b" starts no clause.
+        return tokens[i].word
+      }
     }
     return null
   }
@@ -519,7 +556,7 @@ export function complete(sql: string, offset: number, context: CompletionContext
   const listOf = previous !== undefined && isPunct(previous, ',') ? clauseOf(before) : null
   const wantsTable =
     previous !== undefined &&
-    ((TABLE_INTRODUCERS.has(previous.word) && introducesTable(tokens, before)) || listOf === 'from' || listOf === 'using')
+    ((TABLE_INTRODUCERS.has(previous.word) && introducesTable(tokens, inside, before)) || listOf === 'from' || listOf === 'using')
   // Retyping the name of a call that is already written: "av|(total)".
   const called = isPunct(tokens.find((token) => token.start >= to), '(')
   const cteNames = ctes.map((cte) => cte.name)

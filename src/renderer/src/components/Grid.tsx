@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type {
   ClipboardEvent as ReactClipboardEvent,
   KeyboardEvent as ReactKeyboardEvent,
@@ -22,6 +22,10 @@ const MIN_COLUMN_WIDTH = 36
 const MAX_AUTO_CHARS = 60
 const SAMPLE_ROWS = 200
 const MAX_CELL_CHARS = 1000
+/** Columns this far outside the view are still in the DOM, so a result of ordinary width is all there. */
+const COLUMN_OVERSCAN = 2000
+/** How far the grid scrolls sideways before it works out again which columns are in view. */
+const COLUMN_STEP = 200
 /** How often a drag held past the edge scrolls the grid, and the most it scrolls each time. */
 const DRAG_SCROLL_MS = 40
 const DRAG_SCROLL_MAX = 240
@@ -37,15 +41,113 @@ interface Props {
   onView(viewKey: string, cell: GridCell): void
   /** Save Results As, for this result. */
   onSave(viewKey: string): void
+  /** Something the user asked for could not be done. */
+  onProblem?(text: string): void
 }
 
-function formatCell(value: CellValue): string {
+/** What the cells show for the nested values seen so far, which are costly to write out again on each render. */
+const nestedText = new WeakMap<object, string>()
+
+/** A value as its cell shows it: on one line, and cut short when it is very long. */
+export function formatCell(value: CellValue): string {
   if (value === null) return 'NULL'
   if (typeof value !== 'string' && typeof value !== 'object') return String(value)
+  const known = typeof value === 'object' ? nestedText.get(value) : undefined
+  if (known !== undefined) return known
   const text = cellText(value)
   const capped = text.length > MAX_CELL_CHARS ? text.slice(0, MAX_CELL_CHARS) + '…' : text
   // A row is one line high: show line breaks as a mark rather than hiding what follows them.
-  return capped.replace(/\r\n|\r|\n/g, '↵')
+  const shown = capped.replace(/\r\n|\r|\n/g, '↵')
+  // A value in a result never changes, so its text is worked out once.
+  if (typeof value === 'object') nestedText.set(value, shown)
+  return shown
+}
+
+/**
+ * The columns that reach into the pixels from `left` to `right`, as the first
+ * and one past the last. `offsets` holds where each column starts, and after
+ * the last one where the columns end.
+ */
+export function columnWindow(offsets: number[], left: number, right: number): { first: number; last: number } {
+  const count = offsets.length - 1
+  // How many of the starts are not `past` yet; they are in order, so it is found by halving.
+  const before = (past: (start: number) => boolean): number => {
+    let low = 0
+    let high = offsets.length
+    while (low < high) {
+      const middle = (low + high) >> 1
+      if (past(offsets[middle])) high = middle
+      else low = middle + 1
+    }
+    return low
+  }
+  // The column `left` is in starts at the last start that is not to the right of it.
+  const first = Math.max(0, before((start) => start > left) - 1)
+  return { first, last: Math.max(first, Math.min(count, before((start) => start >= right))) }
+}
+
+/*
+ * A whole column, a whole row and everything are selected from the top or the
+ * left to the far end, so Shift+click and Shift with an arrow key extend them
+ * from where they start. The keyboard is put on their first cell, so the arrow
+ * keys and Enter carry on from the top or the left, not from the end of the result.
+ */
+
+/** Whole columns, from the one first picked to the one clicked. */
+export function columnSelection(anchorColumn: number, column: number, lastRow: number): GridSelection {
+  return { anchor: { row: 0, column: anchorColumn }, focus: { row: lastRow, column }, active: { row: 0, column }, allRows: true }
+}
+
+/** Whole rows, from the one first picked to the one clicked. */
+export function rowSelection(anchorRow: number, row: number, lastColumn: number): GridSelection {
+  return { anchor: { row: anchorRow, column: 0 }, focus: { row, column: lastColumn }, active: { row, column: 0 } }
+}
+
+/** Every cell. */
+export function wholeSelection(lastRow: number, lastColumn: number): GridSelection {
+  return { anchor: { row: 0, column: 0 }, focus: { row: lastRow, column: lastColumn }, active: { row: 0, column: 0 }, allRows: true }
+}
+
+/** The cell the keyboard is on: the one Enter opens and the arrow keys move from. */
+export function activeCell(selection: GridSelection): GridCell {
+  return selection.active ?? selection.focus
+}
+
+/**
+ * The selection after a key that moves: `to` says where the key takes the
+ * keyboard from the cell it is given. With Shift the selection is extended
+ * from where it started, by moving the end it reaches to.
+ */
+export function movedSelection(
+  selection: GridSelection | null,
+  extend: boolean,
+  to: (from: GridCell) => GridCell
+): GridSelection {
+  if (extend && selection) return { anchor: selection.anchor, focus: to(selection.focus) }
+  const cell = to(selection ? activeCell(selection) : { row: 0, column: 0 })
+  return { anchor: cell, focus: cell }
+}
+
+/**
+ * Hands the cells of `range` to `write` as clipboard text. Returns null, or
+ * what to tell the user when it could not be done: a very large selection may
+ * not fit in one string.
+ */
+export function copyCells(
+  columns: ColumnInfo[],
+  rows: CellValue[][],
+  range: CellRange | null,
+  headers: boolean,
+  eol: string,
+  write: (text: string) => void
+): string | null {
+  try {
+    write(clipboardText(columns, rows, range, headers, eol))
+    return null
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    return `Nothing was copied: ${reason}. The clipboard is as it was. Save Results As can write a result of any size.`
+  }
 }
 
 function viewOf(viewKey: string): GridView {
@@ -72,18 +174,98 @@ function targetOf(event: ReactMouseEvent<HTMLElement>): { row: number; column: n
   return { row: Number(row.dataset.row), column: cell ? Number(cell.dataset.column) : null }
 }
 
-/**
- * Read-only result grid. Only the rows in view are in the DOM. Cells are
- * selected as in a spreadsheet: click, drag, Shift+click, the arrow keys, a
- * column header or a row number.
+interface RowProps {
+  index: number
+  row: CellValue[]
+  columns: ColumnInfo[]
+  widths: number[]
+  /** The columns in the DOM, as the first and one past the last, and the width of those left out before them. */
+  firstColumn: number
+  endColumn: number
+  before: number
+  width: number
+  /** The selected columns of this row, or -1 when none of it is selected. */
+  selectedFrom: number
+  selectedTo: number
+  /** The column of the cell the keyboard is on, when that is in this row; -1 otherwise. */
+  focusColumn: number
+  /** The id of the cell the keyboard is on, which is how the grid names it to a screen reader. */
+  focusId: string
+}
+
+/*
+ * To a screen reader the header is row 1 and the row numbers are column 1, so
+ * a cell is two on from its row and one on from its column. The positions are
+ * written out because the rows and columns out of view are not in the DOM.
  */
-export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onView, onSave }: Props) {
+
+/** One row. Memoised, so scrolling and selecting only render the rows they change. */
+const GridRow = memo(function GridRow(props: RowProps) {
+  const { index, row, columns, widths, firstColumn, endColumn, before, width } = props
+  const { selectedFrom, selectedTo, focusColumn, focusId } = props
+  const cells = []
+  for (let c = firstColumn; c < endColumn; c++) {
+    const value = row[c]
+    let className = 'grid-cell'
+    if (value === null) className += ' is-null'
+    if (columns[c].align === 'right') className += ' is-right'
+    if (c >= selectedFrom && c <= selectedTo) className += ' is-selected'
+    if (c === focusColumn) className += ' is-focus'
+    cells.push(
+      <div
+        className={className}
+        key={c}
+        role="gridcell"
+        id={c === focusColumn ? focusId : undefined}
+        aria-colindex={c + 2}
+        aria-selected={c >= selectedFrom && c <= selectedTo}
+        data-column={c}
+        style={{ width: widths[c] }}
+      >
+        {formatCell(value)}
+      </div>
+    )
+  }
+  return (
+    <div
+      className="grid-row"
+      role="row"
+      aria-rowindex={index + 2}
+      data-row={index}
+      style={{ top: index * ROW_HEIGHT, height: ROW_HEIGHT, width }}
+    >
+      <div
+        className={'grid-rownum' + (selectedFrom >= 0 ? ' is-selected' : '')}
+        role="rowheader"
+        aria-colindex={1}
+        style={{ width: ROW_NUMBER_WIDTH }}
+      >
+        {index + 1}
+      </div>
+      {before > 0 && <div className="grid-gap" role="presentation" style={{ width: before }} />}
+      {cells}
+    </div>
+  )
+})
+
+/**
+ * Read-only result grid. Only the rows in view are in the DOM, and of a very
+ * wide result only the columns in and near the view. Cells are selected as in
+ * a spreadsheet: click, drag, Shift+click, the arrow keys, a column header or
+ * a row number.
+ */
+export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onView, onSave, onProblem }: Props) {
   const scrollerRef = useRef<HTMLDivElement>(null)
-  const [scrollTop, setScrollTop] = useState(() => viewOf(viewKey).scrollTop)
+  // The scroll position is kept as the row at the top and a step sideways, so the grid
+  // renders when what is in view changes and not for every pixel scrolled.
+  const [topRow, setTopRow] = useState(() => Math.floor(viewOf(viewKey).scrollTop / ROW_HEIGHT))
+  const [leftStep, setLeftStep] = useState(() => Math.floor(viewOf(viewKey).scrollLeft / COLUMN_STEP))
   const [viewHeight, setViewHeight] = useState(0)
+  const [viewWidth, setViewWidth] = useState(0)
   const [resized, setResized] = useState<Record<number, number>>(() => viewOf(viewKey).resized)
   const [selection, setSelectionState] = useState<GridSelection | null>(() => viewOf(viewKey).selection)
   const [menu, setMenu] = useState<MenuState | null>(null)
+  const focusId = useId()
   /** A drag with the mouse button held: what it extends, where the pointer is, and the timer that scrolls. */
   const drag = useRef<{ mode: 'cells' | 'rows'; x: number; y: number; timer: number; stop(): void } | null>(null)
 
@@ -97,9 +279,13 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     const saved = viewOf(viewKey)
     scroller.scrollTop = saved.scrollTop
     scroller.scrollLeft = saved.scrollLeft
-    const observer = new ResizeObserver(() => setViewHeight(scroller.clientHeight))
+    const measure = (): void => {
+      setViewHeight(scroller.clientHeight)
+      setViewWidth(scroller.clientWidth)
+    }
+    const observer = new ResizeObserver(measure)
     observer.observe(scroller)
-    setViewHeight(scroller.clientHeight)
+    measure()
     return () => observer.disconnect()
   }, [viewKey])
 
@@ -118,15 +304,31 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [columns, hasRows]
   )
-  const widths = autoWidths.map((width, c) => resized[c] ?? width)
-  const totalWidth = ROW_NUMBER_WIDTH + widths.reduce((sum, width) => sum + width, 0)
+  // Kept the same from one render to the next, so the rows that did not change are not rendered again.
+  const widths = useMemo(() => autoWidths.map((width, c) => resized[c] ?? width), [autoWidths, resized])
+  /** Where each column starts, and after the last one where the columns end. */
+  const offsets = useMemo(() => {
+    const starts = [0]
+    for (const width of widths) starts.push(starts[starts.length - 1] + width)
+    return starts
+  }, [widths])
+  const totalWidth = ROW_NUMBER_WIDTH + offsets[widths.length]
 
-  const first = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN_ROWS)
-  const last = Math.min(rowCount, Math.ceil((scrollTop + viewHeight) / ROW_HEIGHT) + OVERSCAN_ROWS)
+  // One row more than fits, for the part of a row the top one is scrolled by.
+  const first = Math.max(0, topRow - OVERSCAN_ROWS)
+  const last = Math.min(rowCount, topRow + 1 + Math.ceil(viewHeight / ROW_HEIGHT) + OVERSCAN_ROWS)
+  const { first: firstColumn, last: endColumn } = columnWindow(
+    offsets,
+    leftStep * COLUMN_STEP - COLUMN_OVERSCAN,
+    (leftStep + 1) * COLUMN_STEP + viewWidth + COLUMN_OVERSCAN
+  )
+  const before = offsets[firstColumn]
 
   const lastRow = rowCount - 1
   const lastColumn = columns.length - 1
   const range = selection && rowCount > 0 ? rangeOf(selection, rowCount) : null
+  /** The cell the keyboard is on, which is the one marked and named to a screen reader. */
+  const active = selection ? activeCell(selection) : null
 
   const startResize = (event: ReactPointerEvent<HTMLSpanElement>, column: number): void => {
     event.preventDefault()
@@ -172,7 +374,7 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     // `rows` is added to in place, so its length is right even when this was made for a menu a while ago.
     if (rows.length === 0 || columns.length === 0) return
     drag.current?.stop()
-    select({ anchor: { row: 0, column: 0 }, focus: { row: rows.length - 1, column: lastColumn }, allRows: true })
+    select(wholeSelection(rows.length - 1, lastColumn))
   }
 
   const copy = (headers: boolean): void => {
@@ -182,7 +384,11 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     // With no rows there is nothing to select, but the column names can still be copied.
     if (!range && !headers) return
     const eol = window.querywright.platform === 'win32' ? '\r\n' : '\n'
-    window.querywright.copyText(clipboardText(columns, rows, range, headers, eol))
+    const problem = copyCells(columns, rows, range, headers, eol, window.querywright.copyText)
+    if (problem !== null) {
+      if (onProblem) onProblem(problem)
+      else console.error(problem)
+    }
   }
 
   // What the drag works with, kept current: the drag outlives the render it started in.
@@ -215,13 +421,14 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
 
     const y = Math.max(top, Math.min(bottom - 1, state.y)) - top + scroller.scrollTop
     const row = Math.max(0, Math.min(lastRow, Math.floor(y / ROW_HEIGHT)))
-    let column = lastColumn
-    if (state.mode === 'cells') {
-      const x = Math.max(left, Math.min(right - 1, state.x)) - left + scroller.scrollLeft
-      let edge = 0
-      column = 0
-      while (column < lastColumn && x >= edge + widths[column]) edge += widths[column++]
+    if (state.mode === 'rows') {
+      if (row !== current.focus.row) select(rowSelection(current.anchor.row, row, lastColumn))
+      return
     }
+    const x = Math.max(left, Math.min(right - 1, state.x)) - left + scroller.scrollLeft
+    let column = 0
+    let edge = 0
+    while (column < lastColumn && x >= edge + widths[column]) edge += widths[column++]
     if (row !== current.focus.row || column !== current.focus.column) {
       select({ anchor: current.anchor, focus: { row, column } })
     }
@@ -269,15 +476,16 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     }
     const rowWise = target.column === null
     if (!secondary) startDrag(rowWise ? 'rows' : 'cells', event.clientX, event.clientY)
-    if (event.shiftKey && selection && !secondary) select({ anchor: selection.anchor, focus: cell })
-    else select({ anchor: { row: cell.row, column: rowWise ? 0 : cell.column }, focus: cell })
+    const extend = event.shiftKey && selection !== null && !secondary
+    if (rowWise) select(rowSelection(extend ? selection.anchor.row : cell.row, cell.row, lastColumn))
+    else select({ anchor: extend ? selection.anchor : cell, focus: cell })
   }
 
   const onHeaderMouseDown = (event: ReactMouseEvent<HTMLDivElement>, column: number): void => {
     if (event.button !== 0 || rowCount === 0 || (event.target as HTMLElement).classList.contains('grid-resizer')) return
     const anchorColumn = event.shiftKey && selection ? selection.anchor.column : column
     drag.current?.stop()
-    select({ anchor: { row: 0, column: anchorColumn }, focus: { row: lastRow, column }, allRows: true })
+    select(columnSelection(anchorColumn, column, lastRow))
   }
 
   const onContextMenu = (event: ReactMouseEvent<HTMLDivElement>): void => {
@@ -304,29 +512,33 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     const letter = mod && !event.altKey ? letterOf(event.nativeEvent) : ''
     if (letter === 'c') copy(event.shiftKey)
     else if (letter === 'a' && !event.shiftKey) selectAll()
-    else if (key === 'Enter' && !mod && !event.altKey && selection && range) onView(viewKey, selection.focus)
+    else if (key === 'Enter' && !mod && !event.altKey && selection && range) {
+      // A key held down opens the viewer once.
+      if (!event.repeat) onView(viewKey, activeCell(selection))
+    }
     else if (!event.altKey && rowCount > 0 && columns.length > 0 && moveKeys.has(key)) {
-      const from = selection?.focus ?? { row: 0, column: 0 }
       const page = Math.max(1, Math.floor((viewHeight - HEADER_HEIGHT) / ROW_HEIGHT) - 1)
-      let { row, column } = from
-      if (!selection) {
-        // The first key press only puts the selection somewhere.
-      } else if (key === 'ArrowUp') row = mod ? 0 : row - 1
-      else if (key === 'ArrowDown') row = mod ? lastRow : row + 1
-      else if (key === 'ArrowLeft') column = mod ? 0 : column - 1
-      else if (key === 'ArrowRight') column = mod ? lastColumn : column + 1
-      else if (key === 'PageUp') row -= page
-      else if (key === 'PageDown') row += page
-      else if (key === 'Home') {
-        column = 0
-        if (mod) row = 0
-      } else if (key === 'End') {
-        column = lastColumn
-        if (mod) row = lastRow
-      }
-      const focus = { row: Math.max(0, Math.min(lastRow, row)), column: Math.max(0, Math.min(lastColumn, column)) }
-      select({ anchor: event.shiftKey && selection ? selection.anchor : focus, focus })
-      reveal(focus)
+      const next = movedSelection(selection, event.shiftKey, (from) => {
+        let { row, column } = from
+        if (!selection) {
+          // The first key press only puts the selection somewhere.
+        } else if (key === 'ArrowUp') row = mod ? 0 : row - 1
+        else if (key === 'ArrowDown') row = mod ? lastRow : row + 1
+        else if (key === 'ArrowLeft') column = mod ? 0 : column - 1
+        else if (key === 'ArrowRight') column = mod ? lastColumn : column + 1
+        else if (key === 'PageUp') row -= page
+        else if (key === 'PageDown') row += page
+        else if (key === 'Home') {
+          column = 0
+          if (mod) row = 0
+        } else if (key === 'End') {
+          column = lastColumn
+          if (mod) row = lastRow
+        }
+        return { row: Math.max(0, Math.min(lastRow, row)), column: Math.max(0, Math.min(lastColumn, column)) }
+      })
+      select(next)
+      reveal(next.focus)
     } else return
     event.preventDefault()
   }
@@ -343,23 +555,45 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     if (!row) break
     const inRows = range !== null && r >= range.top && r <= range.bottom
     visible.push(
-      <div className="grid-row" key={r} data-row={r} style={{ top: r * ROW_HEIGHT, height: ROW_HEIGHT }}>
-        <div className={'grid-rownum' + (inRows ? ' is-selected' : '')} style={{ width: ROW_NUMBER_WIDTH }}>
-          {r + 1}
-        </div>
-        {columns.map((column, c) => {
-          const value = row[c]
-          let className = 'grid-cell'
-          if (value === null) className += ' is-null'
-          if (column.align === 'right') className += ' is-right'
-          if (inRows && c >= range.left && c <= range.right) className += ' is-selected'
-          if (selection && selection.focus.row === r && selection.focus.column === c) className += ' is-focus'
-          return (
-            <div className={className} key={c} data-column={c} style={{ width: widths[c] }}>
-              {formatCell(value)}
-            </div>
-          )
-        })}
+      <GridRow
+        key={r}
+        index={r}
+        row={row}
+        columns={columns}
+        widths={widths}
+        firstColumn={firstColumn}
+        endColumn={endColumn}
+        before={before}
+        width={totalWidth}
+        selectedFrom={inRows ? range.left : -1}
+        selectedTo={inRows ? range.right : -1}
+        focusColumn={active && active.row === r ? active.column : -1}
+        focusId={focusId}
+      />
+    )
+  }
+  // The cell the keyboard is on is only named while it is in the DOM: scrolled far away, it is not.
+  const focusShown =
+    range !== null &&
+    active !== null &&
+    active.row >= first &&
+    active.row < first + visible.length &&
+    active.column >= firstColumn &&
+    active.column < endColumn
+  const headerCells = []
+  for (let c = firstColumn; c < endColumn; c++) {
+    headerCells.push(
+      <div
+        className={'grid-hcell' + (range && c >= range.left && c <= range.right ? ' is-selected' : '')}
+        key={c}
+        role="columnheader"
+        aria-colindex={c + 2}
+        style={{ width: widths[c] }}
+        title={`${columns[c].name} (${columns[c].type})`}
+        onMouseDown={(e) => onHeaderMouseDown(e, c)}
+      >
+        <span className="grid-hcell-text">{columns[c].name}</span>
+        <span className="grid-resizer" aria-hidden="true" onPointerDown={(e) => startResize(e, c)} />
       </div>
     )
   }
@@ -371,8 +605,12 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
         ref={scrollerRef}
         tabIndex={0}
         role="grid"
-        aria-rowcount={rowCount}
-        aria-colcount={columns.length}
+        aria-label="Query result"
+        aria-readonly="true"
+        aria-multiselectable="true"
+        aria-rowcount={rowCount + 1}
+        aria-colcount={columns.length + 1}
+        aria-activedescendant={focusShown ? focusId : undefined}
         onFocus={() => (activeGrid.key = viewKey)}
         onKeyDown={onKeyDown}
         onCopy={onCopy}
@@ -381,26 +619,26 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
           const view = viewOf(viewKey)
           view.scrollTop = e.currentTarget.scrollTop
           view.scrollLeft = e.currentTarget.scrollLeft
-          setScrollTop(view.scrollTop)
+          setTopRow(Math.floor(view.scrollTop / ROW_HEIGHT))
+          setLeftStep(Math.floor(view.scrollLeft / COLUMN_STEP))
         }}
       >
-        <div className="grid-header" style={{ width: totalWidth, height: HEADER_HEIGHT }}>
-          <div className="grid-corner" style={{ width: ROW_NUMBER_WIDTH }} title="Select all" onMouseDown={(e) => e.button === 0 && selectAll()} />
-          {columns.map((column, c) => (
-            <div
-              className={'grid-hcell' + (range && c >= range.left && c <= range.right ? ' is-selected' : '')}
-              key={c}
-              style={{ width: widths[c] }}
-              title={`${column.name} (${column.type})`}
-              onMouseDown={(e) => onHeaderMouseDown(e, c)}
-            >
-              <span className="grid-hcell-text">{column.name}</span>
-              <span className="grid-resizer" onPointerDown={(e) => startResize(e, c)} />
-            </div>
-          ))}
+        <div className="grid-header" role="row" aria-rowindex={1} style={{ width: totalWidth, height: HEADER_HEIGHT }}>
+          <div
+            className="grid-corner"
+            role="columnheader"
+            aria-colindex={1}
+            aria-label="Row"
+            style={{ width: ROW_NUMBER_WIDTH }}
+            title="Select all"
+            onMouseDown={(e) => e.button === 0 && selectAll()}
+          />
+          {before > 0 && <div className="grid-gap" role="presentation" style={{ width: before }} />}
+          {headerCells}
         </div>
         <div
           className="grid-body"
+          role="rowgroup"
           style={{ width: totalWidth, height: rowCount * ROW_HEIGHT }}
           onMouseDown={onBodyMouseDown}
           onDoubleClick={(event) => {

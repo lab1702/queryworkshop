@@ -1,8 +1,18 @@
-import { chmodSync, linkSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { decodeText, encodeText, fileStamp, isFileStamp, readTextFile, writeAll, writeTextFile } from '../src/main/textFiles'
+import {
+  brokenCharacterAt,
+  decodeText,
+  encodeText,
+  fileStamp,
+  isFileStamp,
+  MAX_TEXT_FILE_BYTES,
+  readTextFile,
+  writeAll,
+  writeTextFile
+} from '../src/main/textFiles'
 import type { FileStamp, TextEncoding } from '../src/shared/protocol'
 
 const dir = mkdtempSync(join(tmpdir(), 'querywright-text-'))
@@ -94,6 +104,42 @@ describe('readTextFile and writeTextFile', () => {
     await expect(writeTextFile(join(dir, 'missing', 'a.sql'), 'x', 'utf8')).rejects.toThrow()
     await expect(readTextFile(join(dir, 'nothing.sql'))).rejects.toThrow()
   })
+
+  it('refuses a file that is too large for the editor, before any of it is read', async () => {
+    const path = join(dir, 'huge.sql')
+    writeFileSync(path, 'select 1;')
+    // Only the length is set; nothing this long is written or read.
+    truncateSync(path, MAX_TEXT_FILE_BYTES + 1)
+    await expect(readTextFile(path)).rejects.toThrow('The file is 64 MB, which is too large to open in the editor.')
+    rmSync(path)
+  })
+
+  it('finds half of a character pair, and not a whole pair', () => {
+    expect(brokenCharacterAt('select \'😀 鴨\';')).toBe(-1)
+    expect(brokenCharacterAt('')).toBe(-1)
+    expect(brokenCharacterAt('ab\ud83d')).toBe(2)
+    expect(brokenCharacterAt('\ude00ab')).toBe(0)
+    // The second half first: neither is part of a pair.
+    expect(brokenCharacterAt('a\ude00\ud83db')).toBe(1)
+  })
+
+  it.each<TextEncoding>(['utf8', 'utf8bom', 'utf16le', 'utf16be'])(
+    'does not save half of a character pair as %s, and leaves the file as it was',
+    async (encoding) => {
+      const path = join(dir, `broken-${encoding}.sql`)
+      await writeTextFile(path, 'select 1;', encoding)
+      const before = readFileSync(path)
+      await expect(writeTextFile(path, "select 1;\r\nselect 'a\ud83db';", encoding)).rejects.toThrow('Line 2 holds half of a character')
+      expect(readFileSync(path).equals(before)).toBe(true)
+      // A file that is not there yet is not made either.
+      const fresh = join(dir, `broken-new-${encoding}.sql`)
+      await expect(writeTextFile(fresh, '\ude00', encoding)).rejects.toThrow('Line 1')
+      expect(existsSync(fresh)).toBe(false)
+      // Whole pairs are saved and read back as they are.
+      await writeTextFile(path, "select '😀';", encoding)
+      expect((await readTextFile(path)).text).toBe("select '😀';")
+    }
+  )
 })
 
 describe('a file changed by another program', () => {

@@ -17,10 +17,23 @@ const widget = () => page.locator('.suggest-widget.visible')
 const editorText = async (): Promise<string> =>
   (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
 
-/** The labels in the suggestion list, top first. */
+/**
+ * The labels in the suggestion list, top first. The list is narrowed again as
+ * each letter arrives, so it is read once two looks in a row show the same.
+ */
 async function suggestions(): Promise<string[]> {
   await widget().locator('.monaco-list-row').first().waitFor()
-  return widget().locator('.monaco-list-row .label-name').allInnerTexts()
+  const read = (): Promise<string[]> => widget().locator('.monaco-list-row .label-name').allInnerTexts()
+  let list = await read()
+  await expect
+    .poll(async () => {
+      const previous = list
+      await page.waitForTimeout(100)
+      list = await read()
+      return list.length > 0 && list.join('\n') === previous.join('\n')
+    })
+    .toBe(true)
+  return list
 }
 
 /** Replaces the script by typing it, as a user would. */

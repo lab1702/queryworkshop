@@ -14,7 +14,7 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "start": "electron-vite preview",
-    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.tests.json",
     "test": "vitest run",
     "test:e2e": "electron-vite build && vitest run --config vitest.e2e.config.mts",
     "icon": "electron scripts/icon.cjs",
@@ -23,7 +23,7 @@
     "test:dist": "node scripts/test-dist.cjs"
   },
   "dependencies": {
-    "@duckdb/node-api": "^2.0.1-r.1"
+    "@duckdb/node-api": "2.0.1-r.1"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

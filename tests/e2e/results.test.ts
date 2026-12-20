@@ -36,6 +36,27 @@ async function expectCopied(text: string): Promise<void> {
   await app.evaluate(() => delete (globalThis as { copiedText?: string }).copiedText)
 }
 
+/** How many times the app has put something on the clipboard. */
+const copyCount = (): Promise<number> => app.evaluate(() => (globalThis as { copies?: number }).copies ?? 0)
+
+/** Resolves once the page has drawn what the events sent so far led to. */
+const drawn = (): Promise<void> =>
+  page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+
+/** Picks an item of the application menu, as the user's click does. `path` is the labels on the way to it. */
+async function appMenu(...path: string[]): Promise<void> {
+  await app.evaluate(({ Menu, BrowserWindow }, labels) => {
+    let items = Menu.getApplicationMenu()!.items
+    let item: (typeof items)[number] | undefined
+    for (const label of labels) {
+      item = items.find((entry) => entry.label.replace('&', '') === label)
+      if (!item) throw new Error(`No menu item ${labels.join(' > ')}`)
+      items = item.submenu?.items ?? []
+    }
+    item!.click(undefined, BrowserWindow.getAllWindows()[0], undefined)
+  }, path)
+}
+
 /** The next Save dialog "picks" this file. The formats it offered are kept for `offered`. */
 async function saveTo(path: string): Promise<void> {
   await app.evaluate(({ dialog }, filePath) => {
@@ -62,8 +83,13 @@ beforeAll(async () => {
     env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
   })
   await app.evaluate(({ clipboard }) => {
+    const state = globalThis as { copiedText?: string; copies?: number; realWriteText?: (text: string) => void }
+    // Kept for the one test that touches the real clipboard, to put back what was on it.
+    const realWriteText = clipboard.writeText
+    state.realWriteText = (text) => realWriteText.call(clipboard, text)
     clipboard.writeText = ((text: string) => {
-      ;(globalThis as { copiedText?: string }).copiedText = text
+      state.copiedText = text
+      state.copies = (state.copies ?? 0) + 1
     }) as typeof clipboard.writeText
   })
   page = await app.firstWindow()
@@ -121,9 +147,14 @@ describe('copying from the grid', () => {
     await expect.poll(() => grid.evaluate((element) => element.scrollTop), { timeout: 20_000 }).toBeGreaterThan(22 * 60)
     // Back inside, the selection ends on the cell under the pointer.
     await page.mouse.move(box.x + box.width / 2, box.y + box.height - 30, { steps: 2 })
-    const scrollTop = await grid.evaluate((element) => element.scrollTop)
-    await page.waitForTimeout(150)
-    expect(await grid.evaluate((element) => element.scrollTop)).toBe(scrollTop)
+    // The scrolling has stopped: the grid stays where it is for long enough to have moved again.
+    await expect
+      .poll(async () => {
+        const scrollTop = await grid.evaluate((element) => element.scrollTop)
+        await page.waitForTimeout(150)
+        return (await grid.evaluate((element) => element.scrollTop)) - scrollTop
+      })
+      .toBe(0)
     await page.mouse.up()
     const last = Number(await page.locator('.grid-cell.is-focus').evaluate((element) => element.parentElement!.dataset.row))
     expect(last).toBeGreaterThan(60)
@@ -142,7 +173,7 @@ describe('copying from the grid', () => {
     await page.mouse.up()
     // Once the button is up, moving the pointer changes nothing.
     await cell(5, 2).hover()
-    await page.waitForTimeout(100)
+    await drawn()
     expect(await page.locator('.grid-cell.is-focus').evaluate((element) => element.parentElement!.dataset.row)).toBe('0')
     await run("select * from (values (1, 'ann', null), (2, 'bob', 'x'), (3, 'cy', 'y')) t(id, name, note) order by id")
   })
@@ -159,6 +190,24 @@ describe('copying from the grid', () => {
     await page.locator('.grid-corner').click()
     await page.keyboard.press('ControlOrMeta+C')
     await expectCopied(`1\tann\tNULL${eol}2\tbob\tx${eol}3\tcy\ty`)
+  })
+
+  it('extends a column, and everything, from the top with Shift+click', async () => {
+    await page.locator('.grid-hcell', { hasText: 'id' }).click()
+    await cell(1, 1).click({ modifiers: ['Shift'] })
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied(`1\tann${eol}2\tbob`)
+
+    await page.locator('.grid-corner').click()
+    await cell(1, 1).click({ modifiers: ['Shift'] })
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied(`1\tann${eol}2\tbob`)
+
+    // The arrow keys carry on from the top of a column, not from its end.
+    await page.locator('.grid-hcell', { hasText: 'name' }).click()
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied('bob')
   })
 
   it('copies all of a column picked while rows were still arriving', async () => {
@@ -207,11 +256,27 @@ describe('copying from the grid', () => {
 
   it('still copies text from the editor the usual way', async () => {
     await page.locator('.monaco-editor').first().click()
-    await page.keyboard.press('ControlOrMeta+A')
-    await page.keyboard.press('ControlOrMeta+C')
-    // The editor uses the real clipboard, so nothing may have come through the grid's path.
-    await page.waitForTimeout(200)
-    expect(await copied()).toBeNull()
+    // The editor uses the real clipboard, so what was on it is put back afterwards.
+    const before = await app.evaluate(({ clipboard }) => clipboard.readText())
+    const copies = await copyCount()
+    try {
+      await page.keyboard.press('ControlOrMeta+A')
+      await page.keyboard.press('ControlOrMeta+C')
+      // Nothing may have come through the grid's path. A copy from the grid after it is
+      // the only one counted, which shows that the editor's went another way.
+      await cell(2, 1).click()
+      await page.keyboard.press('ControlOrMeta+C')
+      await expectCopied('cy')
+      expect(await copyCount()).toBe(copies + 1)
+    } finally {
+      // Only text can be put back; a clipboard that held none is left as the editor made it.
+      if (before !== '') {
+        await app.evaluate(
+          (_electron, text) => (globalThis as { realWriteText?: (text: string) => void }).realWriteText?.(text),
+          before
+        )
+      }
+    }
   })
 })
 
@@ -286,11 +351,11 @@ describe('the value viewer', () => {
     const tabs = await page.locator('.doc-tabs [role="tab"]').count()
     await page.keyboard.press('ControlOrMeta+N')
     await page.keyboard.press('F5')
-    await page.waitForTimeout(200)
-    expect(await page.locator('.doc-tabs [role="tab"]').count()).toBe(tabs)
     await expect(dialog().locator('.value-viewer-name').innerText()).resolves.toBe('long_text')
     await page.keyboard.press('Escape')
     await dialog().waitFor({ state: 'detached' })
+    // Escape came after the other keys, so a query window they opened would be here by now.
+    expect(await page.locator('.doc-tabs [role="tab"]').count()).toBe(tabs)
   })
 
   it('shows a long list a page at a time', async () => {
@@ -316,10 +381,10 @@ describe('Save Results As', () => {
     expect(readdirSync(outDir)).toEqual(['out.csv'])
   })
 
-  it('saves as JSON when the file is named .json, from the File menu command too', async () => {
+  it('saves as JSON when the file is named .json, from the File menu too', async () => {
     const path = join(outDir, 'out.json')
     await saveTo(path)
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('app:command', 'saveResults'))
+    await appMenu('File', 'Save Results As…')
     await status('out.json')
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual([
       { id: 1, name: 'a,b', nothing: null, list: [1, 2] },
@@ -354,11 +419,16 @@ describe('Save Results As', () => {
 
   it('does nothing when the dialog is cancelled', async () => {
     await app.evaluate(({ dialog }) => {
-      dialog.showSaveDialog = async () => ({ canceled: true, filePath: '' })
+      dialog.showSaveDialog = async () => {
+        ;(globalThis as { saveAsked?: boolean }).saveAsked = true
+        return { canceled: true, filePath: '' }
+      }
     })
     const before = readdirSync(outDir).sort()
     await menu(cell(0, 0), 'Save Results As…')
-    await page.waitForTimeout(300)
+    // The dialog was shown and cancelled, and the page has heard of it.
+    await expect.poll(() => app.evaluate(() => (globalThis as { saveAsked?: boolean }).saveAsked ?? false)).toBe(true)
+    await drawn()
     expect(readdirSync(outDir).sort()).toEqual(before)
   })
 
@@ -389,7 +459,7 @@ describe('Save Results As', () => {
 
   it('says there is nothing to save before any query has run', async () => {
     await page.keyboard.press('ControlOrMeta+N')
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('app:command', 'saveResults'))
+    await appMenu('File', 'Save Results As…')
     await status('There are no results to save.')
   })
 })

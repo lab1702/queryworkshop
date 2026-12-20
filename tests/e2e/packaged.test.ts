@@ -46,7 +46,15 @@ describe.skipIf(!executablePath)('the packaged app', () => {
 
   it('comes with its licences', async () => {
     const resources = await app.evaluate(() => process.resourcesPath)
-    for (const name of ['LICENSE.txt', 'licenses/monaco-editor.LICENSE.txt', 'icon.png']) {
+    const names = [
+      'LICENSE.txt',
+      'licenses/monaco-editor.LICENSE.txt',
+      'licenses/scheduler.LICENSE.txt',
+      'licenses/dompurify.LICENSE.txt',
+      'licenses/duckdb.LICENSE.txt',
+      'icon.png'
+    ]
+    for (const name of names) {
       expect(existsSync(join(resources, name)), name).toBe(true)
     }
   })

@@ -180,6 +180,24 @@ describe('current database of a tab', () => {
     expect((await run('insert into t values (1)')).end).toMatchObject({ status: 'ok', database: 'sales' })
   })
 
+  it('follows a USE inside a transaction that then fails', async () => {
+    // A failed transaction answers nothing, so where the script went has to be known by then.
+    expect((await run('begin; use sales; select nope')).end).toMatchObject({ status: 'error', database: 'sales' })
+    // USE outlives the rollback: this is where the next script runs.
+    expect((await run('rollback; create table where_am_i(i int)')).end).toMatchObject({ status: 'ok', database: 'sales' })
+    const sales = (await session.catalog()).find((database) => database.name === 'sales')
+    expect(sales?.objects.map((object) => object.name)).toEqual(['where_am_i'])
+  })
+
+  it('gives a tab no connection when the database it is sent to is not attached', async () => {
+    await expect(session.useDatabase('fresh', 'gone')).rejects.toThrow(/not attached/)
+    // Left with a connection in the home database, the tab would run there whatever its window shows.
+    const next = await run('create table made_here(i int)', 'fresh', 'sales')
+    expect(next.end).toMatchObject({ status: 'ok', database: 'sales' })
+    const sales = (await session.catalog()).find((database) => database.name === 'sales')
+    expect(sales?.objects.map((object) => object.name)).toEqual(['made_here'])
+  })
+
   it('goes to the database, not to a schema of the same name in the database it is leaving', async () => {
     await run('create table orders(id int)', 'setup', 'sales')
     await run('create schema sales; use memory.sales; create table orders(id int)', 'setup-home')
@@ -300,6 +318,27 @@ describe('detach', () => {
     expect((await run('detach other', 'culprit')).end.status).toBe('ok')
     await session.detach('sales')
     expect(await names()).toEqual(['memory'])
+    // Its window still shows the database it lost, so it still runs nothing.
+    const next = await run('create table made_here(i int)', 'stranded')
+    expect(next.end).toMatchObject({ status: 'error', database: 'other' })
+    expect(texts(next.events)[0]).toContain('Database "other" is not attached, so nothing was run')
+    // Nor after a detach of the database it lost, which fails and has nowhere to put the tab back.
+    await expect(session.detach('other')).rejects.toThrow()
+    expect((await run('create table made_here(i int)', 'stranded')).end).toMatchObject({ status: 'error', database: 'other' })
+    expect((await session.catalog()).flatMap((database) => database.objects)).toEqual([])
+    // Opening the file again puts the tab right.
+    await session.attach({ path: file('other.duckdb'), readOnly: false, create: false })
+    expect((await run('create table made_here(i int)', 'stranded')).end).toMatchObject({ status: 'ok', database: 'other' })
+    const other = (await session.catalog()).find((database) => database.name === 'other')
+    expect(other?.objects.map((object) => object.name)).toEqual(['made_here'])
+  })
+
+  it('lets a stranded tab pick another database after a detach passed it by', async () => {
+    await session.attach({ path: file('other.duckdb'), readOnly: false, create: true })
+    await session.useDatabase('stranded', 'other')
+    expect((await run('detach other', 'culprit')).end.status).toBe('ok')
+    await session.detach('sales')
+    expect(await session.useDatabase('stranded', 'memory')).toBe('memory')
     expect((await run('select 1', 'stranded')).end).toMatchObject({ status: 'ok', database: 'memory' })
   })
 

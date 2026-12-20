@@ -6,6 +6,8 @@ export interface RecentFile {
   path: string
   /** What it was opened as. The name alone does not say: a database may be called anything. */
   kind: 'sql' | 'database'
+  /** Set for a database that was open read-only, so that Open Recent does not open it for writing. */
+  readOnly?: boolean
 }
 
 const RECENT_KEY = 'querywright.recent'
@@ -19,7 +21,7 @@ export function recentFiles(): RecentFile[] {
         (entry): entry is RecentFile =>
           typeof entry?.path === 'string' && (entry.kind === 'sql' || entry.kind === 'database')
       )
-      .map(({ path, kind }) => ({ path, kind }))
+      .map(({ path, kind, readOnly }) => (kind === 'database' && readOnly === true ? { path, kind, readOnly } : { path, kind }))
       .slice(0, MAX_RECENT_FILES)
   } catch {
     return []
@@ -40,11 +42,12 @@ export function publishRecent(): void {
   window.querywright.setRecentFiles(recentFiles().map((entry) => entry.path))
 }
 
-/** Puts a file that was just opened or saved at the top of the list. */
-export function noteRecent(path: string, kind: RecentFile['kind']): void {
+/** Puts a file that was just opened or saved at the top of the list. `readOnly` is for a database: how it is open. */
+export function noteRecent(path: string, kind: RecentFile['kind'], readOnly = false): void {
   const list = recentFiles()
-  if (list[0]?.path === path && list[0].kind === kind) return
-  store(withRecent(list, { path, kind }, samePath))
+  const file: RecentFile = kind === 'database' && readOnly ? { path, kind, readOnly } : { path, kind }
+  if (list[0]?.path === path && list[0].kind === kind && (list[0].readOnly === true) === (file.readOnly === true)) return
+  store(withRecent(list, file, samePath))
 }
 
 /** What a listed file is. Falls back on its name for a path that is not on the list. */
@@ -53,6 +56,11 @@ export function recentKind(path: string): RecentFile['kind'] | null {
   if (listed) return listed.kind
   const kind = fileKind(path)
   return kind === 'sql' || kind === 'database' ? kind : null
+}
+
+/** True for a listed database that was open read-only the last time it was opened. */
+export function recentReadOnly(path: string): boolean {
+  return recentFiles().some((entry) => samePath(entry.path, path) && entry.readOnly === true)
 }
 
 export function forgetRecent(path: string): void {

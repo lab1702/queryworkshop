@@ -55,6 +55,16 @@ export function encodeText(text: string, encoding: TextEncoding): Buffer {
   return encoding === 'utf16be' ? bytes.swap16() : bytes
 }
 
+/**
+ * Where the text has half of a character pair on its own, or -1. Such a half
+ * has no bytes of its own: UTF-8 would get a replacement character in its
+ * place, and UTF-16 a file that is refused when it is opened again.
+ */
+export function brokenCharacterAt(text: string): number {
+  // Read by whole characters: a pair counts as one, so only a half on its own is found.
+  return text.search(/[\uD800-\uDFFF]/u)
+}
+
 /** A value that came from the page is a stamp only if it has both numbers. */
 export function isFileStamp(value: unknown): value is FileStamp {
   const stamp = value as Partial<FileStamp> | null
@@ -101,6 +111,9 @@ export async function writeAll(file: Pick<FileHandle, 'write'>, bytes: Uint8Arra
  * written to it, a file that looks different now is left alone: another
  * program has changed it, and the answer says that nothing was written. A file
  * that is gone has nothing in it to lose and is written again.
+ *
+ * Text that cannot be written as it is, because it holds half of a character
+ * pair, is refused, and the file is left as it was.
  */
 export async function writeTextFile(
   path: string,
@@ -108,6 +121,12 @@ export async function writeTextFile(
   encoding: TextEncoding,
   expected?: FileStamp
 ): Promise<WriteOutcome> {
+  // Refused before the file is touched: saved, the text would not be what the query window shows.
+  const broken = brokenCharacterAt(text)
+  if (broken !== -1) {
+    const line = text.slice(0, broken).split(/\r\n|\r|\n/).length
+    throw new Error(`Line ${line} holds half of a character that takes two parts, which cannot be saved. Remove it and save again.`)
+  }
   const bytes = encodeText(text, encoding)
   let file: FileHandle
   let existing = true

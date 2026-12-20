@@ -2,7 +2,7 @@
  * Dropping files on the window of the real app. The drops are real browser
  * drag events carrying files on disk, sent through the DevTools protocol.
  */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { _electron as electron } from 'playwright-core'
@@ -37,6 +37,8 @@ async function dropFiles(files: string[], x = 600, y = 200): Promise<void> {
 
 const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
 const tabCount = (): Promise<number> => page.locator('.doc-tabs [role="tab"]').count()
+const tabTitles = (): Promise<string[]> => page.locator('.doc-tabs [role="tab"]').allInnerTexts()
+const activeTitle = (): Promise<string> => page.locator('.doc-tabs [role="tab"][aria-selected="true"]').innerText()
 const editorText = async (): Promise<string> =>
   (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
 
@@ -46,6 +48,8 @@ beforeAll(async () => {
   writeFileSync(file('people.csv'), 'id,name\n1,ann\n2,bob\n3,cy\n')
   writeFileSync(file('events.jsonl'), '{"kind":"click"}\n{"kind":"view"}\n')
   writeFileSync(file('notes.txt'), 'not data')
+  writeFileSync(file('report.sql'), 'select 1 as one;\n')
+  writeFileSync(file('other.sql'), 'select 3 as three;\n')
   app = await electron.launch({
     args: [root],
     cwd: root,
@@ -131,5 +135,44 @@ describe('dropping files', () => {
     expect(await tabCount()).toBe(before + 1)
     await expect(page.getByLabel('Current database').inputValue()).resolves.toBe('made')
     await expect(page.locator('.status-bar').innerText()).resolves.toContain('3 rows')
+  })
+
+  it('opens a .sql file dropped on the window in a query window on that file', async () => {
+    const before = await tabCount()
+    await dropFiles([file('report.sql')])
+    await expect.poll(activeTitle).toBe('report.sql')
+    expect(await tabCount()).toBe(before + 1)
+    await expect.poll(editorText).toContain('select 1 as one;')
+    // It is the file that is open, not a copy of its text: Ctrl+S writes back to it.
+    await page.locator('.monaco-editor').first().click()
+    await page.keyboard.press('ControlOrMeta+End')
+    await page.keyboard.insertText('select 2 as two;')
+    await expect.poll(activeTitle).toBe('report.sql*')
+    await page.keyboard.press('ControlOrMeta+S')
+    await expect.poll(activeTitle).toBe('report.sql')
+    expect(readFileSync(file('report.sql'), 'utf8')).toBe('select 1 as one;\nselect 2 as two;')
+
+    // Dropped again, it is gone to rather than opened twice.
+    await page.locator('.doc-tabs [role="tab"]').first().click()
+    await expect.poll(activeTitle).not.toBe('report.sql')
+    await dropFiles([file('report.sql')])
+    await expect.poll(activeTitle).toBe('report.sql')
+    expect(await tabCount()).toBe(before + 1)
+  })
+
+  it('opens the script and previews the data file of one drop', async () => {
+    const before = await tabCount()
+    await dropFiles([file('other.sql'), file('people.csv')])
+    await expect.poll(tabCount).toBe(before + 2)
+    // The preview is the window in front, and has run.
+    await status('Query executed successfully.')
+    await expect.poll(editorText).toContain('read_csv(')
+    expect(await editorText()).not.toContain('select 3 as three;')
+    await expect(page.locator('.status-bar').innerText()).resolves.toContain('3 rows')
+    // The script is in a window of its own.
+    expect(await tabTitles()).toContain('other.sql')
+    await page.locator('.doc-tabs [role="tab"]', { hasText: 'other.sql' }).click()
+    await expect.poll(activeTitle).toBe('other.sql')
+    await expect.poll(editorText).toContain('select 3 as three;')
   })
 })

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 
 export type MenuItem = { label: string; run(): void } | 'separator'
@@ -9,7 +9,20 @@ export interface MenuState {
   items: MenuItem[]
 }
 
-/** A right-click menu. Closes on a choice, Escape, a click elsewhere, or when the window loses focus. */
+/** The nearest thing around `element` that scrolls, itself included. */
+function scrollerOf(element: Element | null): Element | null {
+  for (let each = element; each; each = each.parentElement) {
+    const { overflowX, overflowY } = getComputedStyle(each)
+    if (/auto|scroll/.test(overflowX + overflowY)) return each
+  }
+  return null
+}
+
+/**
+ * A right-click menu. Closes on a choice, Escape, a click elsewhere, a turn of
+ * the wheel over what it was opened on, or when the window loses focus or
+ * changes size.
+ */
 export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): void }) {
   const ref = useRef<HTMLDivElement>(null)
   const [position, setPosition] = useState({ left: menu.x, top: menu.y })
@@ -26,24 +39,36 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): voi
     element.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
   }, [menu])
 
+  /** Closes the menu and gives the keyboard back to what had it. */
+  const close = useCallback((): void => {
+    onClose()
+    if (returnFocus.current instanceof HTMLElement) returnFocus.current.focus()
+  }, [onClose])
+
   useEffect(() => {
+    // A click elsewhere takes the keyboard where it lands, so nothing is given back.
     const onPointerDown = (event: PointerEvent): void => {
       if (!ref.current?.contains(event.target as Node)) onClose()
     }
+    // What the menu was opened on is about to scroll away from under it. A wheel turned
+    // over another part of the window leaves the menu alone, as a click there would not.
+    const onWheel = (event: WheelEvent): void => {
+      const target = event.target as Node
+      if (ref.current?.contains(target)) return
+      if (scrollerOf(returnFocus.current)?.contains(target)) close()
+    }
     window.addEventListener('pointerdown', onPointerDown, true)
-    window.addEventListener('blur', onClose)
-    window.addEventListener('resize', onClose)
+    window.addEventListener('wheel', onWheel, { capture: true, passive: true })
+    // Given back here too, or the keyboard would be nowhere when the window is used again.
+    window.addEventListener('blur', close)
+    window.addEventListener('resize', close)
     return () => {
       window.removeEventListener('pointerdown', onPointerDown, true)
-      window.removeEventListener('blur', onClose)
-      window.removeEventListener('resize', onClose)
+      window.removeEventListener('wheel', onWheel, true)
+      window.removeEventListener('blur', close)
+      window.removeEventListener('resize', close)
     }
-  }, [onClose])
-
-  const close = (): void => {
-    onClose()
-    if (returnFocus.current instanceof HTMLElement) returnFocus.current.focus()
-  }
+  }, [onClose, close])
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])

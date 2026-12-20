@@ -29,6 +29,25 @@ describe('scanSql', () => {
   })
 })
 
+describe('scanSql and DuckDB', () => {
+  it('takes the Unicode spaces DuckDB takes for a space, and no others', () => {
+    expect(scanSql('select\u00a0a\u3000b\u200bc\ufeff').tokens).toEqual(['select', 'a', 'b', 'c'])
+    // A line separator is a letter of a name to DuckDB.
+    expect(scanSql('a\u2028b').tokens).toEqual(['a\u2028b'])
+    expect(scanSql('é\u00a0$$x$$').tokens).toEqual(['é', '$$x$$'])
+  })
+
+  it('accepts letters outside ASCII in a dollar tag', () => {
+    expect(scanSql("select $é$ it's $é$, $$ b $$").tokens).toEqual(['select', "$é$ it's $é$", ',', '$$ b $$'])
+    expect(scanSql('select é$$, 1').tokens).toEqual(['select', 'é$$', ',', '1'])
+  })
+
+  it('ends a line comment at either kind of line break', () => {
+    expect(scanSql('select 1 -- c\r+ 41').tokens).toEqual(['select', '1', '+', '41'])
+    expect(scanSql('select 1 -- c\r\n+ 41').tokens).toEqual(['select', '1', '+', '41'])
+  })
+})
+
 describe('sameTokens', () => {
   it('accepts changes of layout, comments and keyword case', () => {
     expect(sameTokens('select a,b from t -- note', 'SELECT a, b\nFROM t')).toBe(true)

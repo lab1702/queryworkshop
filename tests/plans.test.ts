@@ -42,6 +42,9 @@ describe('splitStatements', () => {
   it('reads dollar tags and line ends as DuckDB does', () => {
     expect(splitStatements("select $é$ it's $é$; select 2")).toEqual(["select $é$ it's $é$", 'select 2'])
     expect(splitStatements('select 1 -- c\r; select 2')).toEqual(['select 1 -- c', 'select 2'])
+    expect(splitStatements('select 1 as é$$; select 2')).toEqual(['select 1 as é$$', 'select 2'])
+    // Spaces DuckDB skips are not a statement.
+    expect(splitStatements('select 1;\u200b\u00a0; select 2')).toEqual(['select 1', 'select 2'])
   })
 
   it('drops pieces that are only comments, and keeps comments that go with a statement', () => {
@@ -59,12 +62,44 @@ describe('estimateOf', () => {
     expect(estimateOf('explain (select 1) union all select 2')).toEqual({ kind: 'plan', sql: '(select 1) union all select 2' })
   })
 
+  it('reads an EXPLAIN with comments between its words and values in quotes', () => {
+    const plan = { kind: 'plan', sql: 'insert into t values (3)' }
+    expect(estimateOf('EXPLAIN /* c */ ANALYZE insert into t values (3)')).toEqual(plan)
+    expect(estimateOf('explain -- c\n analyze /* d */ (format json) -- e\n insert into t values (3)')).toEqual(plan)
+    expect(estimateOf("EXPLAIN (FORMAT 'json', ANALYZE) insert into t values (3)")).toEqual(plan)
+    expect(estimateOf('explain (analyze /*x*/) insert into t values (3)')).toEqual(plan)
+    expect(estimateOf('explain ( /* a */ format /* b */ json , analyze ) insert into t values (3)')).toEqual(plan)
+    // A bracket that holds no options is the start of the query.
+    expect(estimateOf('explain (/* c */ select 1)')).toEqual({ kind: 'plan', sql: '(/* c */ select 1)' })
+    expect(estimateOf("explain (format 'json' select 1)")).toEqual({ kind: 'plan', sql: "(format 'json' select 1)" })
+    expect(estimateOf('explain (format json')).toEqual({ kind: 'plan', sql: '(format json' })
+  })
+
   it('knows the statements that have no plan, and USE', () => {
     expect(estimateOf('use other')).toEqual({ kind: 'use' })
     expect(estimateOf("ATTACH 'x.duckdb'")).toEqual({ kind: 'skip', word: 'ATTACH' })
     expect(estimateOf('pragma database_list')).toEqual({ kind: 'skip', word: 'PRAGMA' })
     expect(estimateOf('explain use other')).toEqual({ kind: 'use' })
     expect(estimateOf('update t set a = 1')).toMatchObject({ kind: 'plan' })
+  })
+
+  it('stops at a change of schema as at USE', () => {
+    for (const sql of [
+      "SET schema = 'b'",
+      "set search_path = 'b,main'",
+      'set session schema to b',
+      "SET GLOBAL search_path = 'b'",
+      "set local /* c */ schema = 'b'",
+      'reset schema',
+      'RESET SESSION search_path',
+      "explain set schema = 'b'"
+    ]) {
+      expect(estimateOf(sql), sql).toEqual({ kind: 'use' })
+    }
+    expect(estimateOf('set threads = 3')).toMatchObject({ kind: 'plan' })
+    expect(estimateOf('set variable schema = 1')).toMatchObject({ kind: 'plan' })
+    expect(estimateOf('set schema_x = 1')).toMatchObject({ kind: 'plan' })
+    expect(estimateOf('reset threads')).toMatchObject({ kind: 'plan' })
   })
 })
 
@@ -187,5 +222,22 @@ describe('labels', () => {
     expect(formatSeconds(0.25)).toBe('250 ms')
     expect(formatSeconds(2.345)).toBe('2.35 s')
     expect(formatSeconds(125)).toBe('2 min 5 s')
+  })
+
+  it('rounds a time before it picks the unit', () => {
+    expect(formatSeconds(0.00099996)).toBe('1.0 ms')
+    expect(formatSeconds(0.09996)).toBe('100 ms')
+    expect(formatSeconds(0.9994)).toBe('999 ms')
+    expect(formatSeconds(0.9996)).toBe('1.00 s')
+    expect(formatSeconds(59.99)).toBe('59.99 s')
+    expect(formatSeconds(59.999)).toBe('1 min 0 s')
+    expect(formatSeconds(119.7)).toBe('2 min 0 s')
+    expect(formatSeconds(3599.9)).toBe('60 min 0 s')
+  })
+
+  it('shows nothing for a time that is no number', () => {
+    expect(formatSeconds(Infinity)).toBe('')
+    expect(formatSeconds(NaN)).toBe('')
+    expect(formatSeconds(-1)).toBe('0 ms')
   })
 })

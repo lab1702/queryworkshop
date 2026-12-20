@@ -12,14 +12,57 @@ export interface Scan {
   open: boolean
 }
 
-const WORD = /[A-Za-z_\u0080-\uffff][A-Za-z0-9_$\u0080-\uffff]*/y
+/**
+ * What DuckDB takes for blanks, words, dollar tags and the end of a line
+ * comment. Every scanner of SQL in this directory goes by these definitions,
+ * so they cannot come to disagree.
+ *
+ * The Unicode spaces DuckDB reads as a space, as the inside of a character
+ * class. Text pasted from a web page often holds a non-breaking space.
+ */
+const UNICODE_SPACES = '\\u00a0\\u2000-\\u200b\\u202f\\u205f\\u2060\\u3000\\ufeff'
+/** The blanks that do not end a line, as the inside of a character class. */
+export const LINE_BLANKS = ` \\t\\v\\f${UNICODE_SPACES}`
+const BLANKS = `${LINE_BLANKS}\\r\\n`
+
+const BLANK = new RegExp(`[${BLANKS}]`)
+/** A letter outside ASCII counts as a letter of a name, unless it is one of the spaces. */
+const LETTER = `[^\\u0000-\\u007f${UNICODE_SPACES}]`
+const WORD = new RegExp(`(?:[A-Za-z_]|${LETTER})(?:[A-Za-z0-9_$]|${LETTER})*`, 'y')
 const NUMBER = /(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/y
-const DOLLAR_TAG = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/y
-const WORD_CHAR = /[A-Za-z0-9_$\u0080-\uffff]/
+const DOLLAR_TAG = new RegExp(`\\$(?:(?:[A-Za-z_]|${LETTER})(?:[A-Za-z0-9_]|${LETTER})*)?\\$`, 'y')
+const WORD_CHAR = new RegExp(`[A-Za-z0-9_$]|${LETTER}`)
+const LINE_END = /[\r\n]/g
 
 function matchAt(pattern: RegExp, text: string, index: number): string | null {
   pattern.lastIndex = index
   return pattern.exec(text)?.[0] ?? null
+}
+
+/** True for a character DuckDB skips between tokens. */
+export function isBlank(ch: string): boolean {
+  return BLANK.test(ch)
+}
+
+/** The name or keyword that starts at `index`, if one does. */
+export function wordAt(sql: string, index: number): string | null {
+  return matchAt(WORD, sql, index)
+}
+
+/** Where the line comment that starts at `index` ends: at either kind of line break, or where the text does. */
+export function lineCommentEnd(sql: string, index: number): number {
+  LINE_END.lastIndex = index
+  return LINE_END.exec(sql)?.index ?? sql.length
+}
+
+/**
+ * The tag that opens a dollar-quoted string at `index`, `$$` or `$tag$`, if
+ * one does. A tag only starts a string where a word could not continue:
+ * `a$b$` is a name.
+ */
+export function dollarTagAt(sql: string, index: number): string | null {
+  if (sql[index] !== '$' || WORD_CHAR.test(sql[index - 1] ?? '')) return null
+  return matchAt(DOLLAR_TAG, sql, index)
 }
 
 export function scanSql(sql: string): Scan {
@@ -31,11 +74,10 @@ export function scanSql(sql: string): Scan {
     const ch = sql[i]
     const next = sql[i + 1]
 
-    if (/\s/.test(ch)) {
+    if (isBlank(ch)) {
       i++
     } else if (ch === '-' && next === '-') {
-      const end = sql.indexOf('\n', i)
-      i = end === -1 ? length : end
+      i = lineCommentEnd(sql, i)
     } else if (ch === '/' && next === '*') {
       let depth = 1
       i += 2
@@ -72,14 +114,14 @@ export function scanSql(sql: string): Scan {
       if (!closed) return { tokens, open: true }
       tokens.push(sql.slice(i, j))
       i = j
-    } else if (ch === '$' && !WORD_CHAR.test(sql[i - 1] ?? '') && matchAt(DOLLAR_TAG, sql, i)) {
-      const tag = matchAt(DOLLAR_TAG, sql, i)!
+    } else if (dollarTagAt(sql, i) !== null) {
+      const tag = dollarTagAt(sql, i)!
       const end = sql.indexOf(tag, i + tag.length)
       if (end === -1) return { tokens, open: true }
       tokens.push(sql.slice(i, end + tag.length))
       i = end + tag.length
     } else {
-      const token = matchAt(WORD, sql, i) ?? matchAt(NUMBER, sql, i)
+      const token = wordAt(sql, i) ?? matchAt(NUMBER, sql, i)
       if (token) {
         tokens.push(token.toLowerCase())
         i += token.length

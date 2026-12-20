@@ -1,9 +1,15 @@
 import { app, Menu } from 'electron'
-import type { BrowserWindow, MenuItemConstructorOptions } from 'electron'
+import type { MenuItemConstructorOptions } from 'electron'
 import type { AppCommand } from '../shared/protocol'
 
 /** Ctrl+M as in SSMS; on macOS that key minimizes the window. */
 const ACTUAL_PLAN_KEY = process.platform === 'darwin' ? 'Cmd+Shift+M' : 'Ctrl+M'
+/**
+ * Ctrl+F4 as in SSMS. On macOS it is Cmd+W, which closes a tab in every
+ * program that has tabs; the window is closed with Cmd+Shift+W there. The
+ * page does not listen for Cmd+W: on macOS the menu acts on its own shortcuts.
+ */
+const CLOSE_QUERY_KEY = process.platform === 'darwin' ? 'Cmd+W' : 'Ctrl+F4'
 
 /**
  * Builds the application menu. The shortcuts shown here are handled by the
@@ -19,21 +25,21 @@ export interface MenuState {
   actualPlan: boolean
 }
 
-export function installMenu(
-  getWindow: () => BrowserWindow | null,
-  { recent, actualPlan }: MenuState = { recent: [], actualPlan: false }
-): void {
+/** Passes a command, or a recent file to open, on to the page. */
+export type SendToPage = (channel: 'app:command' | 'app:openRecent', value: string) => void
+
+export function installMenu(send: SendToPage, { recent, actualPlan }: MenuState = { recent: [], actualPlan: false }): void {
   const command = (label: string, id: AppCommand, accelerator?: string): MenuItemConstructorOptions => ({
     label,
     accelerator,
     registerAccelerator: false,
-    click: () => getWindow()?.webContents.send('app:command', id)
+    click: () => send('app:command', id)
   })
 
   const recentItems: MenuItemConstructorOptions[] = recent.map((path, index) => ({
     // An & in a label marks the next letter as its shortcut; doubled, it is just an &.
     label: `${index < 9 ? `&${index + 1}  ` : ''}${path.replaceAll('&', '&&')}`,
-    click: () => getWindow()?.webContents.send('app:openRecent', path)
+    click: () => send('app:openRecent', path)
   }))
 
   const template: MenuItemConstructorOptions[] = [
@@ -52,7 +58,7 @@ export function installMenu(
         },
         command('&Save', 'saveFile', 'CmdOrCtrl+S'),
         command('Save &As…', 'saveFileAs', 'CmdOrCtrl+Shift+S'),
-        command('&Close Query', 'closeQuery', 'CmdOrCtrl+F4'),
+        command('&Close Query', 'closeQuery', CLOSE_QUERY_KEY),
         { type: 'separator' },
         command('Open Data&base…', 'openDatabase'),
         command('Open Database &Read-Only…', 'openDatabaseReadOnly'),
@@ -60,7 +66,9 @@ export function installMenu(
         { type: 'separator' },
         command('Save Res&ults As…', 'saveResults'),
         { type: 'separator' },
-        process.platform === 'darwin' ? { role: 'close' } : { role: 'quit', label: 'E&xit' }
+        process.platform === 'darwin'
+          ? { role: 'close', label: 'Close Window', accelerator: 'Cmd+Shift+W' }
+          : { role: 'quit', label: 'E&xit' }
       ]
     },
     { role: 'editMenu' },
@@ -94,6 +102,8 @@ export function installMenu(
         { role: 'toggleDevTools' }
       ]
     },
+    // Minimize, Zoom and Bring All to Front, which every Mac program has.
+    ...(process.platform === 'darwin' ? [{ role: 'windowMenu' } as MenuItemConstructorOptions] : []),
     {
       role: 'help',
       submenu: [{ label: `Querywright ${app.getVersion()}`, enabled: false }]

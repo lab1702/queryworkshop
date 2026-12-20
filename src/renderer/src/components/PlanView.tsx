@@ -182,10 +182,17 @@ const Plan = memo(function Plan({ plan, number }: { plan: QueryPlan; number: num
   )
 })
 
+/** What makes the plans the panel of the tab that shows them. */
+interface PanelProps {
+  role: string
+  id: string
+  'aria-labelledby': string
+}
+
 /** The Execution Plan tab: one diagram per statement that has a plan. */
-export function PlanView({ plans }: { plans: (QueryPlan & { id: number })[] }) {
+export function PlanView({ plans, panel }: { plans: (QueryPlan & { id: number })[]; panel?: PanelProps }) {
   return (
-    <div className="plans-body" data-testid="plans">
+    <div className="plans-body" data-testid="plans" {...panel}>
       {plans.map((plan, index) => (
         <Plan key={plan.id} plan={plan} number={index + 1} />
       ))}

@@ -1,3 +1,5 @@
+import { LINE_BLANKS, dollarTagAt, isBlank } from './tokens'
+
 export interface Batch {
   sql: string
   /** 1-based line of the script where this batch starts. */
@@ -14,10 +16,8 @@ export type ScriptPart =
   | { kind: 'separator'; text: string; end: string }
 
 /** A line holding only `GO`, optionally followed by `;` or a line comment. */
-const GO_LINE = /^[ \t]*GO[ \t]*;?[ \t]*(--.*)?$/i
-const DOLLAR_QUOTE = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/
+const GO_LINE = new RegExp(`^[${LINE_BLANKS}]*GO[${LINE_BLANKS}]*;?[${LINE_BLANKS}]*(--.*)?$`, 'i')
 const IDENTIFIER_CHAR = /[A-Za-z0-9_$]/
-const BLANK_CHAR = /[\s;]/
 
 /** `escaped` is an `E'...'` string, where a backslash escapes the next character. */
 type ScanState = 'normal' | 'single' | 'escaped' | 'double' | 'block' | 'dollar'
@@ -84,14 +84,21 @@ export function splitScript(script: string): ScriptPart[] {
       const ch = line[i]
       const next = line[i + 1]
       if (state === 'normal') {
-        if (ch === '-' && next === '-') break
+        if (ch === '-' && next === '-') {
+          // The comment runs to the end of the line. A carriage return on its own ends it too,
+          // as it does for DuckDB, though it does not start a new line here.
+          const end = line.indexOf('\r', i)
+          if (end === -1) break
+          i = end
+          continue
+        }
         if (ch === '/' && next === '*') {
           state = 'block'
           blockDepth = 1
           i += 2
           continue
         }
-        if (!BLANK_CHAR.test(ch)) hasCode = true
+        if (ch !== ';' && !isBlank(ch)) hasCode = true
         if (ch === "'") {
           const prefix = line[i - 1]
           const isEscapeString =
@@ -99,11 +106,11 @@ export function splitScript(script: string): ScriptPart[] {
           state = isEscapeString ? 'escaped' : 'single'
         } else if (ch === '"') {
           state = 'double'
-        } else if (ch === '$' && (i === 0 || !IDENTIFIER_CHAR.test(line[i - 1]))) {
-          const match = DOLLAR_QUOTE.exec(line.slice(i))
-          if (match) {
+        } else if (ch === '$') {
+          const tag = dollarTagAt(line, i)
+          if (tag !== null) {
             state = 'dollar'
-            dollarTag = match[0]
+            dollarTag = tag
             i += dollarTag.length
             continue
           }

@@ -247,6 +247,53 @@ describe('in an expression', () => {
       'total',
       'order date'
     ])
+    // Nor does a comma after it go on a list of tables.
+    expect(labels('select id is distinct from total, | from orders', 'column')).toContain('total')
+    expect(labels('select id is distinct from total, | from orders', 'table')).toContain('orders')
+    expect(labels('select id is not distinct from total, | from orders', 'keyword')).not.toEqual([])
+    expect(labels('select * from orders where id is distinct from total, |', 'column')).toContain('total')
+    expect(labels('select * from orders, |', 'column')).toEqual([])
+  })
+
+  it('knows a name defined in WITH that lists its columns', () => {
+    expect(labels('with c(a, b) as (select 1, 2) select * from |', 'alias')).toEqual(['c'])
+    expect(labels('with r as (select 1), c (a, b) as materialized (select 1, 2) select * from |', 'alias')).toEqual(['r', 'c'])
+    // It hides a table of the same name, but not inside its own definition.
+    expect(labels('with orders(a, b) as (select 1, 2) select | from orders', 'column')).toEqual([])
+    expect(labels('with orders(a, b) as (select | from orders) select 1', 'column')).toContain('total')
+    // A call in a select list is no such name.
+    expect(labels('select 1, max(id) as m from orders where |', 'alias')).toEqual([])
+  })
+
+  it('reads the spaces of pasted text as spaces', () => {
+    expect(labels('select * from\u00a0orders o where o.|')).toEqual(['id', 'customer_id', 'total', 'order date'])
+    expect(labels('select | from orders\u00a0o', 'alias')).toEqual(['o'])
+    expect(labels('select\u3000| from\u2003orders', 'column')).toContain('total')
+    expect(labels('select * from orders\nGO\u00a0\nselect * from customers where |', 'column')).toEqual(['id', 'name', 'select'])
+  })
+
+  it('reads dollar tags and line comments as DuckDB does', () => {
+    expect(labels('select $é$ from | $é$')).toEqual([])
+    expect(labels('select $é$ x $é$ from |', 'table')).toContain('orders')
+    expect(labels('select 1 -- note |\rfrom orders')).toEqual([])
+    expect(labels('select 1 -- note\rfrom |', 'table')).toContain('orders')
+  })
+
+  it('stays quick on one long statement with thousands of FROMs', () => {
+    const branch = (n: number): string => `select a, b, extract(year from d) from t${n} x where x.a = ${n}`
+    const sql = Array.from({ length: 20000 }, (_, n) => branch(n)).join('\nunion all\n')
+    const started = performance.now()
+    expect(labels(`${sql}\nunion all\nselect o.| from orders o`)).toEqual(['id', 'customer_id', 'total', 'order date'])
+    // Looking back from every FROM took 17 seconds here.
+    expect(performance.now() - started).toBeLessThan(3000)
+  })
+
+  it('stays quick on calls nested thousands deep after commas', () => {
+    const sql = `select 1${', f('.repeat(20000)}${')'.repeat(20000)} from orders o where o.|`
+    const started = performance.now()
+    expect(labels(sql)).toEqual(['id', 'customer_id', 'total', 'order date'])
+    // Looking for a WITH query's column names to the end of each bracket took 2 seconds here.
+    expect(performance.now() - started).toBeLessThan(1000)
   })
 
   it('does not suggest the columns of a table that a WITH name hides', () => {

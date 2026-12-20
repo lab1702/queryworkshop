@@ -15,7 +15,10 @@ self.MonacoEnvironment = {
 }
 
 export interface EditorHandle {
-  /** The selected text, or the whole script when nothing is selected (as F5 does in SSMS). */
+  /**
+   * The selected text, or the whole script when nothing is selected (as F5 does
+   * in SSMS). Several selections, as a column block is, give all of their text.
+   */
   getRunText(): string
   /** Reformats the selection, or the whole script when nothing is selected. */
   format(): void
@@ -49,6 +52,8 @@ interface Props {
   startsDirty(tabId: string): boolean
   /** Called when a tab starts or stops differing from what was last saved. */
   onDirty(tabId: string, dirty: boolean): void
+  /** Called when Tab starts or stops moving the keyboard out of the editor, which Ctrl+Shift+M switches. */
+  onTabMovesFocus?(on: boolean): void
 }
 
 const SUGGESTION_KINDS: Record<CompletionKind, monaco.languages.CompletionItemKind> = {
@@ -64,6 +69,9 @@ const SUGGESTION_KINDS: Record<CompletionKind, monaco.languages.CompletionItemKi
 
 const SAVE_DELAY_MS = 400
 
+/** Format SQL as a command of the editor's, for a key chord to be bound to. */
+const FORMAT_COMMAND = 'querywright.format'
+
 function modelUri(tabId: string): monaco.Uri {
   return monaco.Uri.parse(`inmemory://query/${tabId}.sql`)
 }
@@ -73,6 +81,8 @@ export function Editor(props: Props) {
   const { ref, tabIds, activeId, formatSql, onFormatted, catalog, database, vocabulary } = props
   const dirtyRef = useRef({ startsDirty: props.startsDirty, onDirty: props.onDirty })
   dirtyRef.current = { startsDirty: props.startsDirty, onDirty: props.onDirty }
+  const tabFocusRef = useRef(props.onTabMovesFocus)
+  tabFocusRef.current = props.onTabMovesFocus
   /**
    * Per tab, the version of the text that was last saved. Undoing back to that
    * version makes the tab clean again. -1 for text that was never saved as it is.
@@ -98,22 +108,29 @@ export function Editor(props: Props) {
     }
     saves.clear()
   }
+  const format = (): void => {
+    const editor = editorRef.current
+    if (!editor) return
+    const selection = editor.getSelection()
+    const action = selection && !selection.isEmpty() ? 'editor.action.formatSelection' : 'editor.action.formatDocument'
+    void editor.getAction(action)?.run()
+  }
 
   useImperativeHandle(ref, () => ({
     getRunText() {
       const editor = editorRef.current
       const model = editor?.getModel()
       if (!editor || !model) return ''
-      const selection = editor.getSelection()
-      return selection && !selection.isEmpty() ? model.getValueInRange(selection) : model.getValue()
+      // Every selection, not only the first: a column block or a second selection made with
+      // Alt+click is highlighted like the rest, and running a part of it would be a surprise.
+      const selections = (editor.getSelections() ?? []).filter((selection) => !selection.isEmpty())
+      if (selections.length === 0) return model.getValue()
+      return selections
+        .sort(monaco.Range.compareRangesUsingStarts)
+        .map((selection) => model.getValueInRange(selection))
+        .join(model.getEOL())
     },
-    format() {
-      const editor = editorRef.current
-      if (!editor) return
-      const selection = editor.getSelection()
-      const action = selection && !selection.isEmpty() ? 'editor.action.formatSelection' : 'editor.action.formatDocument'
-      void editor.getAction(action)?.run()
-    },
+    format,
     focus() {
       editorRef.current?.focus()
     },
@@ -166,6 +183,11 @@ export function Editor(props: Props) {
       fixedOverflowWidgets: true
     })
     editorRef.current = editor
+    // Nothing in the editor shows that Tab now leaves it, so the window is told and can say so.
+    editor.onDidChangeConfiguration((event) => {
+      const option = monaco.editor.EditorOption.tabFocusMode
+      if (event.hasChanged(option)) tabFocusRef.current?.(editor.getOption(option))
+    })
 
     // Formatting goes through Monaco's own commands, so Format Document and
     // Format Selection work from the context menu and undo in one step.
@@ -245,16 +267,29 @@ export function Editor(props: Props) {
         displayName: 'DuckDB',
         provideDocumentRangeFormattingEdits: (model, range, _options, token) => formatSelection(model, range, token)
       }),
-      // Visual Studio's Format Document chord, next to Monaco's own Shift+Alt+F.
+      // Visual Studio's Format Document chord, next to Shift+Alt+F. Like that one it
+      // formats the selection when there is one, which Monaco's Format Document would not.
+      monaco.editor.registerCommand(FORMAT_COMMAND, format),
       monaco.editor.addKeybindingRule({
         keybinding: monaco.KeyMod.chord(
           monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK,
           monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyD
         ),
-        command: 'editor.action.formatDocument',
+        command: FORMAT_COMMAND,
         when: 'editorTextFocus'
       })
     ]
+    // Monaco's key for letting Tab leave the editor is Ctrl+M on Windows and Linux, which
+    // here is Include Actual Execution Plan. It gets the key Monaco gives it on macOS,
+    // Ctrl+Shift+M, so the keyboard alone can still reach the rest of the window.
+    if (window.querywright.platform !== 'darwin') {
+      formatters.push(
+        monaco.editor.addKeybindingRule({
+          keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyM,
+          command: 'editor.action.toggleTabFocusMode'
+        })
+      )
+    }
 
     window.addEventListener('beforeunload', flushSaves)
 

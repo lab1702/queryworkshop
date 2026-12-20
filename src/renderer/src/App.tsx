@@ -3,7 +3,7 @@ import type { PointerEvent as ReactPointerEvent } from 'react'
 import { fileKind, fileName, previewScript } from '../../shared/files'
 import { sameStamp } from '../../shared/protocol'
 import type { AppCommand, AttachResult, ExportResult } from '../../shared/protocol'
-import { exportEnd, exportRows, exportStart, formatOf } from '../../shared/results'
+import { exportEnd, exportRows, exportStart, formatOf, savedNotice } from '../../shared/results'
 import { Editor } from './components/Editor'
 import type { EditorHandle } from './components/Editor'
 import { ObjectExplorer } from './components/ObjectExplorer'
@@ -12,7 +12,7 @@ import { ResultsPane } from './components/ResultsPane'
 import { StatusBar } from './components/StatusBar'
 import { engine } from './engineClient'
 import { letterOf } from './keys'
-import { clearRecent, forgetRecent, noteRecent, publishRecent, recentKind } from './recent'
+import { clearRecent, forgetRecent, noteRecent, publishRecent, recentKind, recentReadOnly } from './recent'
 import { inTurns } from './turns'
 import {
   activeGrid,
@@ -20,6 +20,7 @@ import {
   closeRisks,
   dropRows,
   forgetSql,
+  forgetStraySql,
   initialState,
   forgetSavedDatabase,
   loadDatabases,
@@ -47,6 +48,15 @@ const MIN_EXPLORER_WIDTH = 120
 const MIN_DOCUMENT_WIDTH = 260
 /** Rows written to a file per message to the main process. */
 const EXPORT_CHUNK_ROWS = 5000
+
+/** What is said when a query window's text did not fit in the space kept between sessions. */
+const STORAGE_FULL: Notice = {
+  text: 'There is too much query text to keep between sessions. Save your queries to files before closing Querywright.',
+  detail:
+    'Querywright keeps the text of every query window so that it is there again the next time you start it. ' +
+    'The space for that is used up, so a window whose text did not fit will not come back with its unsaved changes.',
+  error: true
+}
 
 /** Maps a key press to a command, using the SSMS shortcuts. */
 function commandForKey(event: KeyboardEvent): AppCommand | null {
@@ -134,6 +144,7 @@ export function App() {
    * While this is under way the catalog is incomplete and must not be saved.
    */
   const restoring = useRef(0)
+  /** Database files the user chose to forget while their reopening was under way. */
   const forgotten = useRef(new Set<string>())
   const restoreDatabases = useCallback(() => {
     const saved = loadDatabases()
@@ -151,6 +162,8 @@ export function App() {
       // Not those the user chose to forget while this was under way.
       const failed = results.flatMap((result) => (result && !forgotten.current.has(result.path) ? [result] : []))
       restoring.current--
+      // Only for what was under way: a file that is opened again later is no longer forgotten.
+      if (restoring.current === 0) forgotten.current.clear()
       // Those that failed stay listed, so they can be tried again or forgotten.
       dispatch({ type: 'unavailable', databases: failed })
       if (failed.length > 0) {
@@ -194,6 +207,9 @@ export function App() {
     saveDatabases(state.catalog, state.unavailable)
   }, [state.engine.state, state.catalog, state.unavailable])
 
+  // Text left behind by query windows that did not come back would use up the space for good.
+  useEffect(() => forgetStraySql(stateRef.current.tabs.map((tab) => tab.id)), [])
+
   const tabsSignature = state.tabs
     .map((tab) => `${tab.id}\n${tab.title}\n${tab.database}\n${tab.file?.path}\n${tab.file?.encoding}\n${tab.file?.stamp?.mtimeMs}\n${tab.file?.stamp?.size}\n${tab.dirty}`)
     .join('\n')
@@ -216,7 +232,8 @@ export function App() {
       let expected = current?.stamp
       try {
         if (!file || as) {
-          const path = await window.querywright.chooseSavePath(tab.title)
+          // With the file's own path, so that the dialog opens in the folder the file is in.
+          const path = await window.querywright.chooseSavePath(current?.path ?? tab.title)
           if (path === null) return false
           // Two windows on one file would overwrite each other's work without a word.
           const other = stateRef.current.tabs.find((t) => t.id !== tabId && t.file && samePath(t.file.path, path))
@@ -321,6 +338,10 @@ export function App() {
    * Attaches a database file and puts the active query window in it. Reports
    * nothing itself: resolves to what to tell the user, and to the database the
    * query window is now in, if it moved.
+   *
+   * The window is the one that was active when this was asked for. A large file
+   * takes a while to open, and a window the user has gone to meanwhile must not
+   * find itself in another database.
    */
   const attachDatabase = useCallback(
     async (path: string, mode: 'open' | 'readOnly' | 'create'): Promise<{ notice: Notice; database?: string }> => {
@@ -329,6 +350,7 @@ export function App() {
         detail: `${path}\n${text}`,
         error: true
       })
+      const tabId = stateRef.current.activeId
       try {
         const result = await engine.request<AttachResult>({
           type: 'attach',
@@ -339,11 +361,11 @@ export function App() {
           // If this is its file, it comes back under that name.
           ...attachNames(stateRef.current.unavailable, path)
         })
-        const current = stateRef.current
-        const tab = current.tabs.find((t) => t.id === current.activeId)
+        const tab = stateRef.current.tabs.find((t) => t.id === tabId)
         const moved = tab && tab.status !== 'running' && !tab.exporting ? await useTabDatabase(tab.id, result.name) : null
         if (moved && 'error' in moved) return { notice: problem(moved.error) }
-        noteRecent(path, 'database')
+        // As it is open now, which is not what was asked for if it was open already.
+        noteRecent(path, 'database', result.readOnly)
         const text = result.alreadyAttached
           ? `"${result.name}" is already open${result.readOnly ? ' (read-only)' : ''}.`
           : `Opened "${result.name}"${result.readOnly ? ' read-only' : ''}.`
@@ -355,15 +377,21 @@ export function App() {
     []
   )
 
-  /** Opens a new query window holding `sql`, in `database`, and runs it if asked. */
-  const openQueryWindow = useCallback((sql: string, database: string | undefined, run: boolean) => {
+  /**
+   * Opens a new query window holding `sql`, in `database`, and runs it if asked.
+   * Returns whether its text was kept for the next session. Opening the window
+   * clears what the status bar said, so it is for the caller to say when it was not.
+   */
+  const openQueryWindow = useCallback((sql: string, database: string | undefined, run: boolean): boolean => {
     const id = crypto.randomUUID()
-    stageSql(id, sql)
+    const kept = stageSql(id, sql)
     dispatch({ type: 'newTab', id, database })
-    if (!run) return
-    const runId = crypto.randomUUID()
-    dispatch({ type: 'runStarted', tabId: id, runId, now: Date.now() })
-    engine.send({ type: 'run', tabId: id, runId, sql, database })
+    if (run) {
+      const runId = crypto.randomUUID()
+      dispatch({ type: 'runStarted', tabId: id, runId, now: Date.now() })
+      engine.send({ type: 'run', tabId: id, runId, sql, database })
+    }
+    return kept
   }, [])
 
   /**
@@ -483,7 +511,8 @@ export function App() {
         // The preview needs no particular database, so one that is not attached must not stop it.
         const usable = current.catalog.some((entry) => entry.name.toLowerCase() === active?.toLowerCase())
         const database = attached ?? (usable ? active : current.engine.database || 'memory')
-        openQueryWindow(sql, database, true)
+        // Among the notices of the drop, or the one about a database opened with it would take its place.
+        if (!openQueryWindow(sql, database, true)) notices.push(STORAGE_FULL)
       }
 
       const unknown = paths.filter((path) => fileKind(path) === null)
@@ -559,7 +588,8 @@ export function App() {
           name: object.name
         })
         // Looking at data runs at once, as in SSMS; a script waits to be read first.
-        openQueryWindow(`${sql}\n`, database, action === 'selectTop' || action === 'summarize')
+        const kept = openQueryWindow(`${sql}\n`, database, action === 'selectTop' || action === 'summarize')
+        if (!kept) dispatch({ type: 'notice', notice: STORAGE_FULL })
       } catch (error) {
         failed(`Could not script "${object.schema}.${object.name}"`, error)
       }
@@ -584,13 +614,16 @@ export function App() {
       }
     },
     forget: (database) => {
-      forgotten.current.add(database.path)
+      if (restoring.current > 0) forgotten.current.add(database.path)
       forgetSavedDatabase(database.path)
       dispatch({ type: 'forgetDatabase', path: database.path })
     },
     setReadOnly: async (name, readOnly) => {
       try {
         await engine.request({ type: 'setReadOnly', name, readOnly })
+        // Open Recent opens it as it was last open, and this is how it is open now.
+        const path = stateRef.current.catalog.find((entry) => entry.name === name)?.path
+        if (path) noteRecent(path, 'database', readOnly)
         const text = `"${name}" is now open ${readOnly ? 'read-only' : 'read-write'}.`
         dispatch({ type: 'notice', notice: { text, error: false } })
       } catch (error) {
@@ -682,11 +715,8 @@ export function App() {
         failed(`Could not save the results to ${target.path}`, error)
         return
       }
-      const count = `${rows.length.toLocaleString('en-US')} ${rows.length === 1 ? 'row' : 'rows'}`
-      const text = result.truncated
-        ? `Saved the first ${count} to ${target.path}. The result was cut off there, so the file is not all of it.`
-        : `Saved ${count} to ${target.path}.`
-      dispatch({ type: 'notice', notice: { text, error: false } })
+      const short = result.truncated ? 'truncated' : result.partial ? 'partial' : undefined
+      dispatch({ type: 'notice', notice: { text: savedNotice(rows.length, target.path, short), error: false } })
     },
     [failed, saveParquet]
   )
@@ -815,17 +845,7 @@ export function App() {
   }, [])
 
   useEffect(() => {
-    sqlStorage.onFull = () =>
-      dispatch({
-        type: 'notice',
-        notice: {
-          text: 'There is too much query text to keep between sessions. Save your queries to files before closing Querywright.',
-          detail:
-            'Querywright keeps the text of every query window so that it is there again the next time you start it. ' +
-            'The space for that is used up, so a window whose text did not fit will not come back with its unsaved changes.',
-          error: true
-        }
-      })
+    sqlStorage.onFull = () => dispatch({ type: 'notice', notice: STORAGE_FULL })
     return () => {
       sqlStorage.onFull = null
     }
@@ -853,25 +873,43 @@ export function App() {
   useEffect(() => publishRecent(), [])
   // The menu outlives the page; a new page starts with actual plans off.
   useEffect(() => window.querywright.setActualPlan(actualPlanRef.current), [])
+  // One at a time, in the order asked for. Files given together when the app is started
+  // arrive back to back: a script opened while a database was still being attached would
+  // get a window in the database the attach was about to move the window before it out of.
+  const openTurns = useRef(inTurns<void>())
   useEffect(
     () =>
-      window.querywright.onOpenRecent(async (path) => {
-        if (document.querySelector('dialog[open]')) return
-        // A script that is open in a window is gone to, whatever has become of its file.
-        const open = stateRef.current.tabs.some((tab) => tab.file && samePath(tab.file.path, path))
-        if (!open && (await window.querywright.fileIsGone(path).catch(() => false))) {
-          forgetRecent(path)
-          const text = `"${fileName(path)}" is no longer there. It has been taken off the recent list.`
-          dispatch({ type: 'notice', notice: { text, detail: path, error: true } })
-          return
-        }
-        // Opened as what it was last time, which its name need not say.
-        const notice = recentKind(path) === 'database' ? (await attachDatabase(path, 'open')).notice : await openScript(path)
-        if (notice) dispatch({ type: 'notice', notice })
+      window.querywright.onOpenRecent((path) => {
+        void openTurns.current('', async () => {
+          if (document.querySelector('dialog[open]')) return
+          // A script that is open in a window is gone to, whatever has become of its file.
+          const open = stateRef.current.tabs.some((tab) => tab.file && samePath(tab.file.path, path))
+          if (!open && (await window.querywright.fileIsGone(path).catch(() => false))) {
+            forgetRecent(path)
+            const text = `"${fileName(path)}" is no longer there. It has been taken off the recent list.`
+            dispatch({ type: 'notice', notice: { text, detail: path, error: true } })
+            return
+          }
+          // Opened as what it was last time, which its name need not say. A database that was
+          // open read-only is opened read-only again: it may have been opened that way to be safe.
+          const notice =
+            recentKind(path) === 'database'
+              ? (await attachDatabase(path, recentReadOnly(path) ? 'readOnly' : 'open')).notice
+              : await openScript(path)
+          if (notice) dispatch({ type: 'notice', notice })
+        })
       }),
     [attachDatabase, openScript]
   )
 
+  // Said in the status bar, and as a problem so that it stays there: a press of the key by
+  // mistake would otherwise leave Tab doing something else with nothing to say why.
+  const onTabMovesFocus = useCallback((on: boolean) => {
+    const text = on
+      ? 'Tab now moves out of the editor to the rest of the window. Ctrl+Shift+M makes it indent again.'
+      : 'Tab indents again and takes a suggestion.'
+    dispatch({ type: 'notice', notice: { text, error: on } })
+  }, [])
   const startsDirty = useCallback((tabId: string) => stateRef.current.tabs.find((tab) => tab.id === tabId)?.dirty ?? false, [])
   const onDirty = useCallback((tabId: string, dirty: boolean) => dispatch({ type: 'tabDirty', tabId, dirty }), [])
 
@@ -1022,6 +1060,7 @@ export function App() {
               vocabulary={state.vocabulary}
               startsDirty={startsDirty}
               onDirty={onDirty}
+              onTabMovesFocus={onTabMovesFocus}
             />
           </div>
 
@@ -1040,6 +1079,7 @@ export function App() {
                   tab={activeTab}
                   onPane={(pane) => dispatch({ type: 'setPane', tabId: activeTab.id, pane })}
                   onSave={saveResults}
+                  onProblem={(text) => dispatch({ type: 'notice', notice: { text, error: true } })}
                 />
               </div>
             </>

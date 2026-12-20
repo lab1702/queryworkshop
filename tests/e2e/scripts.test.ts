@@ -59,6 +59,17 @@ async function type(text: string): Promise<void> {
   await page.keyboard.insertText(text)
 }
 
+/**
+ * Waits until the text kept for the next launch (written shortly after each
+ * edit) of the query window in front has `text` in it.
+ */
+async function expectKept(text: string): Promise<void> {
+  await page.waitForFunction((wanted) => {
+    const saved = JSON.parse(localStorage.getItem('querywright.tabs') ?? '{}') as { activeId?: string }
+    return localStorage.getItem(`querywright.sql.${saved.activeId}`)?.includes(wanted) === true
+  }, text)
+}
+
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
   dir = mkdtempSync(join(tmpdir(), 'querywright-scripts-'))
@@ -230,8 +241,8 @@ describe('script files', () => {
   it('comes back after a restart with its file, its unsaved text and its mark', async () => {
     await type('\n-- unsaved')
     await expect.poll(activeTitle).toBe('second.sql*')
-    // Longer than the delay before typed text is kept.
-    await page.waitForTimeout(700)
+    // Typed text is kept after a short delay; this is that, not what closing does.
+    await expectKept('-- unsaved')
     await app.close()
     await launch()
     await expect.poll(activeTitle).toBe('second.sql*')
@@ -278,7 +289,7 @@ describe('script files', () => {
 
   it('shows a file as it is now after a restart, when its window had no changes of its own', async () => {
     await expect.poll(activeTitle).toBe('shared.sql')
-    await page.waitForTimeout(700)
+    await expectKept('-- more')
     await app.close()
     writeFileSync(file('shared.sql'), 'select 77 as theirs;\n')
     await launch()
@@ -297,7 +308,7 @@ describe('script files', () => {
   it('keeps unsaved changes after a restart although the file changed, and asks when they are saved', async () => {
     await type('\n-- unsaved')
     await expect.poll(activeTitle).toBe('shared.sql*')
-    await page.waitForTimeout(700)
+    await expectKept('-- unsaved')
     await app.close()
     writeFileSync(file('shared.sql'), 'select 88 as theirs;\n')
     await launch()
@@ -310,5 +321,25 @@ describe('script files', () => {
     await expect.poll(asked).toBe(1)
     expect(readFileSync(file('shared.sql'), 'utf8')).toBe('select 88 as theirs;\n')
     expect(await activeTitle()).toBe('shared.sql*')
+  })
+
+  it('brings back a query that was never saved to a file, with what was typed just before closing', async () => {
+    const before = await tabTitles()
+    await page.keyboard.press('ControlOrMeta+N')
+    await expect.poll(tabTitles).toHaveLength(before.length + 1)
+    const title = await activeTitle()
+    expect(title).toMatch(/^SQLQuery\d+\.sql$/)
+    await type('select 41 as kept;')
+    // Closed at once, without waiting for the delay: the text is kept on the way out.
+    await app.close()
+    await launch()
+    await expect.poll(activeTitle).toBe(title)
+    await expect.poll(editorText).toContain('select 41 as kept;')
+    expect(await tabTitles()).toHaveLength(before.length + 1)
+    // It is still a query without a file: saving it asks where to.
+    await pick(file('kept.sql'))
+    await page.keyboard.press('ControlOrMeta+S')
+    await expect.poll(activeTitle).toBe('kept.sql')
+    expect(readFileSync(file('kept.sql'), 'utf8')).toBe('select 41 as kept;')
   })
 })

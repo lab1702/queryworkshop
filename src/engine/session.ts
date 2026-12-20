@@ -5,12 +5,15 @@ import { basename, dirname, extname, join, resolve } from 'node:path'
 import {
   DuckDBArrayType,
   DuckDBConnection,
+  DuckDBDateValue,
   DuckDBInstance,
+  DuckDBIntervalValue,
   DuckDBListType,
   DuckDBMapType,
   DuckDBResult,
   DuckDBStructType,
   DuckDBTypeId,
+  DuckDBUnionType,
   JsonDuckDBValueConverter,
   ResultReturnType,
   StatementType,
@@ -76,6 +79,14 @@ function numberShape(type: DuckDBType): NumberShape | undefined {
     const value = numberShape(type.valueType)
     return key || value ? { map: { key, value } } : undefined
   }
+  if (type instanceof DuckDBUnionType) {
+    const members = type.memberTags.flatMap((tag, i): [string, NumberShape][] => {
+      const member = type.memberTypes[i]
+      const shape = member && numberShape(member)
+      return shape ? [[tag, shape]] : []
+    })
+    return members.length > 0 ? { union: Object.fromEntries(members) } : undefined
+  }
   return undefined
 }
 
@@ -135,14 +146,25 @@ function floatAsShown(value: number): number {
  * reads. It is handed on as the converter for nested values, so a FLOAT inside
  * a list, struct, map, array or union is treated the same.
  */
-const cellConverter: DuckDBValueConverter<Json> = (value, type) =>
-  type.typeId === DuckDBTypeId.FLOAT && typeof value === 'number'
-    ? JsonDuckDBValueConverter(floatAsShown(value), type, cellConverter)
-    : JsonDuckDBValueConverter(value, type, cellConverter)
+const cellConverter: DuckDBValueConverter<Json> = (value, type) => {
+  if (type.typeId === DuckDBTypeId.FLOAT && typeof value === 'number') {
+    return JsonDuckDBValueConverter(floatAsShown(value), type, cellConverter)
+  }
+  if (value instanceof DuckDBDateValue) {
+    // Left to the library, the two dates that stand for no end and no beginning come as dates of a far-off year.
+    if (value.days === DuckDBDateValue.PosInf.days) return 'infinity'
+    if (value.days === DuckDBDateValue.NegInf.days) return '-infinity'
+  }
+  // As DuckDB writes one, where the library gives its months, days and microseconds as an object.
+  if (value instanceof DuckDBIntervalValue) return value.toString()
+  return JsonDuckDBValueConverter(value, type, cellConverter)
+}
 
 interface ActiveRun {
   runId: string
   cancelled: boolean
+  /** Set where a cancel made a script leave something undone. One that came too late for that is not reported. */
+  stopped: boolean
   /** Set when the tab was closed mid-run; the connection is dropped once the run ends. */
   closeWhenDone: boolean
   connection?: DuckDBConnection
@@ -232,14 +254,27 @@ export class EngineSession {
   readonly duckdbVersion = version()
   private readonly connections = new Map<string, DuckDBConnection>()
   private readonly runs = new Map<string, ActiveRun>()
+  /** Runs waiting for a cancelled run of their tab to unwind, with their tab. Not in `runs` yet, but a cancel must reach them. */
+  private readonly waiting = new Map<ActiveRun, string>()
   private probes = 0
   /** For work that is not a tab's own: reading the catalog, formatting. */
   private utilityConnection?: DuckDBConnection
   private utilityQueue: Promise<unknown> = Promise.resolve()
   /** Each tab connection's current database, as last seen. */
   private readonly tabDatabases = new Map<string, string>()
+  /**
+   * Tabs whose database a script detached, and whose connection then had to be
+   * sent home to be asked about its transaction. Their window still shows the
+   * database that is gone, and so does `tabDatabases`: nothing runs in them
+   * until that database is back or the window picks another.
+   */
+  private readonly stranded = new Set<string>()
   /** Attach, detach and USE run one at a time, and a run waits for them before it starts. */
   private adminQueue: Promise<unknown> = Promise.resolve()
+  /** How many of those are waiting or under way. They go through the tabs' connections, so none is closed meanwhile. */
+  private adminTasks = 0
+  /** Tabs closed while one was. Their connections are dropped when the one under way is over. */
+  private readonly closing = new Set<string>()
   /** Lower-case words that need quotes to be used as a name; read from DuckDB when first needed. */
   private keywords?: Set<string>
 
@@ -267,19 +302,36 @@ export class EngineSession {
     const { tabId, runId, sql } = request
     const scope = { tabId, runId }
 
-    // A cancelled run may still be unwinding; wait for it. A live one blocks the tab.
-    for (let previous = this.runs.get(tabId); previous; previous = this.runs.get(tabId)) {
-      if (!previous.cancelled) {
-        emit({ ...scope, type: 'message', severity: 'error', text: 'A query is already running in this tab.' })
-        emit({ ...scope, type: 'runEnd', status: 'error', elapsedMs: 0, database: this.databaseOf(tabId) })
-        return
-      }
-      await previous.finished
-    }
-
     let finish = (): void => undefined
     const finished = new Promise<void>((resolve) => (finish = resolve))
-    const run: ActiveRun = { runId, cancelled: false, closeWhenDone: false, finished, finish }
+    const run: ActiveRun = { runId, cancelled: false, stopped: false, closeWhenDone: false, finished, finish }
+
+    // A cancelled run may still be unwinding; wait for it. A live one blocks the tab.
+    this.waiting.set(run, tabId)
+    try {
+      for (let previous = this.runs.get(tabId); previous; previous = this.runs.get(tabId)) {
+        if (!previous.cancelled) {
+          emit({ ...scope, type: 'message', severity: 'error', text: 'A query is already running in this tab.' })
+          emit({ ...scope, type: 'runEnd', status: 'error', elapsedMs: 0, database: this.databaseOf(tabId) })
+          return
+        }
+        await previous.finished
+      }
+    } finally {
+      this.waiting.delete(run)
+    }
+    if (run.cancelled) {
+      // Cancelled, or its tab closed, while it waited. Nothing of it has run, and it is given no connection.
+      emit({ ...scope, type: 'message', severity: 'info', text: 'Query was cancelled by user.' })
+      emit({
+        ...scope,
+        type: 'runEnd',
+        status: 'cancelled',
+        elapsedMs: 0,
+        database: this.connections.has(tabId) ? this.databaseOf(tabId) : (request.database ?? this.database)
+      })
+      return
+    }
     this.runs.set(tabId, run)
     // The tab is now marked busy, so a detach will not touch it; let one already under way finish.
     await this.adminQueue
@@ -307,6 +359,7 @@ export class EngineSession {
       run.connection = connection
       // Another tab's script may have detached this tab's database. Running the
       // script somewhere else instead could change the wrong data, so stop.
+      await this.rejoin(tabId, connection)
       if ((await this.currentDatabase(connection)) === null) throw notAttached(this.databaseOf(tabId))
 
       if (request.plan === 'estimated') {
@@ -314,12 +367,18 @@ export class EngineSession {
         let planned = 0
         estimate: for (const batch of batches) {
           for (const statement of splitStatements(batch.sql)) {
-            if (run.cancelled) break estimate
+            if (run.cancelled) {
+              run.stopped = true
+              break estimate
+            }
             const shown = statement.length > 80 ? `${statement.slice(0, 80)}…` : statement
             const estimate = estimateOf(statement)
             if (estimate.kind === 'use') {
               // Without running it, what follows would be planned in the wrong database.
-              info(`Stopped at: ${shown}\nThe statements after a USE cannot be estimated without running it.`)
+              info(
+                `Stopped at: ${shown}\nThe statements after a USE, or a SET of the schema or the search path, ` +
+                  'cannot be estimated without running it.'
+              )
               break estimate
             }
             if (estimate.kind === 'skip') {
@@ -331,7 +390,10 @@ export class EngineSession {
               emit({ ...scope, type: 'plan', planId: nextPlanId++, plan: planFromExplain(row, statement) })
               planned++
             } catch (error) {
-              if (run.cancelled) break estimate
+              if (run.cancelled) {
+                run.stopped = true
+                break estimate
+              }
               status = 'error'
               emit({ ...scope, type: 'message', severity: 'error', text: `No plan for: ${shown}\n${errorText(error)}` })
             }
@@ -349,7 +411,10 @@ export class EngineSession {
         }
       batchLoop: for (const batch of batches) {
         batchLine = batch.startLine
-        if (run.cancelled) break
+        if (run.cancelled) {
+          run.stopped = true
+          break
+        }
         // Parses the whole batch up front: a syntax error anywhere in a batch
         // stops it before any of its statements run, as in SSMS.
         const extracted = await connection.extractStatements(batch.sql)
@@ -357,11 +422,30 @@ export class EngineSession {
         const pieces = splitStatements(batch.sql)
         const sources = pieces.length === extracted.count ? pieces : null
         for (let index = 0; index < extracted.count; index++) {
-          if (run.cancelled) break batchLoop
-          const prepared = await extracted.prepare(index)
+          // A cancel counts only while a statement is still to be run: after the last one it stopped nothing.
+          if (run.cancelled) {
+            run.stopped = true
+            break batchLoop
+          }
+          let prepared = await extracted.prepare(index)
           try {
             // A cancel that arrived while preparing interrupted nothing; honour it here.
-            if (run.cancelled) break batchLoop
+            if (run.cancelled) {
+              run.stopped = true
+              break batchLoop
+            }
+            // With profiling on, EXPLAIN ANALYZE answers with the profile as JSON where its plan
+            // should be. The user wrote it to read that plan, so it runs as it would without
+            // the option. How it answers is settled when it is prepared, so it is prepared again;
+            // and DuckDB prepares a statement of a batch once only, so from the batch read anew.
+            const explained = profile !== null && prepared.statementType === StatementType.EXPLAIN
+            if (explained) {
+              await this.stopProfiling(tabId, connection)
+              profile = null
+              const again = await (await connection.extractStatements(batch.sql)).prepare(index)
+              prepared.destroySync()
+              prepared = again
+            }
             // A query can be run again to save its result. Not so what DuckDB turns into a query
             // itself, as it does a PRAGMA; and anything else might change something.
             let source: ResultSource | undefined
@@ -382,11 +466,18 @@ export class EngineSession {
               // An unread streaming result blocks its connection until closed.
               result.closeSync()
             }
+            if (explained && !run.cancelled) {
+              try {
+                profile = await this.startProfiling(tabId, connection)
+              } catch (error) {
+                info(`Actual plans are not available for the rest of this run: ${errorText(error).split('\n')[0]}`)
+              }
+            }
             // DuckDB writes no profile for the simplest statements; those have no plan to show.
             if (profile && cutOff) {
               // DuckDB stopped the query with the result; its profile has no rows or times in it.
               info('(no actual plan: the result was cut off at the row limit)')
-            } else if (profile && !run.cancelled && existsSync(profile)) {
+            } else if (profile && !run.stopped && existsSync(profile)) {
               try {
                 const plan = planFromProfile(readFileSync(profile, 'utf8'), '')
                 emit({ ...scope, type: 'plan', planId: nextPlanId++, plan })
@@ -394,6 +485,12 @@ export class EngineSession {
                 // A profile that cannot be read is no reason to fail a query that ran.
               }
             }
+            // USE is a SET to DuckDB. Recorded at once: if the script goes on to fail inside a
+            // transaction, the connection cannot say where it is, and the window would show
+            // the database the script left while the next script ran in this one.
+            // After the plan, not before: with profiling on, asking the connection where it is
+            // writes a profile too, which would be shown as the plan of the USE.
+            if (prepared.statementType === StatementType.SET && !run.cancelled) await this.syncDatabase(tabId, connection)
           } finally {
             prepared.destroySync()
           }
@@ -401,7 +498,9 @@ export class EngineSession {
       }
       }
     } catch (error) {
-      if (!run.cancelled) {
+      if (run.cancelled) {
+        run.stopped = true
+      } else {
         status = 'error'
         const where = batches.length > 1 ? `Batch starting at line ${batchLine}:\n` : ''
         emit({ ...scope, type: 'message', severity: 'error', text: where + errorText(error) })
@@ -419,7 +518,8 @@ export class EngineSession {
       run.finish()
     }
 
-    if (run.cancelled) {
+    // Not `cancelled`: a script that ran to its end must not be reported as stopped, or it may be run twice.
+    if (run.stopped) {
       status = 'cancelled'
       emit({ ...scope, type: 'message', severity: 'info', text: 'Query was cancelled by user.' })
     } else if (status === 'ok' && messageCount === 0) {
@@ -514,8 +614,12 @@ export class EngineSession {
   useDatabase(tabId: string, database: string): Promise<string> {
     return this.admin(async () => {
       if (this.runs.has(tabId)) throw new Error('A query is running in this tab.')
-      const connection = await this.connectionFor(tabId)
-      await this.switchTo(connection, database)
+      const existing = this.connections.get(tabId)
+      if (existing) await this.switchTo(existing, database)
+      // A tab without a connection gets one in `database` or none at all: one left behind in the
+      // home database would run the tab's next script there, whatever its window shows.
+      const connection = existing ?? (await this.connectionFor(tabId, database))
+      this.stranded.delete(tabId)
       return this.syncDatabase(tabId, connection)
     })
   }
@@ -538,12 +642,13 @@ export class EngineSession {
     if (this.runs.has(tabId)) throw new Error('A query is running in this query window. Save the results when it has finished.')
     let finish = (): void => undefined
     const finished = new Promise<void>((resolve) => (finish = resolve))
-    const run: ActiveRun = { runId, cancelled: false, closeWhenDone: false, finished, finish }
+    const run: ActiveRun = { runId, cancelled: false, stopped: false, closeWhenDone: false, finished, finish }
     this.runs.set(tabId, run)
     try {
       await this.adminQueue
       const connection = await this.connectionFor(tabId, request.database)
       run.connection = connection
+      await this.rejoin(tabId, connection)
       if ((await this.currentDatabase(connection)) === null) throw notAttached(this.databaseOf(tabId))
       // Run somewhere else, the query could read another table of the same name.
       const context = await this.context(connection)
@@ -566,6 +671,10 @@ export class EngineSession {
       try {
         if (run.cancelled) return { rows: 0, cancelled: true }
         // Read-only, so that a query that changes something, as nextval() does, fails instead of doing it twice.
+        // That does not hold for a temporary sequence, which DuckDB lets a read-only transaction
+        // take from. It cannot be stopped from that, only caught at it: the file would hold
+        // other numbers than the grid shows, so it is not kept.
+        const sequences = await this.temporarySequences(connection)
         await connection.run('BEGIN TRANSACTION READ ONLY')
         try {
           rows = (await prepared.run()).rowsChanged
@@ -576,6 +685,12 @@ export class EngineSession {
           throw error
         } finally {
           await connection.run('ROLLBACK').catch(() => {})
+        }
+        if (!run.cancelled && (await this.temporarySequences(connection)) !== sequences) {
+          throw new Error(
+            'This query takes from a temporary sequence each time it runs, so run again it gives other numbers than the grid shows. ' +
+              'Nothing was saved, and the sequence has moved on. Save the result as CSV or JSON.'
+          )
         }
       } finally {
         prepared.destroySync()
@@ -608,7 +723,7 @@ export class EngineSession {
     // The tab is busy while it is asked, so that nothing else takes its connection meanwhile.
     let finish = (): void => undefined
     const finished = new Promise<void>((resolve) => (finish = resolve))
-    const run: ActiveRun = { runId: `transaction-${++this.probes}`, cancelled: false, closeWhenDone: false, finished, finish }
+    const run: ActiveRun = { runId: `transaction-${++this.probes}`, cancelled: false, stopped: false, closeWhenDone: false, finished, finish }
     this.runs.set(tabId, run)
     try {
       await this.adminQueue
@@ -625,6 +740,9 @@ export class EngineSession {
   }
 
   cancel(tabId: string, runId: string): void {
+    for (const [waiting, tab] of this.waiting) {
+      if (tab === tabId && waiting.runId === runId) waiting.cancelled = true
+    }
     const run = this.runs.get(tabId)
     if (!run || run.runId !== runId) return
     run.cancelled = true
@@ -633,6 +751,7 @@ export class EngineSession {
 
   /** Cancels every running query but keeps the tabs' connections. */
   cancelAll(): void {
+    for (const waiting of this.waiting.keys()) waiting.cancelled = true
     for (const run of this.runs.values()) {
       run.cancelled = true
       run.connection?.interrupt()
@@ -641,6 +760,16 @@ export class EngineSession {
 
   /** Drops the tab's connection, cancelling whatever it is running first. */
   closeTab(tabId: string): void {
+    for (const [waiting, tab] of this.waiting) {
+      if (tab === tabId) waiting.cancelled = true
+    }
+    // An attach, detach or USE may be asking this connection something right now. Closed
+    // under it, the connection would answer as one in a failed transaction does.
+    if (!this.runs.has(tabId) && this.adminTasks > 0) this.closing.add(tabId)
+    else this.closeNow(tabId)
+  }
+
+  private closeNow(tabId: string): void {
     const run = this.runs.get(tabId)
     if (run) {
       run.closeWhenDone = true
@@ -783,16 +912,22 @@ export class EngineSession {
           }
           // DuckDB writes "schema.name". If a database has the schema's name too,
           // that is ambiguous and the script would not run: name the database as well.
+          // Only the object's own name is seen to. What a view's query names is written the
+          // same way and is left as it is, since finding the names in it would take a parser:
+          // a view that selects from its own schema still gives a script that has to be
+          // touched up by hand when that schema shares its name with a database.
           const clash = await rows(
             'SELECT 1 FROM duckdb_databases() WHERE lower(database_name) = lower($1) LIMIT 1',
             [schema]
           )
-          if (kind === 'table' && clash.length > 0) {
+          if (clash.length > 0) {
             for (const [index, statement] of statements.entries()) {
-              const lead = index === 0 ? 'CREATE TABLE ' : ' ON '
+              const lead = index > 0 ? ' ON ' : kind === 'view' ? 'CREATE VIEW ' : 'CREATE TABLE '
+              // What DuckDB writes after the name: a table's columns at once, a view's after a space, or its AS.
+              const next = kind === 'view' ? ' ' : '('
               // Whichever way DuckDB spelled the two names; anything else is left alone.
               for (const spelling of [schema, ident(schema)].flatMap((s) => [name, ident(name)].map((n) => `${s}.${n}`))) {
-                const at = statement.indexOf(`${lead}${spelling}(`)
+                const at = statement.indexOf(`${lead}${spelling}${next}`)
                 if (index === 0 ? at !== 0 : at === -1) continue
                 statements[index] = `${statement.slice(0, at)}${lead}${target}${statement.slice(at + lead.length + spelling.length)}`
                 break
@@ -859,14 +994,30 @@ export class EngineSession {
     this.instance.closeSync()
   }
 
-  /** The database and schema the connection is in, as `database.schema`; null when it cannot say. */
+  /**
+   * Where the connection looks for a table named without its schema: its
+   * database and schema as `database.schema`, followed by the search path when
+   * that names more schemas than the one. Null when the connection cannot say.
+   */
   private async context(connection: DuckDBConnection): Promise<string | null> {
     try {
-      const reader = await connection.runAndReadAll("SELECT current_database() || '.' || current_schema()")
-      return String(reader.getRows()[0][0])
+      const reader = await connection.runAndReadAll(
+        "SELECT current_database() || '.' || current_schema(), current_setting('search_path')"
+      )
+      const [place, path] = reader.getRows()[0]
+      // The path of a connection in one schema is that schema, or nothing at all.
+      return typeof path === 'string' && path.includes(',') ? `${place} (search path ${path})` : String(place)
     } catch {
       return null
     }
+  }
+
+  /** How far each temporary sequence of the connection has got. */
+  private async temporarySequences(connection: DuckDBConnection): Promise<string> {
+    const reader = await connection.runAndReadAll(
+      'SELECT schema_name, sequence_name, last_value FROM duckdb_sequences() WHERE temporary ORDER BY ALL'
+    )
+    return JSON.stringify(reader.getRowsJson())
   }
 
   /** The plan DuckDB gives for one statement, as JSON. The statement is not run. */
@@ -925,7 +1076,9 @@ export class EngineSession {
         await connection.run(`SET enable_profiling = ${literal(before.mode)}`)
         if (before.output !== '') await connection.run(`SET profiling_output = ${literal(before.output)}`)
       } else {
-        await connection.run('PRAGMA disable_profiling')
+        // Not PRAGMA disable_profiling: that leaves JSON as the format, and an EXPLAIN ANALYZE
+        // of the user's would answer in it for as long as the query window lives.
+        await connection.run('RESET enable_profiling')
       }
     } catch {
       return
@@ -963,10 +1116,20 @@ export class EngineSession {
 
     let rowCount = 0
     let truncated = false
+    // Whether DuckDB had no more rows to give. Not so after a cancel or an error part of the way.
+    let complete = false
     try {
-      while (!run.cancelled && !truncated) {
+      while (!truncated) {
+        if (run.cancelled) {
+          // There may have been more rows.
+          run.stopped = true
+          break
+        }
         const chunk = await result.fetchChunk()
-        if (!chunk || chunk.rowCount === 0) break
+        if (!chunk || chunk.rowCount === 0) {
+          complete = true
+          break
+        }
         let rows = chunk.convertRows(cellConverter) as CellValue[][]
         const room = this.rowLimit - rowCount
         if (rows.length > room) {
@@ -979,9 +1142,10 @@ export class EngineSession {
         }
       }
     } finally {
-      emit({ ...scope, type: 'resultEnd', resultId, rowCount, truncated })
+      const partial = !complete && !truncated
+      emit({ ...scope, type: 'resultEnd', resultId, rowCount, truncated, ...(partial ? { partial } : {}) })
     }
-    if (run.cancelled) return false
+    if (run.stopped) return false
     info(
       truncated
         ? `(first ${plural(rowCount, 'row')} shown; the result was cut off at the row limit)`
@@ -1054,11 +1218,26 @@ export class EngineSession {
     throw notAttached(database)
   }
 
+  /**
+   * Puts a stranded tab back in the database its window shows, if that
+   * database is attached again. Throws when it is not: the tab's connection is
+   * in the home database, and nothing may run there under another name.
+   */
+  private async rejoin(tabId: string, connection: DuckDBConnection): Promise<void> {
+    if (!this.stranded.has(tabId)) return
+    const database = this.databaseOf(tabId)
+    await this.switchTo(connection, database).catch(() => {
+      throw notAttached(database)
+    })
+    this.stranded.delete(tabId)
+  }
+
   private dropConnection(tabId: string): void {
     const connection = this.connections.get(tabId)
     if (!connection) return
     this.connections.delete(tabId)
     this.tabDatabases.delete(tabId)
+    this.stranded.delete(tabId)
     connection.closeSync()
     const profiling = this.profiling.get(tabId)
     if (profiling) rmSync(profiling.path, { force: true })
@@ -1089,6 +1268,8 @@ export class EngineSession {
 
   /** Records the connection's current database, if it can be told, and returns the recorded one. */
   private async syncDatabase(tabId: string, connection: DuckDBConnection): Promise<string> {
+    // A stranded tab's connection is at home, but its window is not, and nothing has run there.
+    if (this.stranded.has(tabId)) return this.databaseOf(tabId)
     const database = await this.currentDatabase(connection)
     if (typeof database === 'string') this.tabDatabases.set(tabId, database)
     return this.databaseOf(tabId)
@@ -1120,10 +1301,13 @@ export class EngineSession {
     }
     for (const [tabId, connection] of this.connections) {
       // A tab whose database a script detached answers nothing, which would look
-      // like a failed transaction. It is stranded anyway: send it home first.
+      // like a failed transaction. Its connection is sent home to be asked, but its
+      // window is not told, so the tab stays marked as stranded and runs nothing there.
       if ((await this.currentDatabase(connection)) === null) {
-        await this.switchTo(connection, this.database).catch(() => undefined)
-        await this.syncDatabase(tabId, connection)
+        await this.switchTo(connection, this.database).then(
+          () => this.stranded.add(tabId),
+          () => undefined
+        )
       }
       if (await this.inTransaction(connection)) {
         throw new Error(
@@ -1135,7 +1319,17 @@ export class EngineSession {
 
   /** Runs attach, detach and USE one at a time, on the utility connection. */
   private admin<T>(task: (connection: DuckDBConnection) => Promise<T>): Promise<T> {
-    const next = this.adminQueue.then(() => this.utility(task))
+    this.adminTasks++
+    const next = this.adminQueue
+      .then(() => this.utility(task))
+      .finally(() => {
+        this.adminTasks--
+        // Each of them runs alone, so between two nothing is asking a tab's connection anything.
+        // Dropped now and not after the last: the next one would take a closed window's open
+        // transaction for a reason to refuse, and nobody can end that transaction any more.
+        for (const tabId of this.closing) this.closeNow(tabId)
+        this.closing.clear()
+      })
     this.adminQueue = next.catch(() => undefined)
     return next
   }
@@ -1162,8 +1356,15 @@ export class EngineSession {
     for (const tabId of tabs) {
       const connection = this.connections.get(tabId)
       if (!connection) continue
-      await this.switchTo(connection, database).catch(() => undefined)
-      await this.syncDatabase(tabId, connection)
+      try {
+        await this.switchTo(connection, database)
+        this.stranded.delete(tabId)
+        await this.syncDatabase(tabId, connection)
+      } catch {
+        // The window shows `database`, or is about to, and the connection could not follow it there.
+        this.tabDatabases.set(tabId, database)
+        this.stranded.add(tabId)
+      }
     }
   }
 

@@ -13,13 +13,18 @@ query, press F5 and read the grid.
 - Open (Ctrl+O) takes `.sql` files, data files and database files; Save (Ctrl+S) and Save As
   (Ctrl+Shift+S) write the query window to a `.sql` file. A window on a file is named after it,
   shows `*` while it has unsaved changes, and asks before it closes with them. A file keeps the
-  encoding (UTF-8, with or without a mark, or UTF-16) and the line endings it came in
+  encoding (UTF-8, with or without a mark, or UTF-16) and the line endings it came in; one that
+  mixes line endings is saved with the kind most of its lines have
 - A file that another program changed is not saved over without asking. On the next launch a
   window with no changes of its own shows the file as it is now; one with unsaved changes keeps them
-- File > Open Recent lists the last ten scripts and database files you opened or saved
+- File > Open Recent lists the last ten scripts and database files you opened or saved; a
+  database that was open read-only is opened read-only again from there
+- `.sql` and database files given on the command line, or through "Open with", are opened, also
+  when Querywright is already running
 - Graphical query plans, as in SSMS: Ctrl+L draws the estimated plan without running anything; with Include Actual Execution Plan on (Ctrl+M), each query you execute also shows its plan with the rows and time of every operator
 - Open Database, Open Database Read-Only and New Database, from the File menu or by
-  right-clicking in Object Explorer; several files can be open side by side
+  right-clicking in Object Explorer; several files can be open side by side. New Database
+  does not take the name of a file that is already there
 - A database dropdown per query window, as in SSMS; `USE` in a script moves it too
 - Right-click a database to reopen it read-only or read-write, or to detach it, which releases
   the file so other programs can open it
@@ -31,10 +36,12 @@ query, press F5 and read the grid.
   to read first
 - Drag `.sql` files onto the window to open them; drag CSV, TSV, JSON or Parquet files onto the window to get a new query window with a
   `SELECT * FROM read_csv('...') LIMIT 1000` query for each, already run; drop a DuckDB database
-  file to open it
+  file to open it. Line-delimited JSON (`.jsonl`, `.ndjson`) and `.parq` count too, and so do CSV, TSV
+  and JSON files compressed with gzip or zstd (`.csv.gz`, `.json.zst`)
 - The databases you had open are opened again, in the same mode, on the next launch; one whose
   file cannot be opened stays listed as "not available" until you try again, open its file
-  again or forget it
+  again or forget it. This is for database files on this computer: one a script attached by
+  address (`https://`, `s3://`, `md:`) is not opened again
 - A query never runs in a different database from the one its window shows: if that database
   is gone, nothing runs and the message says so
 - A file cannot be detached or reopened while a query is running or a query window has an open
@@ -43,15 +50,18 @@ query, press F5 and read the grid.
 - F5 or Ctrl+E runs the selection, or the whole script when nothing is selected
 - Multi-statement scripts with one grid per result set; `GO` is accepted as a batch separator
 - Cancel a running query (toolbar, Query menu, or Alt+Break)
-- Results grid that only renders the rows in view; nested values shown as JSON
+- Results grid that only renders the rows in view, and of a very wide result only the columns
+  near it; nested values shown as JSON
 - Select cells as in a spreadsheet: click, drag, Shift+click, the arrow keys, a column header, a
   row number, or the corner for everything. Ctrl+C copies, Ctrl+Shift+C copies with the column
   names; both are on the right-click menu too
 - Double-click a cell (or press Enter) to see its whole value: lists, structs, maps and JSON as a
   tree you can open and close, long text in full
 - Save Results As (right-click a grid, or the File menu) writes the grid to CSV, tab-separated
-  text or JSON, going by the file name you give; name it `.parquet` and DuckDB runs the query
-  again and writes all of its result as Parquet, with every type kept
+  text or JSON, going by the file name you give: `.json` is one array of objects, `.jsonl` or
+  `.ndjson` one object per line, `.tsv` or `.txt` tab-separated, and any other name CSV. Name it
+  `.parquet` and DuckDB runs the query again and writes all of its result as Parquet, with every
+  type kept
 - Messages tab with row counts and DuckDB's error text
 - Object Explorer listing databases, tables, views and columns, refreshed after each run
 - Format SQL (Shift+Alt+F, or Ctrl+K Ctrl+D) with DuckDB's own formatter, the one the DuckDB CLI ships
@@ -68,11 +78,25 @@ query, press F5 and read the grid.
 Results are capped at 200,000 rows per result set for now; the Messages tab
 says so when a result is cut off. Save Results As to CSV, tab-separated text or
 JSON saves what the grid holds, so a result that was cut off is saved cut off,
-and the status bar says so. Saving as Parquet runs the query again and saves
-all of it. Temporary tables and views work, but Object
+and the status bar says so; the same goes for the rows of a query that was
+cancelled while they were arriving. Saving as Parquet runs the query again and
+saves all of it. A query that takes numbers from a temporary sequence cannot be
+saved as Parquet, which is only found out by running it: the sequence has moved
+on by then. Temporary tables and views work, but Object
 Explorer does not list them yet: they are private to the tab that made them.
 
-Ctrl+Tab and Ctrl+Shift+Tab move between query tabs.
+Ctrl+Tab and Ctrl+Shift+Tab move between query tabs. In the editor Tab indents,
+so to leave the editor with the keyboard press Ctrl+Shift+M: Tab and Shift+Tab
+then move to the rest of the window, and the status bar says so, until
+Ctrl+Shift+M is pressed again.
+
+On macOS the shortcuts above are pressed with Cmd where they say Ctrl (Cmd+O,
+Cmd+L, Cmd+K Cmd+D and so on), with these exceptions: Ctrl+Tab and
+Ctrl+Shift+Tab stay as they are, and so does Ctrl+Shift+M; Include Actual
+Execution Plan is Cmd+Shift+M, because Cmd+M minimizes the window; Close Query
+is Cmd+W; and since a Mac
+keyboard has no Break key, a query is cancelled from the toolbar or the Query
+menu.
 
 Format SQL gives exactly what DuckDB's formatter gives, including one thing
 worth knowing: an unquoted name that is also a keyword (`first`, `key`,
@@ -91,14 +115,17 @@ on Windows, macOS and Linux, and the end-to-end suite on Windows and Linux.
 ```sh
 npm install
 npm run dev        # run the app with hot reload
-npm test           # unit tests (statement batching, engine)
+npm test           # unit tests: the engine and everything else that runs without a window
 npm run test:e2e   # builds, launches the app, and drives it
 npm run typecheck
 ```
 
 ## Installers
 
-`npm run dist` builds the installer for the platform it runs on, into `dist/`:
+`npm run dist` builds the installer for the platform it runs on, into `dist/`.
+DuckDB's library is the one `npm install` fetched for the machine, so each
+installer is built on the kind of machine in its row; the build stops if the
+library for that platform and processor is not in the app.
 
 | Platform | File | Notes |
 |---|---|---|
@@ -113,24 +140,34 @@ blocked), then choose Open Anyway under System Settings > Privacy & Security.
 
 In the installed app, a relative path in SQL, as in `COPY t TO 'out.csv'`, is
 relative to your home folder. Starting the app a second time brings the window
-that is already open to the front.
+that is already open to the front, and opens there the files it was started with.
 
 `npm run test:dist` builds the app as an installer would lay it out and checks
 that it starts and runs a query. `npm run icon` redraws `build/icon.png` from
 `build/icon.svg`.
 
 Pushing a tag such as `v0.1.0` has GitHub Actions build all three and attach
-them to a draft release (`.github/workflows/release.yml`).
+them to a draft release (`.github/workflows/release.yml`), together with
+`SHA256SUMS.txt`, which holds the SHA-256 checksum of each. The tag must be the
+version in `package.json`, on a commit that is on main. To check a download
+against the list, run `sha256sum -c --ignore-missing SHA256SUMS.txt` (on macOS
+`shasum -a 256 --ignore-missing -c SHA256SUMS.txt`) in the folder that holds
+both, or compare what `Get-FileHash` prints in PowerShell. The list names all
+three installers; `--ignore-missing` passes over the ones you did not download.
+
+The installed app has the licences of what it is built from in the `licenses`
+folder of its resources. Electron's and Chromium's own come with it too: beside
+the program on Windows and Linux, in the app's resources on macOS.
 
 ## How it is put together
 
 | Folder | Runs in | Does |
 |---|---|---|
-| `src/main` | Electron main process | Window, menu, starts the engine process |
+| `src/main` | Electron main process | Window, menu, file dialogs, reading and writing files, starts the engine process |
 | `src/engine` | Electron utility process | Owns the DuckDB instance, runs scripts, reads the catalog |
-| `src/preload` | Preload script | Hands the renderer a message port to the engine |
+| `src/preload` | Preload script | Hands the renderer a message port to the engine, and the few things it must ask the main process for: dialogs, files, the clipboard |
 | `src/renderer` | Browser window | React shell, Monaco editor, grid |
-| `src/shared` | All of them | Message types and the `GO` batch splitter |
+| `src/shared` | All of them | Message types, and logic that needs no window to test: the `GO` batch splitter, completion, query plans, how values are shown and saved, which files can be opened |
 
 The renderer talks to the engine directly over a message port, so result rows
 do not pass through the main process, and a long query never blocks the window.

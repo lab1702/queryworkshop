@@ -47,6 +47,16 @@ async function chooseFromMenu(rowText: string, item: string): Promise<void> {
   await page.getByRole('menuitem', { name: item, exact: true }).click()
 }
 
+/** Picks an item of the File menu, as the user's click does, by its label without the & in it. */
+async function clickFileMenu(label: string): Promise<void> {
+  await app.evaluate(({ Menu, BrowserWindow }, wanted) => {
+    const fileMenu = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === 'File')!
+    const item = fileMenu.submenu!.items.find((entry) => entry.label.replace('&', '') === wanted)
+    if (!item) throw new Error(`No File menu item ${wanted}`)
+    item.click(undefined, BrowserWindow.getAllWindows()[0], undefined)
+  }, label)
+}
+
 const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
 const currentDatabase = (): Promise<string> => page.getByLabel('Current database').inputValue()
 const treeText = (): Promise<string> => page.locator('.explorer-tree').innerText()
@@ -115,6 +125,28 @@ describe('database files', () => {
   })
 
   it('detaches the database, releasing the file and moving the query window home', async () => {
+    await chooseFromMenu('shop', 'Detach (Release File)')
+    await status('Detached "shop".')
+    await expect.poll(treeText).not.toContain('shop')
+    expect(await currentDatabase()).toBe('memory')
+  })
+
+  it('opens the file read-only from the File menu, and reopens it read-write from Object Explorer', async () => {
+    await clickFileMenu('Open Database Read-Only…')
+    await status('Opened "shop" read-only.')
+    await page.locator('.tree-row', { hasText: 'read-only' }).waitFor()
+    expect(await currentDatabase()).toBe('shop')
+    await runScript('insert into items values (3)')
+    await status('Query completed with errors.')
+    await expect(page.getByTestId('messages').innerText()).resolves.toContain('read-only')
+
+    await chooseFromMenu('shop', 'Reopen Read-Write')
+    await status('"shop" is now open read-write.')
+    await expect.poll(treeText).not.toContain('read-only')
+    await runScript('insert into items values (3); delete from items where id = 3;')
+    await status('Query executed successfully.')
+
+    // Released again, which is how the next test expects to find it.
     await chooseFromMenu('shop', 'Detach (Release File)')
     await status('Detached "shop".')
     await expect.poll(treeText).not.toContain('shop')

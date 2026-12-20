@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import type { CatalogDatabase, CatalogObject, ScriptAction } from '../../../shared/protocol'
 import type { EngineInfo, UnavailableDatabase } from '../state'
@@ -29,6 +29,9 @@ interface Props {
 interface NodeProps {
   id: string
   depth: number
+  /** Where the node is among those under the same parent, counted from 1, and how many there are. */
+  position: number
+  of: number
   icon: string
   label: string
   detail?: string
@@ -41,36 +44,105 @@ interface NodeProps {
   /** Items for the node's right-click menu. */
   menu?: () => MenuItem[]
   onMenu(menu: MenuState): void
+  tabStop: TabStop
   children?: ReactNode
+}
+
+/**
+ * Which row of the tree the Tab key stops at: the one that last had the
+ * keyboard, so Tab goes past the tree in one press however many rows it has.
+ * It is kept outside React state so that moving through the tree renders the
+ * two rows that change and not the whole tree.
+ */
+export interface TabStop {
+  /** The id of the row, or null for the first row of the tree. */
+  current(): string | null
+  move(id: string | null): void
+  subscribe(listener: () => void): () => void
+}
+
+export function createTabStop(): TabStop {
+  let id: string | null = null
+  const listeners = new Set<() => void>()
+  return {
+    current: () => id,
+    move(next) {
+      if (next === id) return
+      id = next
+      for (const listener of listeners) listener()
+    },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    }
+  }
+}
+
+/**
+ * The row a key moves to, as an index into the rows shown, or -1 when the key
+ * does not move. `levels` holds how deep each row is; a row's children are the
+ * deeper rows that follow it.
+ */
+export function treeTarget(levels: number[], index: number, key: string, open: boolean): number {
+  const last = levels.length - 1
+  switch (key) {
+    case 'ArrowDown':
+      return index < last ? index + 1 : -1
+    case 'ArrowUp':
+      return index > 0 ? index - 1 : -1
+    case 'Home':
+      return index > 0 ? 0 : -1
+    case 'End':
+      return index < last ? last : -1
+    case 'ArrowRight':
+      // Into an open node: its first child is the next row.
+      return open && index < last && levels[index + 1] > levels[index] ? index + 1 : -1
+    case 'ArrowLeft':
+      // Out to the parent: the nearest row above that is less deep.
+      for (let i = index - 1; i >= 0; i--) if (levels[i] < levels[index]) return i
+      return -1
+    default:
+      return -1
+  }
 }
 
 /** Node ids are JSON arrays, so names containing any separator cannot collide. */
 const nodeId = (...parts: string[]): string => JSON.stringify(parts)
 
-function focusSibling(row: HTMLElement, step: 1 | -1): void {
+/** Moves the keyboard from a row to the one the key leads to, when it leads anywhere. */
+function focusTarget(row: HTMLElement, key: string, open: boolean): void {
   const rows = Array.from(row.closest('[role="tree"]')?.querySelectorAll<HTMLElement>('.tree-row') ?? [])
-  rows[rows.indexOf(row) + step]?.focus()
+  const levels = rows.map((each) => Number(each.getAttribute('aria-level')))
+  rows[treeTarget(levels, rows.indexOf(row), key, open)]?.focus()
 }
 
 function TreeNode(props: NodeProps) {
-  const { id, depth, icon, label, detail, title, toggled, startsClosed, onToggle, menu, onMenu, children } = props
+  const { id, depth, position, of, icon, label, detail, title } = props
+  const { toggled, startsClosed, onToggle, menu, onMenu, tabStop, children } = props
   const expandable = children !== undefined
   const open = expandable && toggled.has(id) === Boolean(startsClosed)
+  // Until a row has had the keyboard, Tab stops at the first row of the tree.
+  const isTabStop = (): boolean => (tabStop.current() === null ? depth === 0 : tabStop.current() === id)
+  const tabbable = useSyncExternalStore(tabStop.subscribe, isTabStop, isTabStop)
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     if (event.target !== event.currentTarget) return
     switch (event.key) {
       case 'ArrowDown':
-        focusSibling(event.currentTarget, 1)
-        break
       case 'ArrowUp':
-        focusSibling(event.currentTarget, -1)
+      case 'Home':
+      case 'End':
+        focusTarget(event.currentTarget, event.key, open)
         break
       case 'ArrowRight':
+        // Opens a closed node; on an open one, goes to its first child.
         if (expandable && !open) onToggle(id)
+        else focusTarget(event.currentTarget, event.key, open)
         break
       case 'ArrowLeft':
+        // Closes an open node; on a closed one or a leaf, goes to its parent.
         if (open) onToggle(id)
+        else focusTarget(event.currentTarget, event.key, open)
         break
       case 'Enter':
       case ' ':
@@ -101,13 +173,16 @@ function TreeNode(props: NodeProps) {
       <div
         className="tree-row"
         role="treeitem"
-        tabIndex={0}
+        tabIndex={tabbable ? 0 : -1}
         title={title}
         aria-level={depth + 1}
+        aria-posinset={position}
+        aria-setsize={of}
         aria-expanded={expandable ? open : undefined}
         aria-haspopup={menu ? 'menu' : undefined}
         style={{ paddingLeft: 6 + depth * 16 }}
         onClick={expandable ? () => onToggle(id) : undefined}
+        onFocus={() => tabStop.move(id)}
         onKeyDown={onKeyDown}
         onContextMenu={onContextMenu}
       >
@@ -125,33 +200,43 @@ function TreeNode(props: NodeProps) {
 export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props) {
   const [toggled, setToggled] = useState<Set<string>>(new Set())
   const [menu, setMenu] = useState<MenuState | null>(null)
-  const toggle = (id: string): void =>
-    setToggled((prev) => {
-      const next = new Set(prev)
-      if (!next.delete(id)) next.add(id)
-      return next
-    })
+  const [tabStop] = useState(createTabStop)
+  const treeRef = useRef<HTMLDivElement>(null)
+  const toggle = useCallback(
+    (id: string): void =>
+      setToggled((prev) => {
+        const next = new Set(prev)
+        if (!next.delete(id)) next.add(id)
+        return next
+      }),
+    []
+  )
+  // The tree is kept from one render to the next, so its menus read the actions through
+  // this when they are used. The actions are new on every render of the app.
+  const latest = useRef(actions)
+  latest.current = actions
+  const act = (): DatabaseActions => latest.current
 
-  const common = { toggled, onToggle: toggle, onMenu: setMenu }
+  const common = { toggled, onToggle: toggle, onMenu: setMenu, tabStop }
   const connectionLabel =
     engine.state === 'connecting' ? 'Connecting…' : `Local${engine.version ? ` (DuckDB ${engine.version})` : ''}`
 
   const openItems: MenuItem[] = [
-    { label: 'Open Database…', run: () => actions.open('open') },
-    { label: 'Open Database Read-Only…', run: () => actions.open('readOnly') },
-    { label: 'New Database…', run: () => actions.open('create') }
+    { label: 'Open Database…', run: () => act().open('open') },
+    { label: 'Open Database Read-Only…', run: () => act().open('readOnly') },
+    { label: 'New Database…', run: () => act().open('create') }
   ]
-  const connectionMenu = (): MenuItem[] => [...openItems, 'separator', { label: 'Refresh', run: actions.refresh }]
+  const connectionMenu = (): MenuItem[] => [...openItems, 'separator', { label: 'Refresh', run: () => act().refresh() }]
   const databaseMenu = (database: CatalogDatabase): MenuItem[] => {
-    const items: MenuItem[] = [{ label: 'New Query', run: () => actions.newQuery(database.name) }]
+    const items: MenuItem[] = [{ label: 'New Query', run: () => act().newQuery(database.name) }]
     // Only an attached file can be released or reopened; the session's own database stays.
     if (database.path !== null && database.name !== engine.database) {
       items.push(
         'separator',
         database.readOnly
-          ? { label: 'Reopen Read-Write', run: () => actions.setReadOnly(database.name, false) }
-          : { label: 'Reopen Read-Only', run: () => actions.setReadOnly(database.name, true) },
-        { label: 'Detach (Release File)', run: () => actions.detach(database.name) }
+          ? { label: 'Reopen Read-Write', run: () => act().setReadOnly(database.name, false) }
+          : { label: 'Reopen Read-Only', run: () => act().setReadOnly(database.name, true) },
+        { label: 'Detach (Release File)', run: () => act().detach(database.name) }
       )
     }
     return items
@@ -160,7 +245,7 @@ export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props)
   const objectMenu = (database: string, object: CatalogObject): MenuItem[] => {
     const item = (label: string, action: ScriptAction): MenuItem => ({
       label,
-      run: () => actions.script(action, database, object)
+      run: () => act().script(action, database, object)
     })
     return [
       item('Select Top 1000 Rows', 'selectTop'),
@@ -175,33 +260,127 @@ export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props)
   }
 
   const objectNodes = (database: string, objects: CatalogObject[], depth: number): ReactNode =>
-    objects.map((object) => {
+    objects.map((object, index) => {
       const id = nodeId('object', database, object.kind, object.schema, object.name)
       return (
         <TreeNode
           key={id}
           id={id}
           depth={depth}
+          position={index + 1}
+          of={objects.length}
           icon={object.kind}
           label={`${object.schema}.${object.name}`}
           startsClosed
           menu={() => objectMenu(database, object)}
           {...common}
         >
-          {object.columns.map((column) => (
-            <TreeNode
-              key={column.name}
-              id={nodeId('column', id, column.name)}
-              depth={depth + 1}
-              icon="column"
-              label={column.name}
-              detail={`${column.type}, ${column.nullable ? 'null' : 'not null'}`}
-              {...common}
-            />
-          ))}
+          {/* A table's columns are only built while it is open: most tables never are. */}
+          {toggled.has(id)
+            ? object.columns.map((column, at) => (
+                <TreeNode
+                  key={column.name}
+                  id={nodeId('column', id, column.name)}
+                  depth={depth + 1}
+                  position={at + 1}
+                  of={object.columns.length}
+                  icon="column"
+                  label={column.name}
+                  detail={`${column.type}, ${column.nullable ? 'null' : 'not null'}`}
+                  {...common}
+                />
+              ))
+            : null}
         </TreeNode>
       )
     })
+
+  // The app renders again for every batch of rows a query sends. The tree is only built again
+  // when what it shows has changed: for a catalog of thousands of tables it is a lot of work.
+  const tree = useMemo(
+    () => (
+      <TreeNode
+        id={nodeId('connection')}
+        depth={0}
+        position={1}
+        of={1}
+        icon="server"
+        label={connectionLabel}
+        menu={connectionMenu}
+        {...common}
+      >
+        {catalog.map((database, index) => {
+          const tables = database.objects.filter((object) => object.kind === 'table')
+          const views = database.objects.filter((object) => object.kind === 'view')
+          return (
+            <TreeNode
+              key={database.name}
+              id={nodeId('database', database.name)}
+              depth={1}
+              position={index + 1}
+              of={catalog.length + unavailable.length}
+              icon="database"
+              label={database.name}
+              detail={database.readOnly ? 'read-only' : undefined}
+              title={database.path ?? 'In memory: gone when the app closes'}
+              menu={() => databaseMenu(database)}
+              {...common}
+            >
+              <TreeNode
+                id={nodeId('folder', database.name, 'tables')}
+                depth={2}
+                position={1}
+                of={2}
+                icon="folder"
+                label="Tables"
+                {...common}
+              >
+                {objectNodes(database.name, tables, 3)}
+              </TreeNode>
+              <TreeNode
+                id={nodeId('folder', database.name, 'views')}
+                depth={2}
+                position={2}
+                of={2}
+                icon="folder"
+                label="Views"
+                {...common}
+              >
+                {objectNodes(database.name, views, 3)}
+              </TreeNode>
+            </TreeNode>
+          )
+        })}
+        {unavailable.map((database, index) => (
+          <TreeNode
+            key={database.path}
+            id={nodeId('unavailable', database.path)}
+            depth={1}
+            position={catalog.length + index + 1}
+            of={catalog.length + unavailable.length}
+            icon="database"
+            label={database.name}
+            detail="not available"
+            title={`${database.path}\n${database.error}`}
+            menu={() => [
+              { label: 'Try Again', run: () => act().retry(database) },
+              { label: 'Forget', run: () => act().forget(database) }
+            ]}
+            {...common}
+          />
+        ))}
+      </TreeNode>
+    ),
+    // The menus and labels are made from these and from nothing else that changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [catalog, unavailable, toggled, engine.state, engine.version, engine.database]
+  )
+
+  // The row Tab stopped at may have gone: its table dropped, or a node above it closed.
+  // The stop goes back to the first row then, or Tab could not reach the tree at all.
+  useLayoutEffect(() => {
+    if (!treeRef.current?.querySelector('.tree-row[tabindex="0"]')) tabStop.move(null)
+  }, [tree, tabStop])
 
   return (
     <div className="explorer">
@@ -221,56 +400,8 @@ export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props)
           </button>
         </span>
       </div>
-      <div className="explorer-tree" role="tree" aria-label="Object Explorer">
-        <TreeNode
-          id={nodeId('connection')}
-          depth={0}
-          icon="server"
-          label={connectionLabel}
-          menu={connectionMenu}
-          {...common}
-        >
-          {catalog.map((database) => {
-            const tables = database.objects.filter((object) => object.kind === 'table')
-            const views = database.objects.filter((object) => object.kind === 'view')
-            return (
-              <TreeNode
-                key={database.name}
-                id={nodeId('database', database.name)}
-                depth={1}
-                icon="database"
-                label={database.name}
-                detail={database.readOnly ? 'read-only' : undefined}
-                title={database.path ?? 'In memory: gone when the app closes'}
-                menu={() => databaseMenu(database)}
-                {...common}
-              >
-                <TreeNode id={nodeId('folder', database.name, 'tables')} depth={2} icon="folder" label="Tables" {...common}>
-                  {objectNodes(database.name, tables, 3)}
-                </TreeNode>
-                <TreeNode id={nodeId('folder', database.name, 'views')} depth={2} icon="folder" label="Views" {...common}>
-                  {objectNodes(database.name, views, 3)}
-                </TreeNode>
-              </TreeNode>
-            )
-          })}
-          {unavailable.map((database) => (
-            <TreeNode
-              key={database.path}
-              id={nodeId('unavailable', database.path)}
-              depth={1}
-              icon="database"
-              label={database.name}
-              detail="not available"
-              title={`${database.path}\n${database.error}`}
-              menu={() => [
-                { label: 'Try Again', run: () => actions.retry(database) },
-                { label: 'Forget', run: () => actions.forget(database) }
-              ]}
-              {...common}
-            />
-          ))}
-        </TreeNode>
+      <div className="explorer-tree" role="tree" aria-label="Object Explorer" ref={treeRef}>
+        {tree}
       </div>
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
     </div>
