@@ -46,7 +46,8 @@ jobs:
         with:
           ref: main
           persist-credentials: false
-      # The commit the picture was taken from, so that the other job commits it on top of that one.
+      # The commit the picture was taken from, so that the other job commits it on top of that one,
+      # or tells whether a newer main still looks the same.
       - id: commit
         shell: bash
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -77,20 +78,42 @@ jobs:
           name: screenshot
           path: docs
 
-      # If main has moved on since the picture was taken, the push fails rather than
-      # putting it on top of commits it was not taken from.
+      # Main may have moved on since the picture was taken. If what the picture shows
+      # changed with it, a push that changed it has started a run of its own, which
+      # takes the picture again, so this one leaves it to that. Otherwise (a change to
+      # the README, say, which starts no run) the picture is put on top of the newer
+      # main, as it is still a picture of it, and pushed again.
       - name: Commit the picture if it changed
+        shell: bash
         run: |
+          set -euo pipefail
           if [ ! -f docs/screenshot.png ] || [ -L docs/screenshot.png ]; then
             echo "The artifact did not hold the screenshot as a file" >&2
             exit 1
           fi
-          if git diff --quiet -- docs/screenshot.png; then
-            echo "The screenshot is unchanged."
-            exit 0
-          fi
+          taken_from=$(git rev-parse HEAD)
+          picture=$(mktemp)
+          cp docs/screenshot.png "$picture"
           git config user.name 'github-actions[bot]'
           git config user.email '41898299+github-actions[bot]@users.noreply.github.com'
-          git add docs/screenshot.png
-          git commit -m 'Take the README screenshot again'
-          git push origin HEAD:main
+          for attempt in 1 2 3; do
+            if git diff --quiet -- docs/screenshot.png; then
+              echo "The screenshot is unchanged."
+              exit 0
+            fi
+            git add docs/screenshot.png
+            git commit -m 'Take the README screenshot again'
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            git fetch --no-tags origin main
+            # The paths that start this workflow, as listed under on.push above.
+            if ! git diff --quiet "$taken_from" FETCH_HEAD -- src scripts/screenshot.mjs package-lock.json .github/workflows/screenshot.yml; then
+              echo "Main has changed what the picture shows since it was taken; the run that change started takes it again."
+              exit 0
+            fi
+            git reset --hard FETCH_HEAD
+            cp "$picture" docs/screenshot.png
+          done
+          echo "Main kept moving; the picture was not pushed." >&2
+          exit 1

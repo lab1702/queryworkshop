@@ -47,27 +47,57 @@ function jsonText(value: CellValue): string {
 const JSON_NUMBER = /^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/
 
 /**
+ * A FLOAT or DOUBLE that is not a finite number arrives as this text. In a
+ * number's place in a saved file it is written bare, as DuckDB's own JSON
+ * writer writes it, so DuckDB reads the column back as numbers, as it does the
+ * same rows saved as CSV. In quotes it would be a string, and the whole column
+ * would come back as JSON. Strict JSON has no way to write these at all, so a
+ * reader other than DuckDB may refuse the file; null would lose the value. The
+ * grid and the clipboard keep them in quotes, so that what is shown and copied
+ * is JSON any program takes.
+ */
+const NON_FINITE = new Set(['Infinity', '-Infinity', 'NaN'])
+
+/**
+ * The text of a number, to write where `shape` says a number belongs; null for
+ * text that is not one. One that is not finite is bare only when `saving`, and
+ * otherwise quoted; never the null JSON.stringify would make of it.
+ */
+function numberText(value: CellValue, saving: boolean): string | null {
+  if (typeof value === 'number') {
+    if (Number.isFinite(value)) return null
+    return saving ? String(value) : JSON.stringify(String(value))
+  }
+  if (typeof value !== 'string') return null
+  return JSON_NUMBER.test(value) || (saving && NON_FINITE.has(value)) ? value : null
+}
+
+/**
  * A value as JSON: on one line when `indent` is null, and otherwise over
  * several, each level two spaces further in than `indent`. Large integers and
  * decimals arrive as text; where `shape` says a number belongs, they are
  * written as numbers again, and where it says JSON belongs, as the JSON the
  * text holds. So a BIGINT list is [1,2], as DuckDB writes it, and not the
- * ["1","2"] of a VARCHAR list.
+ * ["1","2"] of a VARCHAR list. `saving` is for a file being saved, where a
+ * number that is not finite is written bare (see NON_FINITE).
  */
-function jsonOf(value: CellValue, shape: NumberShape | undefined, indent: string | null): string {
+function jsonOf(value: CellValue, shape: NumberShape | undefined, indent: string | null, saving = false): string {
   if (shape === undefined || value === null) {
     if (indent === null) return jsonText(value)
     // Nearly every value has no negative zero, and is then left to JSON.stringify, which is much the faster.
     if (!hasNegativeZero(value)) return JSON.stringify(value, null, 2).replaceAll('\n', '\n' + indent)
   }
   if (!isNested(value)) {
-    if (shape === 'number' && typeof value === 'string' && JSON_NUMBER.test(value)) return value
+    if (shape === 'number') {
+      const number = numberText(value, saving)
+      if (number !== null) return number
+    }
     if (shape === 'json' && typeof value === 'string') return embeddedJson(value)
     return jsonText(value)
   }
   const inner = indent === null ? null : indent + '  '
   const nested = typeof shape === 'object' ? shape : undefined
-  const write = (member: CellValue, memberShape: NumberShape | undefined): string => jsonOf(member, memberShape, inner)
+  const write = (member: CellValue, memberShape: NumberShape | undefined): string => jsonOf(member, memberShape, inner, saving)
   let parts: string[]
   if (Array.isArray(value)) {
     let itemShape: (place: number) => NumberShape | undefined = () => undefined
@@ -264,7 +294,7 @@ export function exportRows(
         const value = row[c]
         // A JSON column from an engine that does not say so in `numbers` is still known by its type.
         const shape = column.numbers ?? (column.type === 'JSON' ? 'json' : undefined)
-        const json = jsonOf(value, shape, null)
+        const json = jsonOf(value, shape, null, true)
         return keys[c] + ':' + json
       })
       const object = '{' + members.join(',') + '}'

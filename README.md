@@ -40,7 +40,9 @@ query, press F5 and read the grid.
 - Right-click a database to reopen it read-only or read-write, or to detach it, which releases
   the file so other programs can open it. A database that a script attached with an encryption
   key or other `ATTACH` options is not reopened this way, since the app cannot repeat them: it
-  is left as it is, and you are told to `DETACH` and `ATTACH` it again in a query window
+  is left as it is, and you are told to `DETACH` and `ATTACH` it again in a query window. If
+  the file cannot be opened again either way, as when a network drive has dropped, the database
+  stays listed as "not available" so you can try again
 - Completion that knows your databases: tables and views after `FROM`, columns of the tables in
   the query (and after `alias.`), schemas and databases after a dot, DuckDB's functions and
   keywords. Tab takes a suggestion; Enter always starts a new line
@@ -48,7 +50,8 @@ query, press F5 and read the grid.
   new query window; Script as CREATE, SELECT, INSERT or DROP writes the statement there for you
   to read first
 - Drag `.sql` files onto the window to open them; drag CSV, TSV, JSON or Parquet files onto the window to get a new query window with a
-  `SELECT * FROM read_csv('...') LIMIT 1000` query for each, already run; drop a DuckDB database
+  `SELECT * FROM system.main.read_csv('...') LIMIT 1000` query for each, already run (the full
+  name means a database you have open cannot put a `read_csv` of its own in place of DuckDB's); drop a DuckDB database
   file to open it. Line-delimited JSON (`.jsonl`, `.ndjson`) and `.parq` count too, and so do CSV, TSV
   and JSON files compressed with gzip or zstd (`.csv.gz`, `.json.zst`)
 - The databases you had open are opened again, in the same mode, on the next launch; one whose
@@ -70,11 +73,14 @@ query, press F5 and read the grid.
   row number, or the corner for everything. Ctrl+C copies, Ctrl+Shift+C copies with the column
   names; both are on the right-click menu too
 - Double-click a cell (or press Enter) to see its whole value: lists, structs, maps and JSON as a
-  tree you can open and close, long text in full
+  tree you can open and close, with the text in them in quotes, long text in full
 - Save Results As (right-click a grid, or the File menu) writes the grid to CSV, tab-separated
   text or JSON, going by the file name you give: `.json` is one array of objects, `.jsonl` or
   `.ndjson` one object per line, `.tsv`, `.tab` or `.txt` tab-separated, and any other name
-  CSV. A name ending in `.gz` or `.zst` is refused, since what is written is not compressed and
+  CSV. In JSON, a FLOAT or DOUBLE that is infinite or not a number is written as `Infinity`,
+  `-Infinity` or `NaN` without quotes, as DuckDB writes it, so DuckDB reads the column back as
+  numbers; strict JSON has no way to write these, so some other programs refuse such a file
+  (the grid and Copy keep them in quotes). A name ending in `.gz` or `.zst` is refused, since what is written is not compressed and
   could not be read back under that name. Name it `.parquet` or `.parq` and DuckDB runs the query again and writes all of its result as
   Parquet, each column with the type it has where Parquet has that type. Where it has not, the
   column is written as the nearest type it has: a HUGEINT or UHUGEINT (which is what the sum of
@@ -92,10 +98,13 @@ query, press F5 and read the grid.
   query window that is running a query or saving results, or that has an open transaction, asks
   first, since the query would be cancelled and the transaction rolled back
 - Closing Querywright asks first if a query is running, results are being saved, a query window
-  has an open transaction, or there are changes too large to keep for the next launch; otherwise
-  it closes without a word
+  has an open transaction, or there are changes too large to keep for the next launch, and also
+  when the window is too busy to say; otherwise it closes without a word
 - On the way out every database is closed properly, so what you committed is in the database
-  file itself and not left in a `.wal` file beside it
+  file itself and not left in a `.wal` file beside it. When Windows shuts down or signs you out,
+  Querywright holds it back while it does this; if Windows ends it anyway, a `.wal` file can be
+  left, and DuckDB takes it in the next time the database is opened. A results file that was
+  still being saved when the app was ended is removed the next time Querywright starts
 
 Results are capped at 200,000 rows per result set for now; the Messages tab
 says so when a result is cut off. Save Results As to CSV, tab-separated text or
@@ -171,7 +180,8 @@ blocked), then choose Open Anyway under System Settings > Privacy & Security.
 
 In the installed app, a relative path in SQL, as in `COPY t TO 'out.csv'`, is
 relative to your home folder. Starting the app a second time brings the window
-that is already open to the front, and opens there the files it was started with.
+that is already open to the front, and opens there the files it was started with. Started while Querywright is
+closing, it opens again with those files once it has closed.
 
 `npm run test:dist` builds the app as an installer would lay it out and checks
 that it starts and runs a query. `npm run icon` redraws `build/icon.png` from

@@ -433,6 +433,25 @@ function typeName(type: DuckDBType): string {
   return type.alias ?? String(type)
 }
 
+/** The coordinate system DuckDB's Parquet writer gives a GEOMETRY column that has none. */
+const PARQUET_DEFAULT_CRS = 'OGC:CRS84'
+
+/**
+ * Whether a column a Parquet file holds as another type than the result had
+ * still has the type it had. Parquet has GEOMETRY, and DuckDB writes one with
+ * no coordinate system as one in the default system, which reads back named so.
+ */
+function keptInParquet(type: DuckDBType, saved: DuckDBType): boolean {
+  return (
+    type.typeId === DuckDBTypeId.GEOMETRY &&
+    type.alias === undefined &&
+    type.crs === undefined &&
+    saved.typeId === DuckDBTypeId.GEOMETRY &&
+    saved.alias === undefined &&
+    saved.crs === PARQUET_DEFAULT_CRS
+  )
+}
+
 /**
  * A type as it is asked of DuckDB for a Parquet file. DuckDB writes a HUGEINT
  * or UHUGEINT there as a DOUBLE, which keeps some sixteen of its digits. A
@@ -528,6 +547,18 @@ function samePath(a: string, b: string): boolean {
   return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
 }
 
+/**
+ * The error a statement of the script failed with, as the user's own statement would give it.
+ * Each is run as a prepared statement, and DuckDB names the EXECUTE of it, and not the statement,
+ * when it refuses to write to a database attached read-only. Any other error is left as it is.
+ */
+function asStatementError(error: unknown, type: StatementType): unknown {
+  if (type === StatementType.EXECUTE || !(error instanceof Error)) return error
+  const wording = /^([A-Za-z ]*Error: Cannot execute statement of type )"EXECUTE"(?= on database ")/
+  if (!wording.test(error.message)) return error
+  return new Error(error.message.replace(wording, `$1"${StatementType[type]}"`))
+}
+
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -597,6 +628,29 @@ function movedMeanwhile(asked: string, now: string): Error {
 /** A new file in the temporary folder for DuckDB to write the profiles of a query window to. */
 function profilePath(): string {
   return join(tmpdir(), `querywright-profile-${process.pid}-${randomUUID()}.json`)
+}
+
+/**
+ * A column's name for a placeholder of Script as INSERT: as it is when it is
+ * made of letters, digits, underscores and spaces, which is to say nearly
+ * always, and in double quotes otherwise.
+ */
+function placeholderName(name: string): string {
+  return /^[\p{L}\p{N}_ ]+$/u.test(name) ? name : ident(name)
+}
+
+/**
+ * A column's type as DuckDB writes it, for a placeholder of Script as INSERT.
+ * Kept as it is when it holds no more than words, numbers, brackets and commas
+ * and strings or quoted names that end on the line they start on: then it can
+ * neither end the placeholder nor leave a string or a comment open. Anything
+ * else, as the name of a type of the user's own, is put in double quotes.
+ */
+function placeholderType(type: string): string {
+  // A string's closing quote may not be followed by another: a doubled quote is always one inside the
+  // string. That is how SQL reads it, and it leaves the pattern one way to match. With two, a crafted
+  // name of many doubled quotes would keep the test busy for as long as anyone cared to wait.
+  return /^(?:[A-Za-z0-9_ .,()[\]]|'(?:[^'\\\r\n]|'')*'(?!')|"(?:[^"\\\r\n]|"")*"(?!"))*$/.test(type) ? type : ident(type)
 }
 
 /**
@@ -699,6 +753,11 @@ export class EngineSession {
   private tabsHeld?: { released: Promise<void>; release: () => void }
   /** Tabs closed while one was. Their connections are dropped when the one under way is over. */
   private readonly closing = new Set<string>()
+  /**
+   * USEs asked for and not yet begun, with their tab. One may wait behind another admin task, which
+   * drops a tab closed meanwhile as it ends: the USE must then not give that closed tab a connection.
+   */
+  private readonly uses = new Map<{ closed: boolean }, string>()
   /** Lower-case words that need quotes to be used as a name; read from DuckDB when first needed. */
   private keywords?: Set<string>
 
@@ -843,8 +902,9 @@ export class EngineSession {
             profile = await this.startProfiling(tabId, connection)
           } catch (error) {
             // For one, a failed transaction takes no settings. The script must still be able to end it,
-            // and from its ROLLBACK on it gets its plans.
-            info(`Actual plans are not available as this run starts: ${errorText(error).split('\n')[0]}`)
+            // and from its ROLLBACK on it gets its plans. A cancel that interrupted the settings is no
+            // such failure: the run stops before its first statement, and saying so is enough.
+            if (!run.cancelled) info(`Actual plans are not available as this run starts: ${errorText(error).split('\n')[0]}`)
             awaited = true
           }
         }
@@ -971,7 +1031,8 @@ export class EngineSession {
                   discard(profile)
                 }
               } catch (error) {
-                info(`Actual plans are not available for the rest of this run: ${errorText(error).split('\n')[0]}`)
+                // A cancel may have interrupted the settings; the run stops with it, and that is all there is to say.
+                if (!run.cancelled) info(`Actual plans are not available for the rest of this run: ${errorText(error).split('\n')[0]}`)
               }
             }
             // DuckDB writes no profile for the simplest statements; those have no plan to show.
@@ -990,6 +1051,8 @@ export class EngineSession {
             // transaction, the connection cannot say where it is, and the window would show
             // the database the script left while the next script ran in this one.
             if (prepared.statementType === StatementType.SET && !run.cancelled) await this.syncDatabase(tabId, connection)
+          } catch (error) {
+            throw asStatementError(error, prepared.statementType)
           } finally {
             prepared.destroySync()
           }
@@ -1135,7 +1198,15 @@ export class EngineSession {
 
   /** Makes `database` the tab's current database. Resolves to its name as DuckDB spells it. */
   useDatabase(tabId: string, database: string): Promise<string> {
+    const use = { closed: false }
+    this.uses.set(use, tabId)
+    // Dropped as the task begins, and also when it never does, as when the queue fails before it.
     return this.admin(async () => {
+      this.uses.delete(use)
+      // Its window was closed while this waited, and the task before it dropped the tab. A connection
+      // made for it now would be left open for good, and the tab taken for one still there. Nothing
+      // is changed, and the window that asked is gone, so what it is told does not matter.
+      if (use.closed) return database
       await this.holdTabs(tabId)
       if (this.runs.has(tabId)) throw new Error('A query is running in this tab.')
       const existing = this.connections.get(tabId)
@@ -1145,7 +1216,7 @@ export class EngineSession {
       const connection = existing ?? (await this.connectionFor(tabId, database))
       this.stranded.delete(tabId)
       return this.syncDatabase(tabId, connection)
-    })
+    }).finally(() => this.uses.delete(use))
   }
 
   /**
@@ -1378,6 +1449,9 @@ export class EngineSession {
     for (const [waiting, tab] of this.waiting) {
       if (tab === tabId) waiting.cancelled = true
     }
+    for (const [use, tab] of this.uses) {
+      if (tab === tabId) use.closed = true
+    }
     // An attach, detach or USE may be asking this connection something right now. Closed
     // under it, the connection would answer as one in a failed transaction does.
     if (!this.runs.has(tabId) && this.adminTasks > 0) this.closing.add(tabId)
@@ -1516,9 +1590,11 @@ export class EngineSession {
             }
           }
           const names = writable.map((column) => quote(column.name)).join(', ')
-          // SSMS-style placeholders, to be replaced with values.
-          const values = writable.map((column) => `<${column.name}, ${column.type}>`).join(', ')
-          return `INSERT INTO ${target} (${names})\nVALUES (${values});`
+          // SSMS-style placeholders, to be replaced with values. What is in them comes from the database,
+          // which may not be the user's: written as it is, a name could hold a quote or a comment that
+          // swallows the rest of the script, or a line "GO" and a batch of its own after it.
+          const values = writable.map((column) => `<${placeholderName(column.name)}, ${placeholderType(column.type)}>`).join(', ')
+          return separatorsQuoted(`INSERT INTO ${target} (${names})\nVALUES (${values});`)
         }
         case 'create': {
           if (typeof createSql !== 'string' || createSql.trim() === '') {
@@ -1728,7 +1804,7 @@ export class EngineSession {
         if (saved?.length !== types.length) return []
         return types.flatMap((type, index): RetypedColumn[] => {
           const [from, to] = [typeName(type), typeName(saved[index])]
-          return from === to ? [] : [{ column: names[index], from, to }]
+          return from === to || keptInParquet(type, saved[index]) ? [] : [{ column: names[index], from, to }]
         })
       } finally {
         prepared.destroySync()

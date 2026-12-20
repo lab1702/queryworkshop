@@ -1,16 +1,96 @@
 /**
  * The files Save Results As is writing. Each is written under a name of its
  * own and gets the chosen name only when it is complete, so a save that fails,
- * or an app that is closed half-way, leaves nothing half-written behind.
+ * or an app that is closed half-way, leaves nothing half-written behind. An app
+ * that is ended without warning, as by a crash or by Windows as it shuts down,
+ * gets no chance to remove them, so their names are also kept in a list on disk,
+ * and what is on it is removed at the next start.
  */
 import { randomBytes } from 'node:crypto'
-import { open, rename, rm } from 'node:fs/promises'
+import { rmSync, writeFileSync } from 'node:fs'
+import { open, readFile, rename, rm } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
+import { isAbsolute } from 'node:path'
 import { writeAll } from './textFiles'
 
 /** A name of its own, so it cannot be a file that is already there or one another save is writing. */
 export function partName(path: string): string {
   return `${path}.${randomBytes(6).toString('hex')}.part`
+}
+
+/** A name partName made: the only kind of file the list on disk can have removed. */
+const PART_NAME = /\.[0-9a-f]{12}\.part$/
+
+// --- The list on disk of files that are not finished ---
+
+/** Every unfinished file this process has made, or has had the engine make, and not yet seen the end of. */
+const unfinished = new Set<string>()
+/**
+ * Where the list is kept. Null until keepUnfinishedList has removed what the
+ * last run left; until then the list is kept in memory only, and written then.
+ */
+let listPath: string | null = null
+
+/**
+ * Writes the list at once and without waiting: the app may be ended at any
+ * moment, and a list that is written later may never be written at all.
+ */
+function saveList(): void {
+  if (listPath === null) return
+  try {
+    if (unfinished.size === 0) rmSync(listPath, { force: true })
+    else writeFileSync(listPath, JSON.stringify([...unfinished]))
+  } catch {
+    // The list only helps the next start tidy up; saving goes on without it.
+  }
+}
+
+function listUnfinished(part: string): void {
+  unfinished.add(part)
+  saveList()
+}
+
+function unlistUnfinished(part: string): void {
+  if (unfinished.delete(part)) saveList()
+}
+
+/**
+ * Removes the unfinished files a run of the app that was ended without warning
+ * left on the list at `path`, and keeps the list there from now on. One that
+ * cannot be removed yet stays on the list for the start after. Never rejects.
+ */
+export async function keepUnfinishedList(path: string): Promise<void> {
+  let listed: unknown = []
+  try {
+    listed = JSON.parse(await readFile(path, 'utf8'))
+  } catch {
+    // No list, which is the usual case, or one that cannot be read: there is nothing to remove.
+  }
+  const left = Array.isArray(listed)
+    ? listed.filter((part): part is string => typeof part === 'string' && isAbsolute(part) && PART_NAME.test(part))
+    : []
+  await Promise.all(left.map((part) => removePart(part).catch(() => void unfinished.add(part))))
+  listPath = path
+  saveList()
+}
+
+/**
+ * Removes every unfinished file at once, without waiting for anything. This is
+ * for a Windows session that is ending: the process may be ended as soon as
+ * the event that says so has been handled, so nothing that waits would get to
+ * run. A file that cannot be removed now, such as one the engine still holds,
+ * stays on the list and is removed at the next start.
+ */
+export function removeUnfinishedNow(): void {
+  for (const part of [...unfinished]) {
+    try {
+      rmSync(part, { force: true })
+      unfinished.delete(part)
+    } catch {
+      // Still held; the list has it.
+    }
+  }
+  saveList()
 }
 
 // --- Text files: the page sends the text, and this process writes it ---
@@ -43,7 +123,15 @@ export function exportsBusy(): boolean {
 /** Opens a file that will be called `path` once it is complete. Gives the number it is written and ended by. */
 export async function startExport(path: string): Promise<number> {
   const partPath = partName(path)
-  const file = await open(partPath, 'wx')
+  // Listed before it is made, so that there is no moment when it is there and not on the list.
+  listUnfinished(partPath)
+  let file: FileHandle
+  try {
+    file = await open(partPath, 'wx')
+  } catch (error) {
+    unlistUnfinished(partPath)
+    throw error
+  }
   const id = nextExportId++
   exportsOpen.set(id, { path, partPath, file, written: 0 })
   return id
@@ -82,10 +170,14 @@ async function finishExport(id: number, keep: boolean): Promise<void> {
     await open.file.close()
     if (keep) await rename(open.partPath, open.path)
   } catch (error) {
-    await rm(open.partPath, { force: true }).catch(() => {})
+    await rm(open.partPath, { force: true }).then(
+      () => unlistUnfinished(open.partPath),
+      () => {}
+    )
     throw error
   }
   if (!keep) await rm(open.partPath, { force: true })
+  unlistUnfinished(open.partPath)
 }
 
 /**
@@ -139,12 +231,14 @@ let removals = 0
 export function expectEnginePart(path: string, owner: object | null = null): string {
   const part = partName(path)
   engineParts.set(part, owner)
+  listUnfinished(part)
   return part
 }
 
 /** The engine has finished with the file, one way or the other: it is no longer this process's to remove. */
 export function enginePartDone(part: string): void {
   engineParts.delete(part)
+  unlistUnfinished(part)
 }
 
 /**
@@ -160,7 +254,7 @@ export function removeEngineParts(owner?: object): Promise<void> {
   if (parts.length === 0) return partsRemoved
   removals++
   // After the removal before it, so that waiting for this one is waiting for all of them.
-  partsRemoved = Promise.allSettled([partsRemoved, ...parts.map((part) => removePart(part))]).then(() => {
+  partsRemoved = Promise.allSettled([partsRemoved, ...parts.map((part) => removePart(part).then(() => unlistUnfinished(part)))]).then(() => {
     removals--
   })
   return partsRemoved

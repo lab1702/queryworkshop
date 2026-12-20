@@ -15,14 +15,24 @@ import {
   expectEnginePart,
   exportsBusy,
   exportsOpenCount,
+  keepUnfinishedList,
   removeEngineParts,
+  removeUnfinishedNow,
   removingEngineParts,
   startExport,
   writeExport
 } from './exportFiles'
 import { installMenu } from './menu'
 import type { MenuState } from './menu'
-import { gatherPaths, isWebAddress, launchFiles, RESULT_FILTERS, saveDialogPath } from './paths'
+import {
+  gatherPaths,
+  isWebAddress,
+  launchFiles,
+  relaunchArgs,
+  requestedPaths,
+  RESULT_FILTERS,
+  saveDialogPath
+} from './paths'
 import type { AppCommand, FileStamp, WriteOutcome } from '../shared/protocol'
 import { fileStamp, isFileStamp, isTextEncoding, readTextFile, writeTextFile } from './textFiles'
 
@@ -33,7 +43,12 @@ if (process.env.QUERYWRIGHT_USER_DATA) app.setPath('userData', process.env.QUERY
 const firstInstance = app.requestSingleInstanceLock()
 if (!firstInstance) app.quit()
 app.on('second-instance', (_event, argv, workingDirectory) => {
-  if (quitting || quitDecided) return
+  // This instance is on its way out, and the one that was just started has already given
+  // way to it. What it was started for is done by a new instance once this one has ended.
+  if (quitting || quitDecided) {
+    relaunchLater(requestedPaths(argv.slice(1), workingDirectory))
+    return
+  }
   if (mainWindow) {
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.focus()
@@ -47,10 +62,50 @@ app.on('second-instance', (_event, argv, workingDirectory) => {
 // Files opened together come one event each, so they are gathered and opened as
 // one list, in which the databases come first. Before the app is ready, what is
 // sent waits for the page with everything else.
-const openFileGathered = gatherPaths((paths) => void openLaunchFiles(paths, process.cwd()))
+const openFileGathered = gatherPaths((paths) => {
+  if (quitting || quitDecided) relaunchLater(paths)
+  else void openLaunchFiles(paths, process.cwd())
+})
 app.on('open-file', (event, path) => {
   event.preventDefault()
-  openFileGathered(path)
+  // Not gathered while quitting: the app could be gone before the moment of waiting is over.
+  if (quitting || quitDecided) relaunchLater([path])
+  else openFileGathered(path)
+})
+
+// --- What is asked for while the app is quitting: a new instance does it once this one has ended ---
+
+/** The files asked for since the quit was decided, in the order they came. */
+const relaunchPaths: string[] = []
+let relaunchWanted = false
+/** True once the app is about to end, when it is too late to wait for anything else to be asked. */
+let relaunchDue = false
+
+/**
+ * Has a new instance started, with these files, once this one has ended. The
+ * quit is not called off: by then the window may be gone and the engine
+ * stopped. All that is asked for meanwhile goes to the one new instance, as
+ * one list, so that it opens the databases first as it does at any start.
+ */
+function relaunchLater(paths: readonly string[]): void {
+  relaunchWanted = true
+  for (const path of paths) if (!relaunchPaths.includes(path)) relaunchPaths.push(path)
+  if (relaunchDue) relaunchNow()
+}
+
+function relaunchNow(): void {
+  if (!relaunchWanted) return
+  relaunchWanted = false
+  const args = relaunchArgs(process.argv.slice(1), app.isPackaged ? null : app.getAppPath(), relaunchPaths)
+  // An AppImage runs from a folder that goes away with this instance, so the new one is started from the AppImage itself.
+  const appImage = process.platform === 'linux' ? process.env.APPIMAGE : undefined
+  app.relaunch(appImage ? { args, execPath: appImage } : { args })
+  relaunchPaths.length = 0
+}
+
+app.on('will-quit', () => {
+  relaunchDue = true
+  relaunchNow()
 })
 
 let mainWindow: BrowserWindow | null = null
@@ -149,7 +204,11 @@ async function openLaunchFiles(args: readonly string[], workingDirectory: string
 
 // --- Closing: the page is asked what would be lost, and the user is asked once if anything would ---
 
-/** How long the page gets to say what is at risk. A page that hangs must not keep the window open. */
+/**
+ * How long the page gets to say what is at risk. A page that has not answered by
+ * then is not waited for: the user is asked instead, so a page that hangs cannot
+ * keep the window open.
+ */
 const CLOSE_ANSWER_MS = 2000
 let nextCloseQuestion = 1
 /** True once the window may close without asking: nothing is at risk, or the user said to close anyway. */
@@ -157,14 +216,24 @@ let closeAllowed = false
 /** The question being asked right now, so that a second attempt to close does not ask it again. */
 let closeCheck: Promise<boolean> | null = null
 
-/** Asks the page what closing would lose. Resolves to nothing at risk if it cannot or does not answer. */
-function closeRisks(window: BrowserWindow): Promise<CloseRisks> {
+/**
+ * What is said when the page did not answer in time. A page that is busy for a
+ * moment answers late, and may still be running a query or have a transaction open.
+ */
+const NO_ANSWER_WARNING =
+  'Querywright is not responding, so it cannot say what closing would lose. A query that is running will be cancelled, and an open transaction rolled back.'
+
+/**
+ * Asks the page what closing would lose. Resolves to nothing at risk if the page
+ * is gone or cannot answer, and to null, not known, if it does not answer in time.
+ */
+function closeRisks(window: BrowserWindow): Promise<CloseRisks | null> {
   const contents = window.webContents
   // A page that has not loaded has nothing to lose, and nothing in it would answer.
   if (contents.isCrashed() || contents.isLoadingMainFrame()) return Promise.resolve(NO_RISKS)
   return new Promise((resolve) => {
     const id = nextCloseQuestion++
-    const done = (risks: CloseRisks): void => {
+    const done = (risks: CloseRisks | null): void => {
       clearTimeout(timer)
       ipcMain.removeListener('app:closeRisks', answered)
       contents.removeListener('render-process-gone', gone)
@@ -175,7 +244,8 @@ function closeRisks(window: BrowserWindow): Promise<CloseRisks> {
       if (event.sender === contents && question === id) done(readCloseRisks(risks))
     }
     const gone = (): void => done(NO_RISKS)
-    const timer = setTimeout(gone, CLOSE_ANSWER_MS)
+    // Not the same as nothing at risk: the user is asked, and may close anyway.
+    const timer = setTimeout(() => done(null), CLOSE_ANSWER_MS)
     ipcMain.on('app:closeRisks', answered)
     contents.once('render-process-gone', gone)
     contents.once('destroyed', gone)
@@ -187,7 +257,8 @@ async function askToClose(window: BrowserWindow): Promise<boolean> {
   try {
     const risks = await closeRisks(window)
     // Results the page is writing through this process are known here, not there.
-    const warnings = closeWarnings({ ...risks, exporting: risks.exporting + exportsOpenCount() })
+    const warnings = closeWarnings({ ...(risks ?? NO_RISKS), exporting: (risks?.exporting ?? 0) + exportsOpenCount() })
+    if (risks === null) warnings.unshift(NO_ANSWER_WARNING)
     if (warnings.length === 0 || window.isDestroyed()) return true
     if (window.isMinimized()) window.restore()
     const { response } = await dialog.showMessageBox(window, {
@@ -274,6 +345,21 @@ function createWindow(): void {
       if (allowed && !window.isDestroyed()) window.close()
     })
   })
+  // When Windows shuts down, restarts or signs the user out, the app gets neither
+  // before-quit nor will-quit, and is ended soon after. It is asked first: the quit
+  // starts then, as if the user had closed the app, and Windows is held back while
+  // it runs, showing the app as one that is still closing until it has ended. If
+  // anything is at risk, the user is asked about it as always. One who chooses to
+  // shut down anyway gets session-end below.
+  window.on('query-session-end', (event) => {
+    if (quitting) return
+    event.preventDefault()
+    app.quit()
+  })
+  // The session ends now, whatever is under way, and the process may be ended as
+  // soon as this returns. What can be done at once is done here; the rest is started,
+  // and the list on disk has whatever is left half-written for the next start.
+  window.on('session-end', () => endSessionNow())
   window.on('closed', () => {
     if (mainWindow === window) {
       mainWindow = null
@@ -545,6 +631,19 @@ ipcMain.handle('export:end', async (event, id: unknown, keep: unknown): Promise<
   await endExport(id, keep === true)
 })
 
+/**
+ * For a Windows session that is ending: no question can be asked and nothing can be
+ * waited for. Half-written files are removed at once, the engine is asked to close its
+ * databases, and the orderly quit is started for as long as the app is given.
+ */
+function endSessionNow(): void {
+  quitDecided = true
+  closeAllowed = true
+  removeUnfinishedNow()
+  void stopEngine()
+  app.quit()
+}
+
 /** The steps before quitting, while they are under way. */
 let quitPending: Promise<void> | null = null
 /** Set once a quit can no longer be called off: from then on the engine is not started again. */
@@ -595,6 +694,8 @@ app.on('window-all-closed', () => {
 
 void app.whenReady().then(() => {
   if (!firstInstance) return
+  // What a run that was ended without warning left half-written is removed now.
+  void keepUnfinishedList(join(app.getPath('userData'), 'unfinished-files.json'))
   installMenu(sendToPage, menuState)
   createWindow()
   void openLaunchFiles(process.argv.slice(1), process.cwd())

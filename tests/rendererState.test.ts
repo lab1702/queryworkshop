@@ -15,7 +15,7 @@ import {
   saveTabs,
   sqlStorage,
   stageSql,
-  strayTransactions,
+  strayTabs,
   unstageSql
 } from '../src/renderer/src/state'
 import type { AppState, UnavailableDatabase } from '../src/renderer/src/state'
@@ -219,10 +219,10 @@ describe('a page that connects to an engine that was already running', () => {
     expect(told.tabs[0].database).toBe('third')
   })
 
-  it('finds the transactions of windows that did not come back', () => {
+  it('finds the connections of windows that did not come back', () => {
     const state = reducer(initialState(), { type: 'newTab', id: 'second' })
-    expect(strayTransactions(state.tabs, ['second', 'gone', 'first'])).toEqual(['gone'])
-    expect(strayTransactions(state.tabs, [])).toEqual([])
+    expect(strayTabs(state.tabs, ['second', 'gone', 'first'], new Set())).toEqual(['gone'])
+    expect(strayTabs(state.tabs, [], new Set())).toEqual([])
   })
 })
 

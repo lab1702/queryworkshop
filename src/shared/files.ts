@@ -4,10 +4,17 @@ export type FileKind = 'csv' | 'parquet' | 'json' | 'database' | 'sql'
 /** Rows a preview query asks for, like "Select Top 1000 Rows" in SSMS. */
 export const PREVIEW_ROWS = 1000
 
+/**
+ * The readers by their full names. The preview runs on its own in whatever
+ * database the window is in, and DuckDB looks in that database before the
+ * built-ins, so a database could hold a macro called read_csv that answers in
+ * the reader's place. No database can be called `system`, so this name always
+ * finds the built-in, as the engine's own queries do.
+ */
 const READERS: Record<Exclude<FileKind, 'database' | 'sql'>, string> = {
-  csv: 'read_csv',
-  parquet: 'read_parquet',
-  json: 'read_json'
+  csv: 'system.main.read_csv',
+  parquet: 'system.main.read_parquet',
+  json: 'system.main.read_json'
 }
 
 const EXTENSIONS: Record<string, FileKind> = {

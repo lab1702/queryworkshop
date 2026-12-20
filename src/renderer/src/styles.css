@@ -955,7 +955,9 @@ button {
   color: var(--text-dim);
 }
 
+/* Text in a tree has a colour of its own, the red the editor gives text, so it stands apart from numbers. */
 .value-string {
+  color: #a31515;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

@@ -143,16 +143,32 @@ describe('database files', () => {
     try {
       await chooseFromMenu('Local', 'New Database…')
       await expect.poll(() => app.evaluate(() => (globalThis as { said?: string[] }).said)).toEqual(['shop.duckdb already exists.'])
-      // Long enough for the file to have been opened, had its name been taken after all.
-      await new Promise((resolve) => setTimeout(resolve, 500))
+      // A second New Database, with a name that is free, goes the same way after the first:
+      // through the main process, the page and the engine. Once it is open and in the tree,
+      // the first would have been too, had its name been taken after all.
+      await app.evaluate(({ dialog }, path) => {
+        const kept = globalThis as { save?: typeof dialog.showSaveDialog }
+        kept.save = dialog.showSaveDialog
+        dialog.showSaveDialog = (async () => ({ canceled: false, filePath: path })) as typeof dialog.showSaveDialog
+      }, join(dataDir, 'later.duckdb'))
+      await chooseFromMenu('Local', 'New Database…')
+      await status('Opened "later".')
+      await page.locator('.tree-label', { hasText: /^later$/ }).waitFor()
       expect(await treeText()).not.toContain('shop')
-      expect(await currentDatabase()).toBe('memory')
-      expect(await page.locator('.status-bar').innerText()).not.toContain('Opened')
+      expect(await currentDatabase()).toBe('later')
+      expect(await app.evaluate(() => (globalThis as { said?: string[] }).said)).toEqual(['shop.duckdb already exists.'])
     } finally {
       await app.evaluate(({ dialog }) => {
-        dialog.showMessageBox = (globalThis as unknown as { ask: typeof dialog.showMessageBox }).ask
+        const kept = globalThis as unknown as { ask: typeof dialog.showMessageBox; save?: typeof dialog.showSaveDialog }
+        dialog.showMessageBox = kept.ask
+        if (kept.save) dialog.showSaveDialog = kept.save
       })
     }
+    // Released again, as the tests after this one expect to find the list without it.
+    await chooseFromMenu('later', 'Detach (Release File)')
+    await status('Detached "later".')
+    await expect.poll(treeText).not.toContain('later')
+    expect(await currentDatabase()).toBe('memory')
     // The file is as it was.
     await chooseFromMenu('Local', 'Open Database…')
     await status('Opened "shop".')

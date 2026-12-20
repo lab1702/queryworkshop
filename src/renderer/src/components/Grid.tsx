@@ -59,6 +59,42 @@ export function scrollToShow(viewTop: number, viewBottom: number, top: number, b
 }
 
 /**
+ * The part of a grid's rows that can be seen, in page pixels: the band from
+ * `rows.top` to `rows.bottom` cut down by the view of each scroller around the
+ * grid, innermost first. `topBy` and `bottomBy` say whose edge each end is:
+ * -1 for the grid's own, or the place in `outers` of the scroller that hides
+ * the rows past it, which is the one to scroll to bring them into view.
+ */
+export function rowsInView(
+  rows: { top: number; bottom: number },
+  outers: { top: number; bottom: number }[]
+): { top: number; bottom: number; topBy: number; bottomBy: number } {
+  const band = { ...rows, topBy: -1, bottomBy: -1 }
+  outers.forEach((outer, place) => {
+    if (outer.top > band.top) Object.assign(band, { top: outer.top, topBy: place })
+    if (outer.bottom < band.bottom) Object.assign(band, { bottom: outer.bottom, bottomBy: place })
+  })
+  // A grid scrolled all the way out of view still has a line of it to point at.
+  if (band.bottom <= band.top) band.bottom = band.top + 1
+  return band
+}
+
+/** The elements around `element` that scroll up and down, innermost first. */
+function scrollingAncestors(element: HTMLElement): HTMLElement[] {
+  const found: HTMLElement[] = []
+  for (let outer = element.parentElement; outer; outer = outer.parentElement) {
+    if (/auto|scroll/.test(getComputedStyle(outer).overflowY)) found.push(outer)
+  }
+  return found
+}
+
+/** The view of a scroller, in page pixels, inside its borders. */
+function viewOfScroller(scroller: HTMLElement): { top: number; bottom: number } {
+  const top = scroller.getBoundingClientRect().top + scroller.clientTop
+  return { top, bottom: top + scroller.clientHeight }
+}
+
+/**
  * What the cells show for the nested values seen so far, which are costly to
  * write out again on each render, with the shape each was written for.
  */
@@ -439,11 +475,10 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     if (toRow) {
       const box = scroller.getBoundingClientRect()
       let rowTop = box.top + scroller.clientTop + HEADER_HEIGHT + top - scroller.scrollTop
-      for (let outer = scroller.parentElement; outer; outer = outer.parentElement) {
-        if (!/auto|scroll/.test(getComputedStyle(outer).overflowY)) continue
-        const viewTop = outer.getBoundingClientRect().top + outer.clientTop
+      for (const outer of scrollingAncestors(scroller)) {
+        const view = viewOfScroller(outer)
         const before = outer.scrollTop
-        outer.scrollTop += scrollToShow(viewTop, viewTop + outer.clientHeight, rowTop, rowTop + ROW_HEIGHT)
+        outer.scrollTop += scrollToShow(view.top, view.bottom, rowTop, rowTop + ROW_HEIGHT)
         rowTop -= outer.scrollTop - before
       }
     }
@@ -484,8 +519,11 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
 
   /**
    * Moves the end of the selection to the cell under the pointer. A pointer
-   * past an edge of the cells scrolls the grid that way, faster the further out
-   * it is, and the selection ends at the last cell in view.
+   * past an edge of the cells in view scrolls that way, faster the further out
+   * it is, and the selection ends at the last cell in view. Up and down, the
+   * edge can be the results pane's, when a grid stacked with others is partly
+   * out of view: then the pane scrolls, as it does for the keyboard, rather
+   * than the selection running on into rows no one can see.
    */
   const dragStep = (): void => {
     const scroller = scrollerRef.current
@@ -493,20 +531,29 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     const current = viewOf(viewKey).selection
     if (!scroller || !state || !current) return
     const { widths, lastRow, lastColumn } = live.current
+    const outers = scrollingAncestors(scroller)
+    /** Where the rows are, and the part of them in view, as things are scrolled now. */
+    const measure = (): { rowsTop: number; band: ReturnType<typeof rowsInView> } => {
+      const view = viewOfScroller(scroller)
+      const rowsTop = view.top + HEADER_HEIGHT
+      return { rowsTop, band: rowsInView({ top: rowsTop, bottom: view.bottom }, outers.map(viewOfScroller)) }
+    }
+    const speed = (over: number): number => Math.min(DRAG_SCROLL_MAX, 6 + Math.round(over))
+    const before = measure().band
+    const by = (place: number): HTMLElement => (place < 0 ? scroller : outers[place])
+    if (state.y < before.top) by(before.topBy).scrollTop -= speed(before.top - state.y)
+    else if (state.y >= before.bottom) by(before.bottomBy).scrollTop += speed(state.y - before.bottom)
     const box = scroller.getBoundingClientRect()
-    const top = box.top + HEADER_HEIGHT
-    const bottom = box.top + scroller.clientHeight
     const left = box.left + ROW_NUMBER_WIDTH
     const right = box.left + scroller.clientWidth
-    const speed = (over: number): number => Math.min(DRAG_SCROLL_MAX, 6 + Math.round(over))
-    if (state.y < top) scroller.scrollTop -= speed(top - state.y)
-    else if (state.y >= bottom) scroller.scrollTop += speed(state.y - bottom)
     if (state.mode === 'cells') {
       if (state.x < left) scroller.scrollLeft -= speed(left - state.x)
       else if (state.x >= right) scroller.scrollLeft += speed(state.x - right)
     }
 
-    const y = Math.max(top, Math.min(bottom - 1, state.y)) - top + scroller.scrollTop
+    // Scrolling the pane moves the grid on the page, so the rows are found again.
+    const { rowsTop, band } = measure()
+    const y = Math.max(band.top, Math.min(band.bottom - 1, state.y)) - rowsTop + scroller.scrollTop
     const row = Math.max(0, Math.min(lastRow, Math.floor(y / ROW_HEIGHT)))
     if (state.mode === 'rows') {
       if (row !== current.focus.row) select(rowSelection(current.anchor.row, row, lastColumn))

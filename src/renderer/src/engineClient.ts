@@ -27,6 +27,12 @@ class EngineClient {
   private readonly formats = new Map<string, { sql: string; resolve(result: FormatResult): void }>()
   private readonly replies = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>()
   /**
+   * Every query window this page has asked the engine anything about. After a reload the engine
+   * still has the connections of the page before, and this tells this page's own windows from
+   * those, even one that was opened and sent a run before the page's state has it.
+   */
+  private readonly tabIds = new Set<string>()
+  /**
    * Called each time a connection to the engine opens. What it sends reaches
    * the engine ahead of every request that was waiting for the connection.
    */
@@ -68,7 +74,13 @@ class EngineClient {
     window.querywright.connectEngine()
   }
 
+  /** The query windows this page has asked the engine anything about, as above. */
+  get addressedTabs(): ReadonlySet<string> {
+    return this.tabIds
+  }
+
   send(request: EngineRequest): void {
+    this.note(request)
     // Closing a window or cancelling its run is about a connection or a run in the engine that
     // died, and both went with it. Starting a new engine for them would reopen and lock every
     // database file for a request that has nothing left to do.
@@ -99,7 +111,11 @@ class EngineClient {
     return new Promise<T>((resolve, reject) => {
       const requestId = crypto.randomUUID()
       this.replies.set(requestId, { resolve: resolve as (value: unknown) => void, reject })
-      const build = (): EngineRequest => ({ ...(typeof request === 'function' ? request() : request), requestId })
+      const build = (): EngineRequest => {
+        const built: EngineRequest = { ...(typeof request === 'function' ? request() : request), requestId }
+        this.note(built)
+        return built
+      }
       if (this.port) {
         this.port.postMessage(build())
       } else {
@@ -112,6 +128,10 @@ class EngineClient {
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
+  }
+
+  private note(request: EngineRequest): void {
+    if ('tabId' in request && typeof request.tabId === 'string') this.tabIds.add(request.tabId)
   }
 
   private emit(event: EngineEvent): void {

@@ -104,6 +104,19 @@ describe('the connection to the engine', () => {
     await expect(formatted).resolves.toEqual({ sql: 'SELECT 1;', problems: [] })
   })
 
+  it('knows every query window the page has asked the engine about, also before the port is there', () => {
+    engine.send(run('one'))
+    void engine.request({ type: 'useDatabase', tabId: 'used', database: 'memory' })
+    void engine.format('select 1')
+    engine.send({ type: 'refreshCatalog' })
+    expect([...engine.addressedTabs]).toEqual(['tab'])
+    arrive()
+    // A request waiting for the port is made up as it is sent, and counts from then.
+    expect([...engine.addressedTabs].sort()).toEqual(['tab', 'used'])
+    engine.send({ type: 'closeTab', tabId: 'closed' })
+    expect(engine.addressedTabs.has('closed')).toBe(true)
+  })
+
   it('passes on what the engine says about runs, and keeps its answers to requests to itself', () => {
     const heard: EngineEvent[] = []
     const unsubscribe = engine.subscribe((event) => heard.push(event))

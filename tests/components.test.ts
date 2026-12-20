@@ -397,24 +397,24 @@ describe('the value viewer', () => {
       createElement(ValueViewer, { viewed: { column: { name: 'v', type, align: 'left', numbers }, row: 0, value }, onClose: () => {} })
     )
   const spans = (html: string, kind: string): string[] =>
-    [...html.matchAll(new RegExp(`<span class="${kind}">([^<]*)</span>`, 'g'))].map((match) => match[1])
+    [...html.matchAll(new RegExp(`<span class="${kind}">([^<]*)</span>`, 'g'))].map((match) => match[1].replaceAll('&quot;', '"'))
 
   it('shows a large integer or decimal inside a struct as a number, and other text as text', () => {
     const html = shaped({ id: '9007199254740993', name: '7', price: '2.50' }, { struct: { id: 'number', price: 'number' } })
     expect(spans(html, 'value-scalar')).toEqual(['9007199254740993', '2.50'])
-    expect(spans(html, 'value-string')).toEqual(['7'])
+    expect(spans(html, 'value-string')).toEqual(['"7"'])
   })
 
   it('follows the shape into lists, maps and unions', () => {
     expect(spans(shaped(['1', '2'], { list: 'number' }, 'BIGINT[]'), 'value-scalar')).toEqual(['1', '2'])
     const map = shaped([{ key: 'a', value: '10' }], { map: { value: 'number' } }, 'MAP(VARCHAR, HUGEINT)')
     expect(spans(map, 'value-scalar')).toEqual(['10'])
-    expect(spans(map, 'value-string')).toEqual(['a'])
+    expect(spans(map, 'value-string')).toEqual(['"a"'])
     const union = shaped({ tag: 'n', value: '5' }, { union: { n: 'number' } }, 'UNION(n BIGINT, s VARCHAR)')
     expect(spans(union, 'value-scalar')).toEqual(['5'])
-    expect(spans(union, 'value-string')).toEqual(['n'])
+    expect(spans(union, 'value-string')).toEqual(['"n"'])
     // A member the union does not list is text.
-    expect(spans(shaped({ tag: 's', value: '5' }, { union: { n: 'number' } }), 'value-string')).toEqual(['s', '5'])
+    expect(spans(shaped({ tag: 's', value: '5' }, { union: { n: 'number' } }), 'value-string')).toEqual(['"s"', '"5"'])
   })
 })
 

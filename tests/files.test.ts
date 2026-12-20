@@ -46,8 +46,8 @@ describe('fileKind', () => {
 describe('previewScript', () => {
   it('writes one query per data file and skips the rest', () => {
     expect(previewScript(['C:\\data\\a.csv', '/x/shop.duckdb', '/x/b.parquet', '/x/readme.md'])).toBe(
-      "-- a.csv\nSELECT * FROM read_csv('C:\\data\\a.csv') LIMIT 1000;\n\n" +
-        "-- b.parquet\nSELECT * FROM read_parquet('/x/b.parquet') LIMIT 1000;\n"
+      "-- a.csv\nSELECT * FROM system.main.read_csv('C:\\data\\a.csv') LIMIT 1000;\n\n" +
+        "-- b.parquet\nSELECT * FROM system.main.read_parquet('/x/b.parquet') LIMIT 1000;\n"
     )
     expect(previewScript(['/x/readme.md'])).toBe('')
   })
@@ -111,18 +111,18 @@ describe('preview queries against real files', () => {
 
   it('writes a statement for each known data file only', () => {
     expect(previewStatement('/x/shop.duckdb')).toBeNull()
-    expect(previewStatement("/x/it's.csv")).toBe("SELECT * FROM read_csv('/x/it''s.csv') LIMIT 1000;")
-    expect(previewStatement('/x/a*b?[c].csv')).toBe("SELECT * FROM read_csv('/x/a[*]b[?][[]c].csv') LIMIT 1000;")
+    expect(previewStatement("/x/it's.csv")).toBe("SELECT * FROM system.main.read_csv('/x/it''s.csv') LIMIT 1000;")
+    expect(previewStatement('/x/a*b?[c].csv')).toBe("SELECT * FROM system.main.read_csv('/x/a[*]b[?][[]c].csv') LIMIT 1000;")
   })
 
   it('stands a ? in for a backslash in a name, where DuckDB would split the path at it', () => {
     // DuckDB splits a pattern at a backslash on Linux and macOS too, so no escape keeps the name whole.
-    expect(previewStatement('/home/u/a\\b [1].csv')).toBe("SELECT * FROM read_csv('/home/u/a?b [[]1].csv') LIMIT 1000;")
-    expect(previewStatement('/home/a\\b/c [1].csv')).toBe("SELECT * FROM read_csv('/home/a?b/c [[]1].csv') LIMIT 1000;")
+    expect(previewStatement('/home/u/a\\b [1].csv')).toBe("SELECT * FROM system.main.read_csv('/home/u/a?b [[]1].csv') LIMIT 1000;")
+    expect(previewStatement('/home/a\\b/c [1].csv')).toBe("SELECT * FROM system.main.read_csv('/home/a?b/c [[]1].csv') LIMIT 1000;")
     // A path with no [, * or ? is not a pattern, and DuckDB opens it as it is written, backslash and all.
-    expect(previewStatement('/home/u/a\\b.csv')).toBe("SELECT * FROM read_csv('/home/u/a\\b.csv') LIMIT 1000;")
+    expect(previewStatement('/home/u/a\\b.csv')).toBe("SELECT * FROM system.main.read_csv('/home/u/a\\b.csv') LIMIT 1000;")
     // On Windows a backslash separates the parts.
-    expect(previewStatement('C:\\data\\a [1].csv')).toBe("SELECT * FROM read_csv('C:\\data\\a [[]1].csv') LIMIT 1000;")
+    expect(previewStatement('C:\\data\\a [1].csv')).toBe("SELECT * FROM system.main.read_csv('C:\\data\\a [[]1].csv') LIMIT 1000;")
   })
 
   it('matches a name with a backslash in it, as DuckDB matches a part of a pattern', async () => {
@@ -137,7 +137,7 @@ describe('preview queries against real files', () => {
     writeFileSync(join(dir, 'q-r [3].csv'), 'who\nstood in\n')
     const pattern = /read_csv\('([^']*)'\)/.exec(previewStatement('/x/q\\r [3].csv') ?? '')?.[1]
     expect(pattern).toBe('/x/q?r [[]3].csv')
-    const events = await run(`SELECT * FROM read_csv('${join(dir, pattern?.slice(3) ?? '').replaceAll("'", "''")}');`)
+    const events = await run(`SELECT * FROM system.main.read_csv('${join(dir, pattern?.slice(3) ?? '').replaceAll("'", "''")}');`)
     expect(events.flatMap((event) => (event.type === 'rows' ? event.rows : []))).toEqual([['stood in']])
   })
 })

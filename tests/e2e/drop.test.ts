@@ -84,7 +84,7 @@ describe('dropping files', () => {
     expect(await tabCount()).toBe(before + 1)
     const text = await editorText()
     expect(text).toContain('-- people.csv')
-    expect(text).toContain(`SELECT * FROM read_csv('${file('people.csv')}') LIMIT 1000;`)
+    expect(text).toContain(`SELECT * FROM system.main.read_csv('${file('people.csv')}') LIMIT 1000;`)
     await expect(page.locator('.status-bar').innerText()).resolves.toContain('3 rows')
     expect(await page.locator('.grid-hcell-text').allInnerTexts()).toEqual(expect.arrayContaining(['id', 'name']))
   })

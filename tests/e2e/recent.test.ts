@@ -59,6 +59,19 @@ async function clickFileMenu(label: string): Promise<void> {
   }, label)
 }
 
+/** Query > Include Actual Execution Plan, which the page acts on even while a dialog is open. */
+async function toggleActualPlan(): Promise<void> {
+  await app.evaluate(({ Menu, BrowserWindow }) => {
+    const query = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === 'Query')!
+    const item = query.submenu!.items.find((entry) => entry.label.replace('&', '') === 'Include Actual Execution Plan')!
+    item.click(undefined, BrowserWindow.getAllWindows()[0], undefined)
+  })
+}
+
+// By its class, not its role: while the viewer is open, the rest of the page is inert.
+const actualPlanPressed = (): Promise<string | null> =>
+  page.locator('.toolbar .tool-button', { hasText: 'Actual Plan' }).getAttribute('aria-pressed')
+
 async function open(...paths: string[]): Promise<void> {
   await app.evaluate(({ dialog }, filePaths) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths })
@@ -130,11 +143,17 @@ describe('Open Recent', () => {
     await page.locator('dialog.value-viewer').waitFor()
 
     await clickRecent(file('one.sql'))
-    // Long enough for the file to have been opened, were it not waiting for the viewer.
-    await new Promise((resolve) => setTimeout(resolve, 500))
+    // one.sql is open in a window already, so going to it takes no trip to the main process:
+    // had the page not waited for the viewer, it would have gone there as the file reached it.
+    // Include Actual Execution Plan is passed on after the file, and acted on with a dialog
+    // open, so once it shows, the page has heard of the file and done all it was going to.
+    await toggleActualPlan()
+    await expect.poll(actualPlanPressed).toBe('true')
     expect(await activeTitle()).toBe(scratch)
     await page.keyboard.press('Escape')
     await expect.poll(activeTitle).toBe('one.sql')
+    await toggleActualPlan()
+    await expect.poll(actualPlanPressed).toBe('false')
 
     await page.locator('.doc-tabs [role="tab"]', { hasText: scratch }).click()
     await page.keyboard.press('ControlOrMeta+F4')

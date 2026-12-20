@@ -117,3 +117,28 @@ export function saveDialogPath(suggested: unknown, fallback: string): string {
   if (typeof suggested !== 'string') return fallback
   return isAbsolute(suggested) ? suggested : basename(suggested)
 }
+
+/**
+ * The files a start of the app asks for, as the instance that is started in
+ * its place is to be given them: every argument that is not a switch, with a
+ * relative path made full, since that instance starts in another folder.
+ * Which of them are script or database files is for that instance to decide,
+ * as it does for whatever it is started with.
+ */
+export function requestedPaths(args: readonly string[], workingDirectory: string): string[] {
+  return args
+    .filter((arg) => arg !== '' && !arg.startsWith('-'))
+    .map((arg) => (/^file:/i.test(arg) ? arg : resolve(workingDirectory, arg)))
+}
+
+/**
+ * The command line for the instance that is started once this one has ended.
+ * It keeps this instance's switches and, in a development build, the folder of
+ * the app, which Electron must be given first. The files this instance was
+ * started with are left out: they were opened already, and the query windows and
+ * databases that are open come back on the next launch as they always do.
+ */
+export function relaunchArgs(ownArgs: readonly string[], appPath: string | null, paths: readonly string[]): string[] {
+  const switches = ownArgs.filter((arg) => arg.startsWith('-') && arg !== '--')
+  return [...switches, ...(appPath === null ? [] : [appPath]), ...paths]
+}

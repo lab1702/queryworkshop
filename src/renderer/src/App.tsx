@@ -25,6 +25,7 @@ import {
   initialState,
   forgetSavedDatabase,
   keepRows,
+  keptConnections,
   loadDatabases,
   reservedDatabases,
   noticesInTurns,
@@ -37,7 +38,7 @@ import {
   saveTabs,
   sqlStorage,
   stageSql,
-  strayTransactions,
+  strayTabs,
   tabCloseWarnings
 } from './state'
 import type { Notice, QueryTab, ResultSet } from './state'
@@ -415,12 +416,13 @@ export function App() {
   // Engine events: rows go to the row store, everything goes through the reducer.
   useEffect(() => {
     const unsubscribe = engine.subscribe((event) => {
-      if (event.type === 'transactions') {
-        // A window that did not come back after a reload cannot end its transaction, and it
-        // would be in the way of detaching a database: its connection is closed, as when a
-        // window is closed.
-        for (const tabId of strayTransactions(stateRef.current.tabs, event.tabIds)) engine.send({ type: 'closeTab', tabId })
-      }
+      // The connections the engine has kept from before a reload. A window that did not come
+      // back has nothing that could ever close its connection, which holds its temporary tables
+      // and maybe a transaction that is in the way of detaching a database: it is closed, as
+      // when a window is closed. Closing it counts as asking about it, so the second list does
+      // not close it again.
+      const kept = keptConnections(event)
+      for (const tabId of strayTabs(stateRef.current.tabs, kept, engine.addressedTabs)) engine.send({ type: 'closeTab', tabId })
       keepRows(stateRef.current.tabs, event)
       dispatch({ type: 'engine', event, now: Date.now() })
     })
@@ -870,6 +872,9 @@ export function App() {
       dispatch({ type: 'forgetDatabase', path: database.path })
     },
     setReadOnly: async (name, readOnly) => {
+      // As it was open before: the engine closes the file to reopen it, and if it can open it
+      // neither way, this is what must stay remembered.
+      const before = stateRef.current.catalog.find((entry) => entry.name === name)
       try {
         await engine.request({ type: 'setReadOnly', name, readOnly })
         // Open Recent opens it as it was last open, and this is how it is open now.
@@ -879,6 +884,7 @@ export function App() {
         dispatch({ type: 'notice', notice: { text, error: false } })
       } catch (error) {
         failed(`Could not reopen "${name}"`, error)
+        if (before) dispatch({ type: 'reopenFailed', database: before, error: error instanceof Error ? error.message : String(error) })
       }
     }
   }

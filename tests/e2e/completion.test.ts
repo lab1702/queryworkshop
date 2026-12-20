@@ -124,8 +124,13 @@ describe('completion', () => {
     expect(await suggestions()).toContain('full_name')
     for (const sql of ["select 'people.", '-- people.', 'select $$ people.', 'select "people.']) {
       await type(sql)
-      await page.waitForTimeout(500)
-      expect(await widget().locator('.monaco-list-row').count(), sql).toBe(0)
+      // Asked outright (Ctrl+Space), Monaco says "No suggestions." once the provider has
+      // answered with none, where the dot alone would just show nothing. The same provider
+      // answers both at the same place, so this is the moment the list would have been filled.
+      await page.keyboard.press('Control+Space')
+      const rows = widget().locator('.monaco-list-row')
+      await rows.or(widget().getByText('No suggestions.')).first().waitFor()
+      expect(await rows.count(), sql).toBe(0)
     }
   })
 

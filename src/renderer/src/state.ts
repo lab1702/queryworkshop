@@ -135,6 +135,7 @@ export type Action =
   | { type: 'setTabDatabase'; tabId: string; database: string }
   | { type: 'databaseDetached'; name: string; home: string }
   | { type: 'unavailable'; databases: UnavailableDatabase[] }
+  | { type: 'reopenFailed'; database: CatalogDatabase; error: string }
   | { type: 'forgetDatabase'; path: string }
   | { type: 'closeTab'; id: string; replacementId: string }
   | { type: 'activate'; id: string }
@@ -444,12 +445,26 @@ export function reservedDatabases(
 const DATABASES_KEY = 'querywright.databases'
 
 /**
- * The query windows the engine holds a transaction for that this page has no window for.
- * After a reload a window may not have come back, and nothing could end its transaction,
- * which would stand in the way of detaching a database for as long as the engine runs.
+ * The query windows the engine holds a connection for that this page has no window for.
+ * After a reload a window may not have come back, and nothing else would ever close its
+ * connection: its temporary tables and the rest would be held for as long as the engine
+ * runs, and a transaction it left open would stand in the way of detaching a database.
+ * A window this page has asked the engine anything about is its own, also one opened so
+ * recently that it is not in `tabs` yet; one it closed was closed then.
  */
-export function strayTransactions(tabs: QueryTab[], tabIds: string[]): string[] {
-  return tabIds.filter((tabId) => !tabs.some((tab) => tab.id === tabId))
+export function strayTabs(tabs: QueryTab[], tabIds: string[], addressed: ReadonlySet<string>): string[] {
+  return tabIds.filter((tabId) => !addressed.has(tabId) && !tabs.some((tab) => tab.id === tabId))
+}
+
+/**
+ * The query windows an engine event says the engine has kept a connection for, from before
+ * the page connected. `tabDatabases` names every one of them, `transactions` only those inside
+ * a transaction: both are looked at, as either may be the only one sent.
+ */
+export function keptConnections(event: EngineEvent): string[] {
+  if (event.type === 'tabDatabases') return event.databases.map(({ tabId }) => tabId)
+  if (event.type === 'transactions') return event.tabIds
+  return []
 }
 
 /** The database files that were attached when the app was last used. */
@@ -713,6 +728,20 @@ export function reducer(state: AppState, action: Action): AppState {
       return applyEngineEvent(state, action.event, action.now)
     case 'unavailable':
       return { ...state, unavailable: notAttached(action.databases, state.catalog) }
+    case 'reopenFailed': {
+      // Reopening read-only or read-write closes the file first. If it could be opened neither
+      // way, it is no longer in the catalog, and the list of databases to remember would drop
+      // it: it stays listed as not available instead, in the mode it was open in, so it can be
+      // tried again or forgotten. Only one the app remembers at all, as saveDatabases says.
+      // Not when the engine itself went away: its catalog is empty then, which says nothing
+      // about the file, and the next engine opens the remembered databases again.
+      const { name, path, readOnly, reopenable } = action.database
+      if (state.engine.state !== 'ready') return state
+      if (path === null || !isLocalPath(path) || reopenable === false) return state
+      const lost: UnavailableDatabase = { name, path, readOnly, error: action.error }
+      if (notAttached([lost], state.catalog).length === 0) return state
+      return { ...state, unavailable: [...state.unavailable.filter((entry) => !samePath(entry.path, path)), lost] }
+    }
     case 'forgetDatabase':
       return { ...state, unavailable: state.unavailable.filter((entry) => entry.path !== action.path) }
     case 'setTabDatabase':

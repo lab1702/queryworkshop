@@ -47,10 +47,53 @@ export function memberShape(value: CellValue, shape: NumberShape | undefined, ke
 
 function Leaf({ value, shape }: { value: CellValue; shape: NumberShape | undefined }) {
   if (value === null) return <span className="value-null">NULL</span>
-  // A large integer or decimal arrives as text, but is a number, and is shown as one.
-  if (typeof value === 'string' && shape !== 'number') return <span className="value-string">{value}</span>
+  if (typeof value === 'string') {
+    // A large integer or decimal arrives as text, but is a number, and is shown as one. A JSON
+    // member arrives as its JSON text, which is shown as it is, as the grid shows it.
+    if (shape === 'number' || shape === 'json') return <span className="value-scalar">{value}</span>
+    // Text is in double quotes, written as JSON writes it, as the grid and Copy write it: so the
+    // text "42" does not look like the number 42, nor "true" like true, and empty text is there
+    // to see. A screen reader reads the quotes too.
+    return <span className="value-string">{JSON.stringify(value)}</span>
+  }
   // As it is copied and saved: a negative zero keeps its sign.
   return <span className="value-scalar">{cellText(value)}</span>
+}
+
+/**
+ * Reads a JSON column's text as the tree it describes, with the shape that
+ * says which members are numbers. A number too large or too precise for
+ * JavaScript is kept as it was written, as text, and the shape is what still
+ * shows it as a number rather than as text.
+ */
+export function parseJsonTree(text: string): { tree: CellValue; shape: NumberShape | undefined } {
+  // The keys, in the object or array that holds them, whose numbers were kept as written.
+  const exact = new WeakMap<object, Set<string>>()
+  let exactCount = 0
+  const reviver = function (this: object, key: string, parsed: unknown, context?: { source?: string }): unknown {
+    if (typeof parsed !== 'number' || context?.source === undefined || String(parsed) === context.source) return parsed
+    const keys = exact.get(this) ?? new Set<string>()
+    keys.add(key)
+    exact.set(this, keys)
+    exactCount++
+    return context.source
+  }
+  const tree = JSON.parse(text, reviver as (key: string, value: unknown) => unknown) as CellValue
+  // Nearly every JSON value has no such number, and then there is no need to walk the tree again.
+  if (exactCount === 0) return { tree, shape: undefined }
+  const shapeOf = (value: CellValue): NumberShape | undefined => {
+    if (!isNested(value)) return undefined
+    const marked = exact.get(value)
+    const fields: [string, NumberShape][] = []
+    for (const [key, member] of Array.isArray(value) ? value.map((item, place) => [String(place), item] as const) : Object.entries(value)) {
+      const shape = marked?.has(key) ? 'number' : shapeOf(member)
+      if (shape !== undefined) fields.push([key, shape])
+    }
+    // A struct's numbers can be listed by place, which is how a list's own are told apart here.
+    // Object.fromEntries makes a member named __proto__ a field like any other.
+    return fields.length > 0 ? { struct: Object.fromEntries(fields) } : undefined
+  }
+  return { tree, shape: shapeOf(tree) }
 }
 
 /**
@@ -131,23 +174,18 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
   }, [])
 
   // A JSON column arrives as text; it is shown as the tree it describes.
-  const tree = useMemo((): CellValue => {
-    if (isNested(value)) return value
+  const { tree, shape } = useMemo((): { tree: CellValue; shape: NumberShape | undefined } => {
+    if (isNested(value)) return { tree: value, shape: column.numbers }
     if (typeof value === 'string' && column.type === 'JSON') {
       try {
-        // A number too large or too precise for JavaScript is shown as it was written.
-        const exact = (_key: string, parsed: unknown, context?: { source?: string }): unknown =>
-          typeof parsed === 'number' && context?.source !== undefined && String(parsed) !== context.source
-            ? context.source
-            : parsed
-        const parsed = JSON.parse(value, exact as (key: string, value: unknown) => unknown) as CellValue
-        if (isNested(parsed)) return parsed
+        const parsed = parseJsonTree(value)
+        if (isNested(parsed.tree)) return parsed
       } catch {
         // Not JSON after all: shown as text.
       }
     }
-    return null
-  }, [value, column.type])
+    return { tree: null, shape: undefined }
+  }, [value, column.type, column.numbers])
 
   // A JSON column is copied as its own text, not as the tree read from it. A nested value
   // is copied with the numbers in it as numbers, as the grid copies it.
@@ -174,8 +212,7 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
       <div className="value-viewer-body" ref={bodyRef} tabIndex={0}>
         {isNested(tree) ? (
           <div className="value-tree">
-            {/* A tree read from a JSON column's text holds real numbers already, and no shape speaks of it. */}
-            <Node label={column.name} value={tree} shape={isNested(value) ? column.numbers : undefined} depth={0} />
+            <Node label={column.name} value={tree} shape={shape} depth={0} />
           </div>
         ) : value === null ? (
           <div className="value-text value-null">NULL</div>

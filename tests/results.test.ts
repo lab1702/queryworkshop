@@ -189,9 +189,9 @@ describe('export', () => {
 
   it('writes big numbers that arrive as text as JSON numbers, in number columns only', () => {
     const cols = [column('big', true), column('text'), column('odd', true)]
-    const data: CellValue[][] = [['12345678901234567890', '42', 'NaN'], ['-1.50', '007', '1e5']]
+    const data: CellValue[][] = [['12345678901234567890', '42', 'none'], ['-1.50', '007', '1e5']]
     expect(file('json', cols, data)).toBe(
-      '[\n{"big":12345678901234567890,"text":"42","odd":"NaN"},\n{"big":-1.50,"text":"007","odd":1e5}\n]\n'
+      '[\n{"big":12345678901234567890,"text":"42","odd":"none"},\n{"big":-1.50,"text":"007","odd":1e5}\n]\n'
     )
   })
 
@@ -366,7 +366,7 @@ describe('numbers and JSON inside nested values', () => {
     expect(cellText([{ key: '1', value: 'x' }], { map: { key: 'number' } })).toBe('[{"key":1,"value":"x"}]')
     expect(cellText({ tag: 'n', value: '7' }, { union: { n: 'number' } })).toBe('{"tag":"n","value":7}')
     // Only what is a number: text that is not one stays a string.
-    expect(cellText(['NaN', '3'], { list: 'number' })).toBe('["NaN",3]')
+    expect(cellText(['none', '3'], { list: 'number' })).toBe('["none",3]')
     // A value at the top is shown as itself.
     expect(cellText('12345678901234567890', 'number')).toBe('12345678901234567890')
   })
