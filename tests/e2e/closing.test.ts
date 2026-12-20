@@ -173,6 +173,9 @@ describe('closing the app', () => {
 
   it('asks before closing with a query running, also on quitting, and closes on Close Anyway', async () => {
     await launch(0, 0, 1)
+    // The database the earlier tests left open is opened again at launch, and quitting while that
+    // is under way is asked about too: this question is only about the running query.
+    await page.locator('.tree-label', { hasText: /^ledger$/ }).waitFor()
     await typeScript('select count(*) from range(10000000000) t(i) where i % 7 = 3')
     await page.keyboard.press('F5')
     await page.locator('.status-bar', { hasText: 'Executing query…' }).waitFor()
