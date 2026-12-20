@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -6,7 +6,9 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { gatherPaths, isWebAddress, launchFiles, OPEN_FILE_QUIET_MS, RESULT_FILTERS, saveDialogPath } from '../src/main/paths'
 import { formatOf } from '../src/shared/results'
 
-const dir = mkdtempSync(join(tmpdir(), 'querywright-paths-'))
+// launchFiles answers with real paths, and the temp folder can have another
+// spelling (a short name on Windows, /var for /private/var on macOS).
+const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'querywright-paths-')))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 for (const name of ['report.sql', 'shop.duckdb', 'data.csv', 'notes.txt', 'my query.sql']) writeFileSync(join(dir, name), '')

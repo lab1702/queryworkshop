@@ -2,8 +2,9 @@
  * Paths that reach the main process from outside: the command line, the names
  * the page suggests for a save, and the links it asks to have opened.
  */
+import { realpathSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
-import { basename, isAbsolute, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fileKind } from '../shared/files'
 
@@ -29,7 +30,7 @@ export async function launchFiles(args: readonly string[], workingDirectory: str
     if (arg === null) continue
     const kind = fileKind(arg)
     if (kind !== 'sql' && kind !== 'database') continue
-    const path = resolve(workingDirectory, arg)
+    const path = realPath(resolve(workingDirectory, arg))
     const isFile = await stat(path).then(
       (stats) => stats.isFile(),
       () => false
@@ -38,6 +39,35 @@ export async function launchFiles(args: readonly string[], workingDirectory: str
   }
   const databases = files.filter((path) => fileKind(path) === 'database')
   return [...databases, ...files.filter((path) => !databases.includes(path))]
+}
+
+/**
+ * The one name of a file, whatever junction, link, mapped or substituted
+ * drive or Windows short name the path went through. The page knows a script
+ * by its path, and two spellings of one file would open it in two query
+ * windows, each overwriting the other's work, and list it twice in Open
+ * Recent. A database is known by its real name already: that is the name
+ * DuckDB reports it under.
+ *
+ * A file that is not there yet, as one a Save As dialog names, gets the real
+ * name of its folder with its own name. A path that cannot be looked into is
+ * left as it was given. So is a link whose file has a name of another kind,
+ * such as `report.sql` for `report.txt`: the page goes by the name to tell a
+ * script from a database.
+ */
+export function realPath(path: string): string {
+  const full = resolve(path)
+  let real: string
+  try {
+    real = realpathSync.native(full)
+  } catch {
+    try {
+      real = join(realpathSync.native(dirname(full)), basename(full))
+    } catch {
+      return path
+    }
+  }
+  return fileKind(real) === fileKind(full) ? real : path
 }
 
 /**

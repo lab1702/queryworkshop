@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import type { Stats } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import {
   DuckDBArrayType,
   DuckDBArrayValue,
+  DuckDBBlobValue,
   DuckDBConnection,
   DuckDBDateValue,
   DuckDBDecimalValue,
@@ -343,7 +345,26 @@ const cellConverter: DuckDBValueConverter<Json> = (value, type, converter) => {
   }
   // As DuckDB writes one, where the library gives its months, days and microseconds as an object.
   if (value instanceof DuckDBIntervalValue) return value.toString()
+  // The library leaves a backslash byte as it is, so its text can stand for other bytes when cast back.
+  if (value instanceof DuckDBBlobValue) return blobText(value.bytes)
   return JsonDuckDBValueConverter(value, type, converter)
+}
+
+/**
+ * The bytes of a BLOB as DuckDB writes them when it casts one to VARCHAR, which
+ * its cast back to BLOB reads as the same bytes: a byte that is not a printable
+ * character, a quote or a backslash is written as `\xNN`, and the rest as they are.
+ */
+function blobText(bytes: Uint8Array): string {
+  const parts: string[] = []
+  for (const byte of bytes) {
+    parts.push(
+      byte <= 0x1f || byte === 0x22 || byte === 0x27 || byte === 0x5c || byte >= 0x7f
+        ? `\\x${byte.toString(16).toUpperCase().padStart(2, '0')}`
+        : String.fromCharCode(byte)
+    )
+  }
+  return parts.join('')
 }
 
 /**
@@ -679,6 +700,22 @@ function discard(path: string, folder = false): void {
   }
 }
 
+/**
+ * Whether the folder at `folder.path` is still the one made there: the same folder of this user's, and
+ * open to nobody else, rather than a link or another folder made under its name since that one was taken away.
+ */
+function isOwnFolder(folder: { path: string; made: Stats }): boolean {
+  let now: Stats
+  try {
+    now = lstatSync(folder.path)
+  } catch {
+    return false
+  }
+  if (!now.isDirectory() || now.dev !== folder.made.dev || now.ino !== folder.made.ino) return false
+  // Windows has no such owners and modes; its temporary folder is the user's own.
+  return process.getuid === undefined || (now.uid === process.getuid() && (now.mode & 0o077) === 0)
+}
+
 function plural(count: number, noun: string): string {
   return `${count.toLocaleString('en-US')} ${noun}${count === 1 ? '' : 's'}`
 }
@@ -691,6 +728,8 @@ interface MovedTab {
 
 interface AttachedDatabase {
   name: string
+  /** DuckDB's number for this attach of it, which a later attach under the same name does not reuse. */
+  oid: string
   path: string | null
   readOnly: boolean
   /** The kind of database: `duckdb` for DuckDB's own files. */
@@ -700,6 +739,13 @@ interface AttachedDatabase {
   /** The names of the options it was attached with, beyond its kind, its key and whether it is read-only. */
   options: string[]
 }
+
+/**
+ * Options of ATTACH that DuckDB 2.0 leaves out of the options duckdb_databases() lists. A database
+ * attached with one of them and opened again without it is not the same: a DEFAULT_TABLE no longer
+ * answers to the database's name, and a RECOVERY_MODE no longer holds.
+ */
+const UNLISTED_OPTIONS = /\b(default_table|recovery_mode)\b/gi
 
 /** The kinds of database file that attaching by path alone opens as they are: DuckDB tells them by their header. */
 const REOPENABLE_TYPES = new Set(['duckdb', 'sqlite'])
@@ -769,8 +815,15 @@ export class EngineSession {
    * The folder those files are written in, made when first needed and deleted on close. A profile holds
    * the text of the query, and DuckDB makes its files readable by everyone; on Linux the temporary
    * folder is shared by all users. A folder made by mkdtemp is open to its owner alone (0700).
+   * Kept with what it was when made, to tell it from another folder later made under its name.
    */
-  private profileFolder?: string
+  private profileFolder?: { path: string; made: Stats }
+  /**
+   * The options a script attached a database with that DuckDB does not list for it, by the database's
+   * number, as seen in the text of the ATTACH that attached it. Without them that database is not
+   * reopened, nor remembered for the next launch.
+   */
+  private readonly unlistedOptions = new Map<string, string[]>()
 
   private constructor(
     private readonly instance: DuckDBInstance,
@@ -844,6 +897,8 @@ export class EngineSession {
     let nextPlanId = 0
     // The database and schema the script is in: undefined when to be found out, null when it cannot be.
     let context: string | null | undefined
+    // And the time zone it is in, found out with it: only another kind of statement can change either.
+    let sourceZone: string | null = null
     // Where DuckDB writes what a query really did, when actual plans are asked for.
     let profile: string | null = null
     try {
@@ -972,8 +1027,11 @@ export class EngineSession {
             let source: ResultSource | undefined
             if (text !== undefined && prepared.statementType === StatementType.SELECT && firstWord(text) !== 'pragma') {
               // Only another kind of statement can have changed where queries look for their tables.
-              if (context === undefined) context = await this.context(connection)
-              if (context !== null) source = { sql: text, context }
+              if (context === undefined) {
+                context = await this.context(connection)
+                sourceZone = await this.timeZone(connection)
+              }
+              if (context !== null) source = { sql: text, context, ...(sourceZone !== null ? { timeZone: sourceZone } : {}) }
             } else context = undefined
             // Only a profile written by this statement may be shown for it.
             if (profile) {
@@ -986,6 +1044,13 @@ export class EngineSession {
             // Where the columns are not known yet, one of them may be a TIMESTAMPTZ.
             const zone = (columnTypes(prepared)?.some(hasInstant) ?? true) ? await this.timeZone(connection) : null
             const changing = CHANGING.has(prepared.statementType)
+            // An ATTACH with an option DuckDB will not list afterwards: the databases there are before it, to
+            // tell the one it attaches by. Where the statement's own text is not known, its batch's is read.
+            const unlisted =
+              prepared.statementType === StatementType.ATTACH
+                ? [...new Set([...(text ?? batch.sql).matchAll(UNLISTED_OPTIONS)].map((match) => match[1].toLowerCase()))]
+                : []
+            const before = unlisted.length > 0 ? await this.databaseOids(connection) : null
             // The queries just asked of the connection catch what goes wrong with them, so an interrupt that
             // landed on one of them was swallowed there; and a statement that changes data does its work in
             // stream() itself. So the cancel is honoured here, and not first when its result is read.
@@ -1001,6 +1066,11 @@ export class EngineSession {
             } finally {
               // An unread streaming result blocks its connection until closed.
               result.closeSync()
+            }
+            if (before !== null) {
+              for (const oid of (await this.databaseOids(connection)) ?? []) {
+                if (!before.has(oid)) this.unlistedOptions.set(oid, unlisted)
+              }
             }
             const cutOff = outcome === 'cutOff'
             if (outcome === 'left') {
@@ -1196,8 +1266,15 @@ export class EngineSession {
         await attach(readOnly)
       } catch (error) {
         // Put it back the way it was rather than leave the user without their database.
-        await attach(database.readOnly).catch(() => undefined)
+        const restored = await attach(database.readOnly).then(
+          () => true,
+          () => false
+        )
         await this.moveTabsBack(moved, database.name)
+        // Its file could not be opened either way, as when the drive it is on has dropped: it is detached
+        // now, as by a detach, and a query window that still names it in its search path could look up
+        // no name at all.
+        if (!restored) await this.dropFromSearchPaths(database.name)
         throw error
       }
       await this.moveTabsBack(moved, database.name)
@@ -1264,6 +1341,15 @@ export class EngineSession {
         throw new Error(
           `This result is from ${source.context}, and the query window is now in ${context ?? 'a failed transaction'}. ` +
             'Go back there, or run the query again, before saving it as Parquet.'
+        )
+      }
+      // Run in another time zone, the same query can give other instants, dates and hours: a TIMESTAMPTZ
+      // written without an offset, a cast to one, and the date or hour of one all depend on it.
+      const zone = source.timeZone === undefined ? null : await this.timeZone(connection)
+      if (source.timeZone !== undefined && zone !== source.timeZone) {
+        throw new Error(
+          `This result was produced in the time zone ${source.timeZone}, and the query window is now in ${zone ?? 'one it cannot say'}. ` +
+            `Run SET TimeZone = '${source.timeZone.replaceAll("'", "''")}' there, or run the query again, before saving it as Parquet.`
         )
       }
       if (await this.inTransaction(connection)) {
@@ -1705,18 +1791,22 @@ export class EngineSession {
       this.instance.closeSync()
     } finally {
       // Also when closing failed: the profiles in it hold the text of queries.
-      if (this.profileFolder) discard(this.profileFolder, true)
+      // Not a folder of someone else's that took its name after something cleaning the temporary folder took it away.
+      if (this.profileFolder && isOwnFolder(this.profileFolder)) discard(this.profileFolder.path, true)
       this.profileFolder = undefined
     }
   }
 
   /** A new file for DuckDB to write the profiles of a query window to, in a folder only this user can read. */
   private profilePath(): string {
-    // Made again if something cleaning the temporary folder took it away meanwhile.
-    if (!this.profileFolder || !existsSync(this.profileFolder)) {
-      this.profileFolder = mkdtempSync(join(tmpdir(), `querywright-profiles-${process.pid}-`))
+    // Made again if something cleaning the temporary folder took it away meanwhile. That its name is
+    // there is not enough: on Linux another user who saw the name may have made a folder of their own
+    // under it since, open to them, and would read the profiles written there and could change them.
+    if (!this.profileFolder || !isOwnFolder(this.profileFolder)) {
+      const path = mkdtempSync(join(tmpdir(), `querywright-profiles-${process.pid}-`))
+      this.profileFolder = { path, made: lstatSync(path) }
     }
-    return join(this.profileFolder, `${randomUUID()}.json`)
+    return join(this.profileFolder.path, `${randomUUID()}.json`)
   }
 
   /**
@@ -1749,6 +1839,16 @@ export class EngineSession {
       'SELECT schema_name, sequence_name, last_value FROM system.main.duckdb_sequences() WHERE temporary'
     )
     return JSON.stringify((reader.getRowsJson() as CellValue[][]).map((row) => JSON.stringify(row)).sort())
+  }
+
+  /** DuckDB's numbers for the databases attached now; null when the connection cannot say. */
+  private async databaseOids(connection: DuckDBConnection): Promise<Set<string> | null> {
+    try {
+      const reader = await connection.runAndReadAll('SELECT database_oid FROM system.main.duckdb_databases()')
+      return new Set((reader.getRowsJson() as Json[][]).map(([oid]) => String(oid)))
+    } catch {
+      return null
+    }
   }
 
   /** The time zone the connection writes a TIMESTAMPTZ in, which a script may SET. Null when it cannot say. */
@@ -2277,18 +2377,22 @@ export class EngineSession {
 
   private async attachedDatabases(connection: DuckDBConnection): Promise<AttachedDatabase[]> {
     const reader = await connection.runAndReadAll(
-      'SELECT database_name, path, readonly, type, encrypted, options FROM system.main.duckdb_databases() WHERE NOT internal ORDER BY database_oid'
+      'SELECT database_name, database_oid, path, readonly, type, encrypted, options FROM system.main.duckdb_databases() WHERE NOT internal ORDER BY database_oid'
     )
-    return (reader.getRowsJson() as Json[][]).map(([name, path, readOnly, type, encrypted, options]) => ({
+    return (reader.getRowsJson() as Json[][]).map(([name, oid, path, readOnly, type, encrypted, options]) => ({
       name: String(name),
+      oid: String(oid),
       path: typeof path === 'string' ? path : null,
       readOnly: readOnly === true,
       type: String(type),
       encrypted: encrypted === true,
       // A map comes as its entries, each a key and a value.
-      options: Array.isArray(options)
-        ? options.map((option) => String(option !== null && typeof option === 'object' && 'key' in option ? option.key : option))
-        : []
+      options: [
+        ...(Array.isArray(options)
+          ? options.map((option) => String(option !== null && typeof option === 'object' && 'key' in option ? option.key : option))
+          : []),
+        ...(this.unlistedOptions.get(String(oid)) ?? [])
+      ]
     }))
   }
 

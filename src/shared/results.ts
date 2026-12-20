@@ -92,7 +92,7 @@ function jsonOf(value: CellValue, shape: NumberShape | undefined, indent: string
       const number = numberText(value, saving)
       if (number !== null) return number
     }
-    if (shape === 'json' && typeof value === 'string') return embeddedJson(value)
+    if (shape === 'json' && typeof value === 'string') return embeddedJson(value, saving)
     return jsonText(value)
   }
   const inner = indent === null ? null : indent + '  '
@@ -230,41 +230,88 @@ function delimited(text: string, delimiter: string): string {
   return text
 }
 
+/** The words of NON_FINITE, looked for in JSON text. */
+const NON_FINITE_WORDS = [...NON_FINITE]
+
 /**
- * Valid JSON without its line breaks and the indentation that follows them.
- * Outside a string they mean nothing, and valid JSON has none inside a string.
- * Walked by hand: a pattern that matches a whole string fails on a very long one.
+ * JSON as DuckDB writes it, rewritten on one line in a form other programs
+ * read too. DuckDB's JSON goes beyond strict JSON in two ways: a number that
+ * is not finite is written NaN, Infinity or -Infinity, as to_json writes a
+ * DOUBLE that is one, and a list or object may end in a comma, as in
+ * '[1,2,]'::JSON. The comma is dropped, as DuckDB drops it when it reads the
+ * text. A number that is not finite is kept bare when `saving`, so DuckDB
+ * reads it back as the number it is, and is otherwise put in quotes, as
+ * NON_FINITE says. Line breaks outside a string mean nothing and go, with the
+ * indentation that follows them; DuckDB allows none inside one. Walked by
+ * hand: a pattern that matches a whole string fails on a very long one.
  */
-function onOneLine(json: string): string {
+function rewrittenJson(text: string, saving: boolean): string {
   const kept: string[] = []
   let from = 0
-  for (let at = 0; at < json.length; ) {
-    const char = json[at]
+  /** Keeps the text up to `to`, puts `put` in place of what is left out, and goes on from `next`. */
+  const keep = (to: number, next: number, put = ''): void => {
+    kept.push(text.slice(from, to), put)
+    from = next
+  }
+  for (let at = 0; at < text.length; ) {
+    const char = text[at]
     if (char === '"') {
       // On to the quote that closes the string; one after a backslash is part of it.
-      for (at++; at < json.length && json[at] !== '"'; at++) if (json[at] === '\\') at++
+      for (at++; at < text.length && text[at] !== '"'; at++) if (text[at] === '\\') at++
       at++
     } else if (char === '\r' || char === '\n') {
-      kept.push(json.slice(from, at))
-      while (json[at] === '\r' || json[at] === '\n') at++
-      while (json[at] === ' ' || json[at] === '\t') at++
-      from = at
+      const to = at
+      while (text[at] === '\r' || text[at] === '\n') at++
+      while (text[at] === ' ' || text[at] === '\t') at++
+      keep(to, at)
+    } else if (char === ',') {
+      let next = at + 1
+      while (text[next] === ' ' || text[next] === '\t' || text[next] === '\r' || text[next] === '\n') next++
+      if (text[next] === ']' || text[next] === '}') keep(at, at + 1)
+      at++
+    } else if (char === 'N' || char === 'I' || char === '-') {
+      // Outside a string, nothing else that is JSON starts with N or I, or with a minus and a letter.
+      const word = NON_FINITE_WORDS.find((name) => text.startsWith(name, at))
+      if (word !== undefined && !saving) keep(at, at + word.length, JSON.stringify(word))
+      at += word?.length ?? 1
     } else at++
   }
-  kept.push(json.slice(from))
-  return kept.join('')
+  kept.push(text.slice(from))
+  return kept.join('').trim()
 }
 
-/** The text of a JSON value, to put into JSON as the value it describes. */
-function embeddedJson(text: string): string {
+/**
+ * DuckDB's JSON text as strict JSON, which JavaScript's own parser reads: a
+ * number that is not finite in quotes, and no comma at the end of a list or
+ * an object. Text that is not JSON stays text that is not.
+ */
+export function strictJson(text: string): string {
+  return rewrittenJson(text, false)
+}
+
+/**
+ * The text of a JSON value, to put into JSON as the value it describes. It is
+ * kept as written, which keeps numbers exact, but for what rewrittenJson
+ * changes. Text that is not JSON after all is put in as a string.
+ */
+function embeddedJson(text: string, saving: boolean): string {
+  // Nearly every value is strict JSON on one line already, and is then kept as it is.
+  if (!/[\r\n]/.test(text)) {
+    try {
+      JSON.parse(text)
+      return text.trim()
+    } catch {
+      // On to what DuckDB writes beyond strict JSON.
+    }
+  }
+  // Checked with the numbers that are not finite in quotes, which is how strict JSON holds them.
+  const strict = rewrittenJson(text, false)
   try {
-    JSON.parse(text)
+    JSON.parse(strict)
   } catch {
     return JSON.stringify(text)
   }
-  // Kept as written, which keeps numbers exact. Only the line breaks go, for the one-row-per-line layout.
-  const json = text.trim()
-  return /[\r\n]/.test(json) ? onOneLine(json) : json
+  return saving ? rewrittenJson(text, true) : strict
 }
 
 /** What a file starts with, before any row. */

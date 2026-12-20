@@ -23,16 +23,35 @@ function executableIn(folder, platform) {
   return join(folder, 'querywright')
 }
 
-module.exports = { unpackedFolder, executableIn }
+/**
+ * What this pack has on top of electron-builder.yml. The installers have the --inspect switch
+ * turned off, as with it anyone who can start the app could run any code in it under its name
+ * (and on macOS with the folders it was given access to). Playwright, which drives the app here,
+ * starts it with --inspect=0 and works through the Node.js inspector, so this one pack, which is
+ * never shipped, has it on. Every other switch is as the installers have it.
+ */
+const TEST_DIST_CONFIG = { electronFuses: { enableNodeCliInspectArguments: true } }
 
-if (require.main === module) {
+module.exports = { unpackedFolder, executableIn, TEST_DIST_CONFIG }
+
+async function main() {
   const run = (command, env = {}) => execSync(command, { stdio: 'inherit', env: { ...process.env, ...env } })
   run('npx electron-vite build')
-  // With --dir and no processor named, electron-builder packs for the one Node.js runs on.
-  run('npx electron-builder --dir')
+  // Packed through electron-builder's own API, which lays TEST_DIST_CONFIG over electron-builder.yml
+  // (on its command line, -c.electronFuses...=true would be the string "true", not a switch turned on).
+  // With dir and no processor named, it packs for the one Node.js runs on.
+  const { build } = require('electron-builder')
+  await build({ dir: true, projectDir: join(__dirname, '..'), config: TEST_DIST_CONFIG })
 
   const dist = join(__dirname, '../dist')
   const executable = executableIn(join(dist, unpackedFolder(process.platform, process.arch)), process.platform)
   if (!existsSync(executable)) throw new Error(`No packaged app found at ${executable}`)
   run('npx vitest run --config vitest.e2e.config.mts tests/e2e/packaged.test.ts', { QUERYWRIGHT_PACKAGED: executable })
+}
+
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(error)
+    process.exit(1)
+  })
 }

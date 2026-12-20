@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CellValue, ColumnInfo, NumberShape } from '../../../shared/protocol'
-import { cellText, indentedJson, isNested } from '../../../shared/results'
+import { cellText, indentedJson, isNested, strictJson } from '../../../shared/results'
 
 /** How many members of a list or struct are shown before "Show more". */
 const PAGE = 200
@@ -49,7 +49,8 @@ function Leaf({ value, shape }: { value: CellValue; shape: NumberShape | undefin
   if (value === null) return <span className="value-null">NULL</span>
   if (typeof value === 'string') {
     // A large integer or decimal arrives as text, but is a number, and is shown as one. A JSON
-    // member arrives as its JSON text, which is shown as it is, as the grid shows it.
+    // member arrives as its JSON text: one that holds no object or array is shown as it is, as
+    // the grid shows it.
     if (shape === 'number' || shape === 'json') return <span className="value-scalar">{value}</span>
     // Text is in double quotes, written as JSON writes it, as the grid and Copy write it: so the
     // text "42" does not look like the number 42, nor "true" like true, and empty text is there
@@ -78,7 +79,9 @@ export function parseJsonTree(text: string): { tree: CellValue; shape: NumberSha
     exactCount++
     return context.source
   }
-  const tree = JSON.parse(text, reviver as (key: string, value: unknown) => unknown) as CellValue
+  // Read as strict JSON: DuckDB's own may hold NaN or Infinity, or end a list with a comma, which
+  // JavaScript's parser refuses. Such a number is then shown in quotes, as the grid shows it.
+  const tree = JSON.parse(strictJson(text), reviver as (key: string, value: unknown) => unknown) as CellValue
   // Nearly every JSON value has no such number, and then there is no need to walk the tree again.
   if (exactCount === 0) return { tree, shape: undefined }
   const shapeOf = (value: CellValue): NumberShape | undefined => {
@@ -97,12 +100,29 @@ export function parseJsonTree(text: string): { tree: CellValue; shape: NumberSha
 }
 
 /**
+ * A JSON member of a list, struct or map, which arrives as its JSON text, read as the tree it
+ * describes, as a JSON column is. Any other member, and JSON that holds no object or array, is
+ * left as it is.
+ */
+export function readJsonMember(value: CellValue, shape: NumberShape | undefined): { value: CellValue; shape: NumberShape | undefined } {
+  if (shape !== 'json' || typeof value !== 'string') return { value, shape }
+  try {
+    const parsed = parseJsonTree(value)
+    if (isNested(parsed.tree)) return { value: parsed.tree, shape: parsed.shape }
+  } catch {
+    // Not JSON after all: shown as text.
+  }
+  return { value, shape }
+}
+
+/**
  * One value in the tree: a line, and under it the values inside, when it is
  * open. `shape` is what its column's `numbers` says of it.
  */
-function Node({ label, value, shape, depth }: { label: string; value: CellValue; shape: NumberShape | undefined; depth: number }) {
+function Node({ label, value: given, shape: givenShape, depth }: { label: string; value: CellValue; shape: NumberShape | undefined; depth: number }) {
   const [open, setOpen] = useState(depth < 2)
   const [shown, setShown] = useState(PAGE)
+  const { value, shape } = useMemo(() => readJsonMember(given, givenShape), [given, givenShape])
   if (!isNested(value)) {
     return (
       <div className="value-node" style={{ paddingLeft: depth * 16 + 18 }}>

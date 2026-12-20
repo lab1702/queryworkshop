@@ -153,6 +153,8 @@ export interface ResultSource {
   sql: string
   /** The database and schema it ran in. Run anywhere else, it could read other tables of the same name. */
   context: string
+  /** The time zone it ran in, where the window could say. Run in another, it could give other instants, dates and hours. */
+  timeZone?: string
 }
 
 export interface ExportResult {
@@ -258,6 +260,12 @@ export interface TextFile {
   converted: boolean
   /** The file as it was when this was read. */
   stamp: FileStamp
+  /**
+   * The file's real name, as the main process reads it: a script reached
+   * through a link, a mapped drive or a short name is known by one path.
+   * Missing only where something other than the main process answers.
+   */
+  path?: string
 }
 
 /** What became of a save: the file as it is now, or nothing written because another program changed the file. */

@@ -231,10 +231,13 @@ function enclosingBrackets(tokens: Token[]): Int32Array {
 /**
  * Whether the FROM at token `index` names a table. It does not in
  * "x IS DISTINCT FROM y" or inside the brackets of extract() and its kin.
+ * Nor does the UPDATE of "ON CONFLICT DO UPDATE SET" or of MERGE's
+ * "THEN UPDATE SET", which changes the row at hand and names no table.
  * `inside` is what `enclosingBrackets` gives for the tokens.
  */
 function introducesTable(tokens: Token[], inside: Int32Array, start: number, index: number): boolean {
   if (PIVOTS.has(tokens[index].word)) return pivotsTable(tokens, inside, start, index)
+  if (tokens[index].word === 'update') return !['do', 'then'].includes(tokens[index - 1]?.word ?? '')
   if (tokens[index].word !== 'from') return true
   if (tokens[index - 1]?.word === 'distinct' && ['is', 'not'].includes(tokens[index - 2]?.word ?? '')) return false
   const open = inside[index]
@@ -460,7 +463,7 @@ function readStatement(
       pivot ||
       (token.word === 'from' && introducesTable(tokens, inside, start, i)) ||
       token.word === 'join' ||
-      token.word === 'update' ||
+      (token.word === 'update' && introducesTable(tokens, inside, start, i)) ||
       token.word === 'into'
     ) {
       readReference(i + 1, token.word)

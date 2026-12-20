@@ -116,10 +116,12 @@ says so when a result is cut off. Save Results As to CSV, tab-separated text or
 JSON saves what the grid holds, so a result that was cut off is saved cut off,
 and the status bar says so; the same goes for the rows of a query that was
 cancelled while they were arriving. Saving as Parquet runs the query again and
-saves all of it. A query that takes numbers from a temporary sequence cannot be
-saved as Parquet, which is only found out by running it: the sequence has moved
-on by then. Temporary tables and views work, but Object
-Explorer does not list them yet: they are private to the tab that made them.
+saves all of it. That is refused once the query window is in another time zone
+than when the query ran, which could change the instants, dates and hours. A
+query that takes numbers from a temporary sequence cannot be saved as Parquet,
+which is only found out by running it: the sequence has moved on by then.
+Temporary tables and views work, but Object Explorer does not list them yet:
+they are private to the tab that made them.
 
 Ctrl+Tab and Ctrl+Shift+Tab move between query tabs. In the editor Tab indents,
 so to leave the editor with the keyboard press Ctrl+Shift+M: Tab and Shift+Tab
@@ -135,7 +137,8 @@ On macOS the shortcuts above are pressed with Cmd where they say Ctrl (Cmd+O,
 Cmd+L, Cmd+K Cmd+D and so on), with these exceptions: Ctrl+Tab and
 Ctrl+Shift+Tab stay as they are, and so does Ctrl+Shift+M; Include Actual
 Execution Plan is Cmd+Shift+M, because Cmd+M minimizes the window; Close Query
-is Cmd+W; and since a Mac
+is Cmd+W; on the query tabs the key labelled delete closes the one that has the
+keyboard, as Delete does; and since a Mac
 keyboard has no Break key, a query is cancelled from the toolbar or the Query
 menu.
 
@@ -189,8 +192,9 @@ that is already open to the front, and opens there the files it was started with
 closing, it opens again with those files once it has closed.
 
 `npm run test:dist` builds the app as an installer would lay it out and checks
-that it starts and runs a query. `npm run icon` redraws `build/icon.png` from
-`build/icon.svg`.
+that it starts and runs a query; unlike the installers, that build lets the test
+drive it through the Node.js inspector (`--inspect`). `npm run icon` redraws
+`build/icon.png` from `build/icon.svg`.
 
 Pushing a tag such as `v0.1.0` has GitHub Actions build all three and attach
 them to a draft release (`.github/workflows/release.yml`), together with

@@ -181,6 +181,10 @@ export function Editor(props: Props) {
       // Enter always starts a new line; Tab takes a suggestion. A short alias at the
       // end of a line ("FROM orders o") would otherwise turn into whatever matched it.
       acceptSuggestionOnEnter: 'off',
+      // U+2028 and U+2029 are kept as the characters they are, as the file and the engine keep
+      // them. Monaco would otherwise offer to remove them all, from string literals too, in a
+      // dialog that names the editor's own model and not the file.
+      unusualLineTerminators: 'off',
       fixedOverflowWidgets: true
     })
     editorRef.current = editor

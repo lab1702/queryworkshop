@@ -50,19 +50,23 @@ export function isCloseAnswer(value: unknown): boolean {
 
 /**
  * What closing would lose as the engine sees it, for when the page cannot say:
- * the query windows running something, and those of the rest that are inside a
- * transaction. One that is running cannot be asked until its run ends, and is
- * already counted as running. Nothing that is the page's own is known here.
+ * the query windows running something, those saving results as Parquet, and those
+ * of the rest that are inside a transaction. One that is running or saving cannot be
+ * asked until it is done, and is already counted (a Parquet save is refused in a
+ * transaction anyway). Nothing that is the page's own is known here.
  */
 export async function engineCloseRisks(
   tabIds: readonly string[],
   running: ReadonlySet<string>,
-  inTransaction: (tabId: string) => Promise<boolean>
+  inTransaction: (tabId: string) => Promise<boolean>,
+  exporting: ReadonlySet<string> = new Set()
 ): Promise<CloseRisks> {
   const asked = await Promise.all(
-    tabIds.filter((tabId) => !running.has(tabId)).map((tabId) => inTransaction(tabId).catch(() => false))
+    tabIds
+      .filter((tabId) => !running.has(tabId) && !exporting.has(tabId))
+      .map((tabId) => inTransaction(tabId).catch(() => false))
   )
-  return { running: running.size, exporting: 0, transactions: asked.filter(Boolean).length, unsaved: [] }
+  return { running: running.size, exporting: exporting.size, transactions: asked.filter(Boolean).length, unsaved: [] }
 }
 
 const windows = (count: number): string => (count === 1 ? '1 query window' : `${count} query windows`)

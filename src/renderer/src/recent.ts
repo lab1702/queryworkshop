@@ -58,8 +58,21 @@ export function noteRecent(path: string, kind: RecentFile['kind'], readOnly = fa
  * how it was open before. Such an entry is replaced by this one.
  */
 export function noteDatabase(opened: string, real: string, readOnly: boolean): void {
-  if (samePath(opened, real)) return noteRecent(real, 'database', readOnly)
-  const file: RecentFile = readOnly ? { path: real, kind: 'database', readOnly } : { path: real, kind: 'database' }
+  noteUnder(opened, readOnly ? { path: real, kind: 'database', readOnly } : { path: real, kind: 'database' })
+}
+
+/**
+ * Puts a script that was just opened at the top of the list, by `real`, the
+ * path the main process read it by. An entry under the path it was `opened`
+ * by, a link, a mapped drive or a short name of the same file, is replaced:
+ * one file would otherwise take two places on the list.
+ */
+export function noteScript(opened: string, real: string): void {
+  noteUnder(opened, { path: real, kind: 'sql' })
+}
+
+function noteUnder(opened: string, file: RecentFile): void {
+  if (samePath(opened, file.path)) return noteRecent(file.path, file.kind, file.readOnly === true)
   store(withRecent(recentFiles().filter((entry) => !samePath(entry.path, opened)), file, samePath))
 }
 

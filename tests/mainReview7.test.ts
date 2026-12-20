@@ -76,7 +76,9 @@ describe('a page that does not answer in time when the app is closed', () => {
 
 describe('a Windows session that ends', () => {
   it('starts the orderly quit when asked, and cleans up at once when it ends', () => {
-    expect(source).toMatch(/window\.on\('query-session-end', \(event\) => \{[\s\S]*?event\.preventDefault\(\)[\s\S]*?app\.quit\(\)/)
+    // Only the handler itself is looked in: a match that ran on would find a later app.quit() of the file's.
+    const asked = /window\.on\('query-session-end', \(event\) => \{[\s\S]*?\n {2}\}\)/.exec(source)?.[0] ?? ''
+    expect(asked).toMatch(/event\.preventDefault\(\)\s*app\.quit\(\)\s*\}\)$/)
     expect(source).toMatch(/window\.on\('session-end', \(\) => endSessionNow\(\)\)/)
     const ending = /function endSessionNow[\s\S]*?\n\}/.exec(source)?.[0] ?? ''
     expect(ending).toContain('removeUnfinishedNow()')

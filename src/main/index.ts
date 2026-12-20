@@ -29,6 +29,7 @@ import {
   gatherPaths,
   isWebAddress,
   launchFiles,
+  realPath,
   relaunchArgs,
   requestedPaths,
   RESULT_FILTERS,
@@ -111,6 +112,12 @@ app.on('will-quit', () => {
 })
 
 let mainWindow: BrowserWindow | null = null
+/**
+ * Counts the pages the window has had: one more each time its page crashes or starts
+ * loading again. What a page asked for and is answered only later, once the user has
+ * picked a file, is not started for a page that has been replaced meanwhile.
+ */
+let pageGeneration = 0
 let engine: UtilityProcess | null = null
 /** True once everything that must happen before the app ends has happened. */
 let quitting = false
@@ -342,6 +349,9 @@ function mayClose(window: BrowserWindow): Promise<boolean> {
   closeCheck ??= askToClose(window).then((allowed) => {
     closeCheck = null
     closeAllowed = allowed
+    // A page that crashed is closed only from the offer to reload it. Kept open, it shows nothing
+    // and takes no keys, so the offer is made again: Reload is the way to the transaction that was kept.
+    if (!allowed && !window.isDestroyed() && window.webContents.isCrashed()) void recoverPage(window).catch(() => {})
     return allowed
   })
   return closeCheck
@@ -353,21 +363,33 @@ function mayClose(window: BrowserWindow): Promise<boolean> {
  * then stops what the old page was running.
  */
 async function recoverPage(window: BrowserWindow): Promise<void> {
-  if (quitting || quitDecided || window.isDestroyed()) return
-  const { response } = await dialog.showMessageBox(window, {
-    type: 'error',
-    message: 'The Querywright window stopped working.',
-    detail:
-      'Reload brings it back with the query text that was kept. Results are lost, and a query that was running is cancelled. Close asks first if a query window has an open transaction.',
-    buttons: ['Reload', 'Close'],
-    defaultId: 0,
-    cancelId: 1,
-    noLink: true
-  })
+  // Offered once at a time: closing the window while the offer is up asks again, and a Cancel
+  // there would otherwise put a second offer beside the first.
+  if (quitting || quitDecided || window.isDestroyed() || recovering.has(window)) return
+  recovering.add(window)
+  let response: number
+  try {
+    const answer = await dialog.showMessageBox(window, {
+      type: 'error',
+      message: 'The Querywright window stopped working.',
+      detail:
+        'Reload brings it back with the query text that was kept. Results are lost, and a query that was running is cancelled. Close asks first if a query window has an open transaction.',
+      buttons: ['Reload', 'Close'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true
+    })
+    response = answer.response
+  } finally {
+    recovering.delete(window)
+  }
   if (quitting || quitDecided || window.isDestroyed()) return
   if (response === 0) window.webContents.reload()
   else window.close()
 }
+
+/** Windows whose offer to reload a crashed page is up. */
+const recovering = new WeakSet<BrowserWindow>()
 
 function createWindow(): void {
   const window = new BrowserWindow({
@@ -396,7 +418,18 @@ function createWindow(): void {
 
   window.once('ready-to-show', () => window.show())
   window.on('close', (event) => {
-    if (quitting || closeAllowed) return
+    if (quitting) return
+    // On Windows and Linux the app ends with its window, and it ends as File > Exit ends it: the
+    // window is only hidden while the engine closes its databases, so that it is still there to
+    // hold back a Windows shutdown (query-session-end) meanwhile. Closed at once, it would be gone
+    // first, and Windows could end the engine before what was committed is out of the .wal file.
+    // The quit asks what closing would lose, and stays here if the answer is no.
+    if (process.platform !== 'darwin') {
+      event.preventDefault()
+      app.quit()
+      return
+    }
+    if (closeAllowed) return
     // The answer takes a moment, so the window stays for now and is closed again once it is in.
     event.preventDefault()
     void mayClose(window).then((allowed) => {
@@ -434,6 +467,7 @@ function createWindow(): void {
   })
   // The page that was writing them is gone, so nothing will finish these files.
   window.webContents.on('render-process-gone', (_event, details) => {
+    pageGeneration++
     // Nothing is listening any more: what is sent from here waits for the page that comes next.
     if (mainWindow === window) pageListening = false
     void abandonExports()
@@ -441,6 +475,7 @@ function createWindow(): void {
   })
   window.webContents.on('did-start-navigation', (details) => {
     if (!details.isMainFrame || details.isSameDocument) return
+    pageGeneration++
     // The page is being loaded again, and the one that was listening is on its way out.
     if (mainWindow === window) pageListening = false
     void abandonExports()
@@ -593,7 +628,8 @@ ipcMain.handle('dialog:open', async (event): Promise<string[]> => {
       { name: 'All Files', extensions: ['*'] }
     ]
   })
-  return result.canceled ? [] : result.filePaths
+  // By their real names: the page knows a script open in a window by its path.
+  return result.canceled ? [] : result.filePaths.map(realPath)
 })
 
 ipcMain.handle('dialog:saveScript', async (event, suggestedName: unknown): Promise<string | null> => {
@@ -604,7 +640,8 @@ ipcMain.handle('dialog:saveScript', async (event, suggestedName: unknown): Promi
     defaultPath: saveDialogPath(suggestedName, 'query.sql'),
     filters: [SQL_FILTER, { name: 'All Files', extensions: ['*'] }]
   })
-  return result.canceled || !result.filePath ? null : result.filePath
+  // By its real name, so that the page sees whether another query window has the file open.
+  return result.canceled || !result.filePath ? null : realPath(result.filePath)
 })
 
 ipcMain.handle('dialog:confirmSave', async (event, name: unknown): Promise<'save' | 'discard' | 'cancel'> => {
@@ -644,7 +681,9 @@ ipcMain.handle('dialog:confirmClose', async (event, name: unknown, warnings: unk
 // limiting these to paths picked in a dialog would protect nothing.
 ipcMain.handle('file:read', async (event, path: unknown) => {
   if (!mainWindow || event.sender !== mainWindow.webContents || typeof path !== 'string') throw new Error('Not allowed.')
-  return readTextFile(path)
+  const file = await readTextFile(path)
+  // With the file's real name, which a dropped file or one kept from an earlier session may not be known by.
+  return { ...file, path: realPath(path) }
 })
 
 ipcMain.handle('file:stamp', async (event, path: unknown): Promise<FileStamp | null> => {
@@ -687,12 +726,18 @@ ipcMain.on('clipboard:write', (event, text: unknown) => {
 ipcMain.handle('export:start', async (event, suggestedName: unknown): Promise<{ id: number | null; path: string; part?: string } | null> => {
   const window = mainWindow
   if (!window || event.sender !== window.webContents) return null
+  const generation = pageGeneration
   const result = await dialog.showSaveDialog(window, {
     title: 'Save Results As',
     defaultPath: saveDialogPath(suggestedName, 'results.csv'),
     filters: RESULT_FILTERS
   })
   if (result.canceled || !result.filePath) return null
+  // The page that asked crashed or was loaded again while the dialog was open, and its exports were
+  // ended then. One started now would never be written or ended, and closing would warn of it.
+  if (generation !== pageGeneration || mainWindow !== window || event.sender.isDestroyed() || event.sender.isCrashed()) {
+    return null
+  }
   const path = result.filePath
   // The engine writes Parquet; there is nothing to open here. The name it writes under is
   // made here, so the file can be removed if the engine does not live to do it.

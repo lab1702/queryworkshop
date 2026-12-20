@@ -150,9 +150,16 @@ async function handle(request: EngineRequest): Promise<void> {
     case 'useDatabase':
       await reply(request.requestId, () => session.useDatabase(request.tabId, request.database))
       break
-    case 'exportParquet':
-      await reply(request.requestId, () => session.exportParquet(request))
+    case 'exportParquet': {
+      // Counted as a run is: a save goes on after its page has crashed, and closing would lose the file.
+      const stopExporting = noteExporting(request.tabId)
+      try {
+        await reply(request.requestId, () => session.exportParquet(request))
+      } finally {
+        stopExporting()
+      }
       break
+    }
     case 'script':
       await reply(request.requestId, () => session.script(request))
       break
@@ -168,15 +175,21 @@ async function handle(request: EngineRequest): Promise<void> {
  * on after its page has crashed, until a new page connects.
  */
 const runningTabs = new Map<string, number>()
+/** The query windows whose results are being saved as Parquet, kept for the same question. */
+const exportingTabs = new Map<string, number>()
 
-function noteRunning(tabId: string): () => void {
-  runningTabs.set(tabId, (runningTabs.get(tabId) ?? 0) + 1)
+/** Counts one more piece of work for a query window, and returns what counts it done. */
+function noteBusy(tabs: Map<string, number>, tabId: string): () => void {
+  tabs.set(tabId, (tabs.get(tabId) ?? 0) + 1)
   return () => {
-    const left = (runningTabs.get(tabId) ?? 1) - 1
-    if (left > 0) runningTabs.set(tabId, left)
-    else runningTabs.delete(tabId)
+    const left = (tabs.get(tabId) ?? 1) - 1
+    if (left > 0) tabs.set(tabId, left)
+    else tabs.delete(tabId)
   }
 }
+
+const noteRunning = (tabId: string): (() => void) => noteBusy(runningTabs, tabId)
+const noteExporting = (tabId: string): (() => void) => noteBusy(exportingTabs, tabId)
 
 /**
  * Answers the main process's question of what closing would lose. Always answered,
@@ -184,15 +197,21 @@ function noteRunning(tabId: string): () => void {
  * database never opened: then there is nothing to lose.
  */
 async function answerCloseRisks(id: unknown): Promise<void> {
-  let risks = { running: 0, transactions: 0 }
+  let risks = { running: 0, exporting: 0, transactions: 0 }
   try {
     const session = await sessionReady
     const tabIds = session.tabDatabaseList().map(({ tabId }) => tabId)
-    risks = await engineCloseRisks(tabIds, new Set(runningTabs.keys()), (tabId) => openTransaction(session, tabId))
+    risks = await engineCloseRisks(
+      tabIds,
+      new Set(runningTabs.keys()),
+      (tabId) => openTransaction(session, tabId),
+      new Set(exportingTabs.keys())
+    )
   } catch {
     // The database never opened: nothing is open in it.
   }
-  process.parentPort.postMessage({ type: ENGINE_CLOSE_RISKS_ANSWER, id, running: risks.running, transactions: risks.transactions })
+  const { running, exporting, transactions } = risks
+  process.parentPort.postMessage({ type: ENGINE_CLOSE_RISKS_ANSWER, id, running, exporting, transactions })
 }
 
 /** Requests that are being worked on. Shutting down waits for them to let go of their connections. */

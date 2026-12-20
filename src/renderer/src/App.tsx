@@ -12,7 +12,7 @@ import { ResultsPane, tabTarget } from './components/ResultsPane'
 import { StatusBar } from './components/StatusBar'
 import { engine } from './engineClient'
 import { letterOf } from './keys'
-import { clearRecent, forgetRecent, noteDatabase, noteRecent, publishRecent, recentKind, recentReadOnly } from './recent'
+import { clearRecent, forgetRecent, noteDatabase, noteRecent, noteScript, publishRecent, recentKind, recentReadOnly } from './recent'
 import { currentTheme, onThemeChange } from './theme'
 import { inTurns } from './turns'
 import {
@@ -206,10 +206,29 @@ export function tabKeysDone(keys: TabKeys | null, activeId: string, tabs: { id: 
 }
 
 /**
+ * What a key with no modifier does in the query tab strip, from the tab `fromId`, the one that has
+ * the keyboard: close it, go to the tab at an index, or nothing (null). Delete closes the tab, and
+ * so does Backspace on a Mac, whose key labelled delete sends it.
+ */
+export function queryTabKey(
+  tabs: { id: string }[],
+  fromId: string,
+  key: string,
+  mac: boolean
+): { close: string } | { activate: number } | null {
+  const index = tabs.findIndex((tab) => tab.id === fromId)
+  if (index === -1) return null
+  if (key === 'Delete' || (mac && key === 'Backspace')) return { close: fromId }
+  const next = tabTarget(tabs.length, index, key)
+  return next === -1 ? null : { activate: next }
+}
+
+/**
  * The query tabs above the editor, which is their panel, `panelId`. Tab stops at the tab that is
  * showing, and the arrow keys, Home and End go between the tabs as in the results pane; Delete
- * closes the tab the keyboard is on. The close buttons are for the mouse, so they are left out of
- * the Tab order and out of the tab list a screen reader is told of: Delete and Ctrl+F4 do what they do.
+ * (or Backspace on a Mac) closes the tab the keyboard is on. The close buttons are for the mouse,
+ * so they are left out of the Tab order and out of the tab list a screen reader is told of: Delete
+ * and Ctrl+F4 do what they do.
  * `byKeys` says that a tab was gone to or closed with the keys, and not with the mouse.
  */
 export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClose }: {
@@ -231,17 +250,18 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
-    const index = tabs.findIndex((tab) => tab.id === activeId)
-    if (event.key === 'Delete') {
-      event.preventDefault()
-      if (index >= 0) onClose(tabs[index].id, true)
+    // The tab the keys go from is the one that has the keyboard, which a right-click can put on a
+    // tab that is not showing. Anywhere else in the strip they go from the tab that is showing.
+    const focused = (event.target as Element).closest<HTMLElement>('[role="tab"]')?.dataset.tabId
+    const action = queryTabKey(tabs, focused ?? activeId, event.key, isMac)
+    if (!action) return
+    event.preventDefault()
+    if ('close' in action) {
+      onClose(action.close, true)
       return
     }
-    const next = tabTarget(tabs.length, index, event.key)
-    if (next === -1) return
-    event.preventDefault()
-    onActivate(tabs[next].id, true)
-    event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus()
+    onActivate(tabs[action.activate].id, true)
+    event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')[action.activate]?.focus()
   }
 
   return (
@@ -271,7 +291,8 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
               id={active ? tabIdOf(tab.id) : undefined}
               aria-selected={active}
               aria-controls={active ? panelId : undefined}
-              aria-keyshortcuts="Delete"
+              aria-keyshortcuts={isMac ? 'Delete Backspace' : 'Delete'}
+              data-tab-id={tab.id}
               tabIndex={active ? 0 : -1}
               className="doc-tab-title"
               // A tab cut short in a crowded strip still says its whole name.
@@ -660,26 +681,36 @@ export function App() {
    */
   /** Files being read right now, so a second request for one of them does not open it twice. */
   const opening = useRef(new Set<string>())
-  const openScript = useCallback(async (path: string): Promise<Notice | null> => {
-    const openIn = (): boolean => {
+  const openScript = useCallback(async (given: string): Promise<Notice | null> => {
+    const openIn = (path: string): boolean => {
       const open = stateRef.current.tabs.find((tab) => tab.file && samePath(tab.file.path, path))
       if (open) {
         dispatch({ type: 'activate', id: open.id })
-        noteRecent(open.file!.path, 'sql')
+        noteScript(given, open.file!.path)
       }
       return open !== undefined
     }
-    if (openIn()) return null
-    const key = window.querywright.platform === 'linux' ? path : path.toLowerCase()
+    const keyOf = (path: string): string => (window.querywright.platform === 'linux' ? path : path.toLowerCase())
+    if (openIn(given)) return null
+    const key = keyOf(given)
     if (opening.current.has(key)) return null
     opening.current.add(key)
+    const keys = [key]
     try {
-      const file = await window.querywright.readTextFile(path)
+      const file = await window.querywright.readTextFile(given)
+      // Known from here on by its real name, which a dropped file or a link to it need not be given by.
+      // Under that name it may be open already, or being opened by another way of spelling it.
+      const path = file.path ?? given
+      if (keyOf(path) !== key) {
+        if (openIn(path) || opening.current.has(keyOf(path))) return null
+        opening.current.add(keyOf(path))
+        keys.push(keyOf(path))
+      }
       const id = crypto.randomUUID()
       const opened = openedFile(path, file)
       const kept = stageSql(id, opened.text)
       dispatch({ type: 'newTab', id, file: opened.file })
-      noteRecent(path, 'sql')
+      noteScript(given, path)
       if (!kept) {
         // Said again here, because opening the window cleared what the status bar said.
         return {
@@ -697,10 +728,10 @@ export function App() {
       }
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error)
-      return { text: `Could not open "${fileName(path)}": ${text.split('\n')[0]}`, detail: `${path}\n${text}`, error: true }
+      return { text: `Could not open "${fileName(given)}": ${text.split('\n')[0]}`, detail: `${given}\n${text}`, error: true }
     } finally {
       // The new window is in the state by the time anything else can run, so the check above takes over.
-      setTimeout(() => opening.current.delete(key), 0)
+      setTimeout(() => keys.forEach((done) => opening.current.delete(done)), 0)
     }
   }, [])
 
@@ -719,7 +750,8 @@ export function App() {
       // A file that is gone or out of reach leaves the window as it is.
       if (!onDisk || (kept.stamp && sameStamp(kept.stamp, onDisk))) return
       const file = await window.querywright.readTextFile(kept.path)
-      const opened = openedFile(kept.path, file)
+      // By its real name from now on: one kept from an earlier session may have been opened by another.
+      const opened = openedFile(file.path ?? kept.path, file)
       // Meanwhile the window may have been typed in, closed or saved elsewhere.
       const now = found()
       if (!now || now.path !== kept.path || !editorRef.current?.reload(tabId, opened.text)) return

@@ -70,7 +70,8 @@ describe('the value viewer, for text', () => {
   })
 
   it('shows a JSON member of a struct as its JSON, not as text', () => {
-    expect(spans(view({ j: '{"a":1}' }, 'STRUCT(j JSON)', { struct: { j: 'json' } }), 'value-scalar')).toEqual(['{"a":1}'])
+    // One that holds an object or a list opens as a tree instead (componentsReview9).
+    expect(spans(view({ j: '"a"' }, 'STRUCT(j JSON)', { struct: { j: 'json' } }), 'value-scalar')).toEqual(['"a"'])
   })
 })
 
