@@ -239,6 +239,13 @@ describe('writeAll', () => {
     expect(file.written.toString()).toBe('select 1 as one;')
   })
 
+  it('writes after what the file already holds when told how far in to begin', async () => {
+    const file = fake(3)
+    await writeAll(file, Buffer.from('a,b\n'))
+    await writeAll(file, Buffer.from('1,2\n3,4\n'), 4)
+    expect(file.written.toString()).toBe('a,b\n1,2\n3,4\n')
+  })
+
   it('fails rather than report a file as saved when nothing more can be written', async () => {
     await expect(writeAll(fake(0), Buffer.from('select 1;'))).rejects.toThrow('could not be written in full')
   })

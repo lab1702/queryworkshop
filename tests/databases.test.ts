@@ -162,8 +162,9 @@ describe('current database of a tab', () => {
     const stale = await run('delete from orders', 'stale', 'gone')
     expect(stale.end).toMatchObject({ status: 'error', database: 'gone' })
     expect(texts(stale.events)[0]).toContain('Database "gone" is not attached, so nothing was run')
+    // The row is still there: the DELETE did not run in the home database instead.
     expect((await run('select count(*) from memory.main.orders', 'other')).events).toContainEqual(
-      expect.objectContaining({ type: 'rows', rows: [[expect.anything()]] })
+      expect.objectContaining({ type: 'rows', rows: [['1']] })
     )
     // Once the window is pointed at a database that exists, it works.
     expect(await session.useDatabase('stale', 'memory')).toBe('memory')
@@ -342,6 +343,49 @@ describe('detach', () => {
     expect((await run('select 1', 'stranded')).end).toMatchObject({ status: 'ok', database: 'memory' })
   })
 
+  it('runs nothing for a script that arrives while its database is being detached', async () => {
+    await run('create table memory.main.t as select 1 as a', 'home')
+    await session.useDatabase('tab', 'sales')
+    await run('create table t as select 1 as a')
+    const detaching = session.detach('sales')
+    // The detach has found the tab idle by now, and goes on to move it home.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const late = await run('drop table t', 'tab', 'sales')
+    await detaching
+    // The window showed sales when the script was sent. Run in the home database, it would drop the table there.
+    expect(late.end).toMatchObject({ status: 'error', database: 'memory' })
+    expect(texts(late.events)).toEqual([
+      'This query window was in "sales" when the script was sent, and has been moved to "memory" since, so nothing was run. ' +
+        'Run it again to run it there, or pick another database for this query window.'
+    ])
+    expect((await run('select count(*) from memory.main.t', 'home')).events).toContainEqual(
+      expect.objectContaining({ type: 'rows', rows: [['1']] })
+    )
+    // Sent again from the window as it now is, it runs.
+    expect((await run('drop table t', 'tab', 'memory')).end).toMatchObject({ status: 'ok', database: 'memory' })
+  })
+
+  it('leaves a tab usable whose search path names the database, and lets it put the path right', async () => {
+    await run("create temp table mine as select 42 as answer; set search_path = 'memory.main,sales.main'")
+    // The tab is in the home database, so the detach does not move it.
+    await session.detach('sales')
+    // DuckDB now finds no table, function or operator for this connection. Its database is still
+    // there, though, so its scripts are run: the error is DuckDB's own, and names what is missing.
+    const lost = await run('select * from mine')
+    expect(lost.end).toMatchObject({ status: 'error', database: 'memory' })
+    expect(texts(lost.events)[0]).toContain('Catalog "sales" does not exist')
+    // Nor is it taken to be inside a transaction, which would be in the way of every detach.
+    expect(await session.openTransaction('tab')).toBe(false)
+    await session.attach({ path: file('other.duckdb'), readOnly: false, create: true })
+    await session.detach('other')
+    expect((await run('begin')).end.status).toBe('ok')
+    expect(await session.openTransaction('tab')).toBe(true)
+    // The script that puts the path right is run too, on the connection the tab had all along.
+    const repaired = await run('rollback; reset search_path; select answer + 1 from mine')
+    expect(repaired.end).toMatchObject({ status: 'ok', database: 'memory' })
+    expect(repaired.events).toContainEqual(expect.objectContaining({ type: 'rows', rows: [[43]] }))
+  })
+
   it('refuses to detach the home database and reports an unknown one', async () => {
     await expect(session.detach('memory')).rejects.toThrow(/cannot be detached/)
     await expect(session.detach('nowhere')).rejects.toThrow()
@@ -409,6 +453,29 @@ describe('setReadOnly', () => {
     await session.setReadOnly('sales', false)
     expect((await session.catalog())[1]).toMatchObject({ name: 'sales', readOnly: false })
     expect((await run('insert into t values (2)')).end).toMatchObject({ status: 'ok', database: 'sales' })
+  })
+
+  it('leaves a tab in the schema, and with the search path, it had', async () => {
+    await run('create schema sch; create schema more; create table sch.t as select 2 as a; create table more.u as select 3 as b')
+    const seen = async (sql: string): Promise<unknown> =>
+      (await run(sql)).events.flatMap((event) => (event.type === 'rows' ? event.rows : []))
+    await run('use sales.sch')
+    expect(await seen('select current_schema(), a from t')).toEqual([['sch', 2]])
+    await session.setReadOnly('sales', true)
+    // Not the t of the main schema, which is where a tab new to the database is put.
+    expect(await seen('select current_schema(), a from t')).toEqual([['sch', 2]])
+
+    await run("set search_path = 'sch,more'")
+    await session.setReadOnly('sales', false)
+    expect(await seen("select current_database(), current_setting('search_path'), a, b from t, u")).toEqual([
+      ['sales', 'sales.sch,sales.more', 2, 3]
+    ])
+    // A tab in the main schema is still there.
+    await run('use sales.main', 'plain')
+    await session.setReadOnly('sales', true)
+    expect((await run('select current_schema(), a from t', 'plain')).events).toContainEqual(
+      expect.objectContaining({ type: 'rows', rows: [['main', 1]] })
+    )
   })
 
   it('refuses for the in-memory database and while a query is running on the file', async () => {

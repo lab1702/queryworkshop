@@ -211,6 +211,28 @@ describe('Querywright', () => {
     expect(await page.locator('.results-pane').count()).toBe(1)
   })
 
+  it('says of the estimated plan that the statements are not executed, not that nothing is run', async () => {
+    const title = await page.getByRole('button', { name: 'Estimated Plan' }).getAttribute('title')
+    expect(title).toContain('The statements are not executed.')
+    expect(title).not.toContain('Nothing is run')
+  })
+
+  it('goes on saying that Tab moves out of the editor until that is turned off', async () => {
+    const bar = (): Promise<string> => page.locator('.status-bar').innerText()
+    await replaceScript('select 1')
+    await page.keyboard.press('Control+Shift+M')
+    await page.locator('.status-bar', { hasText: 'Tab now moves out of the editor' }).waitFor()
+    // A run clears what the status bar said, but Tab still leaves the editor.
+    await page.keyboard.press('F5')
+    await page.locator('.status-bar', { hasText: 'Query executed successfully.' }).waitFor()
+    expect(await bar()).toContain('Tab moves focus')
+
+    await page.locator('.monaco-editor').first().click()
+    await page.keyboard.press('Control+Shift+M')
+    await page.locator('.status-bar', { hasText: 'Tab indents again' }).waitFor()
+    expect(await bar()).not.toContain('Tab moves focus')
+  })
+
   it('logs no errors to the console', () => {
     expect(consoleErrors).toEqual([])
   })

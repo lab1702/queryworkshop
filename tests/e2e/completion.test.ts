@@ -94,6 +94,13 @@ describe('completion', () => {
     expect(list[0]).toBe('city')
   })
 
+  it('completes a keyword typed after a table, which is not taken for an alias of it', async () => {
+    await type('select * from people wher')
+    expect(await suggestions()).not.toContain('wher')
+    await page.keyboard.press('Tab')
+    await expect.poll(editorText).toBe('select * from people where')
+  })
+
   it('leaves Enter alone: it starts a new line even while suggestions show', async () => {
     await type('select * from people p')
     await widget().waitFor()

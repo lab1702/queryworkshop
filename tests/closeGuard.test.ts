@@ -119,6 +119,39 @@ describe('stopProcess', () => {
   })
 })
 
+describe('the Query menu\'s item to cancel', () => {
+  const platform = process.platform
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: platform })
+    vi.doUnmock('electron')
+    vi.resetModules()
+  })
+
+  /** The label of the item in the menu as it is built on a platform, without the & in it. */
+  async function cancelLabel(on: NodeJS.Platform): Promise<string> {
+    Object.defineProperty(process, 'platform', { value: on })
+    let built: { label?: string; submenu?: { label?: string }[] }[] = []
+    vi.resetModules()
+    vi.doMock('electron', () => ({
+      app: { getVersion: () => '0.0.0' },
+      Menu: { buildFromTemplate: (template: typeof built) => template, setApplicationMenu: (menu: typeof built) => (built = menu) }
+    }))
+    const { installMenu } = await import('../src/main/menu')
+    installMenu(() => undefined)
+    const query = built.find((menu) => menu.label === '&Query')!
+    return query.submenu!.map((item) => item.label?.replace('&', '') ?? '').find((label) => label.startsWith('Cancel'))!
+  }
+
+  it('names Alt+Break where there is such a key', async () => {
+    expect(await cancelLabel('win32')).toBe('Cancel Executing Query (Alt+Break)')
+    expect(await cancelLabel('linux')).toBe('Cancel Executing Query (Alt+Break)')
+  })
+
+  it('names no key on macOS, where the keyboard has no Break key', async () => {
+    expect(await cancelLabel('darwin')).toBe('Cancel Executing Query')
+  })
+})
+
 describe('closeRisks', () => {
   /** Storage that takes only so many characters per query. */
   const stored = new Map<string, string>()
@@ -197,6 +230,13 @@ describe('a tab\'s open transaction', () => {
     // An engine that does not say is taken to have left none.
     state = ran(ran(state, 'begin', true), 'unknown')
     expect(state.tabs[0].transaction).toBe(false)
+  })
+
+  it('is known again after a reload, from what the engine says as the page connects, so closing asks', () => {
+    // The page starts over with the windows it had; the engine still has what they left open.
+    const state = reducer(initialState(), { type: 'engine', event: { type: 'transactions', tabIds: ['first'] }, now: 0 })
+    expect(state.tabs[0].transaction).toBe(true)
+    expect(closeRisks(state.tabs).transactions).toBe(1)
   })
 
   it('ends with the engine', () => {

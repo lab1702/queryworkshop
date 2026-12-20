@@ -20,7 +20,10 @@ export interface ResultSet {
   rowCount: number
   done: boolean
   truncated: boolean
-  /** Set when the result ended before its last row: its query was cancelled or failed while rows were arriving. */
+  /**
+   * Set when the result ended before its last row: its query was cancelled or failed while
+   * rows were arriving, or the engine stopped and the rest never came.
+   */
   partial?: boolean
   /** The query the result is of, when it can be run again to save all of the result. */
   source?: ResultSource
@@ -90,6 +93,11 @@ export interface Notice {
 
 export interface AppState {
   notice: Notice | null
+  /**
+   * True while Tab moves out of the editor and does not indent (Ctrl+Shift+M). Kept apart from
+   * the notice, which the next action clears: the status bar says this for as long as it is so.
+   */
+  tabMovesFocus: boolean
   tabs: QueryTab[]
   activeId: string
   nextNumber: number
@@ -118,6 +126,7 @@ export type Action =
   | { type: 'setPane'; tabId: string; pane: ResultPane }
   | { type: 'toggleResults' }
   | { type: 'notice'; notice: Notice | null }
+  | { type: 'tabMovesFocus'; on: boolean }
 
 /**
  * Result rows live outside React state: they arrive in large chunks and are
@@ -149,6 +158,15 @@ export interface GridSelection {
   active?: GridCell
   /** Set for whole columns and Select All: the selection reaches the last row, however many arrive. */
   allRows?: boolean
+}
+
+/**
+ * Resolves once no dialog is open in the page: at once when none is. `open` says whether one
+ * is. It is asked again every so often and not told by an event, because a dialog can also go
+ * by being taken off the page, which no event tells of.
+ */
+export async function dialogsClosed(open: () => boolean, everyMs = 200): Promise<void> {
+  while (open()) await new Promise((resolve) => setTimeout(resolve, everyMs))
 }
 
 /** The result whose grid was used last, which is the one File > Save Results As saves. */
@@ -318,6 +336,15 @@ function notAttached(databases: UnavailableDatabase[], catalog: CatalogDatabase[
 
 const DATABASES_KEY = 'querywright.databases'
 
+/**
+ * The query windows the engine holds a transaction for that this page has no window for.
+ * After a reload a window may not have come back, and nothing could end its transaction,
+ * which would stand in the way of detaching a database for as long as the engine runs.
+ */
+export function strayTransactions(tabs: QueryTab[], tabIds: string[]): string[] {
+  return tabIds.filter((tabId) => !tabs.some((tab) => tab.id === tabId))
+}
+
 /** The database files that were attached when the app was last used. */
 export function loadDatabases(): SavedDatabase[] {
   try {
@@ -407,6 +434,7 @@ function savedFile(saved: unknown): TabFile | null {
 export function initialState(): AppState {
   const base: Omit<AppState, 'tabs' | 'activeId' | 'nextNumber'> = {
     notice: null,
+    tabMovesFocus: false,
     resultsVisible: true,
     engine: { state: 'connecting', version: '', database: '' },
     catalog: [],
@@ -457,6 +485,15 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
     case 'reply':
       // Answered through the engine client's promises, not through state.
       return state
+    case 'transactions':
+      // Only for a window that has run nothing in this page. The end of a run says whether it
+      // left a transaction open, and says it of a later moment than this does.
+      return {
+        ...state,
+        tabs: state.tabs.map((tab) =>
+          tab.runId === null && event.tabIds.includes(tab.id) ? { ...tab, transaction: true } : tab
+        )
+      }
     case 'fatal':
       return {
         ...state,
@@ -471,7 +508,8 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
             transaction: false,
             status: interrupted ? 'error' : tab.status,
             elapsedMs: interrupted && tab.startedAt !== null ? now - tab.startedAt : tab.elapsedMs,
-            results: tab.results.map((result) => ({ ...result, done: true })),
+            // A result that was still arriving is short of its rows, and saving it must say so.
+            results: tab.results.map((result) => (result.done ? result : { ...result, done: true, partial: true })),
             messages: [...tab.messages, { severity: 'error', text: event.text }],
             pane: 'messages'
           }
@@ -620,5 +658,18 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, resultsVisible: !state.resultsVisible }
     case 'notice':
       return { ...state, notice: action.notice }
+    case 'tabMovesFocus':
+      return {
+        ...state,
+        tabMovesFocus: action.on,
+        // Turning it on is told as a problem, so that it is not missed: a press of the key by
+        // mistake would otherwise leave Tab doing something else with little to say why.
+        notice: {
+          text: action.on
+            ? 'Tab now moves out of the editor to the rest of the window. Ctrl+Shift+M makes it indent again.'
+            : 'Tab indents again and takes a suggestion.',
+          error: action.on
+        }
+      }
   }
 }

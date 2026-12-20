@@ -90,10 +90,13 @@ export async function readTextFile(path: string): Promise<TextFile> {
   return { ...decodeText(await readFile(path)), stamp: { mtimeMs, size } }
 }
 
-/** Writes all of the bytes from the start of the file. One call to write may take only some of them. */
-export async function writeAll(file: Pick<FileHandle, 'write'>, bytes: Uint8Array): Promise<void> {
+/**
+ * Writes all of the bytes, from the start of the file or from `at` bytes into
+ * it. One call to write may take only some of them.
+ */
+export async function writeAll(file: Pick<FileHandle, 'write'>, bytes: Uint8Array, at = 0): Promise<void> {
   for (let done = 0; done < bytes.length; ) {
-    const { bytesWritten } = await file.write(bytes, done, bytes.length - done, done)
+    const { bytesWritten } = await file.write(bytes, done, bytes.length - done, at + done)
     // Nothing taken and no reason given: trying again would go on for ever.
     if (bytesWritten <= 0) throw new Error('The file could not be written in full.')
     done += bytesWritten

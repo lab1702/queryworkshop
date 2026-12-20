@@ -18,6 +18,7 @@ import {
   activeGrid,
   attachNames,
   closeRisks,
+  dialogsClosed,
   dropRows,
   forgetSql,
   forgetStraySql,
@@ -32,7 +33,8 @@ import {
   saveSql,
   saveTabs,
   sqlStorage,
-  stageSql
+  stageSql,
+  strayTransactions
 } from './state'
 import type { Notice, ResultSet } from './state'
 import type { AppState, TabFile } from './state'
@@ -182,7 +184,12 @@ export function App() {
   // Engine events: rows go to the row store, everything goes through the reducer.
   useEffect(() => {
     const unsubscribe = engine.subscribe((event) => {
-
+      if (event.type === 'transactions') {
+        // A window that did not come back after a reload cannot end its transaction, and it
+        // would be in the way of detaching a database: its connection is closed, as when a
+        // window is closed.
+        for (const tabId of strayTransactions(stateRef.current.tabs, event.tabIds)) engine.send({ type: 'closeTab', tabId })
+      }
       if (event.type === 'rows') {
         const tab = stateRef.current.tabs.find((t) => t.id === event.tabId)
         if (!tab || tab.runId !== event.runId) return
@@ -881,7 +888,9 @@ export function App() {
     () =>
       window.querywright.onOpenRecent((path) => {
         void openTurns.current('', async () => {
-          if (document.querySelector('dialog[open]')) return
+          // Not while a dialog is in front, and not dropped either: a file given through
+          // "Open with" is opened once the dialog is closed, and those after it in their order.
+          await dialogsClosed(() => document.querySelector('dialog[open]') !== null)
           // A script that is open in a window is gone to, whatever has become of its file.
           const open = stateRef.current.tabs.some((tab) => tab.file && samePath(tab.file.path, path))
           if (!open && (await window.querywright.fileIsGone(path).catch(() => false))) {
@@ -902,14 +911,8 @@ export function App() {
     [attachDatabase, openScript]
   )
 
-  // Said in the status bar, and as a problem so that it stays there: a press of the key by
-  // mistake would otherwise leave Tab doing something else with nothing to say why.
-  const onTabMovesFocus = useCallback((on: boolean) => {
-    const text = on
-      ? 'Tab now moves out of the editor to the rest of the window. Ctrl+Shift+M makes it indent again.'
-      : 'Tab indents again and takes a suggestion.'
-    dispatch({ type: 'notice', notice: { text, error: on } })
-  }, [])
+  // Kept in the state and not only said once: the status bar says it for as long as it is so.
+  const onTabMovesFocus = useCallback((on: boolean) => dispatch({ type: 'tabMovesFocus', on }), [])
   const startsDirty = useCallback((tabId: string) => stateRef.current.tabs.find((tab) => tab.id === tabId)?.dirty ?? false, [])
   const onDirty = useCallback((tabId: string, dirty: boolean) => dispatch({ type: 'tabDirty', tabId, dirty }), [])
 
@@ -968,7 +971,7 @@ export function App() {
           className="tool-button"
           disabled={!running}
           onClick={() => runCommand('cancel', 'button')}
-          title="Cancel Executing Query (Alt+Break)"
+          title={isMac ? 'Cancel Executing Query' : 'Cancel Executing Query (Alt+Break)'}
           aria-label="Cancel Executing Query"
         >
           <span className="tool-glyph glyph-stop" aria-hidden="true" />
@@ -978,7 +981,7 @@ export function App() {
           className="tool-button"
           disabled={running}
           onClick={() => runCommand('estimatedPlan', 'button')}
-          title={`Display Estimated Execution Plan (${isMac ? '⌘' : 'Ctrl+'}L). Nothing is run.`}
+          title={`Display Estimated Execution Plan (${isMac ? '⌘' : 'Ctrl+'}L). The statements are not executed.`}
         >
           <span className="tool-glyph glyph-plan" aria-hidden="true" />
           Estimated Plan
@@ -1084,7 +1087,7 @@ export function App() {
               </div>
             </>
           )}
-          <StatusBar engine={state.engine} tab={activeTab} notice={state.notice} />
+          <StatusBar engine={state.engine} tab={activeTab} notice={state.notice} tabMovesFocus={state.tabMovesFocus} />
         </div>
       </div>
       {dropping && (

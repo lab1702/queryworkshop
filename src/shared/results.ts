@@ -67,7 +67,7 @@ export function clipboardText(
   return lines.join(eol)
 }
 
-/** The format a file gets, going by its name. Anything unknown is CSV. */
+/** The format a file gets, going by its name. `.tsv`, `.tab` and `.txt` are tab-separated; anything unknown is CSV. */
 export function formatOf(path: string): ExportFormat {
   const extension = /\.([^.\\/]+)$/.exec(path)?.[1].toLowerCase()
   if (extension === 'json') return 'json'

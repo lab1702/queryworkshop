@@ -1,7 +1,11 @@
 // How the page's state follows a run, and what it brings back from the last session.
 /// <reference path="../src/renderer/src/env.d.ts" />
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { StatusBar } from '../src/renderer/src/components/StatusBar'
 import {
+  dialogsClosed,
   initialState,
   loadDatabases,
   loadSql,
@@ -11,6 +15,7 @@ import {
   saveTabs,
   sqlStorage,
   stageSql,
+  strayTransactions,
   unstageSql
 } from '../src/renderer/src/state'
 import type { AppState, UnavailableDatabase } from '../src/renderer/src/state'
@@ -144,9 +149,19 @@ describe('the engine stopping', () => {
       elapsedMs: 70,
       pane: 'messages',
       messages: [{ severity: 'error', text: stopped.text }],
-      // The rows that arrived stay, and nothing waits for more of them.
-      results: [{ rowCount: 2, done: true }]
+      // The rows that arrived stay, and nothing waits for more of them. They are not all of
+      // the result, which saving them has to say.
+      results: [{ rowCount: 2, done: true, partial: true }]
     })
+  })
+
+  it('leaves a result that had all its rows as it was', () => {
+    let state = withResult('one', 2)
+    state = engine(state, { ...of('one'), type: 'resultEnd', resultId: 0, rowCount: 2, truncated: false })
+    state = engine(state, { ...of('one'), type: 'resultStart', resultId: 1, columns: [column] })
+    state = engine(state, stopped, 70)
+    expect(state.tabs[0].results).toMatchObject([{ resultId: 0, done: true }, { resultId: 1, done: true, partial: true }])
+    expect(state.tabs[0].results[0].partial).toBeUndefined()
   })
 
   it('tells the tab in front and leaves the other idle ones as they were', () => {
@@ -165,6 +180,94 @@ describe('the engine stopping', () => {
     state = engine(started(state, 'two', 80), { type: 'ready', duckdbVersion: 'v1', database: 'memory' })
     expect(state.engine.state).toBe('ready')
     expect(state.tabs[0]).toMatchObject({ runId: 'two', status: 'running', messages: [], results: [] })
+  })
+})
+
+describe('a page that connects to an engine that was already running', () => {
+  const told = (state: AppState, ...tabIds: string[]): AppState => engine(state, { type: 'transactions', tabIds })
+  const open = (state: AppState): boolean[] => state.tabs.map((tab) => tab.transaction)
+
+  it('learns which of its query windows are inside a transaction', () => {
+    const state = reducer(initialState(), { type: 'newTab', id: 'second' })
+    expect(open(state)).toEqual([false, false])
+    // One the page has no window for is not its to note.
+    expect(open(told(state, 'second', 'gone'))).toEqual([false, true])
+  })
+
+  it('goes by the end of a run in a window that has run something since', () => {
+    let state = reducer(initialState(), { type: 'newTab', id: 'second' })
+    // The first has committed meanwhile, and the second is in the middle of a run that will say.
+    state = started(state, 'commit')
+    state = engine(state, { ...of('commit'), type: 'runEnd', status: 'ok', elapsedMs: 1, database: 'memory', transaction: false })
+    state = reducer(state, { type: 'runStarted', tabId: 'second', runId: 'busy', now: 0 })
+    expect(open(told(state, 'first', 'second'))).toEqual([false, false])
+  })
+
+  it('finds the transactions of windows that did not come back', () => {
+    const state = reducer(initialState(), { type: 'newTab', id: 'second' })
+    expect(strayTransactions(state.tabs, ['second', 'gone', 'first'])).toEqual(['gone'])
+    expect(strayTransactions(state.tabs, [])).toEqual([])
+  })
+})
+
+describe('Tab moving out of the editor', () => {
+  const bar = (state: AppState): string =>
+    renderToStaticMarkup(
+      createElement(StatusBar, { engine: state.engine, tab: state.tabs[0], notice: state.notice, tabMovesFocus: state.tabMovesFocus })
+    )
+
+  it('is said in the status bar until it is turned off, whatever else is said there', () => {
+    let state = initialState()
+    expect(bar(state)).not.toContain('Tab moves focus')
+
+    state = reducer(state, { type: 'tabMovesFocus', on: true })
+    expect(state.notice).toMatchObject({ text: expect.stringContaining('Tab now moves out of the editor'), error: true })
+    expect(bar(state)).toContain('Tab moves focus')
+
+    // Each of these clears or replaces what the bar said before.
+    state = started(state, 'one')
+    state = engine(state, { ...of('one'), type: 'runEnd', status: 'ok', elapsedMs: 1, database: 'memory' })
+    state = reducer(state, { type: 'newTab', id: 'second' })
+    state = reducer(state, { type: 'activate', id: 'first' })
+    state = reducer(state, { type: 'closeTab', id: 'second', replacementId: 'third' })
+    state = reducer(state, { type: 'notice', notice: { text: 'Formatted.', error: false } })
+    expect(state.tabMovesFocus).toBe(true)
+    expect(bar(state)).toContain('Formatted.')
+    expect(bar(state)).toContain('Tab moves focus')
+
+    state = reducer(state, { type: 'tabMovesFocus', on: false })
+    expect(state.notice).toEqual({ text: 'Tab indents again and takes a suggestion.', error: false })
+    expect(bar(state)).not.toContain('Tab moves focus')
+  })
+})
+
+describe('waiting for a dialog to be closed', () => {
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => void vi.useRealTimers())
+
+  it('is over at once when none is open', async () => {
+    let done = false
+    void dialogsClosed(() => false).then(() => (done = true))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(done).toBe(true)
+  })
+
+  it('lasts until the dialog is closed, and what waits behind it keeps its order', async () => {
+    let open = true
+    const opened: string[] = []
+    // As files to open take their turns: each waits for the dialog, then for the one before it.
+    let turn = Promise.resolve()
+    for (const path of ['a.sql', 'b.sql']) {
+      turn = turn.then(async () => {
+        await dialogsClosed(() => open, 200)
+        opened.push(path)
+      })
+    }
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(opened).toEqual([])
+    open = false
+    await vi.advanceTimersByTimeAsync(200)
+    expect(opened).toEqual(['a.sql', 'b.sql'])
   })
 })
 

@@ -123,8 +123,8 @@ function afterOptions(sql: string): string | null {
     const name = /^[a-z_]+/i.exec(rest)
     if (!name) return null
     rest = body(rest.slice(name[0].length))
-    // An option may have a value: a word, a number or a string.
-    const value = /^(?:[a-z_]+|\d+|'[^']*')/i.exec(rest)
+    // An option may have a value: a word, a number, a string or a name in double quotes.
+    const value = /^(?:[a-z_]+|\d+|'[^']*'|"[^"]*")/i.exec(rest)
     if (value) rest = body(rest.slice(value[0].length))
     if (rest.startsWith(')')) return rest.slice(1)
     if (!rest.startsWith(',')) return null
@@ -153,7 +153,8 @@ export function estimateOf(statement: string): Estimate {
   const explain = /^explain\b/i.exec(sql)
   if (explain) {
     sql = body(sql.slice(explain[0].length))
-    const analyze = /^analyze\b/i.exec(sql)
+    // DuckDB takes either spelling.
+    const analyze = /^analy[sz]e\b/i.exec(sql)
     if (analyze) sql = body(sql.slice(analyze[0].length))
     sql = body(afterOptions(sql) ?? sql)
   }

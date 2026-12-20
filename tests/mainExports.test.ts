@@ -1,7 +1,9 @@
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { open } from 'node:fs/promises'
+import type { FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import {
   abandonExports,
   endExport,
@@ -29,6 +31,26 @@ const folder = (): string => {
   return path
 }
 
+/**
+ * Makes every file take at most `atMost` bytes for each call to write, as a
+ * disk that is filling up does. Gives what puts it back as it was.
+ */
+async function shortWrites(atMost: number): Promise<() => void> {
+  // The class of an open file is not exported, so it is taken from a file that is open.
+  const probe = await open(join(folder(), 'probe'), 'w')
+  const handles = Object.getPrototypeOf(probe) as FileHandle
+  await probe.close()
+  const real = handles.write as (this: FileHandle, ...args: unknown[]) => Promise<{ bytesWritten: number }>
+  const spy = vi.spyOn(handles, 'write').mockImplementation(async function (this: FileHandle, ...args: unknown[]) {
+    const [data, offset, length, position] = args as [string | Uint8Array, number?, number?, number?]
+    if (atMost === 0) return { bytesWritten: 0, buffer: data }
+    // Text given as it is has no length to cut, so only its first bytes are written.
+    if (typeof data === 'string') return real.call(this, Buffer.from(data).subarray(0, atMost))
+    return real.call(this, data, offset, Math.min(length ?? data.length, atMost), position)
+  } as unknown as typeof handles.write)
+  return () => spy.mockRestore()
+}
+
 const failure = (code: string): NodeJS.ErrnoException => Object.assign(new Error(code), { code })
 
 describe('a text file being saved', () => {
@@ -46,6 +68,34 @@ describe('a text file being saved', () => {
     expect(readdirSync(out)).toEqual(['results.csv'])
     expect(readFileSync(path, 'utf8')).toBe('a,b\n1,2\n')
     expect(exportsBusy()).toBe(false)
+  })
+
+  it('writes all of the text when a write takes only some of it', async () => {
+    const path = join(folder(), 'results.csv')
+    const id = await startExport(path)
+    const restore = await shortWrites(5)
+    try {
+      await writeExport(id, 'name,town\n')
+      // Characters of more than one byte: what a write takes is counted in bytes.
+      await writeExport(id, 'Åsa,Malmö\n鴨,€\n')
+    } finally {
+      restore()
+    }
+    await endExport(id, true)
+    expect(readFileSync(path, 'utf8')).toBe('name,town\nÅsa,Malmö\n鴨,€\n')
+  })
+
+  it('fails rather than report a file as saved when nothing more can be written', async () => {
+    const out = folder()
+    const id = await startExport(join(out, 'results.csv'))
+    const restore = await shortWrites(0)
+    try {
+      await expect(writeExport(id, 'a,b\n')).rejects.toThrow('could not be written in full')
+    } finally {
+      restore()
+    }
+    await endExport(id, false)
+    expect(readdirSync(out)).toEqual([])
   })
 
   it('leaves nothing behind, and the file that was there as it was, when it is not kept', async () => {

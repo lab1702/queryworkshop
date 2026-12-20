@@ -1,11 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DuckDBInstance } from '@duckdb/node-api'
 import { openTransaction, shutDown } from '../src/engine/closing'
 import { EngineSession } from '../src/engine/session'
-import type { RunEvent } from '../src/shared/protocol'
+import type { EngineEvent, RunEvent } from '../src/shared/protocol'
 import { closeWarnings, NO_RISKS, readCloseRisks } from '../src/shared/closing'
 
 let session: EngineSession | undefined
@@ -109,6 +109,94 @@ describe('openTransaction', () => {
     const events: RunEvent[] = []
     await session.run({ type: 'run', tabId: 'tab', runId: 'after', sql: 'SELECT 1', database: 'gone' }, (event) => events.push(event))
     expect(events.at(-1)).toMatchObject({ type: 'runEnd', status: 'error' })
+  })
+})
+
+describe('a page that connects to the engine', () => {
+  /** The page's end of a port, as the engine sees it. */
+  class FakePort {
+    readonly posted: EngineEvent[] = []
+    closed = false
+    postMessage(event: EngineEvent): void {
+      this.posted.push(event)
+    }
+    on(): void {}
+    start(): void {}
+    close(): void {
+      this.closed = true
+    }
+  }
+
+  const parent = process as unknown as { parentPort?: unknown }
+  afterEach(() => {
+    delete parent.parentPort
+    vi.doUnmock('../src/engine/session')
+    vi.resetModules()
+  })
+
+  /**
+   * Starts the engine's entry point over a session that holds the given transactions.
+   * Returns what hands it the port of a page that has connected.
+   */
+  async function startEngine(tabsInTransaction: () => Promise<string[]>): Promise<(port: FakePort) => Promise<void>> {
+    let onMessage: (message: { data: unknown; ports: FakePort[] }) => void = () => undefined
+    parent.parentPort = { on: (_event: 'message', listener: typeof onMessage) => (onMessage = listener), postMessage: () => undefined }
+    const stub = {
+      duckdbVersion: 'v1',
+      database: 'memory',
+      cancelAll: () => undefined,
+      catalog: async () => [],
+      vocabulary: async () => ({ keywords: [], functions: [] }),
+      tabsInTransaction
+    }
+    vi.resetModules()
+    vi.doMock('../src/engine/session', () => ({ EngineSession: { open: async () => stub } }))
+    await import('../src/engine/index')
+    return async (port) => {
+      onMessage({ data: null, ports: [port] })
+      // Long enough for everything the engine says as a page connects.
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+  }
+
+  it('is told which query windows are inside a transaction', async () => {
+    const connect = await startEngine(async () => ['tab'])
+    const port = new FakePort()
+    await connect(port)
+    expect(port.posted[0]).toEqual({ type: 'ready', duckdbVersion: 'v1', database: 'memory' })
+    expect(port.posted).toContainEqual({ type: 'transactions', tabIds: ['tab'] })
+  })
+
+  it('is told nothing of transactions when there are none', async () => {
+    const connect = await startEngine(async () => [])
+    const port = new FakePort()
+    await connect(port)
+    expect(port.posted.map((event) => event.type)).toEqual(['ready', 'catalog', 'vocabulary'])
+  })
+
+  it('is told the rest when the transactions cannot be read', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const connect = await startEngine(async () => {
+      throw new Error('no answer')
+    })
+    const port = new FakePort()
+    await connect(port)
+    expect(port.posted.map((event) => event.type)).toEqual(['ready', 'catalog', 'vocabulary'])
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining('inside a transaction'), expect.any(Error))
+    logged.mockRestore()
+  })
+
+  it('is told again when it connects anew, as after a reload, and the page before it is not', async () => {
+    let held: string[] = []
+    const connect = await startEngine(async () => held)
+    const first = new FakePort()
+    await connect(first)
+    held = ['tab']
+    const second = new FakePort()
+    await connect(second)
+    expect(first.closed).toBe(true)
+    expect(first.posted).not.toContainEqual(expect.objectContaining({ type: 'transactions' }))
+    expect(second.posted).toContainEqual({ type: 'transactions', tabIds: ['tab'] })
   })
 })
 

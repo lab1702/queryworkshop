@@ -88,6 +88,7 @@ describe('export', () => {
     expect(formatOf('/tmp/a.json')).toBe('json')
     expect(formatOf('a.tsv')).toBe('tsv')
     expect(formatOf('a.txt')).toBe('tsv')
+    expect(formatOf('a.tab')).toBe('tsv')
     expect(formatOf('C:\\out\\a.Parquet')).toBe('parquet')
     expect(formatOf('/some.dir/noextension')).toBe('csv')
     expect(formatOf('a.xlsx')).toBe('csv')

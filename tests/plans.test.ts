@@ -75,6 +75,16 @@ describe('estimateOf', () => {
     expect(estimateOf('explain (format json')).toEqual({ kind: 'plan', sql: '(format json' })
   })
 
+  it('reads the other spelling of ANALYZE, and an option value in double quotes', () => {
+    const plan = { kind: 'plan', sql: 'insert into t values (3)' }
+    expect(estimateOf('EXPLAIN ANALYSE insert into t values (3)')).toEqual(plan)
+    expect(estimateOf('explain /* c */ analyse (format json) insert into t values (3)')).toEqual(plan)
+    expect(estimateOf('explain (format "json") insert into t values (3)')).toEqual(plan)
+    expect(estimateOf('explain (analyse, format "json") insert into t values (3)')).toEqual(plan)
+    // A word that only starts like it is the statement's own.
+    expect(estimateOf('explain analysed')).toEqual({ kind: 'plan', sql: 'analysed' })
+  })
+
   it('knows the statements that have no plan, and USE', () => {
     expect(estimateOf('use other')).toEqual({ kind: 'use' })
     expect(estimateOf("ATTACH 'x.duckdb'")).toEqual({ kind: 'skip', word: 'ATTACH' })

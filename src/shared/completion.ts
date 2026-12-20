@@ -268,13 +268,17 @@ function skipNames(tokens: Token[], open: number, end: number): number {
   return i < end && isPunct(tokens[i], ')') ? i + 1 : -1
 }
 
-/** Finds the tables a statement reads from or writes to, and the names it defines in WITH. */
+/**
+ * Finds the tables a statement reads from or writes to, and the names it
+ * defines in WITH. `typed` is the word the cursor is in, if it is in one.
+ */
 function readStatement(
   tokens: Token[],
   inside: Int32Array,
   start: number,
   end: number,
-  reserved: Set<string>
+  reserved: Set<string>,
+  typed: Token | undefined
 ): { references: TableReference[]; ctes: CommonTable[] } {
   const references: TableReference[] = []
   const ctes: CommonTable[] = []
@@ -309,7 +313,8 @@ function readStatement(
     let alias: string | null = null
     if (i < end && tokens[i].word === 'as') i++
     if (i < end && canBeAlias(tokens[i])) {
-      alias = tokens[i].value
+      // The word being typed is not an alias yet: it may be the start of WHERE or JOIN.
+      if (tokens[i] !== typed) alias = tokens[i].value
       i++
       // Column aliases: FROM t AS x(a, b).
       if (isPunct(tokens[i], '(') && i < end) i = skipBrackets(tokens, i, end)
@@ -533,7 +538,7 @@ export function complete(sql: string, offset: number, context: CompletionContext
   while (start > 0 && !isPunct(tokens[start - 1], ';')) start--
   let end = Math.max(before + 1, 0)
   while (end < tokens.length && !isPunct(tokens[end], ';')) end++
-  const { references, ctes } = readStatement(tokens, inside, start, end, suggestions.reservedWords)
+  const { references, ctes } = readStatement(tokens, inside, start, end, suggestions.reservedWords, typed)
 
   // After AS comes a new name, which only the user knows.
   if (previous?.word === 'as' && qualifiers.length === 0) return NOTHING(offset)

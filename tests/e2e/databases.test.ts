@@ -221,6 +221,10 @@ describe('database files', () => {
     await expect.poll(currentDatabase).toBe('memory')
     await app.close()
     await launch()
-    await expect(treeText()).resolves.not.toContain('shop')
+    // A database that was not forgotten is listed only once the app has tried to open it again and
+    // failed. That it does before it runs anything, so by the end of a query the tree is as it stays.
+    await runScript('select 1')
+    await status('Query executed successfully.')
+    expect(await treeText()).not.toContain('shop')
   })
 })

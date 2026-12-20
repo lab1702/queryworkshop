@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EngineSession } from '../src/engine/session'
 import type { CellValue, PlanNode, RunEvent } from '../src/shared/protocol'
+import { exportRows } from '../src/shared/results'
 
 let session: EngineSession | undefined
 let runCounter = 0
@@ -116,6 +117,54 @@ describe('EngineSession.run', () => {
     expect(rowsOf(events, 0)).toEqual([
       ['infinity', '-infinity', ['infinity', '2026-01-02'], { d: '-infinity' }, 'infinity', '9999-12-31']
     ])
+  })
+
+  it('does the same for a TIMESTAMP_S and a TIMESTAMP_MS without end or beginning', async () => {
+    const target = await open()
+    const sql =
+      "select 'infinity'::timestamp_s a, '-infinity'::timestamp_s b, 'infinity'::timestamp_ms c, '-infinity'::timestamp_ms d, " +
+      "['infinity'::timestamp_ms, '2026-01-02 03:04:05.678'::timestamp_ms] l, {'t': '-infinity'::timestamp_s} s, " +
+      "'2026-01-02 03:04:05'::timestamp_s last, 'infinity'::timestamp_ns n, 'infinity'::timestamptz z"
+    const [row] = rowsOf(await run(target, sql), 0)
+    expect(row).toEqual([
+      'infinity',
+      '-infinity',
+      'infinity',
+      '-infinity',
+      ['infinity', '2026-01-02 03:04:05.678'],
+      { t: '-infinity' },
+      '2026-01-02 03:04:05',
+      'infinity',
+      'infinity'
+    ])
+    // The same text DuckDB gives when asked for it.
+    const cast = await run(target, `select a::varchar, b::varchar, c::varchar, d::varchar from (${sql})`)
+    expect(rowsOf(cast, 0)).toEqual([row.slice(0, 4)])
+  })
+
+  it('keeps a struct field called __proto__, whatever it holds and however deep the struct is', async () => {
+    const events = await run(
+      await open(),
+      "select {'__proto__': 1::bigint, 'k': 2} p, {'__proto__': {'x': 1}, 'b': [1]} n, [{'__proto__': 'v'}] l, " +
+        "map {1: {'__proto__': null, 'z': true}} m, [{'__proto__': [1.5::float]}]::struct(\"__proto__\" float[])[1] a, " +
+        'null::struct("__proto__" integer) e'
+    )
+    expect(end(events).status).toBe('ok')
+    const shown =
+      '[{"__proto__":"1","k":2},{"__proto__":{"x":1},"b":[1]},[{"__proto__":"v"}],' +
+      '[{"key":1,"value":{"__proto__":null,"z":true}}],[{"__proto__":[1.5]}],null]'
+    expect(JSON.stringify(rowsOf(events, 0)[0])).toBe(shown)
+    // The field is one of the value's own, so it is still there on the other side of the message port.
+    const [row] = rowsOf(structuredClone(events), 0)
+    expect(JSON.stringify(row)).toBe(shown)
+    expect(Object.entries(row[0] as object)).toEqual([
+      ['__proto__', '1'],
+      ['k', 2]
+    ])
+    // And in a file the result is saved to.
+    const { columns } = ofType(events, 'resultStart')[0]
+    expect(exportRows('ndjson', columns.slice(0, 2), [row], 0, 1)).toBe('{"p":{"__proto__":1,"k":2},"n":{"__proto__":{"x":1},"b":[1]}}\n')
+    expect(exportRows('tsv', columns.slice(0, 1), [row], 0, 1)).toBe('"{""__proto__"":""1"",""k"":2}"\n')
   })
 
   it('sends an INTERVAL as DuckDB writes it, also inside a list or struct', async () => {
@@ -345,7 +394,8 @@ describe('EngineSession plans', () => {
     expect(names(plans[1].plan.root).some((name) => name.includes('SCAN'))).toBe(true)
     expect(ofType(events, 'resultStart')).toEqual([])
     expect(end(events).status).toBe('ok')
-    expect(messages(events).join('\n')).toContain('3 estimated plans')
+    // It does not say that nothing was run: to plan a statement DuckDB opens the files it names.
+    expect(messages(events)).toEqual(['(3 estimated plans; no statement was executed)'])
     // Nothing was deleted.
     expect(rowsOf(await run(target, 'select count(*) from t'), 0)).toEqual([['1000']])
   })
@@ -461,6 +511,51 @@ describe('EngineSession plans', () => {
     await run(target, 'rollback')
     const events = await run(target, "select current_setting('enable_profiling') as p, current_setting('profiling_output') as o")
     expect(rowsOf(events, 0)).toEqual([[null, '']])
+  })
+
+  it('answers an EXPLAIN ANALYZE as text in the run that rolls a failed transaction back, and plans what follows', async () => {
+    const target = await open()
+    await run(target, 'create table t (id integer primary key)')
+    const fail = 'begin; insert into t values (1); insert into t values (1)'
+    const answer = (events: RunEvent[]): string => String(rowsOf(events, 0)[0][1]).trimStart()
+    // Profiling cannot be turned off in the failed transaction, and is still on when the next run starts.
+    expect(end(await planned(target, fail, 'actual')).status).toBe('error')
+    const plain = await run(target, 'rollback; explain analyze select 1')
+    expect(end(plain).status).toBe('ok')
+    // Not the profile as JSON, which is what DuckDB answers with while profiling is on.
+    expect(answer(plain)).not.toMatch(/^[{[]/)
+
+    expect(end(await planned(target, fail, 'actual')).status).toBe('error')
+    const events = await planned(target, 'rollback; explain analyze select 1; select 2 as two', 'actual')
+    expect(end(events).status).toBe('ok')
+    expect(answer(events)).not.toMatch(/^[{[]/)
+    // From the ROLLBACK on the settings can be changed again, so what follows it has its plan.
+    expect(ofType(events, 'plan').map((event) => event.plan.sql)).toEqual(['select 2 as two'])
+    expect(rowsOf(await run(target, "select current_setting('enable_profiling'), current_setting('profiling_output')"), 0)).toEqual([[null, '']])
+  })
+
+  it("leaves the profile of the user's own query in the file they named for it", async () => {
+    const target = await open()
+    const dir = mkdtempSync(join(tmpdir(), 'querywright-profile-test-'))
+    try {
+      const mine = join(dir, 'mine.json').replaceAll('\\', '/')
+      await run(target, `set enable_profiling = 'json'; set profiling_output = '${mine}'`)
+      await run(target, 'select 42 as user_query_marker from range(10)')
+      // What is asked of the connection after a run, and around it, writes no profile over that one.
+      expect(await target.openTransaction('tab')).toBe(false)
+      expect(await target.useDatabase('tab', 'memory')).toBe('memory')
+      expect(await target.tabsInTransaction()).toEqual([])
+      expect(readFileSync(mine, 'utf8')).toContain('user_query_marker')
+      // Nor over the one before a run that asks for actual plans, which are written elsewhere.
+      expect(ofType(await planned(target, 'select 1', 'actual'), 'plan')).toHaveLength(1)
+      expect(readFileSync(mine, 'utf8')).toContain('user_query_marker')
+      const events = await run(target, "select current_setting('enable_profiling') as p, current_setting('profiling_output') as o")
+      expect(rowsOf(events, 0)).toEqual([['json', mine]])
+    } finally {
+      target.close()
+      session = undefined
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+    }
   })
 
   it('puts back profiling settings the user had made', async () => {
@@ -656,6 +751,31 @@ describe('EngineSession.exportParquet', () => {
     const running = run(target, 'select count(*) from range(30000000) a, range(20) b')
     await expect(save(target, 'select 1', 'refused.parquet')).rejects.toThrow(/running in this query window/)
     await running
+  })
+})
+
+describe('EngineSession.tabsInTransaction', () => {
+  it('names the query windows that are inside a transaction, a failed one included', async () => {
+    const target = await open()
+    expect(await target.tabsInTransaction()).toEqual([])
+    await run(target, 'select 1', 'idle')
+    await run(target, 'begin', 'open')
+    await run(target, 'begin; select * from nope', 'failed')
+    expect((await target.tabsInTransaction()).sort()).toEqual(['failed', 'open'])
+    await run(target, 'rollback', 'failed')
+    expect(await target.tabsInTransaction()).toEqual(['open'])
+    // Asking leaves the windows free, and gives none a connection it did not have.
+    expect(end(await run(target, 'commit', 'open')).status).toBe('ok')
+    expect(await target.tabsInTransaction()).toEqual([])
+  })
+
+  it('asks a window that is running something once that has finished', async () => {
+    const target = await open()
+    await run(target, 'select 1', 'busy')
+    const running = run(target, 'begin; select count(*) from range(200000000) t(i) where i % 7 = 3', 'busy')
+    const asked = target.tabsInTransaction()
+    expect(end(await running).status).toBe('ok')
+    expect(await asked).toEqual(['busy'])
   })
 })
 

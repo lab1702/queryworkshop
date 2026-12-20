@@ -116,16 +116,55 @@ export function activeCell(selection: GridSelection): GridCell {
 /**
  * The selection after a key that moves: `to` says where the key takes the
  * keyboard from the cell it is given. With Shift the selection is extended
- * from where it started, by moving the end it reaches to.
+ * from where it started, by moving the end it reaches to. Whole columns stay
+ * whole columns when only the column moved, and whole rows stay whole rows when
+ * only the row moved, with the keyboard still at their top or their left.
  */
+/**
+ * Whole columns as they are now: their rows reach to the last row there is,
+ * which may be more than when they were picked, as rows were still arriving.
+ */
+export function upToDate(selection: GridSelection | null, lastRow: number): GridSelection | null {
+  return selection?.allRows ? { ...selection, focus: { ...selection.focus, row: lastRow } } : selection
+}
+
 export function movedSelection(
   selection: GridSelection | null,
   extend: boolean,
   to: (from: GridCell) => GridCell
 ): GridSelection {
-  if (extend && selection) return { anchor: selection.anchor, focus: to(selection.focus) }
+  if (extend && selection) {
+    const { anchor, active, allRows } = selection
+    const focus = to(selection.focus)
+    const sameRow = focus.row === selection.focus.row
+    const sameColumn = focus.column === selection.focus.column
+    // A key that could not move, as at an edge, changes nothing.
+    if (sameRow && sameColumn) return selection
+    if (sameRow && allRows) {
+      return { anchor, focus, active: { row: activeCell(selection).row, column: focus.column }, allRows: true }
+    }
+    // The keyboard is left of where whole rows end; in a block it is where the block ends.
+    if (sameColumn && active && active.column !== focus.column) {
+      return { anchor, focus, active: { row: focus.row, column: active.column } }
+    }
+    return { anchor, focus }
+  }
   const cell = to(selection ? activeCell(selection) : { row: 0, column: 0 })
   return { anchor: cell, focus: cell }
+}
+
+/**
+ * The width a column starts with: enough for its name and for the values in
+ * the first rows, but no more than MAX_AUTO_CHARS characters. A name can be as
+ * long as the expression it stands for, and the header cuts a long one short.
+ */
+export function autoColumnWidth(column: ColumnInfo, index: number, rows: CellValue[][]): number {
+  let chars = Math.max(Math.min(column.name.length, MAX_AUTO_CHARS), 4)
+  const sample = Math.min(rows.length, SAMPLE_ROWS)
+  for (let r = 0; r < sample; r++) {
+    chars = Math.max(chars, Math.min(formatCell(rows[r][index]).length, MAX_AUTO_CHARS))
+  }
+  return Math.round(chars * 7.3 + 18)
 }
 
 /**
@@ -292,15 +331,7 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
   // Sized once from the header and the first rows to arrive.
   const hasRows = rowCount > 0
   const autoWidths = useMemo(
-    () =>
-      columns.map((column, c) => {
-        let chars = Math.max(column.name.length, 4)
-        const sample = Math.min(rows.length, SAMPLE_ROWS)
-        for (let r = 0; r < sample; r++) {
-          chars = Math.max(chars, Math.min(formatCell(rows[r][c]).length, MAX_AUTO_CHARS))
-        }
-        return Math.round(chars * 7.3 + 18)
-      }),
+    () => columns.map((column, c) => autoColumnWidth(column, c, rows)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [columns, hasRows]
   )
@@ -352,15 +383,21 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     handle.addEventListener('pointercancel', stop)
   }
 
-  /** Scrolls just far enough to bring a cell out from under the edges and the frozen header and row numbers. */
-  const reveal = (cell: GridCell): void => {
+  /**
+   * Scrolls just far enough to bring a cell out from under the edges and the frozen header and
+   * row numbers: up and down when `toRow`, sideways when `toColumn`.
+   */
+  const reveal = (cell: GridCell, toRow = true, toColumn = true): void => {
     const scroller = scrollerRef.current
     if (!scroller) return
     const top = cell.row * ROW_HEIGHT
-    if (top < scroller.scrollTop) scroller.scrollTop = top
+    if (!toRow) {
+      // Stays where it is.
+    } else if (top < scroller.scrollTop) scroller.scrollTop = top
     else if (top + ROW_HEIGHT > scroller.scrollTop + scroller.clientHeight - HEADER_HEIGHT) {
       scroller.scrollTop = top + ROW_HEIGHT - scroller.clientHeight + HEADER_HEIGHT
     }
+    if (!toColumn) return
     let left = 0
     for (let c = 0; c < cell.column; c++) left += widths[c]
     const room = scroller.clientWidth - ROW_NUMBER_WIDTH
@@ -518,7 +555,8 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     }
     else if (!event.altKey && rowCount > 0 && columns.length > 0 && moveKeys.has(key)) {
       const page = Math.max(1, Math.floor((viewHeight - HEADER_HEIGHT) / ROW_HEIGHT) - 1)
-      const next = movedSelection(selection, event.shiftKey, (from) => {
+      const current = upToDate(selection, lastRow)
+      const next = movedSelection(current, event.shiftKey, (from) => {
         let { row, column } = from
         if (!selection) {
           // The first key press only puts the selection somewhere.
@@ -538,7 +576,13 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
         return { row: Math.max(0, Math.min(lastRow, row)), column: Math.max(0, Math.min(lastColumn, column)) }
       })
       select(next)
-      reveal(next.focus)
+      // The cell the keyboard is on, which for whole columns and rows is not at their far end.
+      const now = activeCell(next)
+      const was = current ? activeCell(current) : null
+      // Whole columns and rows are followed only the way the key moved them: the grid stays where
+      // it was scrolled to the other way, and all of it stays put for a key that moved nothing.
+      if (next.active && was) reveal(now, now.row !== was.row, now.column !== was.column)
+      else reveal(now)
     } else return
     event.preventDefault()
   }

@@ -5,6 +5,8 @@ interface Props {
   engine: EngineInfo
   tab: QueryTab
   notice: Notice | null
+  /** True while Tab moves out of the editor and does not indent. */
+  tabMovesFocus: boolean
 }
 
 function clock(ms: number): string {
@@ -19,9 +21,9 @@ function statusText(engine: EngineInfo, tab: QueryTab): string {
     case 'running':
       return tab.planOnly ? 'Estimating plan…' : 'Executing query…'
     case 'ok':
-      return tab.planOnly ? 'Estimated plan displayed. Nothing was run.' : 'Query executed successfully.'
+      return tab.planOnly ? 'Estimated plan displayed. No statement was executed.' : 'Query executed successfully.'
     case 'error':
-      return tab.planOnly ? 'Estimated plan completed with errors. Nothing was run.' : 'Query completed with errors.'
+      return tab.planOnly ? 'Estimated plan completed with errors. No statement was executed.' : 'Query completed with errors.'
     case 'cancelled':
       return 'Query was cancelled.'
     case 'idle':
@@ -31,7 +33,7 @@ function statusText(engine: EngineInfo, tab: QueryTab): string {
 }
 
 /** The yellow SSMS-style bar under the query window. */
-export function StatusBar({ engine, tab, notice }: Props) {
+export function StatusBar({ engine, tab, notice, tabMovesFocus }: Props) {
   const running = tab.status === 'running'
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -51,6 +53,15 @@ export function StatusBar({ engine, tab, notice }: Props) {
         {notice ? notice.text : statusText(engine, tab)}
       </span>
       <span className="status-spacer" />
+      {/* Said for as long as it is so, whatever else the bar has to say meanwhile. */}
+      {tabMovesFocus && (
+        <span
+          className="status-item"
+          title="Tab moves out of the editor to the rest of the window. Ctrl+Shift+M makes it indent again."
+        >
+          Tab moves focus
+        </span>
+      )}
       <span className="status-item" title="Current database of this query window">
         {tab.database}
       </span>

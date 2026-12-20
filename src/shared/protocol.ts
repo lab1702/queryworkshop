@@ -194,6 +194,12 @@ export type RunEvent =
 export type EngineEvent =
   | RunEvent
   | { type: 'ready'; duckdbVersion: string; database: string }
+  /**
+   * The query windows that are inside a transaction, said to a page as it connects. A page
+   * that was reloaded has the windows it had, and the engine still has their connections and
+   * what they left open; the page would otherwise not know until a window's next run ended.
+   */
+  | { type: 'transactions'; tabIds: string[] }
   | { type: 'fatal'; text: string }
   | { type: 'catalog'; catalog: CatalogDatabase[] }
   | ({ type: 'formatted'; requestId: string } & FormatResult)

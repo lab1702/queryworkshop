@@ -121,6 +121,29 @@ describe('Open Recent', () => {
     expect((await recent())[0]).toBe(file('one.sql'))
   })
 
+  it('opens a file asked for while the value viewer is open once the viewer is closed', async () => {
+    // A file given through "Open with" reaches the page the same way as one picked here.
+    await page.keyboard.press('ControlOrMeta+N')
+    await expect.poll(activeTitle).toMatch(/^SQLQuery\d+\.sql$/)
+    const scratch = await activeTitle()
+    await page.keyboard.insertText('select 7 as n')
+    await page.keyboard.press('F5')
+    await status('Query executed successfully.')
+    await page.locator('.grid-row[data-row="0"] .grid-cell[data-column="0"]').dblclick()
+    await page.locator('dialog.value-viewer').waitFor()
+
+    await clickRecent(file('one.sql'))
+    // Long enough for the file to have been opened, were it not waiting for the viewer.
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(await activeTitle()).toBe(scratch)
+    await page.keyboard.press('Escape')
+    await expect.poll(activeTitle).toBe('one.sql')
+
+    await page.locator('.doc-tabs [role="tab"]', { hasText: scratch }).click()
+    await page.keyboard.press('ControlOrMeta+F4')
+    await expect.poll(tabTitles).not.toContain(scratch)
+  })
+
   it('is still there after a restart, and goes to a database that is open', async () => {
     await app.close()
     await launch()

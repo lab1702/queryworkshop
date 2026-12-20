@@ -210,18 +210,47 @@ describe('copying from the grid', () => {
     await expectCopied('bob')
   })
 
+  it('adds the next column with Shift and an arrow key, and stays at the top', async () => {
+    await page.locator('.grid-hcell', { hasText: 'id' }).click()
+    await page.keyboard.press('Shift+ArrowRight')
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied(`1\tann${eol}2\tbob${eol}3\tcy`)
+    // The keyboard is on the first row of the column added, not on the last.
+    const focus = page.locator('.grid-cell.is-focus')
+    expect(await focus.evaluate((element) => element.parentElement!.dataset.row)).toBe('0')
+    expect(await focus.getAttribute('data-column')).toBe('1')
+    // From there the arrow keys carry on as they do after a click on the header.
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied('bob')
+  })
+
   it('copies all of a column picked while rows were still arriving', async () => {
     await page.locator('.monaco-editor').first().click()
     await page.keyboard.press('ControlOrMeta+A')
-    await page.keyboard.insertText('select x from range(150000) t(x)')
+    // DuckDB works a small result out in one go, and it is all here before a click can land.
+    // With next to no room to keep rows in, it works them out as they are asked for, and
+    // the MD5 of a long text for each row makes that take seconds.
+    await page.keyboard.insertText(
+      "set streaming_buffer_size = '10KB'; select x from range(150000) t(x) where md5(repeat(x::varchar, 5000)) <> ''"
+    )
     await page.keyboard.press('F5')
-    // Picked as soon as there is a header, which is before the last rows are in.
-    await page.locator('.grid-hcell', { hasText: 'x' }).click()
+    // A click on a header does nothing until there are rows under it.
+    const header = page.locator('.grid-hcell', { hasText: 'x' })
+    await header.waitFor()
+    await cell(0, 0).waitFor()
+    await header.click()
+    // Still running after the click, so rows were still arriving when it landed.
+    expect(await page.locator('.status-bar .status-text').innerText()).toBe('Executing query…')
+    expect(Number(await page.locator('.grid').getAttribute('aria-rowcount'))).toBeLessThan(150001)
     await status('Query executed successfully.')
     await page.keyboard.press('ControlOrMeta+C')
     await expect.poll(async () => (await copied())?.split(eol).length).toBe(150000)
     await app.evaluate(() => delete (globalThis as { copiedText?: string }).copiedText)
-    await run("select * from (values (1, 'ann', null), (2, 'bob', 'x'), (3, 'cy', 'y')) t(id, name, note) order by id")
+    await run(
+      'reset streaming_buffer_size; ' +
+        "select * from (values (1, 'ann', null), (2, 'bob', 'x'), (3, 'cy', 'y')) t(id, name, note) order by id"
+    )
   })
 
   it('moves and extends the selection with the keyboard', async () => {

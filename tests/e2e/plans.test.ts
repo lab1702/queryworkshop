@@ -63,7 +63,7 @@ describe('Execution plans', () => {
     await type('delete from plan_t; select g, count(*) from plan_t where id > 5 group by g')
     await page.keyboard.press('ControlOrMeta+L')
     await page.getByTestId('plans').waitFor()
-    await status('Estimated plan displayed. Nothing was run.')
+    await status('Estimated plan displayed. No statement was executed.')
     expect(await page.locator('.status-bar').innerText()).not.toMatch(/\brows?\b/)
     expect(await selectedPane()).toBe('Execution Plan')
     await expect.poll(() => page.locator('.plan').count()).toBe(2)
@@ -74,7 +74,7 @@ describe('Execution plans', () => {
     // One line into each operator but the first.
     expect(await second.locator('.plan-lines > path').count()).toBe((await second.locator('.plan-node').count()) - 1)
     await page.getByRole('tab', { name: 'Messages' }).click()
-    expect(await page.getByTestId('messages').innerText()).toContain('2 estimated plans; nothing was run')
+    expect(await page.getByTestId('messages').innerText()).toContain('2 estimated plans; no statement was executed')
     // The delete was not run.
     await execute('select count(*) as n from plan_t')
     await page.locator('.grid-cell', { hasText: /^5000$/ }).first().waitFor()
@@ -153,7 +153,7 @@ describe('Execution plans', () => {
   it('says why a statement has no estimated plan', async () => {
     await type('select * from no_such_plan_table')
     await page.keyboard.press('ControlOrMeta+L')
-    await status('Estimated plan completed with errors. Nothing was run.')
+    await status('Estimated plan completed with errors. No statement was executed.')
     expect(await selectedPane()).toBe('Messages')
     expect(await page.getByTestId('messages').innerText()).toContain('No plan for: select * from no_such_plan_table')
   })

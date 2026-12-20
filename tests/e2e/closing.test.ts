@@ -3,17 +3,25 @@
  * question when something would, and with every database file written and
  * released. The native question is replaced by a stub that gives a prepared
  * answer and remembers what was asked.
+ *
+ * Every test launches the app for itself, and whatever it leaves running is
+ * closed after it, so a test that fails does not leave a window for the next
+ * one to stumble over. What the tests do share is on disk: the first one makes
+ * the database and writes the rows that the later ones count.
  */
+import type { ChildProcess } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { _electron as electron } from 'playwright-core'
 import type { ElectronApplication, Page } from 'playwright-core'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
 const root = resolve(__dirname, '../..')
 
 let app: ElectronApplication
+/** The app the test under way launched. It is closed after the test if the test did not see to that. */
+let launched: { app: ElectronApplication; child: ChildProcess } | undefined
 let page: Page
 let userData: string
 let dataDir: string
@@ -36,6 +44,8 @@ async function launch(...buttons: number[]): Promise<void> {
     env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
   })
   const child = app.process()
+  // The process is kept too: an app that has closed can no longer be asked for it.
+  launched = { app, child }
   exited = new Promise((done) => child.once('exit', () => done()))
   await app.evaluate(
     ({ dialog }, { path, responses }) => {
@@ -83,8 +93,35 @@ beforeAll(() => {
   databaseFile = join(dataDir, 'ledger.duckdb')
 })
 
-afterAll(async () => {
-  await app?.close().catch(() => undefined)
+/** How long an app that is left running gets to close, and then to die, in milliseconds. */
+const CLOSE_MS = 15_000
+
+/** Whether the process ended within the time. */
+const endedWithin = (gone: Promise<void>, ms: number): Promise<boolean> =>
+  new Promise((done) => {
+    const timer = setTimeout(() => done(false), ms)
+    void gone.then(() => {
+      clearTimeout(timer)
+      done(true)
+    })
+  })
+
+// The app allows one instance for each profile: one that is left running would make the next launch quit at once.
+afterEach(async () => {
+  const left = launched
+  launched = undefined
+  if (!left) return
+  const { app: stillOpen, child } = left
+  if (child.exitCode !== null || child.signalCode !== null) return
+  const gone = new Promise<void>((done) => child.once('exit', () => done()))
+  // Not waited for: an app that asks before closing, or hangs, never answers.
+  void stillOpen.close().catch(() => undefined)
+  if (await endedWithin(gone, CLOSE_MS)) return
+  child.kill()
+  await endedWithin(gone, CLOSE_MS)
+})
+
+afterAll(() => {
   for (const dir of [userData, dataDir]) rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
 })
 
@@ -116,6 +153,8 @@ describe('closing the app', () => {
   })
 
   it('asks once before closing with a transaction open, and stays open on Cancel', async () => {
+    await launch(0)
+    await page.locator('.tree-label', { hasText: /^ledger$/ }).waitFor()
     await runScript('begin; insert into entries values (-2);')
     await closeWindow()
     await expect.poll(async () => (await asked()).length).toBe(1)
@@ -130,7 +169,10 @@ describe('closing the app', () => {
   })
 
   it('closes without a question once the transaction has ended', async () => {
+    await launch(0)
+    await page.locator('.tree-label', { hasText: /^ledger$/ }).waitFor()
     await runScript('begin; delete from entries where id = -2; rollback;')
+    // The stub answers Cancel, so the app only ends if the question is never asked.
     quit()
     await exited
     expect(existsSync(`${databaseFile}.wal`)).toBe(false)

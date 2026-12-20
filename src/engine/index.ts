@@ -52,6 +52,24 @@ async function pushVocabulary(session: EngineSession, force: boolean): Promise<v
   }
 }
 
+/**
+ * Tells the page that has just connected on `to` which query windows are inside a transaction,
+ * if any are. A page that was reloaded comes back with the windows it had, whose connections
+ * are still here with what they left open, and it must ask before closing loses that.
+ * `unwinding` is the work that was under way for the page before it: a run of its that was
+ * cancelled is over only once it has let go, and until then its window cannot be asked.
+ */
+async function pushTransactions(session: EngineSession, to: MessagePortMain, unwinding: Promise<void>[]): Promise<void> {
+  try {
+    await Promise.allSettled(unwinding)
+    const tabIds = await session.tabsInTransaction()
+    if (port === to && tabIds.length > 0) post({ type: 'transactions', tabIds })
+  } catch (error) {
+    // Left unanswered, this would never count as finished, and closing would wait on it for good.
+    console.error('Could not tell which query windows are inside a transaction:', error)
+  }
+}
+
 /** Runs a task and answers the request with its result or its error. */
 async function reply(requestId: string, task: () => Promise<unknown>, refresh?: EngineSession): Promise<void> {
   try {
@@ -174,8 +192,11 @@ process.parentPort.on('message', (message) => {
   if (!newPort || shuttingDown) return
 
   // A new port means the renderer (re)connected; the old one is dead, and so
-  // is every run it started: the new page knows nothing about them.
+  // is every run it started: the new page knows nothing about them. The tabs'
+  // connections stay, with any transaction left open in them, which the new
+  // page is told of below.
   void sessionReady.then((session) => session.cancelAll()).catch(() => undefined)
+  const unwinding = [...working]
   port?.close()
   port = newPort
   newPort.on('message', (event) => {
@@ -194,6 +215,7 @@ process.parentPort.on('message', (message) => {
       post({ type: 'ready', duckdbVersion: session.duckdbVersion, database: session.database })
       track(pushCatalog(session, true))
       track(pushVocabulary(session, true))
+      track(pushTransactions(session, newPort, unwinding))
     },
     (error) => {
       if (port !== newPort) return

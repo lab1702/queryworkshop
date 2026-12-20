@@ -6,6 +6,7 @@
 import { randomBytes } from 'node:crypto'
 import { open, rename, rm } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
+import { writeAll } from './textFiles'
 
 /** A name of its own, so it cannot be a file that is already there or one another save is writing. */
 export function partName(path: string): string {
@@ -19,6 +20,8 @@ interface OpenExport {
   /** Written here first, so a failed save does not leave half a file under the chosen name. */
   partPath: string
   file: FileHandle
+  /** How many bytes the file has been given so far, which is where the next text goes. */
+  written: number
 }
 
 const exportsOpen = new Map<number, OpenExport>()
@@ -42,14 +45,24 @@ export async function startExport(path: string): Promise<number> {
   const partPath = partName(path)
   const file = await open(partPath, 'wx')
   const id = nextExportId++
-  exportsOpen.set(id, { path, partPath, file })
+  exportsOpen.set(id, { path, partPath, file, written: 0 })
   return id
 }
 
+/**
+ * Adds the text to the end of the file: all of it, or it throws. One call to
+ * write may take only part of the text and say nothing, and the file would
+ * then be cut short and still be reported as saved.
+ */
 export async function writeExport(id: number, text: string): Promise<void> {
   const open = exportsOpen.get(id)
   if (!open) throw new Error('This file is no longer open for saving.')
-  await open.file.write(text)
+  // As bytes: what a write takes is counted in bytes, not in characters.
+  const bytes = Buffer.from(text, 'utf8')
+  const at = open.written
+  // Counted before the write, so text that is sent meanwhile goes after this and not over it.
+  open.written += bytes.length
+  await writeAll(open.file, bytes, at)
 }
 
 /** Closes the file, and gives it its name if it is to be kept or removes it if it is not. */

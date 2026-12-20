@@ -6,11 +6,13 @@ import { describe, expect, it } from 'vitest'
 import type { CatalogDatabase, CellValue, ColumnInfo } from '../src/shared/protocol'
 import {
   activeCell,
+  autoColumnWidth,
   columnSelection,
   columnWindow,
   copyCells,
   formatCell,
   movedSelection,
+  upToDate,
   rowSelection,
   wholeSelection
 } from '../src/renderer/src/components/Grid'
@@ -97,6 +99,21 @@ describe('columnWindow', () => {
   })
 })
 
+describe('autoColumnWidth', () => {
+  it('makes room for the name and for the values in the first rows', () => {
+    expect(autoColumnWidth(column('customer'), 0, [])).toBe(Math.round(8 * 7.3 + 18))
+    expect(autoColumnWidth(column('id'), 1, [[1, 'a longer value']])).toBe(Math.round(14 * 7.3 + 18))
+    expect(autoColumnWidth(column('id'), 0, [])).toBe(Math.round(4 * 7.3 + 18))
+  })
+
+  it('asks for no more for a long name than for a long value', () => {
+    // An expression without an alias is named after its text, which can be any length.
+    const widest = autoColumnWidth(column('v'), 0, [['x'.repeat(400)]])
+    expect(widest).toBe(Math.round(60 * 7.3 + 18))
+    expect(autoColumnWidth(column('case when ' + 'x'.repeat(400) + ' end'), 0, [])).toBe(widest)
+  })
+})
+
 describe('selecting whole columns, rows and everything', () => {
   it('puts the keyboard on the first row of a column, so it carries on from the top', () => {
     const selection = columnSelection(2, 2, 199_999)
@@ -157,11 +174,57 @@ describe('movedSelection', () => {
     })
   })
 
-  it('leaves a whole column selected on Shift with the down arrow', () => {
-    expect(movedSelection(columnSelection(2, 2, 9), true, down)).toEqual({
-      anchor: { row: 0, column: 2 },
-      focus: { row: 9, column: 2 }
+  it('keeps whole columns whole when rows have arrived since they were picked', () => {
+    const down19 = (from: { row: number; column: number }) => ({ row: Math.min(19, from.row + 1), column: from.column })
+    expect(movedSelection(upToDate(columnSelection(2, 2, 9), 19), true, down19)).toEqual(columnSelection(2, 2, 19))
+    expect(upToDate({ anchor: { row: 1, column: 1 }, focus: { row: 2, column: 2 } }, 19)).toEqual({
+      anchor: { row: 1, column: 1 },
+      focus: { row: 2, column: 2 }
     })
+  })
+
+  const up = (from: { row: number; column: number }) => ({ row: Math.max(0, from.row - 1), column: from.column })
+  const left = (from: { row: number; column: number }) => ({ row: from.row, column: Math.max(0, from.column - 1) })
+  const right = (from: { row: number; column: number }) => ({ row: from.row, column: Math.min(4, from.column + 1) })
+
+  it('leaves a whole column as it is on Shift with the down arrow', () => {
+    expect(movedSelection(columnSelection(2, 2, 9), true, down)).toEqual(columnSelection(2, 2, 9))
+  })
+
+  it('adds the next column to a whole column, and keeps the keyboard at the top', () => {
+    const moved = movedSelection(columnSelection(2, 2, 9), true, right)
+    // As Shift+click on the next header does: all the rows, also those still to arrive.
+    expect(moved).toEqual(columnSelection(2, 3, 9))
+    expect(moved.allRows).toBe(true)
+    expect(activeCell(moved)).toEqual({ row: 0, column: 3 })
+    expect(movedSelection(moved, true, left)).toEqual(columnSelection(2, 2, 9))
+  })
+
+  it('makes a block of a whole column that is cut short from the bottom', () => {
+    expect(movedSelection(columnSelection(2, 2, 9), true, up)).toEqual({
+      anchor: { row: 0, column: 2 },
+      focus: { row: 8, column: 2 }
+    })
+  })
+
+  it('adds the next row to a whole row, and keeps the keyboard at the left', () => {
+    const moved = movedSelection(rowSelection(3, 3, 4), true, down)
+    expect(moved).toEqual(rowSelection(3, 4, 4))
+    expect(activeCell(moved)).toEqual({ row: 4, column: 0 })
+    expect(movedSelection(rowSelection(3, 3, 4), true, right)).toEqual(rowSelection(3, 3, 4))
+  })
+
+  it('makes a block of a whole row that is cut short from the right', () => {
+    expect(movedSelection(rowSelection(3, 3, 4), true, left)).toEqual({
+      anchor: { row: 3, column: 0 },
+      focus: { row: 3, column: 3 }
+    })
+  })
+
+  it('takes a column or a row off everything, and keeps the keyboard at the near end', () => {
+    expect(movedSelection(wholeSelection(9, 4), true, left)).toEqual(columnSelection(0, 3, 9))
+    expect(movedSelection(wholeSelection(9, 4), true, up)).toEqual(rowSelection(0, 8, 4))
+    expect(movedSelection(wholeSelection(9, 4), true, down)).toEqual(wholeSelection(9, 4))
   })
 
   it('extends a block from where it started', () => {

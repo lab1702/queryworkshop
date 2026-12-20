@@ -202,6 +202,22 @@ describe('in an expression', () => {
     expect(labels('select | from orders order by 1', 'alias')).toEqual([])
   })
 
+  it('does not take the word being typed for an alias of the table before it', () => {
+    // It may be the start of WHERE or JOIN, and an alias that reads the same would be put first.
+    expect(labels('select * from orders wh|', 'alias')).toEqual([])
+    expect(labels('select * from orders j|', 'alias')).toEqual([])
+    expect(labels('select * from orders as o, customers c|', 'alias')).toEqual(['o'])
+    expect(labels('select * from orders wh|', 'keyword')).toContain('where')
+    // The columns are still those of the table, which goes by its own name.
+    expect(at('select * from orders wh|').items.find((item) => item.label === 'total')?.detail).toContain('orders')
+    // The tables after a list's comma are still read.
+    expect(labels('select * from orders o|, customers c', 'alias')).toEqual(['c'])
+    expect(labels('select * from orders o|, customers c', 'column')).toContain('name')
+    // An alias that is already written is offered wherever else the cursor is.
+    expect(labels('select * from orders o where o|', 'alias')).toEqual(['o'])
+    expect(labels('select o| from orders o', 'alias')).toEqual(['o'])
+  })
+
   it('suggests the columns of the table an INSERT fills', () => {
     const columns = ['id', 'customer_id', 'total', 'order date']
     expect(labels('insert into orders (|', 'column')).toEqual(columns)

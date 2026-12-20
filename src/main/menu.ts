@@ -12,6 +12,13 @@ const ACTUAL_PLAN_KEY = process.platform === 'darwin' ? 'Cmd+Shift+M' : 'Ctrl+M'
 const CLOSE_QUERY_KEY = process.platform === 'darwin' ? 'Cmd+W' : 'Ctrl+F4'
 
 /**
+ * Electron has no accelerator name for the Break key, so the hint is part of the label.
+ * Not on macOS: a Mac keyboard has no Break key, and the item itself is how to cancel there.
+ */
+const CANCEL_LABEL =
+  process.platform === 'darwin' ? '&Cancel Executing Query' : '&Cancel Executing Query (Alt+Break)'
+
+/**
  * Builds the application menu. The shortcuts shown here are handled by the
  * renderer's own key listener, so they are displayed but not registered
  * (`registerAccelerator: false`). That flag has no effect on macOS, so the
@@ -76,8 +83,7 @@ export function installMenu(send: SendToPage, { recent, actualPlan }: MenuState 
       label: '&Query',
       submenu: [
         command('E&xecute', 'execute', 'F5'),
-        // Electron has no accelerator name for the Break key, so the hint is part of the label.
-        command('&Cancel Executing Query (Alt+Break)', 'cancel'),
+        command(CANCEL_LABEL, 'cancel'),
         { type: 'separator' },
         command('Display &Estimated Execution Plan', 'estimatedPlan', 'CmdOrCtrl+L'),
         {

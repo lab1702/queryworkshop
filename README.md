@@ -21,7 +21,11 @@ query, press F5 and read the grid.
   database that was open read-only is opened read-only again from there
 - `.sql` and database files given on the command line, or through "Open with", are opened, also
   when Querywright is already running
-- Graphical query plans, as in SSMS: Ctrl+L draws the estimated plan without running anything; with Include Actual Execution Plan on (Ctrl+M), each query you execute also shows its plan with the rows and time of every operator
+- Graphical query plans, as in SSMS: Ctrl+L draws the estimated plan without executing the
+  statements; with Include Actual Execution Plan on (Ctrl+M), each query you execute also shows
+  its plan with the rows and time of every operator. To plan a script, DuckDB still opens the
+  files and contacts the addresses the script names, so an estimated plan is not a safe way to
+  look at a script from someone else
 - Open Database, Open Database Read-Only and New Database, from the File menu or by
   right-clicking in Object Explorer; several files can be open side by side. New Database
   does not take the name of a file that is already there
@@ -59,9 +63,9 @@ query, press F5 and read the grid.
   tree you can open and close, long text in full
 - Save Results As (right-click a grid, or the File menu) writes the grid to CSV, tab-separated
   text or JSON, going by the file name you give: `.json` is one array of objects, `.jsonl` or
-  `.ndjson` one object per line, `.tsv` or `.txt` tab-separated, and any other name CSV. Name it
-  `.parquet` and DuckDB runs the query again and writes all of its result as Parquet, with every
-  type kept
+  `.ndjson` one object per line, `.tsv`, `.tab` or `.txt` tab-separated, and any other name
+  CSV. Name it `.parquet` and DuckDB runs the query again and writes all of its result as
+  Parquet, with every type kept
 - Messages tab with row counts and DuckDB's error text
 - Object Explorer listing databases, tables, views and columns, refreshed after each run
 - Format SQL (Shift+Alt+F, or Ctrl+K Ctrl+D) with DuckDB's own formatter, the one the DuckDB CLI ships
