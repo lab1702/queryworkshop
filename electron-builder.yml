@@ -39,6 +39,23 @@ extraResources:
 npmRebuild: false
 # So the build stops unless the one for the platform and processor being packed is in the app.
 afterPack: ./scripts/check-binding.cjs
+# Switches built into the Electron executable, turning off what the app does not use and
+# someone else could: started with ELECTRON_RUN_AS_NODE it would be a plain Node.js (the
+# engine is started with utilityProcess.fork, which does not need it), and NODE_OPTIONS
+# could load any code into it. The app is loaded only from its archive, which on Windows
+# and macOS is checked against the hash recorded in the executable (DuckDB's library,
+# unpacked beside it, is not in the archive and is not checked).
+# --inspect stays allowed: the test of the packaged app (npm run test:dist) drives it with
+# Playwright, which starts it with --inspect=0 and works through the Node.js inspector.
+# Cookie encryption stays off: the app keeps no cookies, and turned on it would keep a key in
+# the macOS keychain, whose access goes by a signature that this app, signed only ad hoc,
+# changes with every build, so an update could ask for the keychain password.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: true
+  onlyLoadAppFromAsar: true
+  enableEmbeddedAsarIntegrityValidation: true
 publish: null
 artifactName: ${productName}-${version}-${os}-${arch}.${ext}
 

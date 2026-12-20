@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { EngineSession } from '../src/engine/session'
 import type { CellValue, PlanNode, RunEvent } from '../src/shared/protocol'
 import { cellText, exportEnd, exportRows, exportStart } from '../src/shared/results'
+import { splitBatches } from '../src/shared/batches'
 
 let session: EngineSession | undefined
 let runCounter = 0
@@ -846,6 +847,55 @@ describe('EngineSession plans', () => {
     expect(rowsOf(await run(target, "select current_setting('enable_profiling'), current_setting('profiling_output')"), 0)).toEqual([[null, '']])
   })
 
+  it('gets its plans from the ROLLBACK on after a transaction that failed in a run without them', async () => {
+    const target = await open()
+    // Failed in a run that did not ask for plans: profiling is not on as the next run starts.
+    expect(end(await run(target, 'begin; select * from nope')).status).toBe('error')
+    const events = await planned(target, 'rollback; select 2 as two', 'actual')
+    expect(end(events).status).toBe('ok')
+    expect(ofType(events, 'plan').map((event) => event.plan.sql)).toEqual(['select 2 as two'])
+    expect(rowsOf(await run(target, "select current_setting('enable_profiling'), current_setting('profiling_output')"), 0)).toEqual([[null, '']])
+  })
+
+  it('puts back a file of the user\'s that goes with a format no longer in force', async () => {
+    const target = await open()
+    const dir = mkdtempSync(join(tmpdir(), 'querywright-profile-test-'))
+    const setting = async (): Promise<CellValue[][]> =>
+      rowsOf(await run(target, "select current_setting('enable_profiling') as p, current_setting('profiling_output') as o"), 0)
+    try {
+      for (const name of ['mine.json', 'mine.html']) {
+        const mine = join(dir, name).replaceAll('\\', '/')
+        const format = name.endsWith('.json') ? 'json' : 'html'
+        // Profiling turned off again, with the file left named: DuckDB takes it only while a format that goes with it is in force.
+        await run(target, `set enable_profiling = '${format}'; set profiling_output = '${mine}'; select 1; pragma disable_profiling`)
+        expect(await setting()).toEqual([[null, mine]])
+        for (let again = 0; again < 2; again++) {
+          const events = await planned(target, 'select 42 as answer', 'actual')
+          expect(end(events).status).toBe('ok')
+          expect(ofType(events, 'plan').map((event) => event.plan.sql)).toEqual(['select 42 as answer'])
+          expect(await setting()).toEqual([[null, mine]])
+        }
+        // Profiling of the user's own that is on comes back with its file as well.
+        await run(target, `set enable_profiling = '${format}'`)
+        expect(ofType(await planned(target, 'select 43', 'actual'), 'plan')).toHaveLength(1)
+        expect(await setting()).toEqual([[format, mine]])
+        await run(target, 'reset profiling_output; reset enable_profiling')
+      }
+      // The same script with actual plans, which then puts back what the script left.
+      const mine = join(dir, 'script.json').replaceAll('\\', '/')
+      const script = `set enable_profiling = 'json'; set profiling_output = '${mine}'; select 1; pragma disable_profiling`
+      expect(end(await planned(target, script, 'actual')).status).toBe('ok')
+      expect(await setting()).toEqual([[null, mine]])
+      expect(ofType(await planned(target, 'select 44', 'actual'), 'plan')).toHaveLength(1)
+      expect(end(await planned(target, 'select 45', 'actual')).status).toBe('ok')
+      expect(await setting()).toEqual([[null, mine]])
+    } finally {
+      target.close()
+      session = undefined
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+    }
+  })
+
   it("leaves the profile of the user's own query in the file they named for it", async () => {
     const target = await open()
     const dir = mkdtempSync(join(tmpdir(), 'querywright-profile-test-'))
@@ -1244,5 +1294,29 @@ describe('EngineSession.catalog', () => {
         ]
       }
     ])
+  })
+})
+
+describe('EngineSession.script and a name "go"', () => {
+  it('never leaves "go" alone on a line, where it would read as a batch separator', async () => {
+    const target = await open()
+    await run(target, 'create table t (id integer, go integer, a_really_long_column_name integer)')
+    // Long enough for the formatter to put each column of the view on a line of its own.
+    const long = 'a_really_long_column_name'
+    await run(target, `create view v as select ${long}, ${long} + id as ${long}_plus_one, ${long} * 2 as twice, go from t`)
+    const select = await target.script({ action: 'select', database: 'memory', schema: 'main', name: 't' })
+    expect(select).toContain('"go"')
+    expect(splitBatches(select)).toHaveLength(1)
+    for (const name of ['t', 'v']) {
+      const create = await target.script({ action: 'create', database: 'memory', schema: 'main', name })
+      expect(splitBatches(create)).toHaveLength(1)
+    }
+    // What is written still runs, and still names the column.
+    expect(rowsOf(await run(target, `insert into t values (1, 2, 3); ${select}`), 0)).toEqual([[1, 2, 3]])
+    const view = await target.script({ action: 'create', database: 'memory', schema: 'main', name: 'v' })
+    expect(view).toMatch(/^ *"go"$/m)
+    const events = await run(target, `drop view v; ${view}\nselect go from v`)
+    expect(end(events).status).toBe('ok')
+    expect(rowsOf(events, 0)).toEqual([[2]])
   })
 })

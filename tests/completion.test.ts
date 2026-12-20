@@ -115,6 +115,30 @@ describe('where a table is expected', () => {
     const table = at('select * from "my db".main.|').items.find((item) => item.label === 'odd table')
     expect(table?.insertText).toBe('"odd table"')
   })
+
+  it('quotes a name GO, which alone on its line would separate batches', () => {
+    const go: CompletionContext['catalog'][number] = {
+      name: 'batches',
+      path: null,
+      readOnly: false,
+      objects: [
+        {
+          kind: 'table',
+          schema: 'main',
+          name: 'Go',
+          columns: [
+            { name: 'go', type: 'INTEGER', nullable: true },
+            { name: 'gone', type: 'INTEGER', nullable: true }
+          ]
+        }
+      ]
+    }
+    const overrides = { catalog: [...context.catalog, go], database: 'batches' }
+    expect(at('select * from |', overrides).items.find((item) => item.label === 'Go')?.insertText).toBe('"Go"')
+    expect(at('select t.| from Go t', overrides).items.find((item) => item.label === 'go')?.insertText).toBe('"go"')
+    // A name that only starts with it is left alone.
+    expect(at('select t.| from Go t', overrides).items.find((item) => item.label === 'gone')?.insertText).toBe('gone')
+  })
 })
 
 describe('after a dot', () => {

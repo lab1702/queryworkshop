@@ -1,9 +1,9 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
-import { gatherPaths, launchFiles, OPEN_FILE_QUIET_MS, RESULT_FILTERS, saveDialogPath } from '../src/main/paths'
+import { gatherPaths, isWebAddress, launchFiles, OPEN_FILE_QUIET_MS, RESULT_FILTERS, saveDialogPath } from '../src/main/paths'
 import { formatOf } from '../src/shared/results'
 
 const dir = mkdtempSync(join(tmpdir(), 'querywright-paths-'))
@@ -111,16 +111,47 @@ describe('saveDialogPath', () => {
 
 describe('the kinds of file Save Results As offers', () => {
   const offered = RESULT_FILTERS.flatMap((filter) => filter.extensions)
+  // Every extension formatOf tells apart, read from its own code, so a name it learns is missed here only if it is missed there.
+  const source = readFileSync(join(__dirname, '../src/shared/results.ts'), 'utf8')
+  const body = /export function formatOf\([\s\S]*?\r?\n\}\r?\n/.exec(source)?.[0] ?? ''
+  const known = [...body.matchAll(/extension === '([^']+)'/g)].map((match) => match[1])
+
+  it('finds the extensions formatOf goes by', () => {
+    expect(known).toEqual(expect.arrayContaining(['gz', 'zst', 'json', 'jsonl', 'parquet', 'parq', 'tsv']))
+  })
 
   // Windows adds the first extension offered to a name whose own is not offered:
-  // "results.parquet" would be saved as CSV, as "results.parquet.csv".
-  it('has every name the results are saved by format for, whatever the result', () => {
-    for (const extension of ['csv', 'tsv', 'tab', 'txt', 'json', 'jsonl', 'ndjson', 'parquet']) expect(offered).toContain(extension)
+  // "results.parquet" would be saved as CSV, as "results.parquet.csv", and
+  // "results.csv.gz" as "results.csv.gz.csv" instead of being refused.
+  it('has every name the results are saved by format for, or refused for, whatever the result', () => {
+    for (const extension of ['csv', ...known]) expect(offered).toContain(extension)
   })
 
   it('offers CSV first, and each kind under the format its names are saved in', () => {
     expect(RESULT_FILTERS[0].extensions).toEqual(['csv'])
-    const formats = RESULT_FILTERS.map((filter) => [...new Set(filter.extensions.map((extension) => formatOf(`results.${extension}`)))])
-    expect(formats).toEqual([['csv'], ['tsv'], ['json'], ['ndjson'], ['parquet']])
+    const formatOrRefused = (name: string): string => {
+      try {
+        return formatOf(name)
+      } catch {
+        return 'refused'
+      }
+    }
+    const formats = RESULT_FILTERS.map((filter) => [...new Set(filter.extensions.map((extension) => formatOrRefused(`results.${extension}`)))])
+    expect(formats).toEqual([['csv'], ['tsv'], ['json'], ['ndjson'], ['parquet'], ['refused']])
+  })
+})
+
+describe('isWebAddress', () => {
+  // Monaco offers Ctrl+click on both kinds of link the editor finds in a script.
+  it('takes http and https links, which go to the browser', () => {
+    expect(isWebAddress('https://duckdb.org/docs')).toBe(true)
+    expect(isWebAddress('http://localhost:8080/')).toBe(true)
+    expect(isWebAddress('HTTP://EXAMPLE.COM')).toBe(true)
+  })
+
+  it('leaves out every other kind of address, and what is not an address', () => {
+    for (const url of ['file:///C:/Windows/system32/calc.exe', 'javascript:alert(1)', 'mailto:me@example.com', 'ms-settings:', 'httpx://example.com', 'not a url', '']) {
+      expect(isWebAddress(url)).toBe(false)
+    }
   })
 })

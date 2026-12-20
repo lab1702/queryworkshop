@@ -161,10 +161,56 @@ describe('the engine process ending', () => {
     await expect(waiting).rejects.toThrow(STOPPED)
     await expect(formatted).resolves.toEqual({ sql: 'select  1', problems: [STOPPED] })
 
-    // Asked for again, since the one that was on its way is gone.
+    // Not asked for again: the main process still answers the one that was on its way, with a new engine.
     engine.send(run('next'))
-    expect(connects).toBe(2)
+    expect(connects).toBe(1)
     expect(arrive().sent).toEqual([run('next')])
+  })
+
+  it('asks for one connection when the engine ends while the page waits for it, and its port is live', () => {
+    const connected = vi.fn()
+    engine.onConnected = connected
+    engine.send(run('one'))
+    engineExited()
+    // A run made meanwhile, and the stop of it, both wait for the port on its way.
+    engine.send(run('two'))
+    engine.send({ type: 'cancel', tabId: 'tab', runId: 'two' })
+    expect(connects).toBe(1)
+
+    const port = arrive()
+    expect(connected).toHaveBeenCalledTimes(1)
+    expect(port.sent).toEqual([run('two'), { type: 'cancel', tabId: 'tab', runId: 'two' }])
+    // The port is to an engine that is alive: what is sent after reaches it, stops and closed windows too.
+    engine.send({ type: 'cancel', tabId: 'tab', runId: 'three' })
+    engine.send({ type: 'closeTab', tabId: 'tab' })
+    expect(port.sent.slice(2)).toEqual([{ type: 'cancel', tabId: 'tab', runId: 'three' }, { type: 'closeTab', tabId: 'tab' }])
+    expect(port.closed).toBe(false)
+    expect(connects).toBe(1)
+  })
+
+  it('takes a port that comes after the engine ended, with nothing asked of it meanwhile, as live', () => {
+    engine.connect()
+    engineExited()
+    // Only about the engine that died: dropped, and no new engine is asked for.
+    engine.send({ type: 'closeTab', tabId: 'gone' })
+    expect(connects).toBe(1)
+
+    const port = arrive()
+    expect(port.sent).toEqual([])
+    engine.send({ type: 'cancel', tabId: 'tab', runId: 'one' })
+    engine.send({ type: 'closeTab', tabId: 'tab' })
+    expect(port.sent).toEqual([{ type: 'cancel', tabId: 'tab', runId: 'one' }, { type: 'closeTab', tabId: 'tab' }])
+  })
+
+  it('drops a stop or a closed window sent after the engine ended, and starts no engine for it', () => {
+    arrive()
+    engineExited()
+    engine.send({ type: 'cancel', tabId: 'tab', runId: 'one' })
+    engine.send({ type: 'closeTab', tabId: 'tab' })
+    expect(connects).toBe(0)
+    engine.send(run('two'))
+    expect(connects).toBe(1)
+    expect(arrive().sent).toEqual([run('two')])
   })
 
   it('opens the next connection as it did the first, so the databases can be opened again', () => {
@@ -183,14 +229,23 @@ describe('the engine process ending', () => {
     const lost = engine.request({ type: 'detach', name: 'sales' })
     engineExited()
     await expect(lost).rejects.toThrow(STOPPED)
-
-    const second = arrive()
-    const heard: EngineEvent[] = []
-    engine.subscribe((event) => heard.push(event))
     // The port of the engine that ended was closed; what it might still say is for nobody.
     expect(first.closed).toBe(true)
-    second.say({ type: 'reply', requestId: 'request-1', ok: true, value: null })
-    expect(heard).toEqual([])
+
+    engine.send(run('restart'))
+    const second = arrive()
+    let settled = false
+    const asked = engine.request<string>({ type: 'detach', name: 'other' }).finally(() => (settled = true))
+    expect(requestIds(second)).toEqual(['run', 'request-2'])
+
+    // An answer under the first request's id settles nothing, and is not taken for the new request's.
+    second.say({ type: 'reply', requestId: 'request-1', ok: false, error: 'stale' })
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(settled).toBe(false)
+
+    second.say({ type: 'reply', requestId: 'request-2', ok: true, value: 'other' })
+    await expect(asked).resolves.toBe('other')
+    expect(settled).toBe(true)
   })
 
   it('closes the port it had when a new one arrives', () => {

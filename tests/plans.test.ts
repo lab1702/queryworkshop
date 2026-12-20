@@ -85,6 +85,18 @@ describe('estimateOf', () => {
     expect(estimateOf('explain analysed')).toEqual({ kind: 'plan', sql: 'analysed' })
   })
 
+  it('takes a bracket that opens with a word DuckDB has no option for as the start of the statement', () => {
+    expect(estimateOf('explain (describe t)')).toEqual({ kind: 'plan', sql: '(describe t)' })
+    expect(estimateOf('EXPLAIN (SUMMARIZE t)')).toEqual({ kind: 'plan', sql: '(SUMMARIZE t)' })
+    expect(estimateOf('explain /* c */ (show tables)')).toEqual({ kind: 'plan', sql: '(show tables)' })
+    expect(estimateOf('explain (pivot t on k)')).toEqual({ kind: 'plan', sql: '(pivot t on k)' })
+    // An option after the first is held to the same list.
+    expect(estimateOf('explain (analyze, describe t)')).toEqual({ kind: 'plan', sql: '(analyze, describe t)' })
+    // The options it does take, in either case, are still read past.
+    expect(estimateOf('explain (ANALYZE) describe t')).toEqual({ kind: 'plan', sql: 'describe t' })
+    expect(estimateOf('explain (Format json, Analyse) summarize t')).toEqual({ kind: 'plan', sql: 'summarize t' })
+  })
+
   it('knows the statements that have no plan, and USE', () => {
     expect(estimateOf('use other')).toEqual({ kind: 'use' })
     expect(estimateOf("ATTACH 'x.duckdb'")).toEqual({ kind: 'skip', word: 'ATTACH' })

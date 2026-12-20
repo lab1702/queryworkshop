@@ -19,6 +19,8 @@ const HEADER_HEIGHT = 24
 const ROW_NUMBER_WIDTH = 56
 const OVERSCAN_ROWS = 10
 const MIN_COLUMN_WIDTH = 36
+/** How much wider or narrower Alt with an arrow key makes a column. */
+const COLUMN_WIDTH_STEP = 16
 const MAX_AUTO_CHARS = 60
 const SAMPLE_ROWS = 200
 const MAX_CELL_CHARS = 1000
@@ -171,6 +173,18 @@ export function movedSelection(
   }
   const cell = to(selection ? activeCell(selection) : { row: 0, column: 0 })
   return { anchor: cell, focus: cell }
+}
+
+/**
+ * The width a column is given by a key: Alt+Right widens the column the keyboard is on and
+ * Alt+Left narrows it, a step at a time, as dragging the edge of its header does with the mouse.
+ * The arrows without Alt move between the cells, so Alt is what makes them resize. Null for
+ * any other key.
+ */
+export function keyedColumnWidth(width: number, key: string): number | null {
+  if (key === 'ArrowRight') return width + COLUMN_WIDTH_STEP
+  if (key === 'ArrowLeft') return Math.max(MIN_COLUMN_WIDTH, width - COLUMN_WIDTH_STEP)
+  return null
 }
 
 /**
@@ -381,18 +395,21 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
   /** The cell the keyboard is on, which is the one marked and named to a screen reader. */
   const active = selection ? activeCell(selection) : null
 
+  /** Gives a column a width of its own, which it keeps when the grid is shown again. */
+  const resize = (column: number, width: number): void =>
+    setResized((prev) => {
+      const next = { ...prev, [column]: Math.max(MIN_COLUMN_WIDTH, width) }
+      viewOf(viewKey).resized = next
+      return next
+    })
+
   const startResize = (event: ReactPointerEvent<HTMLSpanElement>, column: number): void => {
     event.preventDefault()
     const handle = event.currentTarget
     const startX = event.clientX
     const startWidth = widths[column]
     handle.setPointerCapture(event.pointerId)
-    const move = (e: PointerEvent): void =>
-      setResized((prev) => {
-        const next = { ...prev, [column]: Math.max(MIN_COLUMN_WIDTH, startWidth + e.clientX - startX) }
-        viewOf(viewKey).resized = next
-        return next
-      })
+    const move = (e: PointerEvent): void => resize(column, startWidth + e.clientX - startX)
     const stop = (): void => {
       handle.removeEventListener('pointermove', move)
       handle.removeEventListener('pointerup', stop)
@@ -586,7 +603,12 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
       // A key held down opens the viewer once.
       if (!event.repeat) onView(viewKey, activeCell(selection))
     }
-    else if (!event.altKey && rowCount > 0 && columns.length > 0 && moveKeys.has(key)) {
+    else if (event.altKey && !mod && !event.shiftKey && (key === 'ArrowLeft' || key === 'ArrowRight') && selection && range) {
+      // The handle on the edge of a header is for the mouse; this is the keyboard's way to it.
+      const column = activeCell(selection).column
+      const width = widths[column] === undefined ? null : keyedColumnWidth(widths[column], key)
+      if (width !== null) resize(column, width)
+    } else if (!event.altKey && rowCount > 0 && columns.length > 0 && moveKeys.has(key)) {
       const page = Math.max(1, Math.floor((viewHeight - HEADER_HEIGHT) / ROW_HEIGHT) - 1)
       const current = upToDate(selection, lastRow)
       const next = movedSelection(current, event.shiftKey, (from) => {

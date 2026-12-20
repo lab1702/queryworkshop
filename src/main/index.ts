@@ -22,7 +22,7 @@ import {
 } from './exportFiles'
 import { installMenu } from './menu'
 import type { MenuState } from './menu'
-import { gatherPaths, launchFiles, RESULT_FILTERS, saveDialogPath } from './paths'
+import { gatherPaths, isWebAddress, launchFiles, RESULT_FILTERS, saveDialogPath } from './paths'
 import type { AppCommand, FileStamp, WriteOutcome } from '../shared/protocol'
 import { fileStamp, isFileStamp, isTextEncoding, readTextFile, writeTextFile } from './textFiles'
 
@@ -301,8 +301,9 @@ function createWindow(): void {
   })
 
   // The app is a single local page: nothing may navigate it away or open child windows.
+  // A web link (Ctrl+click in the editor) goes to the browser instead.
   window.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https://')) void shell.openExternal(url)
+    if (isWebAddress(url)) void shell.openExternal(url)
     return { action: 'deny' }
   })
   // A reload of the page itself is fine (the dev server relies on it).

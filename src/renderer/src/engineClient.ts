@@ -10,8 +10,13 @@ type Listener = (event: EngineEvent) => void
  */
 class EngineClient {
   private port: MessagePort | null = null
+  /** True from asking the main process for a connection until its port arrives. */
   private connecting = false
-  /** True from the engine process's death until a new one is asked for. */
+  /**
+   * True from the engine process's death until something is meant for the next one: a request
+   * that starts or waits for a new engine, or the port of one. Until then a cancel or a closed
+   * window can only be about the engine that died.
+   */
   private stopped = false
   /**
    * Requests waiting for the connection. A function is a request that is only made up as it is
@@ -35,6 +40,8 @@ class EngineClient {
       this.port?.close()
       this.port = port
       this.connecting = false
+      // Whatever the page asks from here on is for this engine, which is alive.
+      this.stopped = false
       port.onmessage = (message) => this.emit(message.data as EngineEvent)
       this.onConnected?.()
       for (const request of this.queue.splice(0)) port.postMessage(typeof request === 'function' ? request() : request)
@@ -43,7 +50,10 @@ class EngineClient {
     window.querywright.onEngineExited(() => {
       this.port?.close()
       this.port = null
-      this.connecting = false
+      // A connection that was asked for is left to come: the main process answers it with a port
+      // to an engine that is alive, as the one that ended is no longer there to be given out.
+      // Asking again meanwhile would bring a second port, and with it the replacing of the first
+      // and a second start of the connection in the new engine.
       this.stopped = true
       this.queue.length = 0
       this.emit({ type: 'fatal', text: 'The database engine stopped unexpectedly. Run a query to restart it.' })
@@ -51,9 +61,10 @@ class EngineClient {
   }
 
   connect(): void {
+    // Even if a connection is already on its way, what comes next is for the engine it reaches.
+    this.stopped = false
     if (this.port || this.connecting) return
     this.connecting = true
-    this.stopped = false
     window.querywright.connectEngine()
   }
 

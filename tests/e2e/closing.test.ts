@@ -30,6 +30,9 @@ let exited: Promise<void>
 
 interface Asked {
   asked?: { message: string; detail: string }[]
+  /** While set, an answer is held back until it settles. */
+  hold?: Promise<void>
+  release?: () => void
 }
 
 /**
@@ -52,7 +55,9 @@ async function launch(...buttons: number[]): Promise<void> {
       state.asked = []
       dialog.showMessageBox = (async (_window: unknown, options: { message: string; detail?: string }) => {
         state.asked!.push({ message: options.message, detail: options.detail ?? '' })
-        return { response: responses.length > 1 ? responses.shift()! : responses[0], checkboxChecked: false }
+        const response = responses.length > 1 ? responses.shift()! : responses[0]
+        await state.hold
+        return { response, checkboxChecked: false }
       }) as unknown as typeof dialog.showMessageBox
     },
     { path: databaseFile, responses: buttons }
@@ -82,6 +87,19 @@ const closeWindow = (): Promise<void> => app.evaluate(({ BrowserWindow }) => Bro
 
 /** File > Exit. The answer may never come: the app is on its way out. */
 const quit = (): void => void app.evaluate(({ app }) => app.quit()).catch(() => undefined)
+
+/**
+ * Holds back the answers to questions asked from now on, until `releaseAnswers`.
+ * An app told to close anyway ends soon after, and can then no longer be asked
+ * what it asked: so the question is counted first, and answered after.
+ */
+const holdAnswers = (): Promise<void> =>
+  app.evaluate(() => {
+    const state = globalThis as Asked
+    state.hold = new Promise((done) => (state.release = done))
+  })
+
+const releaseAnswers = (): Promise<void> => app.evaluate(() => (globalThis as Asked).release?.())
 
 const windowCount = (): Promise<number> => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)
 
@@ -153,20 +171,30 @@ describe('closing the app', () => {
     expect(existsSync(`${databaseFile}.wal`)).toBe(false)
   })
 
-  it('asks before closing with a query running, and closes on Close Anyway', async () => {
-    await launch(0, 1)
+  it('asks before closing with a query running, also on quitting, and closes on Close Anyway', async () => {
+    await launch(0, 0, 1)
     await typeScript('select count(*) from range(100000000000) a, range(1000) b')
     await page.keyboard.press('F5')
     await page.locator('.status-bar', { hasText: 'Executing query…' }).waitFor()
+    const question = { message: 'Close Querywright?', detail: '1 query window is running a query. It will be cancelled.' }
     await closeWindow()
     await expect.poll(async () => (await asked()).length).toBe(1)
-    expect(await asked()).toEqual([
-      { message: 'Close Querywright?', detail: '1 query window is running a query. It will be cancelled.' }
-    ])
+    expect(await asked()).toEqual([question])
     expect(await windowCount()).toBe(1)
 
-    // Asked again, and this time the answer is to close: the query is cancelled and the app ends.
+    // File > Exit asks the same, and Cancel keeps the app and the query going.
     quit()
+    await expect.poll(async () => (await asked()).length).toBe(2)
+    expect(await asked()).toEqual([question, question])
+    expect(await windowCount()).toBe(1)
+    await page.locator('.status-bar', { hasText: 'Executing query…' }).waitFor()
+
+    // Asked again, and this time the answer is to close: the query is cancelled and the app ends.
+    await holdAnswers()
+    quit()
+    await expect.poll(async () => (await asked()).length).toBe(3)
+    expect(await asked()).toEqual([question, question, question])
+    void releaseAnswers().catch(() => undefined)
     await exited
   })
 })

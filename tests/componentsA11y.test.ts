@@ -5,7 +5,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { CatalogDatabase, CellValue, ColumnInfo } from '../src/shared/protocol'
-import { Grid } from '../src/renderer/src/components/Grid'
+import { Grid, keyedColumnWidth } from '../src/renderer/src/components/Grid'
 import { ObjectExplorer, createTabStop, treeTarget } from '../src/renderer/src/components/ObjectExplorer'
 import type { DatabaseActions } from '../src/renderer/src/components/ObjectExplorer'
 import { PlanView, planTarget } from '../src/renderer/src/components/PlanView'
@@ -82,6 +82,23 @@ describe('the grid, to a screen reader', () => {
     const html = render('a11y:empty', null, 0)
     expect(tagsWith(html, 'role="grid"')[0]).toContain('aria-rowcount="1"')
     expect(tagsWith(html, 'role="row"')).toHaveLength(1)
+  })
+})
+
+describe('resizing a column of the grid with the keyboard', () => {
+  it('widens it with Alt+Right and narrows it with Alt+Left, a step at a time', () => {
+    expect(keyedColumnWidth(100, 'ArrowRight')).toBe(116)
+    expect(keyedColumnWidth(100, 'ArrowLeft')).toBe(84)
+  })
+
+  it('makes it no narrower than a drag can', () => {
+    expect(keyedColumnWidth(40, 'ArrowLeft')).toBe(36)
+    expect(keyedColumnWidth(36, 'ArrowLeft')).toBe(36)
+  })
+
+  it('leaves the other keys to move between the cells', () => {
+    expect(keyedColumnWidth(100, 'ArrowUp')).toBeNull()
+    expect(keyedColumnWidth(100, 'Home')).toBeNull()
   })
 })
 
@@ -307,6 +324,37 @@ describe('the colours of the style sheet', () => {
 
   it('frames a grid that the keyboard is in', () => {
     expect(css).toMatch(/\.result-slot:has\(> \.grid:focus-visible\)::after \{[^}]*border: 2px solid var\(--accent\);/)
+  })
+
+  it('marks what is selected, chosen or showing in a contrast theme too, which takes their colours away', () => {
+    const at = css.indexOf('@media (forced-colors: active) {')
+    expect(at).toBeGreaterThan(-1)
+    const block = css.slice(at)
+    for (const selector of [
+      '.context-menu-item:focus-visible',
+      '.grid .grid-cell.is-selected',
+      '.grid:focus .grid-cell.is-selected.is-selected',
+      '.grid-cell.is-focus',
+      '.grid-hcell.is-selected',
+      '.grid-rownum.is-selected',
+      '.doc-tab.is-active',
+      '.pane-tab.is-active',
+      '.plan-node.is-selected',
+      '.tool-button.is-on',
+      '.splitter:focus-visible'
+    ]) {
+      expect(block, selector).toContain(selector)
+    }
+    expect(block).toContain('Highlight')
+  })
+
+  it('keeps the focus ring on the pressed Actual Plan button in a contrast theme', () => {
+    // The pressed button's own outline is only for while the keyboard is elsewhere: were it not,
+    // it would take the place of the focus ring, which is as specific and comes earlier.
+    const block = css.slice(css.indexOf('@media (forced-colors: active) {'))
+    expect(block).toContain('.tool-button.is-on:not(:focus-visible) {')
+    const pressed = block.slice(block.indexOf('.tool-button.is-on {'))
+    expect(pressed.slice(0, pressed.indexOf('}'))).not.toContain('outline')
   })
 })
 

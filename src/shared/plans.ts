@@ -112,16 +112,21 @@ export type Estimate =
   | { kind: 'use' }
 
 /**
+ * The options DuckDB takes in the brackets of an EXPLAIN. It refuses any other, so a bracket
+ * that opens with another word opens the statement, as in `EXPLAIN (DESCRIBE t)`.
+ */
+const EXPLAIN_OPTIONS = new Set(['analyze', 'analyse', 'format'])
+
+/**
  * What follows the options of an EXPLAIN, as in `EXPLAIN (ANALYZE, FORMAT 'json')`,
  * or null when `sql` does not start with any: a bracket may also open the query itself.
  */
 function afterOptions(sql: string): string | null {
   if (!sql.startsWith('(')) return null
   let rest = body(sql.slice(1))
-  if (/^(?:select|from|values|with|table)\b/i.test(rest)) return null
   for (;;) {
     const name = /^[a-z_]+/i.exec(rest)
-    if (!name) return null
+    if (!name || !EXPLAIN_OPTIONS.has(name[0].toLowerCase())) return null
     rest = body(rest.slice(name[0].length))
     // An option may have a value: a word, a number, a string or a name in double quotes.
     const value = /^(?:[a-z_]+|\d+|'[^']*'|"[^"]*")/i.exec(rest)

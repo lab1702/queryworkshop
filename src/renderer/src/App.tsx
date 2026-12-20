@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
-import type { PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useId, useReducer, useRef, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { fileKind, fileName, previewScript, savedText } from '../../shared/files'
 import { sameStamp } from '../../shared/protocol'
 import type { AppCommand, AttachResult, ExportResult } from '../../shared/protocol'
@@ -8,7 +8,7 @@ import { Editor } from './components/Editor'
 import type { EditorHandle } from './components/Editor'
 import { ObjectExplorer } from './components/ObjectExplorer'
 import type { DatabaseActions } from './components/ObjectExplorer'
-import { ResultsPane } from './components/ResultsPane'
+import { ResultsPane, tabTarget } from './components/ResultsPane'
 import { StatusBar } from './components/StatusBar'
 import { engine } from './engineClient'
 import { letterOf } from './keys'
@@ -40,7 +40,7 @@ import {
   strayTransactions,
   tabCloseWarnings
 } from './state'
-import type { Notice, ResultSet } from './state'
+import type { Notice, QueryTab, ResultSet } from './state'
 import type { AppState, SavedDatabase, TabFile } from './state'
 
 const isMac = window.querywright.platform === 'darwin'
@@ -52,6 +52,8 @@ const DOCUMENT_FIXED_HEIGHT = 26 + 60 + 4 + 22
 const MIN_RESULTS_HEIGHT = 60
 const MIN_EXPLORER_WIDTH = 120
 const MIN_DOCUMENT_WIDTH = 260
+/** How far an arrow key moves a splitter. */
+const SPLITTER_STEP = 10
 /** Rows written to a file per message to the main process. */
 const EXPORT_CHUNK_ROWS = 5000
 
@@ -92,31 +94,207 @@ function commandForKey(event: KeyboardEvent): AppCommand | null {
   return null
 }
 
-/** Drag handle between two panes. Reports the pointer's movement since the drag started. */
-function Splitter({ direction, onDragStart, onDrag }: {
+/**
+ * The size a key gives the pane a splitter sizes, or null when the key does not move it. The
+ * arrows move the splitter the way they point, a step at a time; Home makes the pane as small as
+ * it can be and End as large. `grows` is 1 when moving the splitter right or down makes the pane
+ * larger, as for a pane before it, and -1 when it makes it smaller, as for one after it.
+ */
+export function splitterSize(
+  direction: 'vertical' | 'horizontal',
+  grows: 1 | -1,
+  key: string,
+  size: number,
+  min: number,
+  max: number
+): number | null {
+  const [back, forward] = direction === 'vertical' ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown']
+  const clamp = (to: number): number => Math.min(max, Math.max(min, to))
+  if (key === back) return clamp(size - grows * SPLITTER_STEP)
+  if (key === forward) return clamp(size + grows * SPLITTER_STEP)
+  if (key === 'Home') return min
+  if (key === 'End') return max
+  return null
+}
+
+/**
+ * The largest the results pane can be in a document column `documentHeight` high, which leaves
+ * the tabs, the least of the editor, the splitter and the status bar room.
+ */
+export function maxResultsHeight(documentHeight: number): number {
+  return Math.max(MIN_RESULTS_HEIGHT, documentHeight - DOCUMENT_FIXED_HEIGHT)
+}
+
+/** The widest the Object Explorer can be in a window `windowWidth` wide, which leaves the document room. */
+export function maxExplorerWidth(windowWidth: number): number {
+  return Math.max(MIN_EXPLORER_WIDTH, Math.min(600, windowWidth - MIN_DOCUMENT_WIDTH))
+}
+
+/**
+ * Handle between two panes, which sizes one of them: dragged with the mouse, or with the arrow
+ * keys, Home and End once it has the keyboard. `size` is the pane's size and `max` the largest it
+ * can be, which the page keeps up to date as the window changes size, so that nothing here has
+ * to measure the window while the page is drawn.
+ */
+export function Splitter({ direction, label, grows, size, min, max, onResize }: {
   direction: 'vertical' | 'horizontal'
-  onDragStart(): void
-  onDrag(delta: number): void
+  label: string
+  grows: 1 | -1
+  size: number
+  min: number
+  max: number
+  onResize(size: number): void
 }) {
-  const origin = useRef<number | null>(null)
+  const origin = useRef<{ at: number; size: number } | null>(null)
   const position = (e: ReactPointerEvent): number => (direction === 'vertical' ? e.clientX : e.clientY)
+  const clamp = (to: number): number => Math.min(max, Math.max(min, to))
+  // As it is shown: a pane sized for a larger window is only as large as this one allows.
+  const shown = clamp(size)
   return (
     <div
       className={`splitter splitter-${direction}`}
       role="separator"
       aria-orientation={direction}
+      aria-label={label}
+      aria-valuenow={Math.round(shown)}
+      aria-valuemin={min}
+      aria-valuemax={Math.round(max)}
+      tabIndex={0}
       onPointerDown={(e) => {
         e.preventDefault()
         e.currentTarget.setPointerCapture(e.pointerId)
-        origin.current = position(e)
-        onDragStart()
+        origin.current = { at: position(e), size: shown }
       }}
       onPointerMove={(e) => {
-        if (origin.current !== null) onDrag(position(e) - origin.current)
+        if (origin.current !== null) onResize(clamp(origin.current.size + grows * (position(e) - origin.current.at)))
       }}
       onPointerUp={() => (origin.current = null)}
       onPointerCancel={() => (origin.current = null)}
+      onKeyDown={(e) => {
+        if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
+        const next = splitterSize(direction, grows, e.key, shown, min, max)
+        if (next === null) return
+        e.preventDefault()
+        onResize(next)
+      }}
     />
+  )
+}
+
+/**
+ * The databases the database box lists, and the one it shows. The query window's own database is
+ * listed even if it is not attached (any more), so the box never lies. A name is matched as DuckDB
+ * matches it, whatever its case, and shown as the catalog spells it, which is how the box lists it.
+ */
+export function databaseChoices(attached: string[], database: string): { names: string[]; value: string } {
+  const listed = attached.find((name) => name.toLowerCase() === database.toLowerCase())
+  return listed === undefined ? { names: [database, ...attached], value: database } : { names: attached, value: listed }
+}
+
+/** What was done with the keys in the tab strip, which is to leave the keyboard there. */
+export type TabKeys = { activated: string } | { closed: string }
+
+/**
+ * Whether what was done with the keys in the tab strip has come about: the tab gone to is
+ * showing, or the tab closed is gone. Until then the keyboard is not to be put back in the strip.
+ */
+export function tabKeysDone(keys: TabKeys | null, activeId: string, tabs: { id: string }[]): boolean {
+  if (!keys) return false
+  return 'activated' in keys ? keys.activated === activeId : !tabs.some((tab) => tab.id === keys.closed)
+}
+
+/**
+ * The query tabs above the editor, which is their panel, `panelId`. Tab stops at the tab that is
+ * showing, and the arrow keys, Home and End go between the tabs as in the results pane; Delete
+ * closes the tab the keyboard is on. The close buttons are for the mouse, so they are left out of
+ * the Tab order and out of the tab list a screen reader is told of: Delete and Ctrl+F4 do what they do.
+ * `byKeys` says that a tab was gone to or closed with the keys, and not with the mouse.
+ */
+export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClose }: {
+  tabs: QueryTab[]
+  activeId: string
+  panelId: string
+  /** The id of a tab's element, which the panel is labelled by. */
+  tabIdOf(id: string): string
+  onActivate(id: string, byKeys: boolean): void
+  onClose(id: string, byKeys: boolean): void
+}) {
+  const stripRef = useRef<HTMLDivElement>(null)
+
+  // A tab the keyboard moved to, a new one, or one gone to with Ctrl+Tab may be scrolled out of
+  // a strip too narrow for all of them: it is brought into view.
+  useEffect(() => {
+    stripRef.current?.querySelector('[role="tab"][aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [activeId, tabs.length])
+
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+    const index = tabs.findIndex((tab) => tab.id === activeId)
+    if (event.key === 'Delete') {
+      event.preventDefault()
+      if (index >= 0) onClose(tabs[index].id, true)
+      return
+    }
+    const next = tabTarget(tabs.length, index, event.key)
+    if (next === -1) return
+    event.preventDefault()
+    onActivate(tabs[next].id, true)
+    event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus()
+  }
+
+  return (
+    <div
+      className="doc-tabs"
+      role="tablist"
+      aria-label="Queries"
+      ref={stripRef}
+      onKeyDown={onKeyDown}
+      // The strip only scrolls sideways, and a mouse wheel only turns the other way.
+      onWheel={(event) => {
+        if (event.deltaX !== 0 || event.deltaY === 0) return
+        event.currentTarget.scrollLeft += event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY
+      }}
+    >
+      {tabs.map((tab) => {
+        const active = tab.id === activeId
+        return (
+          <div
+            key={tab.id}
+            role="presentation"
+            className={'doc-tab' + (active ? ' is-active' : '')}
+            onAuxClick={(e) => e.button === 1 && onClose(tab.id, false)}
+          >
+            <button
+              role="tab"
+              id={active ? tabIdOf(tab.id) : undefined}
+              aria-selected={active}
+              aria-controls={active ? panelId : undefined}
+              aria-keyshortcuts="Delete"
+              tabIndex={active ? 0 : -1}
+              className="doc-tab-title"
+              // A tab cut short in a crowded strip still says its whole name.
+              title={tab.file?.path ?? tab.title}
+              onClick={() => onActivate(tab.id, false)}
+            >
+              {tab.title}
+              {tab.file && tab.dirty ? '*' : ''}
+              {tab.status === 'running' ? ' (executing)' : ''}
+            </button>
+            <button
+              className="doc-tab-close"
+              aria-hidden="true"
+              tabIndex={-1}
+              title={`Close ${tab.title}`}
+              // The keyboard stays where it is, as a click on a tab's close button in a browser leaves it.
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => onClose(tab.id, false)}
+            >
+              ×
+            </button>
+          </div>
+        )
+      })}
+    </div>
   )
 }
 
@@ -149,10 +327,27 @@ export function App() {
 
   const [explorerWidth, setExplorerWidth] = useState(260)
   const [resultsHeight, setResultsHeight] = useState(300)
+  // The largest the two panes can be, measured when the window or the document column changes
+  // size rather than each time the page is drawn, which is as often as rows arrive.
+  const [explorerMax, setExplorerMax] = useState(() => maxExplorerWidth(window.innerWidth))
+  const [resultsMax, setResultsMax] = useState(() => maxResultsHeight(800))
+  useEffect(() => {
+    const measure = (): void => setExplorerMax(maxExplorerWidth(window.innerWidth))
+    window.addEventListener('resize', measure)
+    return () => window.removeEventListener('resize', measure)
+  }, [])
+  useEffect(() => {
+    const column = documentRef.current
+    if (!column) return
+    const measure = (): void => setResultsMax(maxResultsHeight(column.clientHeight))
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(column)
+    return () => observer.disconnect()
+  }, [])
   // Whether executing also shows each query's plan. The ref is for the command handler.
   const [actualPlan, setActualPlan] = useState(false)
   const actualPlanRef = useRef(false)
-  const dragStart = useRef(0)
 
   const activeTab = state.tabs.find((tab) => tab.id === state.activeId) ?? state.tabs[0]
   // Also while a result is being saved as Parquet: the engine is running its query again.
@@ -331,9 +526,16 @@ export function App() {
     [saveNow]
   )
 
+  /**
+   * The tab last gone to or closed with the keys in the tab strip, which is to have the keyboard
+   * once that is done. Only set for a close as it is done: one that was asked about and called off
+   * leaves the keyboard where it is.
+   */
+  const tabKeys = useRef<TabKeys | null>(null)
+
   const closing = useRef(new Set<string>())
   const closeTab = useCallback(
-    async (tabId: string) => {
+    async (tabId: string, byKeys = false) => {
       const tab = stateRef.current.tabs.find((t) => t.id === tabId)
       if (!tab || closing.current.has(tabId)) return
       // Asked about once, however many times closing is tried while a question is open.
@@ -359,6 +561,7 @@ export function App() {
       dropRows(current)
       forgetSql(tabId)
       written.current.delete(tabId)
+      if (byKeys) tabKeys.current = { closed: tabId }
       dispatch({ type: 'closeTab', id: tabId, replacementId: crypto.randomUUID() })
     },
     [saveTab]
@@ -967,16 +1170,23 @@ export function App() {
   const stableTabIds = useRef(tabIds)
   if (stableTabIds.current.join('|') !== tabIdsKey) stableTabIds.current = tabIds
 
-  // The tab's own database is listed even if it is not attached (any more), so the box never lies.
-  const attachedNames = state.catalog.map((database) => database.name)
-  const databaseNames = attachedNames.some((name) => name.toLowerCase() === activeTab.database.toLowerCase())
-    ? attachedNames
-    : [activeTab.database, ...attachedNames]
+  const databaseBox = databaseChoices(
+    state.catalog.map((database) => database.name),
+    activeTab.database
+  )
+  const panelId = `${useId()}-panel`
+  const tabIdOf = (id: string): string => `${panelId}-tab-${id}`
 
-  const maxResultsHeight = (): number =>
-    Math.max(MIN_RESULTS_HEIGHT, (documentRef.current?.clientHeight ?? 800) - DOCUMENT_FIXED_HEIGHT)
-  const maxExplorerWidth = (): number =>
-    Math.max(MIN_EXPLORER_WIDTH, Math.min(600, window.innerWidth - MIN_DOCUMENT_WIDTH))
+  // The editor takes the keyboard whenever its tab changes, which is what a click on a tab is for.
+  // A tab gone to with the arrow keys, or closed with Delete, leaves the keyboard in the strip
+  // instead, so the keys can go on from there. This runs after the editor's own effects, being
+  // the page's.
+  useEffect(() => {
+    if (!tabKeysDone(tabKeys.current, state.activeId, state.tabs)) return
+    tabKeys.current = null
+    document.getElementById(tabIdOf(state.activeId))?.focus()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.activeId, state.tabs])
 
   return (
     <div className="app">
@@ -994,11 +1204,11 @@ export function App() {
           className="database-box"
           title="Current database of this query window"
           aria-label="Current database"
-          value={activeTab.database}
+          value={databaseBox.value}
           disabled={running}
           onChange={(e) => void switchDatabase(activeTab.id, e.target.value)}
         >
-          {databaseNames.map((name) => (
+          {databaseBox.names.map((name) => (
             <option key={name} value={name}>
               {name}
             </option>
@@ -1062,42 +1272,32 @@ export function App() {
         </div>
         <Splitter
           direction="vertical"
-          onDragStart={() => (dragStart.current = Math.min(explorerWidth, maxExplorerWidth()))}
-          onDrag={(delta) =>
-            setExplorerWidth(Math.min(maxExplorerWidth(), Math.max(MIN_EXPLORER_WIDTH, dragStart.current + delta)))
-          }
+          label="Object Explorer width"
+          grows={1}
+          size={explorerWidth}
+          min={MIN_EXPLORER_WIDTH}
+          max={explorerMax}
+          onResize={setExplorerWidth}
         />
 
         <div className="document" ref={documentRef}>
-          <div className="doc-tabs" role="tablist" aria-label="Queries">
-            {state.tabs.map((tab) => {
-              const active = tab.id === state.activeId
-              return (
-                <div
-                  key={tab.id}
-                  className={'doc-tab' + (active ? ' is-active' : '')}
-                  onAuxClick={(e) => e.button === 1 && void closeTab(tab.id)}
-                >
-                  <button
-                    role="tab"
-                    aria-selected={active}
-                    className="doc-tab-title"
-                    title={tab.file?.path}
-                    onClick={() => dispatch({ type: 'activate', id: tab.id })}
-                  >
-                    {tab.title}
-                    {tab.file && tab.dirty ? '*' : ''}
-                    {tab.status === 'running' ? ' (executing)' : ''}
-                  </button>
-                  <button className="doc-tab-close" aria-label={`Close ${tab.title}`} onClick={() => void closeTab(tab.id)}>
-                    ×
-                  </button>
-                </div>
-              )
-            })}
-          </div>
+          <QueryTabs
+            tabs={state.tabs}
+            activeId={activeTab.id}
+            panelId={panelId}
+            tabIdOf={tabIdOf}
+            onActivate={(id, byKeys) => {
+              // The tab that is showing already keeps the keyboard: the editor does not take it.
+              tabKeys.current = byKeys && id !== activeTab.id ? { activated: id } : null
+              dispatch({ type: 'activate', id })
+            }}
+            onClose={(id, byKeys) => {
+              tabKeys.current = null
+              void closeTab(id, byKeys)
+            }}
+          />
 
-          <div className="editor-wrap">
+          <div className="editor-wrap" role="tabpanel" id={panelId} aria-labelledby={tabIdOf(activeTab.id)}>
             <Editor
               ref={editorRef}
               tabIds={stableTabIds.current}
@@ -1117,10 +1317,12 @@ export function App() {
             <>
               <Splitter
                 direction="horizontal"
-                onDragStart={() => (dragStart.current = Math.min(resultsHeight, maxResultsHeight()))}
-                onDrag={(delta) =>
-                  setResultsHeight(Math.min(maxResultsHeight(), Math.max(MIN_RESULTS_HEIGHT, dragStart.current - delta)))
-                }
+                label="Results height"
+                grows={-1}
+                size={resultsHeight}
+                min={MIN_RESULTS_HEIGHT}
+                max={resultsMax}
+                onResize={setResultsHeight}
               />
               <div className="results-wrap" ref={resultsRef} style={{ height: resultsHeight }}>
                 <ResultsPane

@@ -251,6 +251,12 @@ button {
   background: #9fb4d8;
 }
 
+/* Too thin for an outline to show around it: the whole of it takes the colour instead. */
+.splitter:focus-visible {
+  background: var(--accent);
+  outline: none;
+}
+
 /* --- object explorer --- */
 .explorer {
   flex: 1;
@@ -368,7 +374,12 @@ button {
   content: ')';
 }
 
-/* --- document tabs --- */
+/*
+ * --- document tabs ---
+ * With more tabs than fit, they grow narrower, down to a width that still shows the start of
+ * their names. Past that the strip scrolls sideways, with the wheel too, and the tab that is
+ * showing is always scrolled into view.
+ */
 .doc-tabs {
   display: flex;
   flex: none;
@@ -382,6 +393,8 @@ button {
 
 .doc-tab {
   display: flex;
+  flex: 0 1 auto;
+  min-width: 84px;
   align-items: center;
   gap: 2px;
   padding: 0 4px 0 0;
@@ -401,8 +414,12 @@ button {
 }
 
 .doc-tab-title {
+  flex: 1 1 auto;
+  min-width: 0;
   height: 100%;
   padding: 0 4px 0 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   background: transparent;
   border: none;
   white-space: nowrap;
@@ -410,6 +427,7 @@ button {
 }
 
 .doc-tab-close {
+  flex: none;
   width: 16px;
   height: 16px;
   padding: 0;
@@ -1031,4 +1049,95 @@ button {
   background: var(--surface);
   border: 1px solid var(--border);
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.2);
+}
+
+/*
+ * --- high contrast ---
+ * Windows' contrast themes replace the colours above with a few of their own, and take away
+ * shadows: what is selected, chosen or showing would then look like everything else. Here each
+ * of those is marked with the theme's own colours, which it leaves as they are.
+ */
+@media (forced-colors: active) {
+  .context-menu-item:hover,
+  .context-menu-item:focus-visible,
+  .grid .grid-cell.is-selected,
+  .grid:focus .grid-cell.is-selected.is-selected,
+  .grid-hcell.is-selected,
+  .grid-rownum.is-selected,
+  .doc-tab.is-active,
+  .pane-tab.is-active {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    box-shadow: none;
+  }
+
+  /* The null mark and the close button have colours of their own, which would not show on the highlight. */
+  .grid .grid-cell.is-null.is-selected,
+  .doc-tab.is-active .doc-tab-close {
+    color: HighlightText;
+  }
+
+  .doc-tab.is-active .doc-tab-close:hover {
+    background: transparent;
+    outline: 1px solid HighlightText;
+  }
+
+  .grid-cell.is-focus,
+  .grid:focus .grid-cell.is-focus {
+    box-shadow: none;
+    outline: 2px solid CanvasText;
+    outline-offset: -2px;
+  }
+
+  .grid .grid-cell.is-selected.is-focus {
+    outline-color: HighlightText;
+  }
+
+  .result-slot:has(> .grid:focus-visible)::after {
+    border-color: Highlight;
+  }
+
+  .doc-tab-title:focus-visible,
+  .pane-tab:focus-visible {
+    outline-color: CanvasText;
+  }
+
+  .doc-tab.is-active .doc-tab-title:focus-visible,
+  .pane-tab.is-active:focus-visible {
+    outline-color: HighlightText;
+  }
+
+  .tool-button.is-on {
+    border-color: Highlight;
+  }
+
+  /* Only while the keyboard is elsewhere: on the pressed button, the focus ring is shown instead. */
+  .tool-button.is-on:not(:focus-visible) {
+    outline: 1px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .plan-node.is-selected {
+    border-color: Highlight;
+    box-shadow: none;
+    outline: 2px solid Highlight;
+    outline-offset: 0;
+  }
+
+  .plan-node:focus-visible {
+    outline: 2px solid CanvasText;
+    outline-offset: 2px;
+  }
+
+  /* The splitters are drawn by their colour alone, which the theme would make the window's own. */
+  .splitter {
+    forced-color-adjust: none;
+    background: GrayText;
+  }
+
+  .splitter:hover,
+  .splitter:focus-visible {
+    background: Highlight;
+  }
 }

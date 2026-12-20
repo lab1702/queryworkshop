@@ -446,7 +446,8 @@ class Suggestions {
   }
 
   private quote(name: string): string {
-    return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !this.reserved.has(name.toLowerCase())
+    // GO is not a keyword to DuckDB, but a name GO left alone on its line would separate batches.
+    return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !this.reserved.has(name.toLowerCase()) && !/^go$/i.test(name)
       ? name
       : `"${name.replaceAll('"', '""')}"`
   }

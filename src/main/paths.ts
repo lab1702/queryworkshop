@@ -1,4 +1,7 @@
-/** Paths that reach the main process from outside: the command line, and the names the page suggests for a save. */
+/**
+ * Paths that reach the main process from outside: the command line, the names
+ * the page suggests for a save, and the links it asks to have opened.
+ */
 import { stat } from 'node:fs/promises'
 import { basename, isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -79,14 +82,32 @@ function localPath(address: string): string | null {
  * on Windows the dialog adds the first extension of this list to a name whose
  * own is not on it, and `results.parquet` would be saved as CSV under the name
  * `results.parquet.csv`. Asked for by name, Parquet is refused with the reason.
+ * So are `.gz` and `.zst`, which are here for the same cause: not on the list,
+ * `results.csv.gz` would become `results.csv.gz.csv` and be saved, uncompressed,
+ * under a name that does not say what it is.
  */
 export const RESULT_FILTERS: { name: string; extensions: string[] }[] = [
   { name: 'CSV (comma-separated)', extensions: ['csv'] },
   { name: 'Tab-separated', extensions: ['tsv', 'tab', 'txt'] },
   { name: 'JSON', extensions: ['json'] },
   { name: 'JSON Lines (one row per line)', extensions: ['jsonl', 'ndjson'] },
-  { name: 'Parquet', extensions: ['parquet'] }
+  { name: 'Parquet', extensions: ['parquet', 'parq'] },
+  { name: 'Compressed (not written)', extensions: ['gz', 'zst'] }
 ]
+
+/**
+ * Whether a link the page asks to open is a web page, for the browser to show.
+ * Monaco opens http and https links on Ctrl+click; any other kind of address,
+ * such as `file:` or the name of a program, is not passed on.
+ */
+export function isWebAddress(url: string): boolean {
+  try {
+    const { protocol } = new URL(url)
+    return protocol === 'http:' || protocol === 'https:'
+  } catch {
+    return false
+  }
+}
 
 /**
  * What a save dialog starts with. A full path puts the dialog in that file's

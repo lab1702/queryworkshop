@@ -186,7 +186,8 @@ describe('script files', () => {
   it("closes without saving on Don't Save", async () => {
     await answer(1)
     await page.keyboard.press('ControlOrMeta+F4')
-    await expect.poll(tabTitles).not.toContain('fresh.sql*')
+    await expect.poll(async () => (await tabTitles()).some((title) => title.startsWith('fresh.sql'))).toBe(false)
+    expect(await tabTitles()).toHaveLength(2)
     expect(readFileSync(file('fresh.sql'), 'utf8')).toBe('select 3;')
   })
 

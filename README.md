@@ -22,9 +22,10 @@ query, press F5 and read the grid.
 - File > Open Recent lists the last ten scripts and database files you opened or saved; a
   database that was open read-only is opened read-only again from there
 - `.sql` and database files given on the command line, or through "Open with", are opened, also
-  when Querywright is already running. The installers offer Querywright under "Open with" for
-  `.duckdb` and `.ddb` databases, and on macOS and Linux for `.sql` scripts too; on Windows it is
-  not registered for `.sql`, so that it does not take over the app those scripts open in. It is
+  when Querywright is already running. The installers register Querywright for `.duckdb` and
+  `.ddb` databases: on Windows the installer makes it the default app for them, and on macOS and
+  Linux it is offered under "Open with" for them and for `.sql` scripts too. On Windows it is not
+  registered for `.sql`, so that it does not take over the app those scripts open in. It is
   not registered for `.db`, which many other programs use. On Linux, `.duckdb` files are offered
   to it only where the tool that integrates the AppImage installs the file type it carries
 - Graphical query plans, as in SSMS: Ctrl+L draws the estimated plan without executing the
@@ -109,7 +110,12 @@ Explorer does not list them yet: they are private to the tab that made them.
 Ctrl+Tab and Ctrl+Shift+Tab move between query tabs. In the editor Tab indents,
 so to leave the editor with the keyboard press Ctrl+Shift+M: Tab and Shift+Tab
 then move to the rest of the window, and the status bar says so, until
-Ctrl+Shift+M is pressed again.
+Ctrl+Shift+M is pressed again. On the query tabs themselves the arrow keys, Home
+and End move to another tab, and Delete closes the one that has the keyboard. The
+splitters beside Object Explorer and above the results take the keyboard too: the
+arrow keys move them, and Home and End make the pane as small or as large as it
+goes. In a grid, Alt+Right and Alt+Left widen and narrow the column of the active
+cell.
 
 On macOS the shortcuts above are pressed with Cmd where they say Ctrl (Cmd+O,
 Cmd+L, Cmd+K Cmd+D and so on), with these exceptions: Ctrl+Tab and

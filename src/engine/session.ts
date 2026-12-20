@@ -594,6 +594,26 @@ function movedMeanwhile(asked: string, now: string): Error {
   )
 }
 
+/** A new file in the temporary folder for DuckDB to write the profiles of a query window to. */
+function profilePath(): string {
+  return join(tmpdir(), `querywright-profile-${process.pid}-${randomUUID()}.json`)
+}
+
+/**
+ * Puts a name "go" that stands alone on a line in double quotes, where it
+ * would otherwise read as a batch separator. Its spelling is kept, and a
+ * quoted name is the same name to DuckDB.
+ */
+function separatorsQuoted(sql: string): string {
+  const parts = splitScript(sql)
+  if (!parts.some((part) => part.kind === 'separator')) return sql
+  return joinScript(
+    parts.map((part) =>
+      part.kind === 'separator' ? { ...part, text: part.text.replace(/go/i, (word) => `"${word}"`) } : part
+    )
+  )
+}
+
 /** Deletes a temporary file. Never throws: what is done after it, as freeing a query window, must not depend on it. */
 function discard(path: string): void {
   try {
@@ -815,6 +835,9 @@ export class EngineSession {
         // Not "nothing was run": to plan a statement DuckDB opens the files and addresses it names.
         info(`(${plural(planned, 'estimated plan')}; no statement was executed)`)
       } else {
+        // Actual plans that could not be had as the run started: profiling is started after the
+        // statement that ends the transaction.
+        let awaited = false
         if (request.plan === 'actual') {
           try {
             profile = await this.startProfiling(tabId, connection)
@@ -822,6 +845,7 @@ export class EngineSession {
             // For one, a failed transaction takes no settings. The script must still be able to end it,
             // and from its ROLLBACK on it gets its plans.
             info(`Actual plans are not available as this run starts: ${errorText(error).split('\n')[0]}`)
+            awaited = true
           }
         }
       batchLoop: for (const batch of batches) {
@@ -884,7 +908,12 @@ export class EngineSession {
               if (context !== null) source = { sql: text, context }
             } else context = undefined
             // Only a profile written by this statement may be shown for it.
-            if (profile) rmSync(profile, { force: true })
+            if (profile) {
+              discard(profile)
+              // One that could not be deleted, held open by another program say, is left where it is,
+              // and this statement's profile is written to a file of its own.
+              if (existsSync(profile)) profile = await this.moveProfile(tabId, connection)
+            }
             // Asked now: once the statement is under way its connection answers nothing else. A script may SET it.
             // Where the columns are not known yet, one of them may be a TIMESTAMPTZ.
             const zone = (columnTypes(prepared)?.some(hasInstant) ?? true) ? await this.timeZone(connection) : null
@@ -922,9 +951,15 @@ export class EngineSession {
             }
             // A ROLLBACK may have ended a failed transaction, in which the settings could not be changed:
             // profiling an earlier run left on is turned off now, and not only when this run is over.
+            // The same goes for profiling this run could not start, whether or not an earlier run left it on.
             const settled =
-              profile === null && prepared.statementType === StatementType.TRANSACTION && this.profiling.has(tabId)
-            if (settled) await this.stopProfiling(tabId, connection)
+              profile === null &&
+              prepared.statementType === StatementType.TRANSACTION &&
+              (this.profiling.has(tabId) || awaited)
+            if (settled) {
+              awaited = false
+              await this.stopProfiling(tabId, connection)
+            }
             if ((explained || settled || setting) && request.plan === 'actual' && !this.profiling.has(tabId) && !run.cancelled) {
               try {
                 profile = await this.startProfiling(tabId, connection)
@@ -1428,8 +1463,12 @@ export class EngineSession {
         this.keywords = new Set(words.map(([word]) => String(word).toLowerCase()))
       }
       const keywords = this.keywords
+      // A name "go" is quoted too: written alone on a line, as a column of a SELECT is, it would
+      // read as a batch separator.
       const quote = (identifier: string): string =>
-        /^[A-Za-z_][A-Za-z0-9_]*$/.test(identifier) && !keywords.has(identifier.toLowerCase())
+        /^[A-Za-z_][A-Za-z0-9_]*$/.test(identifier) &&
+        !keywords.has(identifier.toLowerCase()) &&
+        identifier.toLowerCase() !== 'go'
           ? identifier
           : ident(identifier)
       const target = [database, schema, name].map(quote).join('.')
@@ -1519,7 +1558,9 @@ export class EngineSession {
           }
           const formatted: string[] = []
           for (const statement of statements) formatted.push(await format(statement))
-          return formatted.join('\n\n')
+          // DuckDB writes the names in its CREATE statements as they were typed, and the formatter
+          // puts a column of a view's query on a line of its own: a name "go" could be left alone there.
+          return separatorsQuoted(formatted.join('\n\n'))
         }
       }
     })
@@ -1729,12 +1770,30 @@ export class EngineSession {
       "VALUES (system.main.current_setting('enable_profiling'), system.main.current_setting('profiling_output'))"
     )
     const [mode, output] = reader.getRowsJson()[0] as CellValue[]
-    const path = join(tmpdir(), `querywright-profile-${process.pid}-${randomUUID()}.json`)
+    const path = profilePath()
     this.profiling.set(tabId, { path, mode: typeof mode === 'string' ? mode : null, output: typeof output === 'string' ? output : '' })
     // The user's own file may not go with JSON, which DuckDB refuses; so the file is let go of first.
     await connection.run('RESET profiling_output')
     await connection.run("SET enable_profiling = 'json'")
     await connection.run(`SET profiling_output = ${literal(path.replaceAll('\\', '/'))}`)
+    return path
+  }
+
+  /**
+   * Has DuckDB write the profiles of the tab's connection to a new file, and
+   * gives its path; null when the setting cannot be changed. For when the file
+   * it wrote to could not be deleted, which leaves that file behind.
+   */
+  private async moveProfile(tabId: string, connection: DuckDBConnection): Promise<string | null> {
+    const profiling = this.profiling.get(tabId)
+    if (!profiling) return null
+    const path = profilePath()
+    try {
+      await connection.run(`SET profiling_output = ${literal(path.replaceAll('\\', '/'))}`)
+    } catch {
+      return null
+    }
+    profiling.path = path
     return path
   }
 
@@ -1746,21 +1805,35 @@ export class EngineSession {
   private async stopProfiling(tabId: string, connection: DuckDBConnection): Promise<void> {
     const before = this.profiling.get(tabId)
     if (!before) return
+    // The user's switch: profiling of their own on, or not. Not PRAGMA disable_profiling for off: that
+    // leaves JSON as the format, and an EXPLAIN ANALYZE of the user's would answer in it for as long
+    // as the query window lives.
+    const restoreMode = (): Promise<unknown> =>
+      before.mode !== null
+        ? connection.run(`SET enable_profiling = ${literal(before.mode)}`)
+        : connection.run('RESET enable_profiling')
     try {
-      // First the file: DuckDB refuses a format that does not go with the file's extension.
+      // First the file: DuckDB refuses a format that does not go with the file's extension, both
+      // when the file is set and when the format is. It takes any file while the format is
+      // 'no_output', and keeps the file when the format is set after it or reset; so the user's
+      // file is set under that format, and their own switch is put back only then.
       await connection.run('RESET profiling_output')
-      if (before.mode !== null) {
-        // The user had profiling of their own on.
-        await connection.run(`SET enable_profiling = ${literal(before.mode)}`)
-      } else {
-        // Not PRAGMA disable_profiling: that leaves JSON as the format, and an EXPLAIN ANALYZE
-        // of the user's would answer in it for as long as the query window lives.
-        await connection.run('RESET enable_profiling')
-      }
       // Also with profiling off: a file may be named for it before it is turned on.
-      if (before.output !== '') await connection.run(`SET profiling_output = ${literal(before.output)}`)
+      if (before.output !== '') {
+        await connection.run("SET enable_profiling = 'no_output'")
+        await connection.run(`SET profiling_output = ${literal(before.output)}`)
+      }
+      await restoreMode()
     } catch {
-      return
+      try {
+        // In a failed transaction nothing can be set, and this fails as well: it is left for the
+        // tab's ROLLBACK or its next run. Anything else that went wrong must not keep the tab from
+        // having actual plans ever again; so the switch alone is put back, and the file let go of.
+        await connection.run('RESET profiling_output')
+        await restoreMode()
+      } catch {
+        return
+      }
     }
     this.profiling.delete(tabId)
     discard(before.path)

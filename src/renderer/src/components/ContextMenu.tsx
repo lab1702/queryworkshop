@@ -59,16 +59,21 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): voi
     element.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
   }, [menu])
 
+  // Those who open the menu pass a new `onClose` on each render. Kept here, so the listeners below
+  // are set up once for each menu opened, and what was scrolled where is taken as it was when it opened.
+  const latestClose = useRef(onClose)
+  latestClose.current = onClose
+
   /** Closes the menu and gives the keyboard back to what had it. */
   const close = useCallback((): void => {
-    onClose()
+    latestClose.current()
     if (returnFocus.current instanceof HTMLElement) returnFocus.current.focus()
-  }, [onClose])
+  }, [])
 
   useEffect(() => {
     // A click elsewhere takes the keyboard where it lands, so nothing is given back.
     const onPointerDown = (event: PointerEvent): void => {
-      if (!ref.current?.contains(event.target as Node)) onClose()
+      if (!ref.current?.contains(event.target as Node)) latestClose.current()
     }
     // What the menu was opened on is about to scroll away from under it. A wheel turned
     // over another part of the window leaves the menu alone, as a click there would not.
@@ -105,7 +110,7 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): voi
       window.removeEventListener('blur', close)
       window.removeEventListener('resize', close)
     }
-  }, [onClose, close])
+  }, [menu, close])
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])
@@ -130,7 +135,7 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): voi
       // A shortcut can take the keyboard to the editor while the menu is open. Left open, it
       // would stay in front with no key to close it: Escape goes to where the keyboard is.
       onBlur={(event) => {
-        if (leavesMenu(ref.current, event.relatedTarget)) onClose()
+        if (leavesMenu(ref.current, event.relatedTarget)) latestClose.current()
       }}
     >
       {menu.items.map((item, index) =>
