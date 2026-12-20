@@ -255,6 +255,8 @@ interface TableReference {
   alias: string | null
   /** The names given to the first columns, as in FROM t AS x(a, b); empty when none are. */
   columnAliases: string[]
+  /** The index of its first token, for telling which query it belongs to. */
+  at: number
 }
 
 const isName = (token: Token | undefined): token is Token => token?.kind === 'word' || token?.kind === 'quoted'
@@ -314,6 +316,7 @@ function readStatement(
 
   /** Reads one table reference starting at `i`, after the word `introducer`, and returns the index after it. */
   const readReference = (i: number, introducer: string): number => {
+    const at = i
     let parts: string[] | null = null
     if (isPunct(tokens[i], '(')) {
       i = skipBrackets(tokens, i, end)
@@ -327,7 +330,7 @@ function readStatement(
       if (isPunct(tokens[i], '(') && i < end) {
         // INSERT INTO t (a, b): the table, then the columns to fill. No alias follows.
         if (introducer === 'into') {
-          references.push({ parts, alias: null, columnAliases: [] })
+          references.push({ parts, alias: null, columnAliases: [], at })
           return skipBrackets(tokens, i, end)
         }
         // A table function such as read_csv(...): its columns are not known here.
@@ -353,7 +356,7 @@ function readStatement(
         i = after === -1 ? skipBrackets(tokens, i, end) : after
       }
     }
-    references.push({ parts, alias, columnAliases })
+    references.push({ parts, alias, columnAliases, at })
     return i
   }
 
@@ -585,6 +588,68 @@ function startsCreateBody(tokens: Token[], inside: Int32Array, start: number, in
   return true
 }
 
+/** Words that join two queries into one at the same bracket level. */
+const SET_OPERATORS = new Set(['union', 'intersect', 'except'])
+
+/**
+ * Picks, from the references a name could mean, the one the query at token
+ * `cursor` sees. The same alias can be given in several queries of one
+ * statement: in two WITH queries, in the branches of a UNION, or in a
+ * subquery that shadows the alias of the query around it. The nearest
+ * wins: one in the innermost bracket around the cursor and in the same
+ * UNION branch, then the brackets further out, as a correlated subquery
+ * sees the tables of the query it is in. One the cursor cannot see, in a
+ * sibling bracket or another branch, is only taken when nothing else is.
+ */
+function closestInScope(
+  tokens: Token[],
+  inside: Int32Array,
+  start: number,
+  cursor: number
+): (candidates: TableReference[]) => TableReference | undefined {
+  // The query branch of each token: how many UNION, INTERSECT or EXCEPT came before it in
+  // its bracket. Bracket numbers are the indexes of their open brackets, so never shared.
+  let branches: Int32Array | undefined
+  const branch = (index: number): number => {
+    if (!branches) {
+      branches = new Int32Array(tokens.length)
+      const counts = new Map<number, number>()
+      for (let i = start; i < tokens.length && !isPunct(tokens[i], ';'); i++) {
+        branches[i] = counts.get(inside[i]) ?? 0
+        // DuckDB's SELECT * EXCEPT (a) leaves out columns and starts no new query.
+        if (SET_OPERATORS.has(tokens[i].word) && !isPunct(tokens[i - 1], '*')) {
+          counts.set(inside[i], branches[i] + 1)
+        }
+      }
+    }
+    return branches[index]
+  }
+  // From the cursor outward: each bracket around it, and the token standing for the cursor
+  // in it, which is the cursor itself or the open bracket of the next one in.
+  const levels: { bracket: number; position: number }[] = []
+  for (let position = cursor; ; position = inside[position]) {
+    levels.push({ bracket: inside[position], position })
+    if (inside[position] === -1) break
+  }
+  const distance = (ref: TableReference): number => {
+    const level = levels.findIndex((entry) => entry.bracket === inside[ref.at])
+    if (level === -1) return 2 * levels.length
+    return branch(levels[level].position) === branch(ref.at) ? level : levels.length + level
+  }
+  return (candidates) => {
+    let best: TableReference | undefined
+    let bestDistance = Infinity
+    for (const ref of candidates) {
+      const d = distance(ref)
+      if (d < bestDistance) {
+        best = ref
+        bestDistance = d
+      }
+    }
+    return best
+  }
+}
+
 const NOTHING = (offset: number): Completion => ({ from: offset, to: offset, items: [] })
 
 /** What to suggest when the cursor is at `offset` in `sql`. */
@@ -656,10 +721,15 @@ export function complete(sql: string, offset: number, context: CompletionContext
   } else if (qualifiers.length > 0) {
     if (!wantsTable && !wantsDatabase) {
       // alias.column or table.column
+      // An alias and an unaliased table's name compete by scope; at the same distance the
+      // alias wins, as the nearest picks the first of equals and aliases come first.
+      const nearest = closestInScope(tokens, inside, start, before + 1)
+      const aliased = (ref: TableReference): boolean => ref.alias !== null && same(ref.alias, qualifiers[0])
+      const named = (ref: TableReference): boolean =>
+        ref.alias === null && ref.parts !== null && same(ref.parts.at(-1)!, qualifiers[0])
       const reference =
         qualifiers.length === 1
-          ? (references.find((ref) => ref.alias !== null && same(ref.alias, qualifiers[0])) ??
-            references.find((ref) => ref.alias === null && ref.parts !== null && same(ref.parts.at(-1)!, qualifiers[0])))
+          ? nearest([...references.filter(aliased), ...references.filter(named)])
           : undefined
       const object = lookUp(reference ? reference.parts : qualifiers)
       if (object) suggestions.columns(renamed(object.columns, reference?.columnAliases ?? []), object.name, 0)

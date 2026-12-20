@@ -2,8 +2,8 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { afterAll, describe, expect, it } from 'vitest'
-import { launchFiles, RESULT_FILTERS, saveDialogPath } from '../src/main/paths'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import { gatherPaths, launchFiles, OPEN_FILE_QUIET_MS, RESULT_FILTERS, saveDialogPath } from '../src/main/paths'
 import { formatOf } from '../src/shared/results'
 
 const dir = mkdtempSync(join(tmpdir(), 'querywright-paths-'))
@@ -58,6 +58,38 @@ describe('launchFiles', () => {
 
   it('finds nothing when there is nothing', async () => {
     expect(await launchFiles([], dir)).toEqual([])
+  })
+})
+
+describe('gatherPaths', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('hands on files that come one after the other as one list, once none has come for a moment', () => {
+    vi.useFakeTimers()
+    const flushed: string[][] = []
+    const gather = gatherPaths((paths) => flushed.push(paths))
+    gather('report.sql')
+    vi.advanceTimersByTime(OPEN_FILE_QUIET_MS - 1)
+    gather('shop.duckdb')
+    vi.advanceTimersByTime(OPEN_FILE_QUIET_MS - 1)
+    gather('other.sql')
+    expect(flushed).toEqual([])
+    vi.advanceTimersByTime(OPEN_FILE_QUIET_MS)
+    expect(flushed).toEqual([['report.sql', 'shop.duckdb', 'other.sql']])
+  })
+
+  it('hands on a file that comes later in a list of its own', () => {
+    vi.useFakeTimers()
+    const flushed: string[][] = []
+    const gather = gatherPaths((paths) => flushed.push(paths))
+    gather('report.sql')
+    gather('shop.duckdb')
+    vi.advanceTimersByTime(OPEN_FILE_QUIET_MS)
+    gather('later.sql')
+    vi.advanceTimersByTime(OPEN_FILE_QUIET_MS)
+    expect(flushed).toEqual([['report.sql', 'shop.duckdb'], ['later.sql']])
   })
 })
 

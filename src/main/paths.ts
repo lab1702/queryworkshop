@@ -37,6 +37,33 @@ export async function launchFiles(args: readonly string[], workingDirectory: str
   return [...databases, ...files.filter((path) => !databases.includes(path))]
 }
 
+/**
+ * How long files that are opened one at a time are waited for before they are
+ * taken together. macOS sends one open-file event a file, and they need not all
+ * come in the same task, so waiting for the next microtask might not see them all.
+ */
+export const OPEN_FILE_QUIET_MS = 100
+
+/**
+ * Gathers paths that arrive one at a time and hands them on together, once
+ * none has come for a moment. Files opened together from the Finder then reach
+ * launchFiles as one list, which puts the databases first.
+ */
+export function gatherPaths(flush: (paths: string[]) => void, quietMs = OPEN_FILE_QUIET_MS): (path: string) => void {
+  let gathered: string[] = []
+  let timer: ReturnType<typeof setTimeout> | null = null
+  return (path) => {
+    gathered.push(path)
+    if (timer !== null) clearTimeout(timer)
+    timer = setTimeout(() => {
+      timer = null
+      const paths = gathered
+      gathered = []
+      flush(paths)
+    }, quietMs)
+  }
+}
+
 /** The path a `file:` address stands for, or null if it is not the address of a file on this computer. */
 function localPath(address: string): string | null {
   try {

@@ -120,12 +120,32 @@ function Splitter({ direction, onDragStart, onDrag }: {
   )
 }
 
+/**
+ * What to say once a database file is open: that it was opened, or was open already, and if the
+ * query window could not be put in it, why. `moved` is null when the window was not to be moved.
+ */
+export function attachNotice(
+  path: string,
+  result: AttachResult,
+  moved: { name: string } | { error: string } | null
+): Notice {
+  const opened = result.alreadyAttached
+    ? `"${result.name}" is already open${result.readOnly ? ' (read-only)' : ''}`
+    : `Opened "${result.name}"${result.readOnly ? ' read-only' : ''}`
+  if (!moved || 'name' in moved) return { text: `${opened}.`, error: false }
+  // Not told as a file that could not be opened: it is open, and the Object Explorer shows it. Only
+  // the query window stays where it was, as one in a failed transaction that has not been rolled back does.
+  const text = `${opened}, but this query window stays in its current database: ${moved.error.split('\n')[0]}`
+  return { text, detail: `${path}\n${moved.error}`, error: true }
+}
+
 export function App() {
   const [state, dispatch] = useReducer(reducer, undefined, initialState)
   const stateRef = useRef<AppState>(state)
   stateRef.current = state
   const editorRef = useRef<EditorHandle>(null)
   const documentRef = useRef<HTMLDivElement>(null)
+  const resultsRef = useRef<HTMLDivElement>(null)
 
   const [explorerWidth, setExplorerWidth] = useState(260)
   const [resultsHeight, setResultsHeight] = useState(300)
@@ -396,13 +416,11 @@ export function App() {
         }))
         const tab = stateRef.current.tabs.find((t) => t.id === tabId)
         const moved = tab && tab.status !== 'running' && !tab.exporting ? await useTabDatabase(tab.id, result.name) : null
-        if (moved && 'error' in moved) return { notice: problem(moved.error) }
-        // As it is open now, which is not what was asked for if it was open already.
+        // As it is open now, which is not what was asked for if it was open already. Noted even when
+        // the query window could not be put in it: the file is open all the same, and is reopened next time.
         noteDatabase(path, result.path, result.readOnly)
-        const text = result.alreadyAttached
-          ? `"${result.name}" is already open${result.readOnly ? ' (read-only)' : ''}.`
-          : `Opened "${result.name}"${result.readOnly ? ' read-only' : ''}.`
-        return { notice: { text, error: false }, database: moved?.name }
+        const database = moved && 'name' in moved ? moved.name : undefined
+        return { notice: attachNotice(path, result, moved), database }
       } catch (error) {
         return { notice: problem(error instanceof Error ? error.message : String(error)) }
       }
@@ -819,6 +837,9 @@ export function App() {
           break
         }
         case 'toggleResults':
+          // Hiding the pane takes away a grid or tab that has focus, and the keys would then reach
+          // nothing at all. The editor has them instead.
+          if (current.resultsVisible && resultsRef.current?.contains(document.activeElement)) editorRef.current?.focus()
           dispatch({ type: 'toggleResults' })
           break
         case 'format':
@@ -1101,7 +1122,7 @@ export function App() {
                   setResultsHeight(Math.min(maxResultsHeight(), Math.max(MIN_RESULTS_HEIGHT, dragStart.current - delta)))
                 }
               />
-              <div className="results-wrap" style={{ height: resultsHeight }}>
+              <div className="results-wrap" ref={resultsRef} style={{ height: resultsHeight }}>
                 <ResultsPane
                   key={activeTab.id}
                   tab={activeTab}

@@ -7,6 +7,12 @@
 # A push made with the workflow's own token starts no other workflow, so the
 # commit does not start this one again.
 #
+# The picture is taken in one job, which can only read the repository, and
+# committed in another, on a machine of its own. The first runs the install
+# scripts of every dependency, and the app itself; if it could write, any of
+# them could push to main, or leave a git hook or setting behind for the push
+# to run. The second runs only git and the actions below.
+#
 # The actions are named by commit, not by a tag that can be moved; the tag each
 # commit is, is beside it.
 name: Screenshot
@@ -22,7 +28,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 # One at a time, so that two pushes do not commit pictures over each other.
 concurrency:
@@ -33,20 +39,52 @@ jobs:
   screenshot:
     runs-on: windows-latest
     timeout-minutes: 20
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
+          persist-credentials: false
+      # The commit the picture was taken from, so that the other job commits it on top of that one.
+      - id: commit
+        shell: bash
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
       - run: npm ci
       - run: npm run screenshot
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenshot
+          if-no-files-found: error
+          path: docs/screenshot.png
 
+  commit:
+    needs: screenshot
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.screenshot.outputs.sha }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: screenshot
+          path: docs
+
+      # If main has moved on since the picture was taken, the push fails rather than
+      # putting it on top of commits it was not taken from.
       - name: Commit the picture if it changed
-        shell: bash
         run: |
+          if [ ! -f docs/screenshot.png ] || [ -L docs/screenshot.png ]; then
+            echo "The artifact did not hold the screenshot as a file" >&2
+            exit 1
+          fi
           if git diff --quiet -- docs/screenshot.png; then
             echo "The screenshot is unchanged."
             exit 0

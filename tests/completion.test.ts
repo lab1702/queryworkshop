@@ -449,6 +449,33 @@ describe('the review findings', () => {
     expect(labels('select | from raw', 'column', { catalog })).toEqual(['m'])
   })
 
+  it('takes an alias given twice from the query the cursor is in', () => {
+    const orders = ['id', 'customer_id', 'total', 'order date']
+    const customers = ['id', 'name', 'select']
+    // Two WITH queries, each with its own t.
+    const ctes = 'with a as (select * from orders t), b as (select * from customers t where t.|) select 1'
+    expect(labels(ctes, 'column')).toEqual(customers)
+    // Two branches of a UNION.
+    expect(labels('select * from orders t union all select * from customers t where t.|', 'column')).toEqual(customers)
+    expect(labels('select t.| from orders t union all select * from customers t', 'column')).toEqual(orders)
+    // A subquery's alias hides the same alias of the query around it.
+    expect(labels('select * from orders o where o.id in (select cid from customers o where o.|)', 'column')).toEqual(
+      customers
+    )
+    // A correlated subquery sees the aliases of the query around it.
+    const correlated = 'select * from orders o where o.id in (select id from customers c where c.id = o.|)'
+    expect(labels(correlated, 'column')).toEqual(orders)
+    // Different aliases in one query each keep their table.
+    expect(labels('select o.| from orders o join customers c on c.id = o.customer_id', 'column')).toEqual(orders)
+    expect(labels('select c.| from orders o join customers c on c.id = o.customer_id', 'column')).toEqual(customers)
+    // SELECT * EXCEPT (...) leaves out columns and starts no new branch.
+    const except = 'select * from customers t union all from orders t select * except (id), t.|'
+    expect(labels(except, 'column')).toEqual(orders)
+    // An alias in a subquery does not hide a table named the same way in the query around it.
+    const shadow = 'select * from orders where orders.id in (select id from customers orders) and orders.|'
+    expect(labels(shadow, 'column')).toEqual(orders)
+  })
+
   it('suggests nothing in a number still being typed', () => {
     expect(labels('select x from orders where id = 1e|')).toEqual([])
     expect(labels('select 1_00|')).toEqual([])

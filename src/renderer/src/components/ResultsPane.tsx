@@ -1,4 +1,4 @@
-import { useCallback, useId, useRef, useState } from 'react'
+import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { GridCell, QueryTab, ResultPane, ResultSet } from '../state'
 import { rowStore } from '../state'
@@ -29,6 +29,29 @@ export function tabTarget(count: number, index: number, key: string): number {
   if (key === 'Home') return 0
   if (key === 'End') return count - 1
   return -1
+}
+
+/** Where focus is, as the results pane sees it: in the pane, on nothing (the page itself), or somewhere else. */
+export type FocusPlace = 'pane' | 'none' | 'elsewhere'
+
+/**
+ * Where to put focus after the pane has changed: in the first grid, on the tab that is
+ * showing, or nowhere (null) to leave it be.
+ *
+ * A run empties the results, and the grid that had focus goes with them: focus then falls to
+ * the page, where the arrows and Ctrl+C do nothing. `lost` says that this has just happened;
+ * `waiting` that it did before, and the pane is holding focus on its tab for the grid to come.
+ * Focus that is anywhere else, the editor above all, is never taken.
+ */
+export function regainedFocus(
+  lost: boolean,
+  waiting: boolean,
+  now: FocusPlace,
+  hasGrid: boolean
+): 'grid' | 'tab' | null {
+  if (now === 'elsewhere') return null
+  if (now === 'none') return lost || waiting ? (hasGrid ? 'grid' : 'tab') : null
+  return waiting && hasGrid ? 'grid' : null
 }
 
 /** The Results / Messages / Execution Plan tabs under the editor. */
@@ -79,8 +102,35 @@ export function ResultsPane({ tab, onPane, onSave, onProblem }: Props) {
     if (latest.current.onProblem) latest.current.onProblem(text)
     else console.error(text)
   }, [])
+
+  // Whether focus is in the pane as this render begins, before the page is changed: once a grid
+  // has gone, focus has gone from it without a word, and can no longer be asked where it was.
+  const rootRef = useRef<HTMLDivElement>(null)
+  const hadFocus = useRef(false)
+  hadFocus.current = rootRef.current !== null && rootRef.current.contains(document.activeElement)
+  // The tab focus was put on while the first grid of a run was still to come.
+  const holding = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    const active = document.activeElement
+    const now: FocusPlace = root.contains(active) ? 'pane' : !active || active === document.body ? 'none' : 'elsewhere'
+    // Only focus that is still on the tab it was put on is waiting: one the user moved is theirs.
+    const waiting = holding.current !== null && (now === 'none' || active === holding.current)
+    const grid = root.querySelector<HTMLElement>('[role="grid"]')
+    const target = regainedFocus(hadFocus.current && now === 'none', waiting, now, grid !== null)
+    holding.current = null
+    if (target === 'grid') grid?.focus()
+    else if (target === 'tab' || waiting) {
+      const shown = root.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      if (target === 'tab') shown?.focus()
+      // A run that is over has brought every grid it will: the tab is then the user's to stay on.
+      if (tab.status === 'running' && shown && document.activeElement === shown) holding.current = shown
+    }
+  })
+
   return (
-    <div className="results-pane">
+    <div className="results-pane" ref={rootRef}>
       <div className="pane-tabs" role="tablist" aria-label="Query output" onKeyDown={onTabKey}>
         {panes.map((each) => {
           const shown = each.pane === pane

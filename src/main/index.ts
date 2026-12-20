@@ -22,7 +22,7 @@ import {
 } from './exportFiles'
 import { installMenu } from './menu'
 import type { MenuState } from './menu'
-import { launchFiles, RESULT_FILTERS, saveDialogPath } from './paths'
+import { gatherPaths, launchFiles, RESULT_FILTERS, saveDialogPath } from './paths'
 import type { AppCommand, FileStamp, WriteOutcome } from '../shared/protocol'
 import { fileStamp, isFileStamp, isTextEncoding, readTextFile, writeTextFile } from './textFiles'
 
@@ -44,9 +44,13 @@ app.on('second-instance', (_event, argv, workingDirectory) => {
   void openLaunchFiles(argv.slice(1), workingDirectory)
 })
 // macOS hands over a file to open this way, and may do so before the app is ready.
+// Files opened together come one event each, so they are gathered and opened as
+// one list, in which the databases come first. Before the app is ready, what is
+// sent waits for the page with everything else.
+const openFileGathered = gatherPaths((paths) => void openLaunchFiles(paths, process.cwd()))
 app.on('open-file', (event, path) => {
   event.preventDefault()
-  void openLaunchFiles([path], process.cwd())
+  openFileGathered(path)
 })
 
 let mainWindow: BrowserWindow | null = null
