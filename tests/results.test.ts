@@ -8,6 +8,7 @@ import {
   exportStart,
   formatOf,
   isNested,
+  savedNotice,
   uniqueNames
 } from '../src/shared/results'
 import type { TextFormat } from '../src/shared/results'
@@ -90,6 +91,8 @@ describe('export', () => {
     expect(formatOf('C:\\out\\a.Parquet')).toBe('parquet')
     expect(formatOf('/some.dir/noextension')).toBe('csv')
     expect(formatOf('a.xlsx')).toBe('csv')
+    expect(formatOf('a.jsonl')).toBe('ndjson')
+    expect(formatOf('C:\\out\\a.NDJSON')).toBe('ndjson')
   })
 
   it('writes CSV with NULL as nothing and an empty string in quotes', () => {
@@ -125,6 +128,14 @@ describe('export', () => {
     expect(pieces).toBe(file('json', columns, rows))
   })
 
+  it('writes newline-delimited JSON as one object per line and nothing else', () => {
+    expect(file('ndjson', columns, rows.slice(0, 2))).toBe('{"id":1,"name":"ann","tags":["a","b"]}\n{"id":2,"name":null,"tags":{"k":1}}\n')
+    const pieces = exportStart('ndjson', columns) + exportRows('ndjson', columns, rows, 0, 2) + exportRows('ndjson', columns, rows, 2, 3) + exportEnd('ndjson')
+    expect(pieces).toBe(file('ndjson', columns, rows))
+    expect(pieces.trimEnd().split('\n').map((line) => JSON.parse(line) as unknown)).toHaveLength(3)
+    expect(file('ndjson', columns, [])).toBe('')
+  })
+
   it('writes an empty result as an empty array', () => {
     expect(JSON.parse(file('json', columns, []))).toEqual([])
     expect(file('csv', columns, [])).toBe(BOM + 'id,name,tags\n')
@@ -142,6 +153,23 @@ describe('export', () => {
     expect(exportStart('csv', columns).startsWith(BOM)).toBe(true)
     expect(exportStart('tsv', columns).startsWith(BOM)).toBe(false)
     expect(exportStart('json', columns)).toBe('[')
+  })
+
+  it('writes the number a union holds as a number, going by which member it is', () => {
+    const cols: ColumnInfo[] = [
+      { name: 'u', type: 'UNION', align: 'left', numbers: { union: { n: 'number', l: { list: 'number' } } } }
+    ]
+    const data: CellValue[][] = [
+      [{ tag: 'n', value: '12345678901234567890' }],
+      [{ tag: 't', value: '7' }],
+      [{ tag: 'l', value: ['1.5', null] }],
+      [{ tag: 'n', value: null }],
+      [null]
+    ]
+    expect(file('ndjson', cols, data)).toBe(
+      '{"u":{"tag":"n","value":12345678901234567890}}\n{"u":{"tag":"t","value":"7"}}\n' +
+        '{"u":{"tag":"l","value":[1.5,null]}}\n{"u":{"tag":"n","value":null}}\n{"u":null}\n'
+    )
   })
 
   it('writes numbers inside lists, structs and maps as numbers too', () => {
@@ -216,5 +244,24 @@ describe('export', () => {
     expect(uniqueNames([column('a'), column('a'), column('a_1'), column('a')])).toEqual(['a', 'a_2', 'a_1', 'a_3'])
     const cols = [column('a'), column('a')]
     expect(JSON.parse(file('json', cols, [['x', 'y']]))).toEqual([{ a: 'x', a_1: 'y' }])
+  })
+})
+
+describe('savedNotice', () => {
+  it('says how many rows went where', () => {
+    expect(savedNotice(1, 'out.csv')).toBe('Saved 1 row to out.csv.')
+    expect(savedNotice(12345, 'out.csv')).toBe('Saved 12,345 rows to out.csv.')
+  })
+
+  it('says so when the result was cut off at the row limit', () => {
+    expect(savedNotice(200000, 'out.csv', 'truncated')).toBe(
+      'Saved the first 200,000 rows to out.csv. The result was cut off there, so the file is not all of it.'
+    )
+  })
+
+  it('says so when the query was stopped while its rows were arriving', () => {
+    expect(savedNotice(2048, 'out.csv', 'partial')).toBe(
+      'Saved the 2,048 rows that had arrived to out.csv. The query was stopped before the rest came, so the file is not all of its result.'
+    )
   })
 })

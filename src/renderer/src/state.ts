@@ -20,6 +20,8 @@ export interface ResultSet {
   rowCount: number
   done: boolean
   truncated: boolean
+  /** Set when the result ended before its last row: its query was cancelled or failed while rows were arriving. */
+  partial?: boolean
   /** The query the result is of, when it can be run again to save all of the result. */
   source?: ResultSource
 }
@@ -140,6 +142,11 @@ export interface GridCell {
 export interface GridSelection {
   anchor: GridCell
   focus: GridCell
+  /**
+   * Where the keyboard is, when that is not where the selection reaches: the first cell of
+   * a whole column, a whole row or everything, which reach to the far end.
+   */
+  active?: GridCell
   /** Set for whole columns and Select All: the selection reaches the last row, however many arrive. */
   allRows?: boolean
 }
@@ -164,7 +171,8 @@ export function dropRows(tab: QueryTab): void {
 // --- persistence: tab list in one key, each tab's SQL in its own key ---
 
 const TABS_KEY = 'querywright.tabs'
-const sqlKey = (tabId: string): string => `querywright.sql.${tabId}`
+const SQL_PREFIX = 'querywright.sql.'
+const sqlKey = (tabId: string): string => `${SQL_PREFIX}${tabId}`
 
 /**
  * Text of new query windows that the editor has not shown yet. Kept here as
@@ -177,6 +185,27 @@ export const sqlStorage: { onFull: (() => void) | null } = { onFull: null }
 
 /** Query windows whose text, as it is now, did not fit in storage and will not be there at the next launch. */
 const unkeptSql = new Set<string>()
+/**
+ * False while the list of query windows, as it is now, is not the one kept for the next launch:
+ * it did not fit. The windows opened since the last list that did would not come back.
+ */
+let tabsKept = true
+
+/**
+ * Writes one of the lists kept for the next launch. Storage is limited, and
+ * these are written while the page draws, where an error would take the whole
+ * window down: when the list does not fit, the user is told and the last one
+ * that did stays. False when it was not kept.
+ */
+function keep(key: string, value: string): boolean {
+  try {
+    localStorage.setItem(key, value)
+    return true
+  } catch {
+    sqlStorage.onFull?.()
+    return false
+  }
+}
 
 export function loadSql(tabId: string): string {
   return stagedSql.get(tabId) ?? localStorage.getItem(sqlKey(tabId)) ?? ''
@@ -220,6 +249,25 @@ export function forgetSql(tabId: string): void {
 }
 
 /**
+ * Removes the kept text of query windows that are no longer there. A window
+ * that is closed takes its text with it, but one that was lost another way (the
+ * app was stopped as it opened, or the saved list of windows could not be read)
+ * would leave its text behind for good, using up the space the others need.
+ * For when the app starts, with the windows it started with.
+ */
+export function forgetStraySql(tabIds: string[]): void {
+  const open = new Set(tabIds)
+  const stray: string[] = []
+  for (let index = 0; index < localStorage.length; index++) {
+    const key = localStorage.key(index)
+    if (!key?.startsWith(SQL_PREFIX)) continue
+    const tabId = key.slice(SQL_PREFIX.length)
+    if (!open.has(tabId) && !stagedSql.has(tabId)) stray.push(key)
+  }
+  for (const key of stray) localStorage.removeItem(key)
+}
+
+/**
  * What closing the app now would lose. Query text is not on the list as long
  * as it was kept for the next launch; changes that did not fit in storage are.
  */
@@ -229,7 +277,11 @@ export function closeRisks(tabs: QueryTab[]): CloseRisks {
     exporting: tabs.filter((tab) => tab.exporting !== null).length,
     // A running script may be about to commit or roll back; it is counted as running only.
     transactions: tabs.filter((tab) => tab.transaction && tab.status !== 'running').length,
-    unsaved: tabs.filter((tab) => tab.dirty && unkeptSql.has(tab.id)).map((tab) => tab.title)
+    // Without its place on the kept list a window does not come back, though its text was kept.
+    // Only one that is on a file and has no changes loses nothing by that.
+    unsaved: tabs
+      .filter((tab) => (tab.dirty && unkeptSql.has(tab.id)) || (!tabsKept && (tab.dirty || tab.file === null)))
+      .map((tab) => tab.title)
   }
 }
 
@@ -283,19 +335,30 @@ export function loadDatabases(): SavedDatabase[] {
 /** Takes a database file off the remembered list right away, whatever state the engine is in. */
 export function forgetSavedDatabase(path: string): void {
   const kept = loadDatabases().filter((entry) => !samePath(entry.path, path))
-  localStorage.setItem(DATABASES_KEY, JSON.stringify(kept))
+  keep(DATABASES_KEY, JSON.stringify(kept))
+}
+
+/**
+ * True for the path of a file on this computer. A script can also attach a
+ * database by address (`https://...`, `s3://...`, `md:...`), which DuckDB
+ * reports as its path too. A drive letter is one character, a scheme is more.
+ */
+export function isLocalPath(path: string): boolean {
+  return !/^[a-z][a-z0-9+.-]+:/i.test(path)
 }
 
 /**
  * Remembers the open database files. One that could not be opened stays on
  * the list, so a drive that was unplugged once does not make the app forget it.
+ * A database a script attached by address is not remembered: it cannot be
+ * opened again as a file, and would be reported as missing at every launch.
  */
 export function saveDatabases(catalog: CatalogDatabase[], unavailable: UnavailableDatabase[]): void {
   const files: SavedDatabase[] = catalog.flatMap(({ name, path, readOnly }) =>
-    path === null ? [] : [{ name, path, readOnly }]
+    path === null || !isLocalPath(path) ? [] : [{ name, path, readOnly }]
   )
   for (const { name, path, readOnly } of notAttached(unavailable, catalog)) files.push({ name, path, readOnly })
-  localStorage.setItem(DATABASES_KEY, JSON.stringify(files))
+  keep(DATABASES_KEY, JSON.stringify(files))
 }
 
 export function saveTabs(state: AppState): void {
@@ -304,7 +367,7 @@ export function saveTabs(state: AppState): void {
     activeId: state.activeId,
     nextNumber: state.nextNumber
   }
-  localStorage.setItem(TABS_KEY, JSON.stringify(saved))
+  tabsKept = keep(TABS_KEY, JSON.stringify(saved))
 }
 
 /** Name of the database every session starts with. */
@@ -451,7 +514,7 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
           ...tab,
           results: tab.results.map((result) =>
             result.resultId === event.resultId
-              ? { ...result, rowCount: event.rowCount, truncated: event.truncated, done: true }
+              ? { ...result, rowCount: event.rowCount, truncated: event.truncated, partial: event.partial, done: true }
               : result
           )
         }

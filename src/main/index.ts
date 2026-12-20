@@ -1,6 +1,4 @@
-import { randomBytes } from 'node:crypto'
-import { open, rename, rm, stat } from 'node:fs/promises'
-import type { FileHandle } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, MessageChannelMain, shell, utilityProcess } from 'electron'
 import type { IpcMainEvent, UtilityProcess } from 'electron'
@@ -9,9 +7,23 @@ import type { CloseRisks } from '../shared/closing'
 import { MAX_RECENT_FILES } from '../shared/files'
 import { formatOf } from '../shared/results'
 import { stopProcess } from './engineStop'
+import {
+  abandonExports,
+  endExport,
+  enginePartDone,
+  enginePartsRemoved,
+  expectEnginePart,
+  exportsBusy,
+  exportsOpenCount,
+  removeEngineParts,
+  removingEngineParts,
+  startExport,
+  writeExport
+} from './exportFiles'
 import { installMenu } from './menu'
 import type { MenuState } from './menu'
-import type { FileStamp, WriteOutcome } from '../shared/protocol'
+import { launchFiles, saveDialogPath } from './paths'
+import type { AppCommand, FileStamp, WriteOutcome } from '../shared/protocol'
 import { fileStamp, isFileStamp, isTextEncoding, readTextFile, writeTextFile } from './textFiles'
 
 // Lets tests run against a throwaway profile.
@@ -20,23 +32,25 @@ if (process.env.QUERYWRIGHT_USER_DATA) app.setPath('userData', process.env.QUERY
 // One instance to a profile: two would overwrite each other's saved query windows.
 const firstInstance = app.requestSingleInstanceLock()
 if (!firstInstance) app.quit()
-app.on('second-instance', () => {
-  if (!mainWindow) return
-  if (mainWindow.isMinimized()) mainWindow.restore()
-  mainWindow.focus()
+app.on('second-instance', (_event, argv, workingDirectory) => {
+  if (quitting || quitDecided) return
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.focus()
+  } else if (app.isReady()) {
+    // On macOS the app goes on without a window; a second start is a request for one.
+    createWindow()
+  }
+  void openLaunchFiles(argv.slice(1), workingDirectory)
+})
+// macOS hands over a file to open this way, and may do so before the app is ready.
+app.on('open-file', (event, path) => {
+  event.preventDefault()
+  void openLaunchFiles([path], process.cwd())
 })
 
 let mainWindow: BrowserWindow | null = null
 let engine: UtilityProcess | null = null
-/** Unfinished Parquet files the engine is writing, by the name they have until they are complete. */
-const engineParts = new Set<string>()
-let partsRemoved: Promise<unknown> = Promise.resolve()
-
-function removeEngineParts(): Promise<unknown> {
-  const parts = [...engineParts]
-  engineParts.clear()
-  return Promise.allSettled(parts.map((part) => rm(part, { force: true })))
-}
 /** True once everything that must happen before the app ends has happened. */
 let quitting = false
 /** Engines that were asked to stop. Their ending is not news to the page. */
@@ -56,7 +70,7 @@ function ensureEngine(): UtilityProcess {
   })
   child.on('exit', () => {
     // What it was writing as Parquet is unfinished, and nothing else will remove it.
-    partsRemoved = removeEngineParts()
+    void removeEngineParts()
     if (engine === child) engine = null
     if (!quitting && !stoppedOnPurpose.has(child)) mainWindow?.webContents.send('engine:exited')
   })
@@ -78,12 +92,54 @@ function stopEngine(): Promise<void> {
     // One that would not even be killed is given up on, and what it was writing with it.
     if (engine === child) {
       engine = null
-      partsRemoved = removeEngineParts()
+      void removeEngineParts()
     }
     engineStopping = null
   })
   engineStopping = stopping
   return stopping
+}
+
+// --- Messages to the page that must not be lost: they wait for a page that is there to take them ---
+
+/** True once the page of the window has said it is there. A window that was just made has no page yet. */
+let pageListening = false
+const waitingForPage: { channel: PageChannel; value: string }[] = []
+type PageChannel = 'app:command' | 'app:openRecent'
+const OPENS_SOMETHING: ReadonlySet<string> = new Set<AppCommand>([
+  'newQuery',
+  'openFile',
+  'openDatabase',
+  'openDatabaseReadOnly',
+  'newDatabase'
+])
+
+/**
+ * Sends a menu command or a file to open to the page. Without a window, as on
+ * macOS once it is closed, one is made first, and the message waits for its page.
+ */
+function sendToPage(channel: PageChannel, value: string): void {
+  if (mainWindow && pageListening) {
+    mainWindow.webContents.send(channel, value)
+    return
+  }
+  // Only what opens something is a reason to make a window: Close Query with no window is nothing to do.
+  if (!mainWindow && channel === 'app:command' && !OPENS_SOMETHING.has(value)) return
+  waitingForPage.push({ channel, value })
+  if (!mainWindow && app.isReady() && !quitting && !quitDecided) createWindow()
+}
+
+function pageIsListening(): void {
+  pageListening = true
+  for (const { channel, value } of waitingForPage.splice(0)) mainWindow?.webContents.send(channel, value)
+}
+
+/**
+ * Opens the script and database files the app was started with. The page takes
+ * them as it takes a file from File > Open Recent, which opens either kind by its path.
+ */
+async function openLaunchFiles(args: readonly string[], workingDirectory: string): Promise<void> {
+  for (const path of await launchFiles(args, workingDirectory)) sendToPage('app:openRecent', path)
 }
 
 // --- Closing: the page is asked what would be lost, and the user is asked once if anything would ---
@@ -126,7 +182,7 @@ async function askToClose(window: BrowserWindow): Promise<boolean> {
   try {
     const risks = await closeRisks(window)
     // Results the page is writing through this process are known here, not there.
-    const warnings = closeWarnings({ ...risks, exporting: risks.exporting + exportsOpen.size })
+    const warnings = closeWarnings({ ...risks, exporting: risks.exporting + exportsOpenCount() })
     if (warnings.length === 0 || window.isDestroyed()) return true
     if (window.isMinimized()) window.restore()
     const { response } = await dialog.showMessageBox(window, {
@@ -159,6 +215,27 @@ function mayClose(window: BrowserWindow): Promise<boolean> {
   return closeCheck
 }
 
+/**
+ * A page that has crashed shows nothing and takes no keys, so the way back is
+ * offered here. The page that is loaded again connects to the engine, which
+ * then stops what the old page was running.
+ */
+async function recoverPage(window: BrowserWindow): Promise<void> {
+  if (quitting || quitDecided || window.isDestroyed()) return
+  const { response } = await dialog.showMessageBox(window, {
+    type: 'error',
+    message: 'The Querywright window stopped working.',
+    detail: 'Reload brings it back with the query text that was kept. Results are lost, and a query that was running is cancelled.',
+    buttons: ['Reload', 'Close'],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true
+  })
+  if (quitting || quitDecided || window.isDestroyed()) return
+  if (response === 0) window.webContents.reload()
+  else window.close()
+}
+
 function createWindow(): void {
   const window = new BrowserWindow({
     width: 1280,
@@ -181,6 +258,7 @@ function createWindow(): void {
   })
   mainWindow = window
   closeAllowed = false
+  pageListening = false
 
   window.once('ready-to-show', () => window.show())
   window.on('close', (event) => {
@@ -192,16 +270,29 @@ function createWindow(): void {
     })
   })
   window.on('closed', () => {
-    if (mainWindow === window) mainWindow = null
+    if (mainWindow === window) {
+      mainWindow = null
+      pageListening = false
+      // Meant for the window that is gone, not for whichever comes next.
+      waitingForPage.length = 0
+    }
     void abandonExports()
     // Nothing is left to use the engine. Where the app goes on without a window, the
     // database files must not stay open behind the user's back.
     void stopEngine()
   })
   // The page that was writing them is gone, so nothing will finish these files.
-  window.webContents.on('render-process-gone', () => void abandonExports())
+  window.webContents.on('render-process-gone', (_event, details) => {
+    // Nothing is listening any more: what is sent from here waits for the page that comes next.
+    if (mainWindow === window) pageListening = false
+    void abandonExports()
+    if (details.reason !== 'clean-exit') void recoverPage(window).catch(() => {})
+  })
   window.webContents.on('did-start-navigation', (details) => {
-    if (details.isMainFrame && !details.isSameDocument) void abandonExports()
+    if (!details.isMainFrame || details.isSameDocument) return
+    // The page is being loaded again, and the one that was listening is on its way out.
+    if (mainWindow === window) pageListening = false
+    void abandonExports()
   })
 
   // The app is a single local page: nothing may navigate it away or open child windows.
@@ -214,7 +305,8 @@ function createWindow(): void {
     if (url !== window.webContents.getURL()) event.preventDefault()
   })
 
-  if (process.env.ELECTRON_RENDERER_URL) {
+  // The development server's address. An installed app shows its own page and no other, whatever it is started with.
+  if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) {
     void window.loadURL(process.env.ELECTRON_RENDERER_URL)
   } else {
     void window.loadFile(join(__dirname, '../renderer/index.html'))
@@ -254,7 +346,20 @@ ipcMain.handle('dialog:database', async (event, mode: unknown): Promise<string |
       defaultPath: 'database.duckdb',
       filters: DATABASE_FILTERS
     })
-    return result.canceled || !result.filePath ? null : result.filePath
+    if (result.canceled || !result.filePath) return null
+    // The system's dialog may have asked whether to replace a file that is there, but a
+    // database is never replaced here, and opening the old one instead would not be what was asked.
+    if ((await fileStamp(result.filePath)) !== null) {
+      await dialog.showMessageBox(window, {
+        type: 'warning',
+        message: `${basename(result.filePath)} already exists.`,
+        detail: 'New Database does not replace a file, and nothing was changed. Give the new database a name that is not taken, or use Open Database to open this one.',
+        buttons: ['OK'],
+        noLink: true
+      })
+      return null
+    }
+    return result.filePath
   }
   const result = await dialog.showOpenDialog(window, {
     title: 'Open Database',
@@ -271,13 +376,15 @@ const menuState: MenuState = { recent: [], actualPlan: false }
 ipcMain.on('recent:set', (event, paths: unknown) => {
   if (!mainWindow || event.sender !== mainWindow.webContents || !Array.isArray(paths)) return
   menuState.recent = paths.filter((path): path is string => typeof path === 'string').slice(0, MAX_RECENT_FILES)
-  installMenu(() => mainWindow, menuState)
+  installMenu(sendToPage, menuState)
 })
 
 ipcMain.on('menu:actualPlan', (event, on: unknown) => {
   if (!mainWindow || event.sender !== mainWindow.webContents) return
   menuState.actualPlan = on === true
-  installMenu(() => mainWindow, menuState)
+  installMenu(sendToPage, menuState)
+  // Every page says this as it starts, after it has begun to listen for what the menu sends.
+  pageIsListening()
 })
 
 ipcMain.handle('file:gone', async (event, path: unknown): Promise<boolean> => {
@@ -313,7 +420,7 @@ ipcMain.handle('dialog:saveScript', async (event, suggestedName: unknown): Promi
   if (!window || event.sender !== window.webContents) return null
   const result = await dialog.showSaveDialog(window, {
     title: 'Save As',
-    defaultPath: typeof suggestedName === 'string' ? basename(suggestedName) : 'query.sql',
+    defaultPath: saveDialogPath(suggestedName, 'query.sql'),
     filters: [SQL_FILTER, { name: 'All Files', extensions: ['*'] }]
   })
   return result.canceled || !result.filePath ? null : result.filePath
@@ -379,56 +486,17 @@ ipcMain.on('clipboard:write', (event, text: unknown) => {
 
 // --- Save Results As: the page sends the text, and it goes only to the file the user picked ---
 
-interface OpenExport {
-  path: string
-  /** Written here first, so a failed save does not leave half a file under the chosen name. */
-  partPath: string
-  file: FileHandle
-}
-
-const exportsOpen = new Map<number, OpenExport>()
-let nextExportId = 1
-
-/** Files being closed, renamed or removed right now. Quitting waits for them. */
-const exportsEnding = new Set<Promise<void>>()
-
-function endExport(id: number, keep: boolean): Promise<void> {
-  const ending = finishExport(id, keep)
-  exportsEnding.add(ending)
-  const done = (): void => void exportsEnding.delete(ending)
-  ending.then(done, done)
-  return ending
-}
-
-async function finishExport(id: number, keep: boolean): Promise<void> {
-  const open = exportsOpen.get(id)
-  if (!open) throw new Error('This file is no longer open for saving.')
-  exportsOpen.delete(id)
-  try {
-    await open.file.close()
-    if (keep) await rename(open.partPath, open.path)
-  } catch (error) {
-    await rm(open.partPath, { force: true }).catch(() => {})
-    throw error
-  }
-  if (!keep) await rm(open.partPath, { force: true })
-}
-
-/** Throws away every file that is still being written. */
-async function abandonExports(): Promise<void> {
-  await Promise.allSettled([...exportsOpen.keys()].map((id) => endExport(id, false)))
-}
-
 ipcMain.handle('export:start', async (event, suggestedName: unknown, parquet: unknown): Promise<{ id: number | null; path: string; part?: string } | null> => {
   const window = mainWindow
   if (!window || event.sender !== window.webContents) return null
   const result = await dialog.showSaveDialog(window, {
     title: 'Save Results As',
-    defaultPath: typeof suggestedName === 'string' ? basename(suggestedName) : 'results.csv',
+    defaultPath: saveDialogPath(suggestedName, 'results.csv'),
     filters: [
       { name: 'CSV (comma-separated)', extensions: ['csv'] },
       { name: 'Tab-separated', extensions: ['tsv', 'txt'] },
       { name: 'JSON', extensions: ['json'] },
+      { name: 'JSON Lines (one row per line)', extensions: ['jsonl', 'ndjson'] },
       ...(parquet === true ? [{ name: 'Parquet', extensions: ['parquet'] }] : [])
     ]
   })
@@ -436,28 +504,18 @@ ipcMain.handle('export:start', async (event, suggestedName: unknown, parquet: un
   const path = result.filePath
   // The engine writes Parquet; there is nothing to open here. The name it writes under is
   // made here, so the file can be removed if the engine does not live to do it.
-  if (formatOf(path) === 'parquet') {
-    const part = `${path}.${randomBytes(6).toString('hex')}.part`
-    engineParts.add(part)
-    return { id: null, path, part }
-  }
-  // A name of its own, so it cannot be a file that is already there or one another save is writing.
-  const partPath = `${path}.${randomBytes(6).toString('hex')}.part`
-  const file = await open(partPath, 'wx')
-  const id = nextExportId++
-  exportsOpen.set(id, { path, partPath, file })
-  return { id, path }
+  if (formatOf(path) === 'parquet') return { id: null, path, part: expectEnginePart(path) }
+  return { id: await startExport(path), path }
 })
 
 ipcMain.on('export:parquetDone', (event, part: unknown) => {
-  if (mainWindow && event.sender === mainWindow.webContents && typeof part === 'string') engineParts.delete(part)
+  if (mainWindow && event.sender === mainWindow.webContents && typeof part === 'string') enginePartDone(part)
 })
 
 ipcMain.handle('export:write', async (event, id: unknown, text: unknown): Promise<void> => {
   if (!mainWindow || event.sender !== mainWindow.webContents) return
-  const open = typeof id === 'number' ? exportsOpen.get(id) : undefined
-  if (!open || typeof text !== 'string') throw new Error('This file is no longer open for saving.')
-  await open.file.write(text)
+  if (typeof id !== 'number' || typeof text !== 'string') throw new Error('This file is no longer open for saving.')
+  await writeExport(id, text)
 })
 
 ipcMain.handle('export:end', async (event, id: unknown, keep: unknown): Promise<void> => {
@@ -481,18 +539,17 @@ async function prepareToQuit(): Promise<boolean> {
   quitDecided = true
   // Half-written files are removed first; that takes a moment, so the quit waits for it.
   await abandonExports()
-  await Promise.allSettled([...exportsEnding])
   // From here the page has no engine, and it is not told: it must not be used meanwhile.
   if (window && !window.isDestroyed()) window.hide()
   await stopEngine()
   // A Parquet file the engine was writing is removed once the engine is gone and has let go of it.
-  await partsRemoved
+  await enginePartsRemoved()
   return true
 }
 
 app.on('before-quit', (event) => {
   if (quitting) return
-  const nothingToDo = !mainWindow && !engine && !engineStopping && exportsOpen.size === 0 && exportsEnding.size === 0
+  const nothingToDo = !mainWindow && !engine && !engineStopping && !exportsBusy() && !removingEngineParts()
   if (nothingToDo) {
     quitting = true
     return
@@ -516,8 +573,9 @@ app.on('window-all-closed', () => {
 
 void app.whenReady().then(() => {
   if (!firstInstance) return
-  installMenu(() => mainWindow)
+  installMenu(sendToPage, menuState)
   createWindow()
+  void openLaunchFiles(process.argv.slice(1), process.cwd())
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })

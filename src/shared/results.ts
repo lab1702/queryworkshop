@@ -5,8 +5,8 @@
  */
 import type { CellValue, ColumnInfo, NumberShape } from './protocol'
 
-/** The formats written as text, from the rows in the grid. */
-export type TextFormat = 'csv' | 'tsv' | 'json'
+/** The formats written as text, from the rows in the grid. `ndjson` is JSON with one row to a line and nothing around them. */
+export type TextFormat = 'csv' | 'tsv' | 'json' | 'ndjson'
 /** Parquet is written by DuckDB itself. */
 export type ExportFormat = TextFormat | 'parquet'
 
@@ -71,6 +71,8 @@ export function clipboardText(
 export function formatOf(path: string): ExportFormat {
   const extension = /\.([^.\\/]+)$/.exec(path)?.[1].toLowerCase()
   if (extension === 'json') return 'json'
+  // Dropped on the window, these are read as JSON; written as CSV they could not be read back.
+  if (extension === 'jsonl' || extension === 'ndjson') return 'ndjson'
   if (extension === 'parquet') return 'parquet'
   if (extension === 'tsv' || extension === 'tab' || extension === 'txt') return 'tsv'
   return 'csv'
@@ -127,6 +129,11 @@ function jsonValue(value: CellValue, numbers: NumberShape | undefined): string {
     )
     return '{' + members.join(',') + '}'
   }
+  if (typeof value === 'object' && !Array.isArray(value) && 'union' in numbers && typeof value.tag === 'string') {
+    const members = numbers.union
+    const member = Object.hasOwn(members, value.tag) ? members[value.tag] : undefined
+    return '{"tag":' + JSON.stringify(value.tag) + ',"value":' + jsonValue(value.value ?? null, member) + '}'
+  }
   return JSON.stringify(value)
 }
 
@@ -170,6 +177,7 @@ function embeddedJson(text: string): string {
 /** What a file starts with, before any row. */
 export function exportStart(format: TextFormat, columns: ColumnInfo[]): string {
   if (format === 'json') return '['
+  if (format === 'ndjson') return ''
   const delimiter = format === 'csv' ? ',' : '\t'
   // The mark at the start tells Excel the file is UTF-8; without it, accented letters come out wrong.
   const mark = format === 'csv' ? '\uFEFF' : ''
@@ -185,7 +193,7 @@ export function exportRows(
   to: number
 ): string {
   const out: string[] = []
-  if (format === 'json') {
+  if (format === 'json' || format === 'ndjson') {
     const keys = uniqueNames(columns).map((name) => JSON.stringify(name))
     for (let r = from; r < to; r++) {
       const row = rows[r]
@@ -194,7 +202,8 @@ export function exportRows(
         const json = column.type === 'JSON' && typeof value === 'string' ? embeddedJson(value) : jsonValue(value, column.numbers)
         return keys[c] + ':' + json
       })
-      out.push((r === 0 ? '\n' : ',\n') + '{' + members.join(',') + '}')
+      const object = '{' + members.join(',') + '}'
+      out.push(format === 'ndjson' ? object + '\n' : (r === 0 ? '\n' : ',\n') + object)
     }
     return out.join('')
   }
@@ -210,4 +219,20 @@ export function exportRows(
 /** What a file ends with, after the last row. */
 export function exportEnd(format: TextFormat): string {
   return format === 'json' ? '\n]\n' : ''
+}
+
+/**
+ * What the status bar says once rows from the grid are in a file. A result
+ * that is not all there is said to be so: `truncated` when it was cut off at
+ * the row limit, `partial` when its query was stopped while rows were arriving.
+ */
+export function savedNotice(rowCount: number, path: string, short?: 'truncated' | 'partial'): string {
+  const count = `${rowCount.toLocaleString('en-US')} ${rowCount === 1 ? 'row' : 'rows'}`
+  if (short === 'truncated') {
+    return `Saved the first ${count} to ${path}. The result was cut off there, so the file is not all of it.`
+  }
+  if (short === 'partial') {
+    return `Saved the ${count} that had arrived to ${path}. The query was stopped before the rest came, so the file is not all of its result.`
+  }
+  return `Saved ${count} to ${path}.`
 }

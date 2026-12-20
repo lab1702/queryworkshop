@@ -139,6 +139,13 @@ describe('Querywright', () => {
     await expectScript('SELECT a, b\nFROM t\nWHERE a > 1 AND b IN (1, 2)')
   })
 
+  it('formats with Ctrl+K Ctrl+D too, as Visual Studio does', async () => {
+    await replaceScript('select a,b from t where a>1 and b in (1,2)')
+    await page.keyboard.press('ControlOrMeta+K')
+    await page.keyboard.press('ControlOrMeta+D')
+    await expectScript('SELECT a, b\nFROM t\nWHERE a > 1 AND b IN (1, 2)')
+  })
+
   it('formats only the selection when there is one', async () => {
     await replaceScript('select 1 as a\nselect 2 as b')
     await page.keyboard.press('ControlOrMeta+Home')
@@ -168,6 +175,25 @@ describe('Querywright', () => {
     await page.keyboard.press('F5')
     await page.locator('.status-bar', { hasText: 'Executing query' }).waitFor()
     await page.getByRole('button', { name: 'Cancel Executing Query' }).click()
+    await page.locator('.status-bar', { hasText: 'Query was cancelled.' }).waitFor()
+  })
+
+  it('cancels a long query with Alt+Break, and from the Query menu', async () => {
+    await replaceScript('select count(*) from range(100000000000) t(i) where i % 7 = 3')
+    await page.keyboard.press('F5')
+    await page.locator('.status-bar', { hasText: 'Executing query' }).waitFor()
+    // The Break key is called Pause when it is pressed without Ctrl.
+    await page.keyboard.press('Alt+Pause')
+    await page.locator('.status-bar', { hasText: 'Query was cancelled.' }).waitFor()
+
+    await page.keyboard.press('F5')
+    await page.locator('.status-bar', { hasText: 'Executing query' }).waitFor()
+    await app.evaluate(({ Menu, BrowserWindow }) => {
+      const query = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === 'Query')!
+      // The label goes on to name the key.
+      const item = query.submenu!.items.find((entry) => entry.label.replace('&', '').startsWith('Cancel Executing Query'))!
+      item.click(undefined, BrowserWindow.getAllWindows()[0], undefined)
+    })
     await page.locator('.status-bar', { hasText: 'Query was cancelled.' }).waitFor()
   })
 

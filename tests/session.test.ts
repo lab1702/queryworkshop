@@ -66,6 +66,15 @@ describe('EngineSession.run', () => {
       undefined,
       { list: 'number' }
     ])
+    const unions = await run(
+      await open(),
+      'select union_value(n := 5::bigint)::union(n bigint, t varchar, l decimal(4,1)[]) as u, union_value(t := 1)::union(t varchar, b boolean) as plain'
+    )
+    expect(ofType(unions, 'resultStart')[0].columns.map((column) => column.numbers)).toEqual([
+      { union: { n: 'number', l: { list: 'number' } } },
+      undefined
+    ])
+    expect(rowsOf(unions, 0)[0][0]).toEqual({ tag: 'n', value: '5' })
     expect(columns[5].type).toBe('JSON')
     expect(columns.every((column) => column.align === 'left')).toBe(true)
   })
@@ -95,6 +104,32 @@ describe('EngineSession.run', () => {
     )
     const [row] = rowsOf(events, 0)
     expect(row).toEqual(['170141183460469231731687303715884105727', '2026-01-02', { a: 1, b: [1, 2] }, null, '1.50'])
+    expect(() => structuredClone(events)).not.toThrow()
+  })
+
+  it('sends a DATE without end or beginning as DuckDB writes it, not as a date of a far-off year', async () => {
+    const events = await run(
+      await open(),
+      "select 'infinity'::date a, '-infinity'::date b, [date 'infinity', date '2026-01-02'] l, {'d': '-infinity'::date} s, " +
+        "'infinity'::timestamp t, date '9999-12-31' last"
+    )
+    expect(rowsOf(events, 0)).toEqual([
+      ['infinity', '-infinity', ['infinity', '2026-01-02'], { d: '-infinity' }, 'infinity', '9999-12-31']
+    ])
+  })
+
+  it('sends an INTERVAL as DuckDB writes it, also inside a list or struct', async () => {
+    const target = await open()
+    const sql =
+      "select interval '-1 month 3 hours' a, interval '14 months 3 days 1.5 seconds' b, interval '0 seconds' z, " +
+      "[interval '2 days'] l, {'i': interval '-1.5 seconds'} s, null::interval n"
+    const events = await run(target, sql)
+    const [row] = rowsOf(events, 0)
+    expect(row).toEqual(['-1 month 03:00:00', '1 year 2 months 3 days 00:00:01.5', '00:00:00', ['2 days'], { i: '-00:00:01.5' }, null])
+    // The same text DuckDB gives when asked for it.
+    const cast = await run(target, `select a::varchar, b::varchar, z::varchar, l[1]::varchar, s.i::varchar from (${sql})`)
+    expect(rowsOf(cast, 0)).toEqual([[row[0], row[1], row[2], '2 days', '-00:00:01.5']])
+    expect(ofType(events, 'resultStart')[0].columns[0]).toEqual({ name: 'a', type: 'INTERVAL', align: 'left' })
     expect(() => structuredClone(events)).not.toThrow()
   })
 
@@ -357,6 +392,33 @@ describe('EngineSession plans', () => {
     expect(rowsOf(events, 0)).toEqual([[null, '']])
   })
 
+  it("shows the user's own EXPLAIN ANALYZE as DuckDB writes it, and runs it once", async () => {
+    const target = await open()
+    await run(target, 'create table t (id integer)')
+    const sql = 'explain analyze select 42; explain analyze insert into t values (7); select id from t'
+    const plain = await run(target, sql, 'plain')
+    await run(target, 'delete from t')
+    const events = await planned(target, sql, 'actual')
+    expect(end(events).status).toBe('ok')
+    for (const resultId of [0, 1]) {
+      const [[key, text]] = rowsOf(events, resultId)
+      expect(key).toBe('analyzed_plan')
+      // Not the profile as JSON, which is what DuckDB answers with while profiling is on.
+      expect(String(text).trimStart()).not.toMatch(/^[{[]/)
+      // Timings differ from run to run; the first line of the plan does not.
+      expect(String(text).split('\n')[0]).toBe(String(rowsOf(plain, resultId)[0][1]).split('\n')[0])
+    }
+    // One row, so the INSERT that was explained ran once.
+    expect(rowsOf(events, 2)).toEqual([[7]])
+    // The statement after them still gets its plan, and they have none but the one in the grid.
+    expect(ofType(events, 'plan').map((event) => event.plan.sql)).toEqual(['select id from t'])
+    expect(ofType(events, 'plan')[0].plan.actual).toBe(true)
+    // Profiling is put back as it was, as after any run, and with it the way an EXPLAIN ANALYZE answers.
+    expect(rowsOf(await run(target, "select current_setting('enable_profiling'), current_setting('profiling_output')"), 0)).toEqual([[null, '']])
+    const later = rowsOf(await run(target, 'explain analyze select 42'), 0)[0][1]
+    expect(String(later).split('\n')[0]).toBe(String(rowsOf(plain, 0)[0][1]).split('\n')[0])
+  })
+
   it('never runs what follows a statement it took for one', async () => {
     const target = await open()
     await run(target, 'create table t as select range as id from range(10)')
@@ -415,6 +477,24 @@ describe('EngineSession plans', () => {
       session = undefined
       rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
     }
+  })
+
+  it('shows no plan for USE or SET, whose own bookkeeping is not the user\'s query', async () => {
+    const events = await planned(await open(), 'use memory; set threads = 2; select 1', 'actual')
+    expect(ofType(events, 'plan').map((event) => event.plan.sql)).toEqual(['select 1'])
+    expect(end(events).status).toBe('ok')
+    const alone = await planned(await open(), 'use memory', 'actual')
+    expect(ofType(alone, 'plan')).toEqual([])
+    expect(messages(alone)).toEqual(['Commands completed successfully.'])
+  })
+
+  it('says why the estimate stops at a SET of the schema or the search path', async () => {
+    const events = await planned(await open(), "set search_path = 'main'; select 1", 'estimated')
+    expect(ofType(events, 'plan')).toEqual([])
+    expect(messages(events)[0]).toBe(
+      "Stopped at: set search_path = 'main'\n" +
+        'The statements after a USE, or a SET of the schema or the search path, cannot be estimated without running it.'
+    )
   })
 
   it('still runs a script that fails, with the plans of what ran', async () => {
@@ -509,6 +589,36 @@ describe('EngineSession.exportParquet', () => {
     expect(await save(target, second.sql, 'there.parquet', 'tab', second.context)).toMatchObject({ rows: 1 })
     expect(await read(target, `select v from ${quoted('there.parquet')}`)).toEqual([['other']])
     expect(readdirSync(dir)).toEqual(['there.parquet'])
+  })
+
+  it('refuses when the search path has changed since, though its first schema has not', async () => {
+    const target = await open()
+    await run(target, "create schema a; create schema b; create schema c; create table b.x as select 'from b' as v; create table c.x as select 'from c' as v")
+    const events = await run(target, "set search_path = 'a,b'; select * from x")
+    const source = ofType(events, 'resultStart')[0].source!
+    expect(rowsOf(events, 0)).toEqual([['from b']])
+    expect(source.context).toBe('memory.a (search path a,b)')
+    // Still the path it was run with: saved.
+    expect(await save(target, source.sql, 'same.parquet', 'tab', source.context)).toMatchObject({ rows: 1 })
+    expect(await read(target, `select v from ${quoted('same.parquet')}`)).toEqual([['from b']])
+    // The first schema is still a, but x is now another table.
+    await run(target, "set search_path = 'a,c'")
+    await expect(save(target, source.sql, 'moved.parquet', 'tab', source.context)).rejects.toThrow(
+      /from memory\.a \(search path a,b\).*now in memory\.a \(search path a,c\)/
+    )
+    expect(readdirSync(dir)).toEqual(['same.parquet'])
+  })
+
+  it('does not keep a file whose query took from a temporary sequence again', async () => {
+    const target = await open()
+    await run(target, 'create temp sequence tseq; create temp sequence other')
+    expect(rowsOf(await run(target, "select nextval('tseq') as v"), 0)).toEqual([['1']])
+    // DuckDB lets a read-only transaction do this, so it is caught after the fact.
+    await expect(save(target, "select nextval('tseq') as v", 'seq.parquet')).rejects.toThrow(/temporary sequence.*Nothing was saved/)
+    expect(readdirSync(dir)).toEqual([])
+    // A query that leaves the sequences alone is saved as ever.
+    expect(await save(target, 'select 5 as v', 'five.parquet')).toEqual({ rows: 1, cancelled: false })
+    expect(readdirSync(dir)).toEqual(['five.parquet'])
   })
 
   it('does not run a query again that changes something', async () => {

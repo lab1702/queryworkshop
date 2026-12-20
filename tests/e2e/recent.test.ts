@@ -49,6 +49,16 @@ async function clickRecent(label: string): Promise<void> {
   }, label)
 }
 
+/** Picks an item of the File menu itself, by its label without the & in it. */
+async function clickFileMenu(label: string): Promise<void> {
+  await app.evaluate(({ Menu, BrowserWindow }, wanted) => {
+    const fileMenu = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === 'File')!
+    const item = fileMenu.submenu!.items.find((entry) => entry.label.replace('&', '') === wanted)
+    if (!item) throw new Error(`No File menu item ${wanted}`)
+    item.click(undefined, BrowserWindow.getAllWindows()[0], undefined)
+  }, label)
+}
+
 async function open(...paths: string[]): Promise<void> {
   await app.evaluate(({ dialog }, filePaths) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths })
@@ -88,7 +98,7 @@ describe('Open Recent', () => {
     await app.evaluate(({ dialog }, filePath) => {
       dialog.showSaveDialog = async () => ({ canceled: false, filePath })
     }, file('made.duckdb'))
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('app:command', 'newDatabase'))
+    await clickFileMenu('New Database…')
     await status('Opened "made"')
     await expect.poll(recent).toEqual([file('made.duckdb'), file('two & more.sql'), file('one.sql'), 'Clear Recent Files'])
   })

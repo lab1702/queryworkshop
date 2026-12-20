@@ -3,6 +3,7 @@
  * where each operator goes in the picture of it.
  */
 import type { PlanNode, QueryPlan } from './protocol'
+import { dollarTagAt, isBlank, lineCommentEnd } from './tokens'
 
 /**
  * Splits a batch into its statements, at the semicolons that are not inside a
@@ -28,9 +29,7 @@ export function splitStatements(sql: string): string[] {
       flush(i)
       i++
     } else if (ch === '-' && next === '-') {
-      // A line ends at either kind of line break.
-      const rest = sql.slice(i).search(/[\r\n]/)
-      i = rest === -1 ? length : i + rest
+      i = lineCommentEnd(sql, i)
     } else if (ch === '/' && next === '*') {
       // Block comments nest.
       let depth = 1
@@ -57,15 +56,14 @@ export function splitStatements(sql: string): string[] {
       }
       i++
     } else if (ch === '$') {
-      const tag = /^\$(?:[A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff]*)?\$/.exec(sql.slice(i, i + 80))?.[0]
-      // A tag only starts a string where a word could not continue: `a$b$` is a name.
-      if (tag && !/[A-Za-z0-9_$\u0080-\uffff]/.test(sql[i - 1] ?? '')) {
+      const tag = dollarTagAt(sql, i)
+      if (tag !== null) {
         const end = sql.indexOf(tag, i + tag.length)
         i = end === -1 ? length : end + tag.length
       } else i++
       hasToken = true
     } else {
-      if (!/\s/.test(ch)) hasToken = true
+      if (!isBlank(ch)) hasToken = true
       i++
     }
   }
@@ -107,22 +105,60 @@ export type Estimate =
   | { kind: 'plan'; sql: string }
   /** A statement that has no plan. `word` is what it starts with. */
   | { kind: 'skip'; word: string }
-  /** `USE`: what follows would be planned in another database than it will run in. */
+  /**
+   * `USE`, or a `SET` of the schema or the search path: what follows would be
+   * planned in another database or schema than it will run in.
+   */
   | { kind: 'use' }
+
+/**
+ * What follows the options of an EXPLAIN, as in `EXPLAIN (ANALYZE, FORMAT 'json')`,
+ * or null when `sql` does not start with any: a bracket may also open the query itself.
+ */
+function afterOptions(sql: string): string | null {
+  if (!sql.startsWith('(')) return null
+  let rest = body(sql.slice(1))
+  if (/^(?:select|from|values|with|table)\b/i.test(rest)) return null
+  for (;;) {
+    const name = /^[a-z_]+/i.exec(rest)
+    if (!name) return null
+    rest = body(rest.slice(name[0].length))
+    // An option may have a value: a word, a number or a string.
+    const value = /^(?:[a-z_]+|\d+|'[^']*')/i.exec(rest)
+    if (value) rest = body(rest.slice(value[0].length))
+    if (rest.startsWith(')')) return rest.slice(1)
+    if (!rest.startsWith(',')) return null
+    rest = body(rest.slice(1))
+  }
+}
+
+/** True for `SET schema`, `SET search_path` and a `RESET` of either, which do what `USE` does. */
+function setsSchema(sql: string): boolean {
+  let rest = sql
+  const word = (): string => {
+    const found = /^[A-Za-z_]+/.exec(rest)?.[0] ?? ''
+    rest = body(rest.slice(found.length))
+    return found.toLowerCase()
+  }
+  const first = word()
+  if (first !== 'set' && first !== 'reset') return false
+  let name = word()
+  if (name === 'session' || name === 'local' || name === 'global') name = word()
+  return name === 'schema' || name === 'search_path'
+}
 
 export function estimateOf(statement: string): Estimate {
   let sql = body(statement)
-  // The plan of an EXPLAIN is the plan of what it explains.
-  const explain = /^explain\b\s*(?:analyze\b\s*)?/i.exec(sql)
+  // The plan of an EXPLAIN is the plan of what it explains. Comments may stand between its words.
+  const explain = /^explain\b/i.exec(sql)
   if (explain) {
-    sql = sql.slice(explain[0].length)
-    // Options, as in `EXPLAIN (ANALYZE, FORMAT JSON)`; a bracket may also open the query itself.
-    const options = /^\(\s*(?!(?:select|from|values|with|table)\b)[a-z_]+(?:\s+[a-z_]+)?(?:\s*,\s*[a-z_]+(?:\s+[a-z_]+)?)*\s*\)/i.exec(sql)
-    if (options) sql = sql.slice(options[0].length)
-    sql = body(sql)
+    sql = body(sql.slice(explain[0].length))
+    const analyze = /^analyze\b/i.exec(sql)
+    if (analyze) sql = body(sql.slice(analyze[0].length))
+    sql = body(afterOptions(sql) ?? sql)
   }
   const word = /^[A-Za-z_]+/.exec(sql)?.[0].toLowerCase() ?? ''
-  if (word === 'use') return { kind: 'use' }
+  if (word === 'use' || setsSchema(sql)) return { kind: 'use' }
   if (NOT_ESTIMATED.has(word)) return { kind: 'skip', word: word.toUpperCase() }
   return { kind: 'plan', sql }
 }
@@ -258,11 +294,19 @@ export function operatorSubject(node: PlanNode): string {
 
 /** A time in seconds, in the unit that suits its size. */
 export function formatSeconds(seconds: number): string {
-  if (seconds >= 60) return `${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s`
-  if (seconds >= 1) return `${seconds.toFixed(2)} s`
-  if (seconds >= 0.001) return `${(seconds * 1000).toFixed(seconds >= 0.1 ? 0 : 1)} ms`
-  if (seconds > 0) return `${Math.max(1, Math.round(seconds * 1_000_000))} µs`
-  return '0 ms'
+  // Not a time at all: nothing to show.
+  if (Number.isNaN(seconds) || seconds === Infinity) return ''
+  if (seconds <= 0) return '0 ms'
+  // Each unit is tried on the rounded number, so 999.6 ms is "1.00 s" and not "1000 ms".
+  const micros = Math.max(1, Math.round(seconds * 1_000_000))
+  if (micros < 1000) return `${micros} µs`
+  const tenths = (seconds * 1000).toFixed(1)
+  const millis = Number(tenths) < 100 ? tenths : (seconds * 1000).toFixed(0)
+  if (Number(millis) < 1000) return `${millis} ms`
+  const hundredths = seconds.toFixed(2)
+  if (Number(hundredths) < 60) return `${hundredths} s`
+  const whole = Math.round(seconds)
+  return `${Math.floor(whole / 60)} min ${whole % 60} s`
 }
 
 /** The time spent in all operators of a plan together, which the shares are of. */

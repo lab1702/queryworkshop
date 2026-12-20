@@ -27,6 +27,8 @@ export type NumberShape =
   | { struct: { [field: string]: NumberShape } }
   /** A map arrives as a list of `{key, value}`. */
   | { map: { key?: NumberShape; value?: NumberShape } }
+  /** A union arrives as `{tag, value}`; listed are the members with numbers in them, by tag. */
+  | { union: { [tag: string]: NumberShape } }
 
 export interface CatalogColumn {
   name: string
@@ -175,7 +177,11 @@ export type RunEvent =
   /** `source` is there when the result is of a query that can be run again to write the result to a file. */
   | (RunScoped & { type: 'resultStart'; resultId: number; columns: ColumnInfo[]; source?: ResultSource })
   | (RunScoped & { type: 'rows'; resultId: number; rows: CellValue[][] })
-  | (RunScoped & { type: 'resultEnd'; resultId: number; rowCount: number; truncated: boolean })
+  /**
+   * `truncated`: the result was cut off at the row limit. `partial`: it ended before its last
+   * row for another reason, which is that the run was cancelled or failed while rows were arriving.
+   */
+  | (RunScoped & { type: 'resultEnd'; resultId: number; rowCount: number; truncated: boolean; partial?: boolean })
   | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string })
   | (RunScoped & { type: 'plan'; planId: number; plan: QueryPlan })
   /** `database` is the tab's current database once the run is over; a script may have changed it. */

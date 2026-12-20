@@ -1,0 +1,317 @@
+// How the page's state follows a run, and what it brings back from the last session.
+/// <reference path="../src/renderer/src/env.d.ts" />
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  initialState,
+  loadDatabases,
+  loadSql,
+  reducer,
+  saveDatabases,
+  saveSql,
+  saveTabs,
+  sqlStorage,
+  stageSql,
+  unstageSql
+} from '../src/renderer/src/state'
+import type { AppState, UnavailableDatabase } from '../src/renderer/src/state'
+import type { CatalogDatabase, EngineEvent } from '../src/shared/protocol'
+
+const stored = new Map<string, string>()
+/** Keys that storage has no room for. */
+let full: (key: string) => boolean = () => false
+
+beforeEach(() => {
+  stored.clear()
+  full = () => false
+  vi.stubGlobal('localStorage', {
+    get length() {
+      return stored.size
+    },
+    key: (index: number) => [...stored.keys()][index] ?? null,
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      if (full(key)) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError')
+      stored.set(key, value)
+    },
+    removeItem: (key: string) => void stored.delete(key)
+  })
+  vi.stubGlobal('crypto', { randomUUID: () => 'first' })
+  vi.stubGlobal('window', { querywright: { platform: 'win32' } })
+})
+afterEach(() => {
+  sqlStorage.onFull = null
+  vi.unstubAllGlobals()
+})
+
+const engine = (state: AppState, event: EngineEvent, now = 0): AppState => reducer(state, { type: 'engine', event, now })
+const started = (state: AppState, runId: string, now = 0): AppState =>
+  reducer(state, { type: 'runStarted', tabId: 'first', runId, now })
+const of = (runId: string): { tabId: string; runId: string } => ({ tabId: 'first', runId })
+const column = { name: 'n', type: 'BIGINT', align: 'right' as const }
+
+/** A run that has sent the start of one result and `rows` of its rows. */
+function withResult(runId: string, rows: number): AppState {
+  let state = started(initialState(), runId)
+  state = engine(state, { ...of(runId), type: 'resultStart', resultId: 0, columns: [column] })
+  return engine(state, { ...of(runId), type: 'rows', resultId: 0, rows: Array.from({ length: rows }, (_, n) => [n]) })
+}
+
+describe('a run', () => {
+  it('starts with nothing of the run before it', () => {
+    let state = withResult('one', 2)
+    state = engine(state, { ...of('one'), type: 'message', severity: 'info', text: '(2 rows)' })
+    state = reducer(state, { type: 'notice', notice: { text: 'Saved.', error: false } })
+    state = reducer(state, { type: 'toggleResults' })
+    state = started(state, 'two', 50)
+    expect(state.tabs[0]).toMatchObject({ runId: 'two', status: 'running', results: [], messages: [], plans: [], startedAt: 50, elapsedMs: null })
+    expect(state.notice).toBeNull()
+    expect(state.resultsVisible).toBe(true)
+  })
+
+  it('counts the rows as they arrive and takes the final count from the engine', () => {
+    let state = withResult('one', 3)
+    expect(state.tabs[0].results).toMatchObject([{ key: 'one:0', rowCount: 3, done: false, truncated: false }])
+    state = engine(state, { ...of('one'), type: 'rows', resultId: 0, rows: [[3], [4]] })
+    expect(state.tabs[0].results[0].rowCount).toBe(5)
+    state = engine(state, { ...of('one'), type: 'resultEnd', resultId: 0, rowCount: 5, truncated: false })
+    expect(state.tabs[0].results).toMatchObject([{ rowCount: 5, done: true, truncated: false }])
+  })
+
+  it('knows a result that was cut off at the row limit', () => {
+    const state = engine(withResult('one', 3), { ...of('one'), type: 'resultEnd', resultId: 0, rowCount: 3, truncated: true })
+    expect(state.tabs[0].results).toMatchObject([{ rowCount: 3, done: true, truncated: true }])
+    expect(state.tabs[0].results[0].partial).toBeUndefined()
+    // One that ended short because its query was stopped is marked, so that saving it can say so.
+    const stopped = engine(withResult('one', 3), { ...of('one'), type: 'resultEnd', resultId: 0, rowCount: 3, truncated: false, partial: true })
+    expect(stopped.tabs[0].results).toMatchObject([{ rowCount: 3, done: true, truncated: false, partial: true }])
+  })
+
+  it('ignores what a run the tab no longer shows still sends', () => {
+    const state = started(withResult('one', 2), 'two')
+    const late: EngineEvent[] = [
+      { ...of('one'), type: 'resultStart', resultId: 1, columns: [column] },
+      { ...of('one'), type: 'rows', resultId: 0, rows: [[9]] },
+      { ...of('one'), type: 'resultEnd', resultId: 0, rowCount: 3, truncated: true },
+      { ...of('one'), type: 'message', severity: 'error', text: 'Interrupted.' },
+      { ...of('one'), type: 'runEnd', status: 'cancelled', elapsedMs: 9, database: 'other', transaction: true }
+    ]
+    for (const event of late) expect(engine(state, event).tabs[0]).toBe(state.tabs[0])
+  })
+
+  it('ignores what arrives for it once it has ended', () => {
+    let state = withResult('one', 2)
+    state = engine(state, { ...of('one'), type: 'runEnd', status: 'ok', elapsedMs: 4, database: 'memory' })
+    expect(state.tabs[0]).toMatchObject({ status: 'ok', elapsedMs: 4 })
+    const after = engine(state, { ...of('one'), type: 'rows', resultId: 0, rows: [[9]] })
+    expect(after.tabs[0]).toBe(state.tabs[0])
+  })
+
+  it('ignores events for a tab that was closed', () => {
+    const state = started(initialState(), 'one')
+    const after = engine(state, { tabId: 'gone', runId: 'one', type: 'message', severity: 'info', text: 'late' })
+    expect(after.tabs).toEqual(state.tabs)
+  })
+
+  it('leaves the tab in the database the script ended in', () => {
+    let state = started(initialState(), 'one')
+    state = engine(state, { ...of('one'), type: 'runEnd', status: 'ok', elapsedMs: 1, database: 'sales' })
+    expect(state.tabs[0].database).toBe('sales')
+  })
+
+  it('shows Messages when it failed or made no grid, and the grid otherwise', () => {
+    const ended = (state: AppState, status: 'ok' | 'error'): AppState =>
+      engine(state, { ...of('one'), type: 'runEnd', status, elapsedMs: 1, database: 'memory' })
+    expect(ended(started(initialState(), 'one'), 'ok').tabs[0].pane).toBe('messages')
+    expect(ended(withResult('one', 1), 'ok').tabs[0].pane).toBe('results')
+    expect(ended(withResult('one', 1), 'error').tabs[0].pane).toBe('messages')
+  })
+})
+
+describe('the engine stopping', () => {
+  const stopped: EngineEvent = { type: 'fatal', text: 'The database engine stopped unexpectedly. Run a query to restart it.' }
+
+  it('ends a running query as failed, with what it had so far and the reason', () => {
+    let state = withResult('one', 2)
+    state = reducer(state, { type: 'newTab', id: 'second' })
+    state = engine(state, { type: 'ready', duckdbVersion: 'v1', database: 'memory' })
+    state = engine(state, { type: 'catalog', catalog: [{ name: 'memory', path: null, readOnly: false, objects: [] }] })
+    state = engine(state, stopped, 70)
+
+    expect(state.engine.state).toBe('failed')
+    expect(state.catalog).toEqual([])
+    expect(state.tabs[0]).toMatchObject({
+      status: 'error',
+      elapsedMs: 70,
+      pane: 'messages',
+      messages: [{ severity: 'error', text: stopped.text }],
+      // The rows that arrived stay, and nothing waits for more of them.
+      results: [{ rowCount: 2, done: true }]
+    })
+  })
+
+  it('tells the tab in front and leaves the other idle ones as they were', () => {
+    let state = started(initialState(), 'one')
+    state = engine(state, { ...of('one'), type: 'runEnd', status: 'ok', elapsedMs: 3, database: 'memory' })
+    state = reducer(state, { type: 'newTab', id: 'second' })
+    const after = engine(state, stopped, 70)
+    expect(after.tabs[0]).toBe(state.tabs[0])
+    expect(after.tabs[1]).toMatchObject({ status: 'idle', elapsedMs: null, pane: 'messages', messages: [{ severity: 'error', text: stopped.text }] })
+  })
+
+  it('lets nothing more of the interrupted run in, and a new run start', () => {
+    let state = engine(withResult('one', 2), stopped, 70)
+    const late = engine(state, { ...of('one'), type: 'rows', resultId: 0, rows: [[9]] })
+    expect(late.tabs[0]).toBe(state.tabs[0])
+    state = engine(started(state, 'two', 80), { type: 'ready', duckdbVersion: 'v1', database: 'memory' })
+    expect(state.engine.state).toBe('ready')
+    expect(state.tabs[0]).toMatchObject({ runId: 'two', status: 'running', messages: [], results: [] })
+  })
+})
+
+describe('query windows kept from the last session', () => {
+  const file = { path: 'C:\\work\\report.sql', encoding: 'utf8' as const }
+  /** Saves a session of the first window, one on a file and one more unsaved query. */
+  const session = (): void => {
+    let state = reducer(initialState(), { type: 'newTab', id: 'report', file })
+    state = reducer(state, { type: 'newTab', id: 'scratch', database: 'sales' })
+    state = reducer(state, { type: 'tabDirty', tabId: 'report', dirty: true })
+    saveTabs(reducer(state, { type: 'activate', id: 'report' }))
+  }
+  const ids = (): string[] => initialState().tabs.map((tab) => tab.id)
+
+  it('come back with their file, database and unsaved changes, and nothing of their runs', () => {
+    saveSql('report', 'select 1;')
+    session()
+    const state = initialState()
+    expect(ids()).toEqual(['first', 'report', 'scratch'])
+    expect(state.activeId).toBe('report')
+    expect(state.nextNumber).toBe(3)
+    expect(state.tabs[1]).toMatchObject({ title: 'report.sql', file, dirty: true, status: 'idle', runId: null, results: [] })
+    expect(state.tabs[2]).toMatchObject({ title: 'SQLQuery2.sql', file: null, dirty: false, database: 'sales' })
+  })
+
+  it('leave out a window on a file whose text was not kept, so a save cannot empty the file', () => {
+    session()
+    expect(ids()).toEqual(['first', 'scratch'])
+    // The window that was in front is gone: the first one is.
+    expect(initialState().activeId).toBe('first')
+  })
+
+  it('leave out a window on a file whose text did not fit in storage', () => {
+    saveSql('report', 'select 1;')
+    full = (key) => key === 'querywright.sql.report'
+    expect(saveSql('report', 'x'.repeat(100))).toBe(false)
+    session()
+    expect(ids()).toEqual(['first', 'scratch'])
+  })
+
+  it('keep a window on a file whose kept text is empty', () => {
+    saveSql('report', '')
+    session()
+    expect(ids()).toEqual(['first', 'report', 'scratch'])
+  })
+
+  it('start with one new query when nothing was kept or it cannot be read', () => {
+    const fresh = { tabs: [{ id: 'first', title: 'SQLQuery1.sql', file: null, dirty: false }], activeId: 'first', nextNumber: 2 }
+    expect(initialState()).toMatchObject(fresh)
+    for (const kept of ['{not json', 'null', '7', '{"tabs":7}', '{"tabs":[]}', '{"tabs":[null,{"id":7,"title":"a"},{"id":"a"}]}']) {
+      stored.set('querywright.tabs', kept)
+      expect(initialState(), kept).toMatchObject(fresh)
+    }
+  })
+
+  it('start with one new query when the only window kept was on a file without its text', () => {
+    stored.set('querywright.tabs', JSON.stringify({ tabs: [{ id: 'report', title: 'report.sql', file }], activeId: 'report' }))
+    expect(initialState()).toMatchObject({ tabs: [{ id: 'first', file: null }], activeId: 'first', nextNumber: 2 })
+  })
+
+  it('make do with what is right in a list that is partly wrong', () => {
+    stored.set(
+      'querywright.tabs',
+      JSON.stringify({
+        tabs: [
+          { id: 'a', title: 'SQLQuery4.sql', database: 7, dirty: 'yes', file: { path: 'C:\\work\\a.sql', encoding: 'latin1' } },
+          { title: 'no id' },
+          { id: 'b', title: 'SQLQuery5.sql' }
+        ],
+        activeId: 'closed',
+        nextNumber: 'six'
+      })
+    )
+    const state = initialState()
+    // A file in an encoding that is not known is not a file to save over.
+    expect(state.tabs).toMatchObject([
+      { id: 'a', title: 'SQLQuery4.sql', database: 'memory', dirty: false, file: null },
+      { id: 'b', title: 'SQLQuery5.sql', database: 'memory', file: null }
+    ])
+    expect(state.activeId).toBe('a')
+    expect(state.nextNumber).toBe(3)
+  })
+})
+
+describe('a query window\'s text', () => {
+  it('is not kept at all when it does not fit, rather than as it was before', () => {
+    const told = vi.fn()
+    sqlStorage.onFull = told
+    expect(saveSql('a', 'select 1;')).toBe(true)
+    expect(told).not.toHaveBeenCalled()
+
+    full = (key) => key === 'querywright.sql.a'
+    expect(saveSql('a', 'select 2;')).toBe(false)
+    expect(told).toHaveBeenCalledTimes(1)
+    expect(stored.has('querywright.sql.a')).toBe(false)
+    expect(loadSql('a')).toBe('')
+
+    full = () => false
+    expect(saveSql('a', 'select 3;')).toBe(true)
+    expect(loadSql('a')).toBe('select 3;')
+  })
+
+  it('still reaches a new window when it is too large to keep', () => {
+    full = () => true
+    expect(stageSql('big', 'select 4;')).toBe(false)
+    expect(loadSql('big')).toBe('select 4;')
+    // Once the editor has it, there is nothing kept to read it from.
+    unstageSql('big')
+    expect(loadSql('big')).toBe('')
+  })
+})
+
+describe('the database files to open again', () => {
+  const database = (name: string, path: string | null, readOnly = false): CatalogDatabase => ({ name, path, readOnly, objects: [] })
+  const missing: UnavailableDatabase = { name: 'stock', path: 'E:\\data\\stock.duckdb', readOnly: true, error: 'The file does not exist.' }
+
+  it('include one that could not be opened, without the reason', () => {
+    saveDatabases([database('memory', null), database('sales', 'C:\\data\\sales.duckdb')], [missing])
+    expect(loadDatabases()).toEqual([
+      { name: 'sales', path: 'C:\\data\\sales.duckdb', readOnly: false },
+      { name: 'stock', path: 'E:\\data\\stock.duckdb', readOnly: true }
+    ])
+  })
+
+  it('list a file once when it is open and also listed as not available', () => {
+    // The same file, as Windows sees it.
+    saveDatabases([database('stock', 'e:\\DATA\\Stock.duckdb', true)], [missing])
+    expect(loadDatabases()).toEqual([{ name: 'stock', path: 'e:\\DATA\\Stock.duckdb', readOnly: true }])
+  })
+
+  it('are none when the list cannot be read, and only the entries that are whole', () => {
+    expect(loadDatabases()).toEqual([])
+    for (const kept of ['{not json', '{"name":"sales"}', 'null']) {
+      stored.set('querywright.databases', kept)
+      expect(loadDatabases(), kept).toEqual([])
+    }
+    const whole = { name: 'sales', path: 'C:\\data\\sales.duckdb', readOnly: false }
+    stored.set('querywright.databases', JSON.stringify([null, 'sales', { name: 'a', path: 7, readOnly: false }, { name: 'b', path: 'b.duckdb' }, whole]))
+    expect(loadDatabases()).toEqual([whole])
+  })
+
+  it('stop being listed as not available once the engine has them open', () => {
+    let state = reducer(initialState(), { type: 'unavailable', databases: [missing] })
+    expect(state.unavailable).toEqual([missing])
+    state = engine(state, { type: 'catalog', catalog: [database('stock', missing.path, true)] })
+    expect(state.unavailable).toEqual([])
+    // And one that is open already is not put on the list.
+    expect(reducer(state, { type: 'unavailable', databases: [missing] }).unavailable).toEqual([])
+  })
+})

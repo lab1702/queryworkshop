@@ -92,12 +92,23 @@ describe('EngineSession.format', () => {
   })
 
   it('can run while a query is executing in a tab', async () => {
-    const running = session.run(
-      { type: 'run', tabId: 'busy', runId: 'r', sql: 'select count(*) from range(300000000) t(i) where i % 7 = 3' },
-      () => undefined
-    )
-    expect((await session.format('select 1')).sql).toBe('SELECT 1')
-    await running
+    // A query that does not end by itself: were formatting to wait for it, this would time out.
+    let finished = false
+    const running = session
+      .run(
+        { type: 'run', tabId: 'busy', runId: 'r', sql: 'select count(*) from range(100000000000) t(i) where i % 7 = 3' },
+        () => undefined
+      )
+      .then(() => (finished = true))
+    try {
+      // Long enough for the query to have reached DuckDB.
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      expect((await session.format('select 1')).sql).toBe('SELECT 1')
+      expect(finished).toBe(false)
+    } finally {
+      session.cancel('busy', 'r')
+      await running
+    }
   })
 })
 

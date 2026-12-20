@@ -106,6 +106,22 @@ describe('splitBatches', () => {
   it('does not mistake positional parameters for dollar quotes', () => {
     expect(sqlOf('select $1, $2\nGO\nselect 2')).toHaveLength(2)
   })
+
+  it('reads dollar tags as DuckDB does: any letters, and not after a name', () => {
+    expect(sqlOf('select $é$\nGO\n$é$ as x')).toEqual(['select $é$\nGO\n$é$ as x'])
+    expect(sqlOf('select 1 as é$$\nGO\nselect 2')).toHaveLength(2)
+  })
+
+  it('accepts the spaces of pasted text around GO', () => {
+    expect(sqlOf('select 1\n\u00a0GO\u00a0\nselect 2\nGO\u3000-- next\nselect 3')).toEqual(['select 1', 'select 2', 'select 3'])
+    expect(splitBatches('\u00a0\u200b\nGO\nselect 1')).toEqual([{ sql: 'select 1', startLine: 3 }])
+  })
+
+  it('ends a line comment at a carriage return alone, as DuckDB does', () => {
+    expect(splitBatches('-- header\rselect 42')).toEqual([{ sql: '-- header\rselect 42', startLine: 1 }])
+    expect(splitBatches("-- it's\rselect 1\nGO\nselect 2")).toHaveLength(2)
+    expect(splitBatches('-- header\r-- more')).toEqual([])
+  })
 })
 
 describe('splitScript', () => {
