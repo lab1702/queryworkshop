@@ -1,10 +1,10 @@
 /** Graphical query plans in the real app. */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { _electron as electron } from 'playwright-core'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { closeAndRemove, launchApp } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -38,7 +38,7 @@ const menuTicked = (): Promise<boolean> =>
 
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
-  app = await electron.launch({
+  app = await launchApp({
     args: [root],
     cwd: root,
     env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
@@ -49,10 +49,7 @@ beforeAll(async () => {
   await execute('create table plan_t as select range as id, range % 10 as g from range(5000)')
 })
 
-afterAll(async () => {
-  await app?.close()
-  rmSync(userData, { recursive: true, force: true, maxRetries: 5 })
-})
+afterAll(() => closeAndRemove(app, userData))
 
 describe('Execution plans', () => {
   it('has no plan tab until a plan is asked for', async () => {

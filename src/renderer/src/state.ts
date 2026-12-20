@@ -1,5 +1,5 @@
 import type { CloseRisks } from '../../shared/closing'
-import { fileName } from '../../shared/files'
+import { editorText, fileName } from '../../shared/files'
 import type {
   CatalogDatabase,
   CellValue,
@@ -9,6 +9,7 @@ import type {
   QueryPlan,
   ResultSource,
   TextEncoding,
+  TextFile,
   Vocabulary
 } from '../../shared/protocol'
 
@@ -49,6 +50,20 @@ export interface TabFile {
    * is not known whether the file has changed.
    */
   stamp?: FileStamp
+  /**
+   * Set for a file whose lines end in a CR on its own. The editor cannot hold
+   * those: it has the lines with LF, and saving puts the CR back.
+   */
+  cr?: true
+}
+
+/**
+ * A file that was just read, as a query window holds it: the text for the
+ * editor, and what the window has to know about the file to save it as it came.
+ */
+export function openedFile(path: string, read: TextFile): { text: string; file: TabFile } {
+  const { text, cr } = editorText(read.text)
+  return { text, file: { path, encoding: read.encoding, stamp: read.stamp, ...(cr ? { cr } : {}) } }
 }
 
 export interface QueryTab {
@@ -179,10 +194,82 @@ export function resultKey(runId: string, resultId: number): string {
   return `${runId}:${resultId}`
 }
 
+/**
+ * Runs whose rows were dropped while more could still arrive. The page hears of
+ * rows before it has drawn the state they belong to, so the state it has may
+ * still show the run as wanted; this is what says it is not.
+ */
+const droppedRuns = new Set<string>()
+
+/**
+ * Lets go of the rows of a tab's results: the tab is closing, or running
+ * something else. Rows of its run that arrive after this are not kept.
+ */
 export function dropRows(tab: QueryTab): void {
   for (const result of tab.results) {
     rowStore.delete(result.key)
     gridViews.delete(result.key)
+  }
+  if (tab.runId === null) return
+  // By the run and not only by the results listed: a result that has just started
+  // may have rows here before the state that lists it has been drawn.
+  const ofRun = resultKey(tab.runId, 0).slice(0, -1)
+  for (const key of [...rowStore.keys()]) {
+    if (key.startsWith(ofRun)) rowStore.delete(key)
+  }
+  if (tab.status === 'running') droppedRuns.add(tab.runId)
+}
+
+/**
+ * Puts the rows the engine sent where the grid finds them, and forgets a run
+ * that has ended. `tabs` are the tabs as last drawn, which can be behind what
+ * has been asked for since: rows of a run that was dropped are not kept even
+ * if its tab is still there.
+ */
+export function keepRows(tabs: QueryTab[], event: EngineEvent): void {
+  // Nothing of a run comes after its end.
+  if (event.type === 'runEnd') droppedRuns.delete(event.runId)
+  if (event.type !== 'rows' || droppedRuns.has(event.runId)) return
+  const tab = tabs.find((t) => t.id === event.tabId)
+  if (!tab || tab.runId !== event.runId) return
+  const key = resultKey(event.runId, event.resultId)
+  let rows = rowStore.get(key)
+  if (!rows) rowStore.set(key, (rows = []))
+  for (const row of event.rows) rows.push(row)
+}
+
+/**
+ * What to show of several notices that came of one request: the problems if
+ * there are any, and otherwise the last thing said. More than one problem is
+ * told as the first, with the rest in the detail.
+ */
+export function combinedNotice(notices: Notice[]): Notice | null {
+  const problems = notices.filter((notice) => notice.error)
+  const shown = problems.length > 0 ? problems : notices.slice(-1)
+  if (shown.length <= 1) return shown[0] ?? null
+  const detail = shown.map((notice) => notice.detail ?? notice.text).join('\n\n')
+  return { text: `${shown[0].text} (and ${shown.length - 1} more)`, detail, error: true }
+}
+
+/**
+ * Notices of files that are opened one after the other, each in its own turn.
+ * Opening a query window clears what the status bar says, so what one file had
+ * to say would be gone as soon as the next one opened: after every turn all
+ * that was said since the first of them is shown again, as one notice. `begin`
+ * is called when a file is asked for and `end` when it has been dealt with;
+ * once none is waiting, the next file starts afresh.
+ */
+export function noticesInTurns(show: (notice: Notice) => void): { begin(): void; end(notice: Notice | null): void } {
+  let waiting = 0
+  let said: Notice[] = []
+  return {
+    begin: () => void waiting++,
+    end: (notice) => {
+      if (notice) said.push(notice)
+      const shown = combinedNotice(said)
+      if (shown) show(shown)
+      if (--waiting === 0) said = []
+    }
   }
 }
 
@@ -319,17 +406,6 @@ export function samePath(a: string, b: string): boolean {
   return window.querywright.platform === 'linux' ? a === b : a.toLowerCase() === b.toLowerCase()
 }
 
-/**
- * The names to ask the engine for when a database file is opened. One that is
- * listed as not available keeps its name, since query windows still refer to
- * it: the file being opened asks for its own name back, and the names of the
- * others are not to be given to it.
- */
-export function attachNames(unavailable: UnavailableDatabase[], path: string): { alias?: string; reserved: string[] } {
-  const own = unavailable.find((entry) => samePath(entry.path, path))
-  return { alias: own?.name, reserved: unavailable.filter((entry) => entry !== own).map((entry) => entry.name) }
-}
-
 function notAttached(databases: UnavailableDatabase[], catalog: CatalogDatabase[]): UnavailableDatabase[] {
   return databases.filter((entry) => !catalog.some(({ path }) => path !== null && samePath(path, entry.path)))
 }
@@ -428,7 +504,12 @@ function savedFile(saved: unknown): TabFile | null {
   if (typeof file?.path !== 'string' || typeof file.encoding !== 'string' || !ENCODINGS.includes(file.encoding)) return null
   const stamp = file.stamp as Partial<FileStamp> | null | undefined
   const known = typeof stamp?.mtimeMs === 'number' && typeof stamp.size === 'number'
-  return { path: file.path, encoding: file.encoding, ...(known ? { stamp: { mtimeMs: stamp.mtimeMs!, size: stamp.size! } } : {}) }
+  return {
+    path: file.path,
+    encoding: file.encoding,
+    ...(known ? { stamp: { mtimeMs: stamp.mtimeMs!, size: stamp.size! } } : {}),
+    ...(file.cr === true ? { cr: true } : {})
+  }
 }
 
 export function initialState(): AppState {
@@ -493,6 +574,16 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
         tabs: state.tabs.map((tab) =>
           tab.runId === null && event.tabIds.includes(tab.id) ? { ...tab, transaction: true } : tab
         )
+      }
+    case 'tabDatabases':
+      // Only for a window that has run nothing in this page, as above: the end of a run says
+      // where it left the window, and a window that is running is told then.
+      return {
+        ...state,
+        tabs: state.tabs.map((tab) => {
+          const database = tab.runId === null ? event.databases.find(({ tabId }) => tabId === tab.id)?.database : undefined
+          return database === undefined || database === tab.database ? tab : { ...tab, database }
+        })
       }
     case 'fatal':
       return {

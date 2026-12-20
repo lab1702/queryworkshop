@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EngineSession } from '../src/engine/session'
 import type { CellValue, PlanNode, RunEvent } from '../src/shared/protocol'
-import { exportRows } from '../src/shared/results'
+import { cellText, exportEnd, exportRows, exportStart } from '../src/shared/results'
 
 let session: EngineSession | undefined
 let runCounter = 0
@@ -98,6 +98,32 @@ describe('EngineSession.run', () => {
     expect(end(events).status).toBe('ok')
   })
 
+  it('runs a statement whose columns DuckDB does not know before it is run, as a PIVOT without IN', async () => {
+    const target = await open()
+    await run(target, "create table sales as select * from (values ('a', 2023, 10), ('b', 2023, 20), ('a', 2024, 30)) t(item, year, amount)")
+    for (const sql of [
+      'pivot sales on year using sum(amount) order by item',
+      'select * from (pivot sales on year using sum(amount)) order by item',
+      'with p as (pivot sales on year using sum(amount)) select * from p order by item'
+    ]) {
+      const events = await run(target, sql)
+      expect(messages(events)).toEqual(['(2 rows)'])
+      expect(end(events).status).toBe('ok')
+      expect(ofType(events, 'resultStart')[0].columns.map((column) => [column.name, column.type])).toEqual([
+        ['item', 'VARCHAR'],
+        ['2023', 'HUGEINT'],
+        ['2024', 'HUGEINT']
+      ])
+      expect(rowsOf(events, 0)).toEqual([['a', '10', '30'], ['b', '20', null]])
+    }
+    // The statements after it are run too, and one with a TIMESTAMPTZ among its columns is written in the time zone.
+    const script = await run(target, "set timezone = 'Asia/Tokyo'; select 1; pivot (select timestamptz '2026-01-02 00:00:00+00' moment, 1 k) on k using count(*); select 2")
+    expect(end(script).status).toBe('ok')
+    expect([rowsOf(script, 0), rowsOf(script, 1), rowsOf(script, 2)]).toEqual([[[1]], [['2026-01-02 09:00:00+09', '1']], [[2]]])
+    // What DuckDB says of a parameter without a value is what the user reads.
+    expect(messages(await run(target, 'select ?'))[0]).toMatch(/Values were not provided/)
+  })
+
   it('sends values that survive structured cloning', async () => {
     const events = await run(
       await open(),
@@ -140,6 +166,87 @@ describe('EngineSession.run', () => {
     // The same text DuckDB gives when asked for it.
     const cast = await run(target, `select a::varchar, b::varchar, c::varchar, d::varchar from (${sql})`)
     expect(rowsOf(cast, 0)).toEqual([row.slice(0, 4)])
+  })
+
+  describe('a TIMESTAMPTZ', () => {
+    const ZONES = ['America/New_York', 'Asia/Tokyo', 'UTC', 'Asia/Kathmandu', 'Europe/London', 'Australia/Lord_Howe', 'America/St_Johns']
+    // Summer and winter, either side of the hour that is skipped and of the one that comes twice in New York
+    // and in London, fractions of a second, a year before the time zones, one before our era, and no end and no beginning.
+    const MOMENTS = [
+      '2024-07-01 12:00:00+00',
+      '2024-01-01 12:34:56.789012+00',
+      '2024-03-10 06:59:59+00',
+      '2024-03-10 07:00:00+00',
+      '2024-11-03 05:30:00+00',
+      '2024-11-03 06:30:00+00',
+      '2024-03-31 00:59:59.5+00',
+      '2024-03-31 01:00:00+00',
+      '2024-10-27 00:30:00+00',
+      '2024-10-27 01:30:00+00',
+      '1970-01-01 00:00:00+00',
+      '1850-06-01 00:00:00+00',
+      '2150-06-01 00:00:00+00',
+      'infinity',
+      '-infinity'
+    ]
+    const list = (moments: string[]): string => `[${moments.map((moment) => `'${moment}'`).join(', ')}]`
+
+    it('is sent as DuckDB writes it in the time zone of the query window, with the offset of its own date', async () => {
+      const target = await open()
+      const sql =
+        'select v, v::varchar as text, v::timestamptz_ns as ns, v::timestamptz_ns::varchar as ns_text, ' +
+        `v + interval 123 microsecond as later, (v + interval 123 microsecond)::varchar as later_text from (select unnest(${list(MOMENTS)})::timestamptz as v)` +
+        " union all select null, null, '2024-07-01 12:00:00.123456789+00'::timestamptz_ns, '2024-07-01 12:00:00.123456789+00'::timestamptz_ns::varchar, null, null"
+      const offsets = new Set<string>()
+      for (const zone of ZONES) {
+        // Set in the same script as the query: the zone is the one in force when the statement runs.
+        const events = await run(target, `set timezone = '${zone}'; ${sql}`)
+        expect(end(events).status).toBe('ok')
+        const rows = rowsOf(events, 0)
+        expect(rows).toHaveLength(MOMENTS.length + 1)
+        for (const [v, text, ns, nsText, later, laterText] of rows) {
+          expect([zone, v, ns, later]).toEqual([zone, text, nsText, laterText])
+        }
+        offsets.add(String(rows[0][0]).slice(19))
+      }
+      // Not one offset for every zone, which is what was sent before.
+      expect([...offsets].sort()).toEqual(['+00', '+01', '+05:45', '+09', '+10:30', '-02:30', '-04'])
+    })
+
+    it('is sent so for years before our era, and when it is inside a list, struct, map or union', async () => {
+      const target = await open()
+      const events = await run(
+        target,
+        "set timezone = 'Europe/Amsterdam'; " +
+          "select v, v::varchar, [v, null] as l, {'at': v} as s, map {v: v} as m, union_value(at := v) as u, [{'deep': [v]}] as d " +
+          `from (select unnest(['0044-03-15 (BC) 12:00:00+00', '2024-07-01 12:00:00+00'])::timestamptz as v)`
+      )
+      const rows = rowsOf(events, 0)
+      expect(rows[0][0]).toMatch(/^0044-03-15 \(BC\) /)
+      expect(rows[1][0]).toBe('2024-07-01 14:00:00+02')
+      for (const [v, text, l, s, m, u, d] of rows) {
+        expect(v).toBe(text)
+        expect([l, s, m, u, d]).toEqual([[v, null], { at: v }, [{ key: v, value: v }], { tag: 'at', value: v }, [{ deep: [v] }]])
+      }
+    })
+
+    it('is sent in the zone of its own query window when two of them are sending rows at once', async () => {
+      const target = await open()
+      await run(target, "set timezone = 'Asia/Tokyo'", 'tokyo')
+      await run(target, "set timezone = 'America/Los_Angeles'", 'angeles')
+      // Several chunks each, a day apart, so both are being sent together and each crosses its changes of offset.
+      const sql = "select v, v::varchar from (select timestamptz '2024-01-01 00:00:00+00' + interval (i) day as v from range(6000) t(i))"
+      const [tokyo, angeles] = await Promise.all([run(target, sql, 'tokyo'), run(target, sql, 'angeles')])
+      for (const events of [tokyo, angeles]) {
+        const rows = rowsOf(events, 0)
+        expect(rows).toHaveLength(6000)
+        expect(rows.filter(([v, text]) => v !== text)).toEqual([])
+      }
+      expect(rowsOf(tokyo, 0)[0][0]).toBe('2024-01-01 09:00:00+09')
+      expect(rowsOf(angeles, 0)[0][0]).toBe('2023-12-31 16:00:00-08')
+      // Days are added by the clock of the zone, which in July is an hour nearer to UTC.
+      expect(rowsOf(angeles, 0)[200][0]).toBe('2024-07-18 16:00:00-07')
+    })
   })
 
   it('keeps a struct field called __proto__, whatever it holds and however deep the struct is', async () => {
@@ -186,6 +293,192 @@ describe('EngineSession.run', () => {
     const events = await run(await open(), "select length('a\r\nb') as n;\r\nGO\r\nselect 2 -- two\r\n")
     expect(end(events).status).toBe('ok')
     expect([rowsOf(events, 0), rowsOf(events, 1)]).toEqual([[['4']], [[2]]])
+  })
+
+  it('counts a BIGNUM among the numbers', async () => {
+    const events = await run(await open(), "select '123456789012345678901234567890'::bignum as n, 1::hugeint as h, [2::bignum] as l")
+    const { columns } = ofType(events, 'resultStart')[0]
+    expect(columns).toEqual([
+      { name: 'n', type: 'BIGNUM', align: 'right', numbers: 'number' },
+      { name: 'h', type: 'HUGEINT', align: 'right', numbers: 'number' },
+      { name: 'l', type: 'BIGNUM[]', align: 'left', numbers: { list: 'number' } }
+    ])
+    expect(exportRows('ndjson', columns, rowsOf(events, 0), 0, 1)).toBe('{"n":123456789012345678901234567890,"h":1,"l":[2]}\n')
+  })
+
+  it('says where an unnamed struct has numbers, by their place in it', async () => {
+    const events = await run(
+      await open(),
+      "select row(1::bigint, 'x', 2.5::decimal(3,1)) as tup, [1::bigint] as l, [row(1::hugeint)] as lt, " +
+        "{'in': row('a', 12345678901234567890::ubigint)} as st, row('a', 'b') as words"
+    )
+    const { columns } = ofType(events, 'resultStart')[0]
+    expect(columns.map((column) => column.numbers)).toEqual([
+      { struct: { 0: 'number', 2: 'number' } },
+      { list: 'number' },
+      { list: { struct: { 0: 'number' } } },
+      { struct: { in: { struct: { 1: 'number' } } } },
+      undefined
+    ])
+    const [row] = rowsOf(structuredClone(events), 0)
+    expect(row).toEqual([['1', 'x', '2.5'], ['1'], [['1']], { in: ['a', '12345678901234567890'] }, ['a', 'b']])
+    expect(exportRows('ndjson', columns, [row], 0, 1)).toBe(
+      '{"tup":[1,"x",2.5],"l":[1],"lt":[[1]],"st":{"in":["a",12345678901234567890]},"words":["a","b"]}\n'
+    )
+  })
+
+  it('sends a GEOMETRY as DuckDB writes it, in every kind and dimension', async () => {
+    const target = await open()
+    const texts = [
+      'POINT(1 2)', 'POINT EMPTY', 'POINT Z (1 2 3)', 'POINT M (1 2 3)', 'POINT ZM (1 2 3 4)', 'POINT Z EMPTY', 'POINT(1 nan)',
+      'LINESTRING(0 0, 1.5 2.25)', 'LINESTRING EMPTY', 'LINESTRING ZM (1 2 3 4, 5 6 7 8)', 'LINESTRING M EMPTY',
+      'POLYGON((0 0,1 0,1 1,0 0),(0.1 0.1,0.2 0.1,0.2 0.2,0.1 0.1))', 'POLYGON EMPTY', 'POLYGON Z ((0 0 1,1 0 1,1 1 1,0 0 1))',
+      'MULTIPOINT(1 2, 3 4)', 'MULTIPOINT EMPTY', 'MULTIPOINT(EMPTY, 1 2)', 'MULTIPOINT M (1 2 3, EMPTY)',
+      'MULTILINESTRING((0 0,1 1),(2 2,3 3))', 'MULTILINESTRING(EMPTY,(0 0,1 1))', 'MULTILINESTRING ZM EMPTY',
+      'MULTIPOLYGON(((0 0,1 0,1 1,0 0)),((5 5,6 5,6 6,5 5),(5.1 5.1,5.2 5.1,5.2 5.2,5.1 5.1)))', 'MULTIPOLYGON(EMPTY,((0 0,1 0,1 1,0 0)))',
+      'GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))', 'GEOMETRYCOLLECTION EMPTY', 'GEOMETRYCOLLECTION ZM EMPTY',
+      'GEOMETRYCOLLECTION Z (POINT Z (1 2 3), MULTIPOINT Z (4 5 6))',
+      'GEOMETRYCOLLECTION(POINT EMPTY, GEOMETRYCOLLECTION EMPTY, GEOMETRYCOLLECTION(MULTIPOINT(1 1), POLYGON EMPTY))',
+      // Numbers of every size, which DuckDB writes with as few digits as tell them apart.
+      'POINT(1e100 -1e-7)', 'POINT(0.1 123456789.123456789)', 'POINT(-0 1e15)', 'POINT(1e16 1e17)', 'POINT(nan inf)', 'POINT(-inf 9007199254740993)',
+      'POINT(0.30000000000000004 1e-5)', 'POINT(1e-4 123456789012345680)', 'POINT(5e-324 1.7976931348623157e308)',
+      'POINT(123456789012345.6 0.00001234)', 'POINT(100 1e21)', 'POINT(1.5e-7 2e22)', 'POINT(-1234567890123456 -0.00012345)',
+      'LINESTRING(0.1 0.2, 0.7 1e-300, 999999999999999.9 9999999999999998, 2.5e15 12345678901234567)'
+    ]
+    const values = texts.map((text) => `('${text}'::geometry)`).join(', ')
+    const events = await run(target, `select g, g::varchar from (values ${values}) t(g)`)
+    expect(end(events).status).toBe('ok')
+    const rows = rowsOf(structuredClone(events), 0)
+    expect(rows).toHaveLength(texts.length)
+    for (const [shown, written] of rows) expect(shown).toBe(written)
+    expect(rows[0][0]).toBe('POINT (1 2)')
+    expect(ofType(events, 'resultStart')[0].columns[0]).toEqual({ name: 'g', type: 'GEOMETRY', align: 'left' })
+  })
+
+  it('sends a GEOMETRY as DuckDB writes it for coordinates of any size', async () => {
+    const target = await open()
+    // Every power of ten and its neighbours, where the way of writing a number changes, and bit patterns at random.
+    const events = await run(
+      target,
+      `select g, g::varchar from (
+         select ('POINT(' || x::varchar || ' ' || y::varchar || ')')::geometry g from (
+           select (10.0 ** e)::double * f x, -(10.0 ** (-e))::double * f y from range(-30, 31) p(e), (values (1.0), (0.9999999999999999), (1.2345678901234567), (9.5)) m(f)
+           union all
+           select a, b from (select random() * 10.0 ** (i % 40 - 20) a, (random() - 0.5) * 2.0 ** (i % 200 - 100) b from range(2000) r(i))
+         )
+       )`
+    )
+    expect(end(events).status).toBe('ok')
+    const rows = rowsOf(events, 0)
+    expect(rows.length).toBeGreaterThan(2000)
+    expect(rows.filter(([shown, written]) => shown !== written)).toEqual([])
+  })
+
+  it('sends a GEOMETRY inside a list, struct or VARIANT the same way, and a NULL one as NULL', async () => {
+    const target = await open()
+    const sql =
+      "select ['POINT(1 2)'::geometry, null, 'LINESTRING Z EMPTY'::geometry] l, {'g': 'MULTIPOINT(1 2)'::geometry} s, " +
+      "null::geometry n, 'POINT(0.5 2)'::geometry::variant v, map {'k': 'POINT EMPTY'::geometry} m"
+    const events = await run(target, sql)
+    const [row] = rowsOf(events, 0)
+    expect(row).toEqual([
+      ['POINT (1 2)', null, 'LINESTRING Z EMPTY'],
+      { g: 'MULTIPOINT (1 2)' },
+      null,
+      'POINT (0.5 2)',
+      [{ key: 'k', value: 'POINT EMPTY' }]
+    ])
+    const cast = await run(target, `select l[1]::varchar, l[3]::varchar, s.g::varchar from (${sql})`)
+    expect(rowsOf(cast, 0)).toEqual([['POINT (1 2)', 'LINESTRING Z EMPTY', 'MULTIPOINT (1 2)']])
+  })
+
+  it('reads the values inside a VARIANT by the type each has there', async () => {
+    const target = await open()
+    const events = await run(
+      target,
+      "select [0.1::float]::variant a, 0.1::float::variant b, {'f': 0.1::float, 'l': [1.1::float, null]}::variant c, " +
+        "row(1, 2.2::float)::variant d, map {'k': 3.3::float}::variant e, [0.1::float, 0.2::float]::float[2]::variant f, " +
+        "union_value(n := 0.7::float)::variant g, [0.1::double]::variant h, null::variant n"
+    )
+    expect(end(events).status).toBe('ok')
+    const [row] = rowsOf(structuredClone(events), 0)
+    expect(row).toEqual([[0.1], 0.1, { f: 0.1, l: [1.1, null] }, [1, 2.2], [{ key: 'k', value: 3.3 }], [0.1, 0.2], 0.7, [0.1], null])
+  })
+
+  it('sends a whole number or decimal in a VARIANT as a number wherever a number holds it exactly', async () => {
+    const target = await open()
+    const events = await run(
+      target,
+      "select 5::variant a, 5000000000::variant b, {'a': 1::bigint, 'u': 2::ubigint, 'h': -3::hugeint, 'd': 2.5::decimal(5,1), 't': '7'}::variant c, " +
+        "9007199254740991::variant d, 9007199254740993::variant e, [12345678901234567890::ubigint]::variant f, 2.50::decimal(5,2)::variant g, " +
+        "'[1, \"a\", {\"b\": 12345678901234567890, \"c\": 1.5}]'::json::variant j, '12345678901234567890123'::bignum::variant k, [4::bignum]::variant l"
+    )
+    expect(end(events).status).toBe('ok')
+    const { columns } = ofType(events, 'resultStart')[0]
+    const [row] = rowsOf(structuredClone(events), 0)
+    // Past what a number holds exactly the digits stay as text.
+    expect(row).toEqual([
+      5,
+      5000000000,
+      { a: 1, u: 2, h: -3, d: 2.5, t: '7' },
+      9007199254740991,
+      '9007199254740993',
+      ['12345678901234567890'],
+      2.5,
+      [1, 'a', { b: '12345678901234567890', c: 1.5 }],
+      '12345678901234567890123',
+      [4]
+    ])
+    expect(exportRows('ndjson', columns.slice(0, 3), [row], 0, 1)).toBe('{"a":5,"b":5000000000,"c":{"a":1,"d":2.5,"h":-3,"t":"7","u":2}}\n')
+  })
+
+  it('sends every DECIMAL in a VARIANT that a number holds as a number, whatever zeros it ends in', async () => {
+    const target = await open()
+    const events = await run(
+      target,
+      'select v from (select 1.25::decimal(5,2)::variant v union all select 1.10::decimal(5,2)::variant union all select 2.00::decimal(5,2)::variant ' +
+        "union all select {'p': 3.50::decimal(5,2)}::variant union all select (-0.50)::decimal(5,2)::variant union all select 0.00::decimal(5,2)::variant " +
+        'union all select 1234567890123456789.10::decimal(21,2)::variant)'
+    )
+    expect(end(events).status).toBe('ok')
+    const { columns } = ofType(events, 'resultStart')[0]
+    const rows = rowsOf(structuredClone(events), 0)
+    // The last has more digits than a number keeps.
+    expect(rows).toEqual([[1.25], [1.1], [2], [{ p: 3.5 }], [-0.5], [0], ['1234567890123456789.10']])
+    expect(exportRows('ndjson', columns, rows, 0, rows.length)).toBe(
+      '{"v":1.25}\n{"v":1.1}\n{"v":2}\n{"v":{"p":3.5}}\n{"v":-0.5}\n{"v":0}\n{"v":"1234567890123456789.10"}\n'
+    )
+  })
+
+  it('keeps the sign of a negative zero in what is copied and saved, also inside a list or struct', async () => {
+    const target = await open()
+    const sql = "select '-0.0'::double z, '-0.0'::float f, ['-0.0'::double, 0] l, {'z': '-0.0'::double} s, '-0.0'::double::variant v"
+    const events = await run(target, sql)
+    const { columns } = ofType(events, 'resultStart')[0]
+    const [row] = rowsOf(structuredClone(events), 0)
+    expect(row.map(cellText)).toEqual(['-0.0', '-0.0', '[-0.0,0]', '{"z":-0.0}', '-0.0'])
+    // The text DuckDB gives for the same values.
+    const cast = await run(target, `select z::varchar, f::varchar, l[1]::varchar from (${sql})`)
+    expect(rowsOf(cast, 0)).toEqual([['-0.0', '-0.0', '-0.0']])
+    // And DuckDB reads the saved files back as negative zero.
+    const dir = mkdtempSync(join(tmpdir(), 'querywright-zero-'))
+    try {
+      const csv = join(dir, 'zero.csv').replaceAll('\\', '/')
+      const json = join(dir, 'zero.json').replaceAll('\\', '/')
+      const few = columns.slice(0, 3)
+      writeFileSync(csv, exportStart('csv', few) + exportRows('csv', few, [row], 0, 1) + exportEnd('csv'))
+      writeFileSync(json, exportStart('json', columns) + exportRows('json', columns, [row], 0, 1) + exportEnd('json'))
+      const read = await run(
+        target,
+        `select signbit(z), signbit(f), l from read_csv('${csv}');
+         select signbit(z), signbit(f), signbit(l[1]), signbit(s.z), signbit(v) from read_json('${json}')`
+      )
+      expect(end(read).status).toBe('ok')
+      expect(rowsOf(read, 0)).toEqual([[true, true, '[-0.0,0]']])
+      expect(rowsOf(read, 1)).toEqual([[true, true, true, true, true]])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('sends a FLOAT as the number its own digits say, not the double it widens to', async () => {
@@ -336,6 +629,25 @@ describe('EngineSession.run', () => {
     await running
     expect(end(events).status).toBe('cancelled')
     expect(end(next).status).toBe('ok')
+  })
+
+  it('says which database a window was left in by a script that cancelAll stopped after its USE', async () => {
+    const target = await open()
+    await run(target, "attach ':memory:' as other")
+    expect(target.tabDatabaseList()).toEqual([{ tabId: 'tab', database: 'memory' }])
+    const events: RunEvent[] = []
+    const running = target.run(
+      { type: 'run', tabId: 'tab', runId: 'slow', sql: 'use other; select count(*) from range(100000000000) t(i) where i % 7 = 3', database: 'memory' },
+      (event) => events.push(event)
+    )
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    target.cancelAll()
+    await running
+    // What a page that connects now is told, so that its next run is sent for the database the window is in.
+    expect(target.tabDatabaseList()).toEqual([{ tabId: 'tab', database: 'other' }])
+    const next: RunEvent[] = []
+    await target.run({ type: 'run', tabId: 'tab', runId: 'next', sql: 'select 1', database: 'other' }, (event) => next.push(event))
+    expect(end(next)).toMatchObject({ status: 'ok', database: 'other' })
   })
 
   it('ignores a cancel meant for another run', async () => {
@@ -574,6 +886,65 @@ describe('EngineSession plans', () => {
     }
   })
 
+  it('runs a script that makes profiling settings of its own, and leaves them as the script made them', async () => {
+    const target = await open()
+    const setting = async (tabId: string): Promise<CellValue[][]> =>
+      rowsOf(await run(target, "select current_setting('enable_profiling') as p, current_setting('profiling_output') as o", tabId), 0)
+    // DuckDB refuses a format other than JSON while a .json file is where it writes to.
+    for (const [tabId, set] of [
+      ['set', "set enable_profiling = 'query_tree'"],
+      ['pragma', "pragma enable_profiling = 'query_tree'"]
+    ]) {
+      const events = await planned(target, `${set}; select 42; reset enable_profiling; select 43`, 'actual', tabId)
+      expect(messages(events)).toEqual(['(1 row)', '(1 row)'])
+      expect(end(events).status).toBe('ok')
+      expect([rowsOf(events, 0), rowsOf(events, 1)]).toEqual([[[42]], [[43]]])
+      // The plans go on being made, whatever the script does about profiling of its own.
+      expect(ofType(events, 'plan').map((event) => event.plan.sql)).toEqual(['select 42', 'select 43'])
+      expect(await setting(tabId)).toEqual([[null, '']])
+    }
+    // What the script set last is what the query window is left with, as when no plans are asked for.
+    const dir = mkdtempSync(join(tmpdir(), 'querywright-profile-test-'))
+    try {
+      const mine = join(dir, 'mine.txt').replaceAll('\\', '/')
+      const script = `reset profiling_output; set enable_profiling = 'no_output'; select 42; set profiling_output = '${mine}'; select 43`
+      const events = await planned(target, script, 'actual', 'kept')
+      expect(end(events).status).toBe('ok')
+      expect(ofType(events, 'plan').map((event) => event.plan.sql)).toEqual(['select 42', 'select 43'])
+      expect(await setting('kept')).toEqual([['no_output', mine]])
+      await run(target, script, 'plain')
+      expect(await setting('plain')).toEqual([['no_output', mine]])
+    } finally {
+      target.close()
+      session = undefined
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+    }
+  })
+
+  it('leaves a file the script named for its profiles before it turned profiling on', async () => {
+    const target = await open()
+    const setting = async (tabId: string): Promise<CellValue[][]> =>
+      rowsOf(await run(target, "select current_setting('enable_profiling') as p, current_setting('profiling_output') as o", tabId), 0)
+    const dir = mkdtempSync(join(tmpdir(), 'querywright-profile-test-'))
+    try {
+      const mine = join(dir, 'mine.txt').replaceAll('\\', '/')
+      const script = `set profiling_output = '${mine}'; set enable_profiling = 'query_tree'; select 42; select 43`
+      const events = await planned(target, script, 'actual', 'kept')
+      expect(end(events).status).toBe('ok')
+      expect(ofType(events, 'plan').map((event) => event.plan.sql)).toEqual(['select 42', 'select 43'])
+      expect(await setting('kept')).toEqual([['query_tree', mine]])
+      await run(target, script, 'plain')
+      expect(await setting('plain')).toEqual([['query_tree', mine]])
+      // The file alone, with profiling never turned on, is kept as well.
+      expect(end(await planned(target, `set profiling_output = '${mine}'; select 42`, 'actual', 'file')).status).toBe('ok')
+      expect(await setting('file')).toEqual([[null, mine]])
+    } finally {
+      target.close()
+      session = undefined
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+    }
+  })
+
   it('shows no plan for USE or SET, whose own bookkeeping is not the user\'s query', async () => {
     const events = await planned(await open(), 'use memory; set threads = 2; select 1', 'actual')
     expect(ofType(events, 'plan').map((event) => event.plan.sql)).toEqual(['select 1'])
@@ -640,6 +1011,63 @@ describe('EngineSession.exportParquet', () => {
     expect(await read(target, `select typeof(x), typeof(d), typeof(l), typeof(s), typeof(m), typeof(i) from ${quoted('all.parquet')} limit 1`)).toEqual([
       ['BIGINT', 'DECIMAL(10,2)', 'BIGINT[]', 'STRUCT(k BIGINT)', 'MAP(BIGINT, VARCHAR)', 'INTERVAL']
     ])
+  })
+
+  it('keeps every digit of a HUGEINT, as a DECIMAL, and says which columns the file holds as another type', async () => {
+    const target = await open()
+    // The sum of a BIGINT column is a HUGEINT, and this one is a digit more than a DOUBLE keeps.
+    const sql =
+      "select s, [99999999999999999999999999999999999999::uhugeint] as l, {'h': -x::hugeint, 'j': '{}'::json} as st, " +
+      "map {x::hugeint: 'v'} as m, 'a'::enum('a', 'b') as e, x as plain, 1::hugeint as s " +
+      'from (select sum(x) as s, any_value(x) as x from (select 9007199254740993::bigint as x))'
+    const events = await run(target, sql)
+    expect(rowsOf(events, 0)[0].slice(0, 2)).toEqual(['9007199254740993', ['99999999999999999999999999999999999999']])
+    expect(await save(target, sql, 'huge.parquet')).toEqual({
+      rows: 1,
+      cancelled: false,
+      retyped: [
+        { column: 's', from: 'HUGEINT', to: 'DECIMAL(38,0)' },
+        { column: 'l', from: 'UHUGEINT[]', to: 'DECIMAL(38,0)[]' },
+        { column: 'st', from: 'STRUCT("h" HUGEINT, "j" VARCHAR)', to: 'STRUCT("h" DECIMAL(38,0), "j" VARCHAR)' },
+        { column: 'm', from: 'MAP(HUGEINT, VARCHAR)', to: 'MAP(DECIMAL(38,0), VARCHAR)' },
+        { column: 'e', from: "ENUM('a', 'b')", to: 'VARCHAR' },
+        { column: 's', from: 'HUGEINT', to: 'DECIMAL(38,0)' }
+      ]
+    })
+    expect(readdirSync(dir)).toEqual(['huge.parquet'])
+    expect(await read(target, `select s::varchar, l::varchar, st.h::varchar, m::varchar, e, plain, s_1::varchar, typeof(s), typeof(plain) from ${quoted('huge.parquet')}`)).toEqual([
+      ['9007199254740993', '[99999999999999999999999999999999999999]', '-9007199254740993', '{9007199254740993=v}', 'a', '9007199254740993', '1', 'DECIMAL(38,0)', 'BIGINT']
+    ])
+  })
+
+  it('keeps the digits of a HUGEINT in a struct whose fields have no names', async () => {
+    const target = await open()
+    const sql = "select row(9007199254740993::hugeint, 2) as r, [row(1::uhugeint, 'x')] as l, row(1::bigint, 2) as plain"
+    expect(await save(target, sql, 'tuple.parquet')).toMatchObject({ rows: 1, cancelled: false })
+    expect(await read(target, `select r::varchar, l::varchar, plain::varchar, typeof(r) from ${quoted('tuple.parquet')}`)).toEqual([
+      ["{'element1': 9007199254740993, 'element2': 2}", "[{'element1': 1, 'element2': x}]", "{'element1': 1, 'element2': 2}", 'STRUCT(element1 DECIMAL(38,0), element2 INTEGER)']
+    ])
+  })
+
+  it('saves the result of a query whose columns DuckDB does not know before it is run', async () => {
+    const target = await open()
+    await run(target, "create table sales as select * from (values ('a', 2023, 10), ('b', 2023, 20), ('a', 2024, 30)) t(item, year, amount)")
+    const sql = 'with p as (pivot sales on year using sum(amount)) select * from p'
+    expect(await save(target, sql, 'pivot.parquet')).toMatchObject({ cancelled: false })
+    expect(readdirSync(dir)).toEqual(['pivot.parquet'])
+    expect(await read(target, `select item, "2023"::integer, "2024"::integer from ${quoted('pivot.parquet')} order by item`)).toEqual([
+      ['a', 10, 30],
+      ['b', 20, null]
+    ])
+  })
+
+  it('saves nothing, and says why, when a number has more digits than Parquet can hold', async () => {
+    const target = await open()
+    for (const sql of ['select 170141183460469231731687303715884105727::hugeint as h', 'select [340282366920938463463374607431768211455::uhugeint] as l -- widest']) {
+      await expect(save(target, sql, 'wide.parquet')).rejects.toThrow(/more than 38 digits.*Nothing was saved/)
+    }
+    expect(readdirSync(dir)).toEqual([])
+    expect(await target.openTransaction('tab')).toBe(false)
   })
 
   it('runs on the connection of the query window, where its temporary tables are', async () => {
@@ -767,6 +1195,20 @@ describe('EngineSession.tabsInTransaction', () => {
     // Asking leaves the windows free, and gives none a connection it did not have.
     expect(end(await run(target, 'commit', 'open')).status).toBe('ok')
     expect(await target.tabsInTransaction()).toEqual([])
+  })
+
+  it('does not make the end of a run answer that there is no transaction, for being asked at the same moment', async () => {
+    const target = await open()
+    await run(target, 'select 1', 'busy')
+    const running = run(target, 'begin; select count(*) from range(200000000) t(i) where i % 7 = 3', 'busy')
+    // As for a page that has just connected, while a window of it is running.
+    const asked = target.tabsInTransaction()
+    expect(end(await running).status).toBe('ok')
+    // As the engine asks when a run has ended: the window is being asked already, and that answer is this one.
+    expect(await target.openTransaction('busy')).toBe(true)
+    expect(await asked).toEqual(['busy'])
+    expect(end(await run(target, 'commit', 'busy')).status).toBe('ok')
+    expect(await target.openTransaction('busy')).toBe(false)
   })
 
   it('asks a window that is running something once that has finished', async () => {

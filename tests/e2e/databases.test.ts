@@ -5,9 +5,9 @@
 import { mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { _electron as electron } from 'playwright-core'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { closeAndRemove, closeForRelaunch, launchApp } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -18,7 +18,7 @@ let dataDir: string
 let databaseFile: string
 
 async function launch(): Promise<void> {
-  app = await electron.launch({
+  app = await launchApp({
     args: [root],
     cwd: root,
     env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
@@ -69,10 +69,7 @@ beforeAll(async () => {
   await launch()
 })
 
-afterAll(async () => {
-  await app?.close()
-  for (const dir of [userData, dataDir]) rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
-})
+afterAll(() => closeAndRemove(app, userData, dataDir))
 
 describe('database files', () => {
   it('creates a database from the Object Explorer menu and puts the query window in it', async () => {
@@ -115,7 +112,7 @@ describe('database files', () => {
   })
 
   it('reopens the same databases, in the same mode, on the next launch', async () => {
-    await app.close()
+    await closeForRelaunch(app)
     await launch()
     await page.locator('.tree-row', { hasText: 'read-only' }).waitFor()
     expect(await currentDatabase()).toBe('shop')
@@ -129,6 +126,41 @@ describe('database files', () => {
     await status('Detached "shop".')
     await expect.poll(treeText).not.toContain('shop')
     expect(await currentDatabase()).toBe('memory')
+  })
+
+  it('does not take the name of a file that is already there for a new database, and says so', async () => {
+    // The dialog "picks" shop.duckdb, which the tests before this one made and filled.
+    await app.evaluate(({ dialog }) => {
+      const said = globalThis as { said?: string[]; ask?: typeof dialog.showMessageBox }
+      said.said = []
+      said.ask = dialog.showMessageBox
+      dialog.showMessageBox = (async (...args: unknown[]) => {
+        const options = (args.length > 1 ? args[1] : args[0]) as { message: string }
+        said.said!.push(options.message)
+        return { response: 0, checkboxChecked: false }
+      }) as typeof dialog.showMessageBox
+    })
+    try {
+      await chooseFromMenu('Local', 'New Database…')
+      await expect.poll(() => app.evaluate(() => (globalThis as { said?: string[] }).said)).toEqual(['shop.duckdb already exists.'])
+      // Long enough for the file to have been opened, had its name been taken after all.
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      expect(await treeText()).not.toContain('shop')
+      expect(await currentDatabase()).toBe('memory')
+      expect(await page.locator('.status-bar').innerText()).not.toContain('Opened')
+    } finally {
+      await app.evaluate(({ dialog }) => {
+        dialog.showMessageBox = (globalThis as unknown as { ask: typeof dialog.showMessageBox }).ask
+      })
+    }
+    // The file is as it was.
+    await chooseFromMenu('Local', 'Open Database…')
+    await status('Opened "shop".')
+    await runScript('select count(*) as n from items')
+    expect(await page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['2'])
+    await chooseFromMenu('shop', 'Detach (Release File)')
+    await status('Detached "shop".')
+    await expect.poll(treeText).not.toContain('shop')
   })
 
   it('opens the file read-only from the File menu, and reopens it read-write from Object Explorer', async () => {
@@ -164,7 +196,7 @@ describe('database files', () => {
   })
 
   it('keeps a database whose file cannot be opened on the list, and runs nothing against it', async () => {
-    await app.close()
+    await closeForRelaunch(app)
     const parked = `${databaseFile}.parked`
     renameSync(databaseFile, parked)
     await launch()
@@ -185,7 +217,7 @@ describe('database files', () => {
   })
 
   it('opens a database that is not available under its own name when its file is opened again', async () => {
-    await app.close()
+    await closeForRelaunch(app)
     const parked = `${databaseFile}.parked`
     renameSync(databaseFile, parked)
     await launch()
@@ -203,7 +235,7 @@ describe('database files', () => {
     await status('Query executed successfully.')
 
     // And it is remembered under that name.
-    await app.close()
+    await closeForRelaunch(app)
     await launch()
     await page.locator('.tree-row', { hasText: 'main.items' }).waitFor()
     expect(await treeText()).not.toContain('shop_2')
@@ -211,7 +243,7 @@ describe('database files', () => {
   })
 
   it('forgets an unavailable database when asked', async () => {
-    await app.close()
+    await closeForRelaunch(app)
     rmSync(databaseFile)
     await launch()
     await page.locator('.tree-row', { hasText: 'not available' }).waitFor()
@@ -219,7 +251,7 @@ describe('database files', () => {
     await expect.poll(treeText).not.toContain('shop')
     await page.getByLabel('Current database').selectOption('memory')
     await expect.poll(currentDatabase).toBe('memory')
-    await app.close()
+    await closeForRelaunch(app)
     await launch()
     // A database that was not forgotten is listed only once the app has tried to open it again and
     // failed. That it does before it runs anything, so by the end of a query the tree is as it stays.

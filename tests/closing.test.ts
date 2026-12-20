@@ -138,7 +138,10 @@ describe('a page that connects to the engine', () => {
    * Starts the engine's entry point over a session that holds the given transactions.
    * Returns what hands it the port of a page that has connected.
    */
-  async function startEngine(tabsInTransaction: () => Promise<string[]>): Promise<(port: FakePort) => Promise<void>> {
+  async function startEngine(
+    tabsInTransaction: () => Promise<string[]>,
+    tabDatabaseList: () => { tabId: string; database: string }[] = () => []
+  ): Promise<(port: FakePort) => Promise<void>> {
     let onMessage: (message: { data: unknown; ports: FakePort[] }) => void = () => undefined
     parent.parentPort = { on: (_event: 'message', listener: typeof onMessage) => (onMessage = listener), postMessage: () => undefined }
     const stub = {
@@ -147,7 +150,8 @@ describe('a page that connects to the engine', () => {
       cancelAll: () => undefined,
       catalog: async () => [],
       vocabulary: async () => ({ keywords: [], functions: [] }),
-      tabsInTransaction
+      tabsInTransaction,
+      tabDatabaseList
     }
     vi.resetModules()
     vi.doMock('../src/engine/session', () => ({ EngineSession: { open: async () => stub } }))
@@ -165,6 +169,17 @@ describe('a page that connects to the engine', () => {
     await connect(port)
     expect(port.posted[0]).toEqual({ type: 'ready', duckdbVersion: 'v1', database: 'memory' })
     expect(port.posted).toContainEqual({ type: 'transactions', tabIds: ['tab'] })
+  })
+
+  it('is told which database each query window is in, before which are inside a transaction', async () => {
+    const databases = [{ tabId: 'tab', database: 'other' }]
+    const connect = await startEngine(async () => ['tab'], () => databases)
+    const port = new FakePort()
+    await connect(port)
+    expect(port.posted.slice(-2)).toEqual([
+      { type: 'tabDatabases', databases },
+      { type: 'transactions', tabIds: ['tab'] }
+    ])
   })
 
   it('is told nothing of transactions when there are none', async () => {

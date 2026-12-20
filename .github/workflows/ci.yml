@@ -15,9 +15,12 @@ permissions:
   contents: read
 
 # A newer push to a pull request makes the older run pointless. On main every
-# commit keeps its own result, so that each can be told good or bad.
+# commit keeps its own result, so that each can be told good or bad: a group
+# holds one run and one that waits, and a third would take the waiting one's
+# place even with nothing cancelled in progress. So a push to main is a group
+# of its own, which no other run can be in.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

@@ -1,10 +1,10 @@
 /** Opening and saving .sql files in the real app. The native dialogs are replaced by stubs. */
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { _electron as electron } from 'playwright-core'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { closeAndRemove, closeForRelaunch, launchApp } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -21,7 +21,7 @@ const editorText = async (): Promise<string> =>
   (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
 
 async function launch(): Promise<void> {
-  app = await electron.launch({
+  app = await launchApp({
     args: [root],
     cwd: root,
     env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
@@ -77,11 +77,7 @@ beforeAll(async () => {
   await launch()
 })
 
-afterAll(async () => {
-  await app?.close()
-  rmSync(userData, { recursive: true, force: true, maxRetries: 5 })
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
-})
+afterAll(() => closeAndRemove(app, userData, dir))
 
 describe('script files', () => {
   it('opens a .sql file in a query window named after it, with Ctrl+O', async () => {
@@ -228,6 +224,58 @@ describe('script files', () => {
     expect(saved.toString('utf16le')).toBe('\uFEFFselect \'åäö\' as name;\r\nselect 2;\r\n-- end')
   })
 
+  it('saves a file that mixes line endings with the kind most of its lines have', async () => {
+    const cases: [name: string, original: string, saved: string][] = [
+      ['mostly-crlf.sql', 'select 1;\r\nselect 2;\r\nselect 3;\nselect 4;\r\n', 'select 1;\r\nselect 2;\r\nselect 3;\r\nselect 4;\r\n-- end'],
+      ['mostly-lf.sql', 'select 1;\nselect 2;\nselect 3;\r\nselect 4;\n', 'select 1;\nselect 2;\nselect 3;\nselect 4;\n-- end'],
+      // A CR on its own is a line ending too, and counts as its own kind.
+      ['mostly-lf-some-cr.sql', 'select 1;\nselect 2;\nselect 3;\rselect 4;\n', 'select 1;\nselect 2;\nselect 3;\nselect 4;\n-- end'],
+      ['mostly-cr.sql', 'select 1;\rselect 2;\rselect 3;\nselect 4;\r', 'select 1;\rselect 2;\rselect 3;\rselect 4;\r-- end']
+    ]
+    for (const [name, original, saved] of cases) {
+      writeFileSync(file(name), original)
+      await pick(file(name))
+      await page.keyboard.press('ControlOrMeta+O')
+      await expect.poll(activeTitle).toBe(name)
+      await type('-- end')
+      await expect.poll(activeTitle).toBe(`${name}*`)
+      await page.keyboard.press('ControlOrMeta+S')
+      await expect.poll(activeTitle).toBe(name)
+      expect(readFileSync(file(name), 'utf8'), name).toBe(saved)
+      await page.keyboard.press('ControlOrMeta+F4')
+      await expect.poll(tabTitles).not.toContain(name)
+    }
+  })
+
+  it('keeps the line endings and the encoding of a file whose lines all end the same way', async () => {
+    const text = (eol: string): string => `select 'åäö €' as name;${eol}select 2;${eol}`
+    const utf16be = (value: string): Buffer => Buffer.from(`\uFEFF${value}`, 'utf16le').swap16()
+    const cases: [name: string, original: Buffer, saved: Buffer][] = [
+      ['crlf.sql', Buffer.from(text('\r\n'), 'utf8'), Buffer.from(`${text('\r\n')}-- end\r\n`, 'utf8')],
+      ['lf.sql', Buffer.from(text('\n'), 'utf8'), Buffer.from(`${text('\n')}-- end\n`, 'utf8')],
+      // As the Mac programs of old wrote them.
+      ['cr.sql', Buffer.from(text('\r'), 'utf8'), Buffer.from(`${text('\r')}-- end\r`, 'utf8')],
+      ['marked.sql', Buffer.from(`\uFEFF${text('\n')}`, 'utf8'), Buffer.from(`\uFEFF${text('\n')}-- end\n`, 'utf8')],
+      ['utf16be.sql', utf16be(text('\r\n')), utf16be(`${text('\r\n')}-- end\r\n`)]
+    ]
+    for (const [name, original, saved] of cases) {
+      writeFileSync(file(name), original)
+      await pick(file(name))
+      await page.keyboard.press('ControlOrMeta+O')
+      await expect.poll(activeTitle).toBe(name)
+      await expect.poll(editorText).toContain('åäö €')
+      // A line of its own, so that the line break the editor adds is written out as well.
+      await type('-- end')
+      await page.keyboard.press('Enter')
+      await expect.poll(activeTitle).toBe(`${name}*`)
+      await page.keyboard.press('ControlOrMeta+S')
+      await expect.poll(activeTitle).toBe(name)
+      expect(readFileSync(file(name)).toString('hex'), name).toBe(saved.toString('hex'))
+      await page.keyboard.press('ControlOrMeta+F4')
+      await expect.poll(tabTitles).not.toContain(name)
+    }
+  })
+
   it('reports a file that is not text, and opens the others picked with it', async () => {
     writeFileSync(file('binary.sql'), Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00, 0x01]))
     writeFileSync(file('second.sql'), 'select 22;')
@@ -243,7 +291,7 @@ describe('script files', () => {
     await expect.poll(activeTitle).toBe('second.sql*')
     // Typed text is kept after a short delay; this is that, not what closing does.
     await expectKept('-- unsaved')
-    await app.close()
+    await closeForRelaunch(app)
     await launch()
     await expect.poll(activeTitle).toBe('second.sql*')
     await expect.poll(editorText).toContain('-- unsaved')
@@ -290,7 +338,7 @@ describe('script files', () => {
   it('shows a file as it is now after a restart, when its window had no changes of its own', async () => {
     await expect.poll(activeTitle).toBe('shared.sql')
     await expectKept('-- more')
-    await app.close()
+    await closeForRelaunch(app)
     writeFileSync(file('shared.sql'), 'select 77 as theirs;\n')
     await launch()
     await expect.poll(editorText).toContain('select 77 as theirs;')
@@ -309,7 +357,7 @@ describe('script files', () => {
     await type('\n-- unsaved')
     await expect.poll(activeTitle).toBe('shared.sql*')
     await expectKept('-- unsaved')
-    await app.close()
+    await closeForRelaunch(app)
     writeFileSync(file('shared.sql'), 'select 88 as theirs;\n')
     await launch()
     await expect.poll(activeTitle).toBe('shared.sql*')
@@ -331,7 +379,7 @@ describe('script files', () => {
     expect(title).toMatch(/^SQLQuery\d+\.sql$/)
     await type('select 41 as kept;')
     // Closed at once, without waiting for the delay: the text is kept on the way out.
-    await app.close()
+    await closeForRelaunch(app)
     await launch()
     await expect.poll(activeTitle).toBe(title)
     await expect.poll(editorText).toContain('select 41 as kept;')

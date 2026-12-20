@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CellValue, ColumnInfo } from '../../../shared/protocol'
-import { cellText, isNested } from '../../../shared/results'
+import { cellText, indentedJson, isNested } from '../../../shared/results'
 
 /** How many members of a list or struct are shown before "Show more". */
 const PAGE = 200
@@ -21,7 +21,8 @@ function summary(value: CellValue[] | { [key: string]: CellValue }): string {
 function Leaf({ value }: { value: CellValue }) {
   if (value === null) return <span className="value-null">NULL</span>
   if (typeof value === 'string') return <span className="value-string">{value}</span>
-  return <span className="value-scalar">{String(value)}</span>
+  // As it is copied and saved: a negative zero keeps its sign.
+  return <span className="value-scalar">{cellText(value)}</span>
 }
 
 /** One value in the tree: a line, and under it the values inside, when it is open. */
@@ -118,7 +119,7 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
   }, [value, column.type])
 
   // A JSON column is copied as its own text, not as the tree read from it.
-  const copy = (): void => window.querywright.copyText(isNested(value) ? JSON.stringify(value, null, 2) : cellText(value))
+  const copy = (): void => window.querywright.copyText(isNested(value) ? indentedJson(value) : cellText(value))
 
   return (
     <dialog

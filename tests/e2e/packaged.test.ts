@@ -6,9 +6,9 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { _electron as electron } from 'playwright-core'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { closeAndRemove, launchApp } from './app'
 
 const executablePath = process.env.QUERYWRIGHT_PACKAGED
 
@@ -28,17 +28,14 @@ describe.skipIf(!executablePath)('the packaged app', () => {
 
   beforeAll(async () => {
     userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
-    app = await electron.launch({
+    app = await launchApp({
       executablePath,
       env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
     })
     page = await app.firstWindow()
   })
 
-  afterAll(async () => {
-    await app?.close()
-    rmSync(userData, { recursive: true, force: true, maxRetries: 5 })
-  })
+  afterAll(() => closeAndRemove(app, userData))
 
   it('is packaged, under its own name', async () => {
     expect(await app.evaluate(({ app }) => [app.isPackaged, app.name])).toEqual([true, 'Querywright'])

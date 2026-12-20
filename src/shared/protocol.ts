@@ -24,6 +24,7 @@ export interface ColumnInfo {
 export type NumberShape =
   | 'number'
   | { list: NumberShape }
+  /** An unnamed struct (row(...)) arrives as a list of its fields; its numbers are then listed by their place, '0', '1', ... */
   | { struct: { [field: string]: NumberShape } }
   /** A map arrives as a list of `{key, value}`. */
   | { map: { key?: NumberShape; value?: NumberShape } }
@@ -117,8 +118,13 @@ export type AdminRequest =
       readOnly: boolean
       create: boolean
       alias?: string
-      /** Names the new database must not be given, because they mean another database to the user. */
-      reserved?: string[]
+      /**
+       * The databases listed as not available, each with its file. Their names still mean
+       * those databases to the user: the file being opened gets its name back if it is the
+       * file of one of them, by whatever path it was reached, and is given the name of none
+       * of the others.
+       */
+      unavailable?: { name: string; path: string }[]
     }
   | { type: 'detach'; name: string }
   | { type: 'setReadOnly'; name: string; readOnly: boolean }
@@ -144,10 +150,14 @@ export interface ExportResult {
   rows: number
   /** True when it was cancelled; no file was written. */
   cancelled: boolean
+  /** The columns the Parquet file holds as another type than the result had; absent when none. */
+  retyped?: { column: string; from: string; to: string }[]
 }
 
 export interface AttachResult {
   name: string
+  /** The file by its real path, as DuckDB reports it: not the link, short name or mapped folder it may have been opened by. */
+  path: string
   readOnly: boolean
   /** True when the file was attached already and nothing was done. */
   alreadyAttached: boolean
@@ -200,6 +210,12 @@ export type EngineEvent =
    * what they left open; the page would otherwise not know until a window's next run ended.
    */
   | { type: 'transactions'; tabIds: string[] }
+  /**
+   * The database each query window's connection is in, said to a page as it connects. A run
+   * that a reload interrupted may have moved its window with USE, and the page before it was
+   * the one to be told at the end of that run.
+   */
+  | { type: 'tabDatabases'; databases: { tabId: string; database: string }[] }
   | { type: 'fatal'; text: string }
   | { type: 'catalog'; catalog: CatalogDatabase[] }
   | ({ type: 'formatted'; requestId: string } & FormatResult)
@@ -299,11 +315,11 @@ export interface QuerywrightApi {
   /**
    * Asks where to save results and opens that file for writing. Resolves to
    * null if the user cancelled. The file appears under its name only once
-   * `endExport(id, true)` has succeeded. `parquet` says whether to offer
-   * Parquet; for a Parquet file nothing is opened and `id` is null, because
-   * the engine writes it, under the name `part` until it is complete.
+   * `endExport(id, true)` has succeeded. For a Parquet file nothing is opened
+   * and `id` is null, because the engine writes it, under the name `part`
+   * until it is complete.
    */
-  startExport(suggestedName: string, parquet: boolean): Promise<{ id: number | null; path: string; part?: string } | null>
+  startExport(suggestedName: string): Promise<{ id: number | null; path: string; part?: string } | null>
   /** Says the engine is done with the file it was writing under the name `part`. */
   parquetDone(part: string): void
   /** Appends text to a file opened by `startExport`. */

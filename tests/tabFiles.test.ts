@@ -1,8 +1,7 @@
 // The page's state is tested here; it is written against the API the preload script gives the page.
 /// <reference path="../src/renderer/src/env.d.ts" />
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { attachNames, initialState, reducer, saveSql, saveTabs } from '../src/renderer/src/state'
-import type { UnavailableDatabase } from '../src/renderer/src/state'
+import { initialState, openedFile, reducer, saveSql, saveTabs } from '../src/renderer/src/state'
 
 const stored = new Map<string, string>()
 
@@ -49,26 +48,32 @@ describe('a query window on a file', () => {
   })
 })
 
-describe('attachNames', () => {
-  const unavailable: UnavailableDatabase[] = [
-    { name: 'sales', path: 'E:\\data\\sales.duckdb', readOnly: false, error: 'The file does not exist.' },
-    { name: 'stock', path: 'E:\\data\\stock.duckdb', readOnly: true, error: 'The file does not exist.' }
-  ]
+describe('a query window on a file whose lines end in CR', () => {
+  const read = { text: 'select 1;\rselect 2;\r', encoding: 'utf8' as const, converted: false, stamp: { mtimeMs: 1, size: 20 } }
 
-  it('keeps the names of databases that are not available away from another file', () => {
-    expect(attachNames(unavailable, 'C:\\other\\sales.duckdb')).toEqual({ alias: undefined, reserved: ['sales', 'stock'] })
+  it('has the text with line endings the editor can hold, and knows to put the CR back', () => {
+    expect(openedFile('C:\\work\\mac.sql', read)).toEqual({
+      text: 'select 1;\nselect 2;\n',
+      file: { path: 'C:\\work\\mac.sql', encoding: 'utf8', stamp: { mtimeMs: 1, size: 20 }, cr: true }
+    })
+    // Not said of a file the editor holds as it is.
+    expect(openedFile('C:\\work\\pc.sql', { ...read, text: 'select 1;\r\nselect 2;\r\n' }).file).toEqual({
+      path: 'C:\\work\\pc.sql',
+      encoding: 'utf8',
+      stamp: { mtimeMs: 1, size: 20 }
+    })
   })
 
-  it('asks for its own name back for a file that is listed as not available', () => {
-    expect(attachNames(unavailable, 'E:\\data\\sales.duckdb')).toEqual({ alias: 'sales', reserved: ['stock'] })
-    // The same file, as Windows sees it.
-    expect(attachNames(unavailable, 'e:\\DATA\\Sales.duckdb')).toEqual({ alias: 'sales', reserved: ['stock'] })
-  })
+  it('still knows it at the next launch', () => {
+    const { text, file } = openedFile('C:\\work\\mac.sql', read)
+    saveSql('mac', text)
+    saveTabs(reducer(initialState(), { type: 'newTab', id: 'mac', file }))
+    expect(initialState().tabs.find((entry) => entry.id === 'mac')?.file).toEqual(file)
 
-  it('tells upper and lower case apart where the file system does', () => {
-    vi.stubGlobal('window', { querywright: { platform: 'linux' } })
-    const listed = [{ ...unavailable[0], path: '/data/sales.duckdb' }]
-    expect(attachNames(listed, '/data/Sales.duckdb')).toEqual({ alias: undefined, reserved: ['sales'] })
-    expect(attachNames(listed, '/data/sales.duckdb')).toEqual({ alias: 'sales', reserved: [] })
+    // Only when it was kept as that: anything else is a file like any other.
+    const saved = JSON.parse(stored.get('querywright.tabs')!) as { tabs: { file: { cr?: unknown } }[] }
+    saved.tabs[1].file.cr = 'yes'
+    stored.set('querywright.tabs', JSON.stringify(saved))
+    expect(initialState().tabs.find((entry) => entry.id === 'mac')?.file).toEqual({ ...file, cr: undefined })
   })
 })

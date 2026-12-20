@@ -19,9 +19,18 @@ function scrollerOf(element: Element | null): Element | null {
 }
 
 /**
+ * Whether the keyboard going to `to` takes it out of the menu. Nothing to go
+ * to is not that: the window is losing the keyboard as a whole, which is seen
+ * to on its own.
+ */
+export function leavesMenu(menu: { contains(node: Node): boolean } | null, to: unknown): boolean {
+  return menu !== null && to !== null && to !== undefined && !menu.contains(to as Node)
+}
+
+/**
  * A right-click menu. Closes on a choice, Escape, a click elsewhere, a turn of
- * the wheel over what it was opened on, or when the window loses focus or
- * changes size.
+ * the wheel over what it was opened on, when the keyboard goes elsewhere, or
+ * when the window loses focus or changes size.
  */
 export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): void }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -84,7 +93,18 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): voi
   }
 
   return (
-    <div className="context-menu" role="menu" ref={ref} style={position} onKeyDown={onKeyDown}>
+    <div
+      className="context-menu"
+      role="menu"
+      ref={ref}
+      style={position}
+      onKeyDown={onKeyDown}
+      // A shortcut can take the keyboard to the editor while the menu is open. Left open, it
+      // would stay in front with no key to close it: Escape goes to where the keyboard is.
+      onBlur={(event) => {
+        if (leavesMenu(ref.current, event.relatedTarget)) onClose()
+      }}
+    >
       {menu.items.map((item, index) =>
         item === 'separator' ? (
           <div className="context-menu-separator" role="separator" key={index} />

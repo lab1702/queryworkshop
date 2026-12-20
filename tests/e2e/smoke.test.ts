@@ -2,12 +2,12 @@
  * Launches the built app and drives it like a user: type a query, press F5,
  * read the grid. Run with `npm run test:e2e` (builds first).
  */
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { _electron as electron } from 'playwright-core'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { closeAndRemove, launchApp } from './app'
 
 const root = resolve(__dirname, '../..')
 const screenshots = join(root, 'test-results')
@@ -38,7 +38,7 @@ async function expectScript(expected: string): Promise<void> {
 beforeAll(async () => {
   mkdirSync(screenshots, { recursive: true })
   userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
-  app = await electron.launch({
+  app = await launchApp({
     args: [root],
     cwd: root,
     env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
@@ -52,15 +52,12 @@ beforeAll(async () => {
   await page.locator('.status-bar', { hasText: 'DuckDB v' }).waitFor()
 })
 
-afterAll(async () => {
-  await app?.close()
-  if (userData) rmSync(userData, { recursive: true, force: true, maxRetries: 5 })
-})
+afterAll(() => closeAndRemove(app, userData))
 
 describe('Querywright', () => {
   it('connects to an in-memory database on launch', async () => {
-    await expect(page.locator('.status-bar').innerText()).resolves.toContain('memory')
-    await expect(page.getByLabel('Current database').inputValue()).resolves.toBe('memory')
+    await page.locator('.status-bar', { hasText: 'memory' }).waitFor()
+    await expect.poll(() => page.getByLabel('Current database').inputValue()).toBe('memory')
     await page.locator('.explorer-tree .tree-label', { hasText: /^memory$/ }).waitFor()
   })
 
@@ -140,7 +137,11 @@ describe('Querywright', () => {
   })
 
   it('formats with Ctrl+K Ctrl+D too, as Visual Studio does', async () => {
-    await replaceScript('select a,b from t where a>1 and b in (1,2)')
+    const messy = 'select a,b from t where a>1 and b in (1,2)'
+    await replaceScript(messy)
+    // The test before this one left the formatted text saved, and the status bar saying
+    // so. Only once the saved text is the messy one again can the chord be what formats it.
+    await expectScript(messy)
     await page.keyboard.press('ControlOrMeta+K')
     await page.keyboard.press('ControlOrMeta+D')
     await expectScript('SELECT a, b\nFROM t\nWHERE a > 1 AND b IN (1, 2)')
@@ -201,14 +202,17 @@ describe('Querywright', () => {
     await page.keyboard.press('ControlOrMeta+N')
     await page.locator('.doc-tab', { hasText: 'SQLQuery2.sql' }).waitFor()
     expect(await page.locator('.doc-tab').count()).toBe(2)
+    // What a key does is on screen a moment after the key, not with it.
+    const activeTab = (): Promise<string> => page.locator('.doc-tab.is-active').innerText()
+    const resultPanes = (): Promise<number> => page.locator('.results-pane').count()
     await page.keyboard.press('Control+Tab')
-    await expect(page.locator('.doc-tab.is-active').innerText()).resolves.toContain('SQLQuery1.sql')
+    await expect.poll(activeTab).toContain('SQLQuery1.sql')
     await page.keyboard.press('Control+Shift+Tab')
-    await expect(page.locator('.doc-tab.is-active').innerText()).resolves.toContain('SQLQuery2.sql')
+    await expect.poll(activeTab).toContain('SQLQuery2.sql')
     await page.keyboard.press('ControlOrMeta+R')
-    expect(await page.locator('.results-pane').count()).toBe(0)
+    await expect.poll(resultPanes).toBe(0)
     await page.keyboard.press('ControlOrMeta+R')
-    expect(await page.locator('.results-pane').count()).toBe(1)
+    await expect.poll(resultPanes).toBe(1)
   })
 
   it('says of the estimated plan that the statements are not executed, not that nothing is run', async () => {

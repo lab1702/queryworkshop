@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
-import { fileKind, fileName, previewScript } from '../../shared/files'
+import { fileKind, fileName, previewScript, savedText } from '../../shared/files'
 import { sameStamp } from '../../shared/protocol'
 import type { AppCommand, AttachResult, ExportResult } from '../../shared/protocol'
-import { exportEnd, exportRows, exportStart, formatOf, savedNotice } from '../../shared/results'
+import { exportEnd, exportRows, exportStart, formatOf, parquetNotice, savedNotice } from '../../shared/results'
 import { Editor } from './components/Editor'
 import type { EditorHandle } from './components/Editor'
 import { ObjectExplorer } from './components/ObjectExplorer'
@@ -12,21 +12,23 @@ import { ResultsPane } from './components/ResultsPane'
 import { StatusBar } from './components/StatusBar'
 import { engine } from './engineClient'
 import { letterOf } from './keys'
-import { clearRecent, forgetRecent, noteRecent, publishRecent, recentKind, recentReadOnly } from './recent'
+import { clearRecent, forgetRecent, noteDatabase, noteRecent, publishRecent, recentKind, recentReadOnly } from './recent'
 import { inTurns } from './turns'
 import {
   activeGrid,
-  attachNames,
   closeRisks,
+  combinedNotice,
   dialogsClosed,
   dropRows,
   forgetSql,
   forgetStraySql,
   initialState,
   forgetSavedDatabase,
+  keepRows,
   loadDatabases,
+  noticesInTurns,
+  openedFile,
   reducer,
-  resultKey,
   rowStore,
   samePath,
   saveDatabases,
@@ -190,14 +192,7 @@ export function App() {
         // window is closed.
         for (const tabId of strayTransactions(stateRef.current.tabs, event.tabIds)) engine.send({ type: 'closeTab', tabId })
       }
-      if (event.type === 'rows') {
-        const tab = stateRef.current.tabs.find((t) => t.id === event.tabId)
-        if (!tab || tab.runId !== event.runId) return
-        const key = resultKey(event.runId, event.resultId)
-        let rows = rowStore.get(key)
-        if (!rows) rowStore.set(key, (rows = []))
-        for (const row of event.rows) rows.push(row)
-      }
+      keepRows(stateRef.current.tabs, event)
       dispatch({ type: 'engine', event, now: Date.now() })
     })
     engine.onConnected = restoreDatabases
@@ -218,7 +213,7 @@ export function App() {
   useEffect(() => forgetStraySql(stateRef.current.tabs.map((tab) => tab.id)), [])
 
   const tabsSignature = state.tabs
-    .map((tab) => `${tab.id}\n${tab.title}\n${tab.database}\n${tab.file?.path}\n${tab.file?.encoding}\n${tab.file?.stamp?.mtimeMs}\n${tab.file?.stamp?.size}\n${tab.dirty}`)
+    .map((tab) => `${tab.id}\n${tab.title}\n${tab.database}\n${tab.file?.path}\n${tab.file?.encoding}\n${tab.file?.stamp?.mtimeMs}\n${tab.file?.stamp?.size}\n${tab.file?.cr}\n${tab.dirty}`)
     .join('\n')
   useEffect(() => {
     saveTabs(stateRef.current)
@@ -249,14 +244,16 @@ export function App() {
             dispatch({ type: 'notice', notice: { text, detail: path, error: true } })
             return false
           }
-          file = { path, encoding: current?.encoding ?? 'utf8' }
+          file = { path, encoding: current?.encoding ?? 'utf8', ...(current?.cr ? { cr: true } : {}) }
           // The Save As dialog has already asked about a file that is there.
           expected = undefined
         }
         const editor = editorRef.current
         if (!editor) return false
         // What is written is the text as it is now; typing while the file is being written stays unsaved.
-        const { text, version } = editor.snapshot(tabId)
+        const { text: shown, version } = editor.snapshot(tabId)
+        // With the line endings the file came in, where the editor could not hold them.
+        const text = savedText(shown, file.cr === true)
         let outcome = await window.querywright.writeTextFile(file.path, text, file.encoding, expected)
         if (!outcome.written) {
           // Another program changed the file. Nothing was written; the user says which text stays.
@@ -365,14 +362,16 @@ export function App() {
           readOnly: mode === 'readOnly',
           create: mode === 'create',
           // A database that is not available keeps its name: query windows still refer to it.
-          // If this is its file, it comes back under that name.
-          ...attachNames(stateRef.current.unavailable, path)
+          // If this is its file, it comes back under that name, and no other file is given it.
+          // The engine tells which it is: it knows a file by its real name, whatever link or
+          // mapped folder the path here goes through.
+          unavailable: stateRef.current.unavailable.map(({ name, path: file }) => ({ name, path: file }))
         })
         const tab = stateRef.current.tabs.find((t) => t.id === tabId)
         const moved = tab && tab.status !== 'running' && !tab.exporting ? await useTabDatabase(tab.id, result.name) : null
         if (moved && 'error' in moved) return { notice: problem(moved.error) }
         // As it is open now, which is not what was asked for if it was open already.
-        noteRecent(path, 'database', result.readOnly)
+        noteDatabase(path, result.path, result.readOnly)
         const text = result.alreadyAttached
           ? `"${result.name}" is already open${result.readOnly ? ' (read-only)' : ''}.`
           : `Opened "${result.name}"${result.readOnly ? ' read-only' : ''}.`
@@ -423,8 +422,9 @@ export function App() {
     try {
       const file = await window.querywright.readTextFile(path)
       const id = crypto.randomUUID()
-      const kept = stageSql(id, file.text)
-      dispatch({ type: 'newTab', id, file: { path, encoding: file.encoding, stamp: file.stamp } })
+      const opened = openedFile(path, file)
+      const kept = stageSql(id, opened.text)
+      dispatch({ type: 'newTab', id, file: opened.file })
       noteRecent(path, 'sql')
       if (!kept) {
         // Said again here, because opening the window cleared what the status bar said.
@@ -465,10 +465,11 @@ export function App() {
       // A file that is gone or out of reach leaves the window as it is.
       if (!onDisk || (kept.stamp && sameStamp(kept.stamp, onDisk))) return
       const file = await window.querywright.readTextFile(kept.path)
+      const opened = openedFile(kept.path, file)
       // Meanwhile the window may have been typed in, closed or saved elsewhere.
       const now = found()
-      if (!now || now.path !== kept.path || !editorRef.current?.reload(tabId, file.text)) return
-      dispatch({ type: 'tabFile', tabId, file: { path: kept.path, encoding: file.encoding, stamp: file.stamp } })
+      if (!now || now.path !== kept.path || !editorRef.current?.reload(tabId, opened.text)) return
+      dispatch({ type: 'tabFile', tabId, file: opened.file })
       if (file.converted) {
         const text = `"${fileName(kept.path)}" is not UTF-8. It was read as Windows-1252 and will be saved as UTF-8.`
         dispatch({ type: 'notice', notice: { text, detail: `${kept.path}\n${text}`, error: true } })
@@ -534,13 +535,8 @@ export function App() {
       notices.push(...scriptNotices)
 
       // One notice for the whole drop, after the new window (which clears notices): problems first.
-      const problems = notices.filter((notice) => notice.error)
-      const shown = problems.length > 0 ? problems : notices.slice(-1)
-      if (shown.length === 1) dispatch({ type: 'notice', notice: shown[0] })
-      else if (shown.length > 1) {
-        const detail = shown.map((notice) => notice.detail ?? notice.text).join('\n\n')
-        dispatch({ type: 'notice', notice: { text: `${shown[0].text} (and ${shown.length - 1} more)`, detail, error: true } })
-      }
+      const shown = combinedNotice(notices)
+      if (shown) dispatch({ type: 'notice', notice: shown })
     },
     [attachDatabase, openQueryWindow, openScript]
   )
@@ -640,8 +636,9 @@ export function App() {
   }
 
   /**
-   * Parquet is written by DuckDB, which runs the query again for it. That
-   * keeps every type as it is and saves all rows, also those past the row limit.
+   * Parquet is written by DuckDB, which runs the query again for it. That saves
+   * all rows, also those past the row limit, and each column with its type; a
+   * type Parquet lacks is written as the nearest one, which the notice then says.
    */
   const saveParquet = useCallback(
     async (result: ResultSet, path: string, part: string) => {
@@ -666,9 +663,7 @@ export function App() {
           part,
           database: tab.database
         })
-        const count = `${saved.rows.toLocaleString('en-US')} ${saved.rows === 1 ? 'row' : 'rows'}`
-        const text = saved.cancelled ? 'Saving the results was cancelled.' : `Ran the query again and saved ${count} to ${path}.`
-        dispatch({ type: 'notice', notice: { text, error: false } })
+        dispatch({ type: 'notice', notice: { text: parquetNotice(saved, path), error: false } })
       } catch (error) {
         failed(`Could not save the results to ${path}`, error)
       } finally {
@@ -692,7 +687,7 @@ export function App() {
       const rows = rowStore.get(result.key) ?? []
       let target: { id: number | null; path: string; part?: string } | null
       try {
-        target = await window.querywright.startExport('results.csv', result.source !== undefined)
+        target = await window.querywright.startExport('results.csv')
       } catch (error) {
         failed('Could not save the results', error)
         return
@@ -883,11 +878,15 @@ export function App() {
   // One at a time, in the order asked for. Files given together when the app is started
   // arrive back to back: a script opened while a database was still being attached would
   // get a window in the database the attach was about to move the window before it out of.
-  const openTurns = useRef(inTurns<void>())
+  const openTurns = useRef(inTurns<Notice | null>())
+  // What each had to say is said again after the ones behind it, whose windows clear the status bar.
+  const openNotices = useRef(noticesInTurns((notice) => dispatch({ type: 'notice', notice })))
   useEffect(
     () =>
       window.querywright.onOpenRecent((path) => {
-        void openTurns.current('', async () => {
+        const notices = openNotices.current
+        notices.begin()
+        const turn = openTurns.current('', async () => {
           // Not while a dialog is in front, and not dropped either: a file given through
           // "Open with" is opened once the dialog is closed, and those after it in their order.
           await dialogsClosed(() => document.querySelector('dialog[open]') !== null)
@@ -896,17 +895,16 @@ export function App() {
           if (!open && (await window.querywright.fileIsGone(path).catch(() => false))) {
             forgetRecent(path)
             const text = `"${fileName(path)}" is no longer there. It has been taken off the recent list.`
-            dispatch({ type: 'notice', notice: { text, detail: path, error: true } })
-            return
+            return { text, detail: path, error: true }
           }
           // Opened as what it was last time, which its name need not say. A database that was
           // open read-only is opened read-only again: it may have been opened that way to be safe.
-          const notice =
-            recentKind(path) === 'database'
-              ? (await attachDatabase(path, recentReadOnly(path) ? 'readOnly' : 'open')).notice
-              : await openScript(path)
-          if (notice) dispatch({ type: 'notice', notice })
+          return recentKind(path) === 'database'
+            ? (await attachDatabase(path, recentReadOnly(path) ? 'readOnly' : 'open')).notice
+            : await openScript(path)
         })
+        // A turn that fails has nothing to say, and must still be counted as over.
+        void turn.then(notices.end, () => notices.end(null))
       }),
     [attachDatabase, openScript]
   )

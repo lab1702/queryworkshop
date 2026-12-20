@@ -1,7 +1,8 @@
-import { chmodSync, existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import {
   brokenCharacterAt,
   decodeText,
@@ -248,5 +249,89 @@ describe('writeAll', () => {
 
   it('fails rather than report a file as saved when nothing more can be written', async () => {
     await expect(writeAll(fake(0), Buffer.from('select 1;'))).rejects.toThrow('could not be written in full')
+  })
+})
+
+describe('a save that fails part-way', () => {
+  /**
+   * Saves `text` to the file with a disk that takes five bytes and is then full.
+   * The file is left holding the start of the new text and the rest of the old.
+   */
+  const failingWrite = async (path: string, text: string, expected: FileStamp): Promise<void> => {
+    const handle = await open(path, 'r')
+    const prototype = Object.getPrototypeOf(handle) as { write(...args: unknown[]): Promise<{ bytesWritten: number }> }
+    await handle.close()
+    const real = prototype.write
+    let calls = 0
+    const write = vi.spyOn(prototype, 'write').mockImplementation(function (this: unknown, ...args: unknown[]) {
+      if (calls++ > 0) return Promise.reject(Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }))
+      const [bytes, offset, , position] = args as [Uint8Array, number, number, number]
+      return real.call(this, bytes, offset, 5, position)
+    })
+    try {
+      await expect(writeTextFile(path, text, 'utf8', expected)).rejects.toThrow('ENOSPC')
+    } finally {
+      write.mockRestore()
+    }
+  }
+
+  it('is not taken for another program\'s change when the file is saved again', async () => {
+    const path = join(dir, 'half.sql')
+    writeFileSync(path, 'select 1; -- the text as it was')
+    const { stamp } = await readTextFile(path)
+    await failingWrite(path, 'SELECT 2; -- new', stamp)
+    expect(readFileSync(path, 'utf8')).toBe('SELECt 1; -- the text as it was')
+
+    // The window still knows the file as it was before the failed save.
+    const outcome = await writeTextFile(path, 'SELECT 2; -- new', 'utf8', stamp)
+    expect(outcome.written).toBe(true)
+    expect(readFileSync(path, 'utf8')).toBe('SELECT 2; -- new')
+  })
+
+  it('leaves the file alone when it could not be looked at after the failed save and has changed since', async () => {
+    const path = join(dir, 'gone-then-theirs.sql')
+    const away = join(dir, 'gone-then-theirs.away')
+    writeFileSync(path, 'select 1; -- the text as it was')
+    const { stamp } = await readTextFile(path)
+    // A share that drops: the write puts nothing in the file, and the file cannot be reached afterwards.
+    const handle = await open(path, 'r')
+    const prototype = Object.getPrototypeOf(handle) as { write(...args: unknown[]): Promise<{ bytesWritten: number }> }
+    await handle.close()
+    const write = vi.spyOn(prototype, 'write').mockImplementation(() => {
+      renameSync(path, away)
+      return Promise.reject(Object.assign(new Error('EIO: i/o error, write'), { code: 'EIO' }))
+    })
+    try {
+      await expect(writeTextFile(path, 'mine', 'utf8', stamp)).rejects.toThrow('EIO')
+    } finally {
+      write.mockRestore()
+    }
+    // It comes back holding what someone else saved meanwhile.
+    renameSync(away, path)
+    writeFileSync(path, 'theirs, saved while the share was away')
+    expect(await writeTextFile(path, 'mine', 'utf8', stamp)).toEqual({ written: false })
+    expect(readFileSync(path, 'utf8')).toBe('theirs, saved while the share was away')
+  })
+
+  it('still leaves the file alone when another program has changed it since', async () => {
+    const path = join(dir, 'half-then-theirs.sql')
+    writeFileSync(path, 'select 1; -- the text as it was')
+    const { stamp } = await readTextFile(path)
+    await failingWrite(path, 'SELECT 2; -- new', stamp)
+    writeFileSync(path, 'theirs, written after the failed save')
+    expect(await writeTextFile(path, 'SELECT 2; -- new', 'utf8', stamp)).toEqual({ written: false })
+    expect(readFileSync(path, 'utf8')).toBe('theirs, written after the failed save')
+  })
+
+  it('is forgotten once the file is saved, so a later change by another program is found', async () => {
+    const path = join(dir, 'half-then-saved.sql')
+    writeFileSync(path, 'select 1; -- the text as it was')
+    const { stamp } = await readTextFile(path)
+    await failingWrite(path, 'SELECT 2; -- new', stamp)
+    const saved = await writeTextFile(path, 'SELECT 2; -- new', 'utf8', stamp)
+    writeFileSync(path, 'theirs')
+    expect(await writeTextFile(path, 'mine', 'utf8', (saved as { stamp: FileStamp }).stamp)).toEqual({ written: false })
+    expect(await writeTextFile(path, 'mine', 'utf8', stamp)).toEqual({ written: false })
+    expect(readFileSync(path, 'utf8')).toBe('theirs')
   })
 })

@@ -31,7 +31,9 @@ query, press F5 and read the grid.
   does not take the name of a file that is already there
 - A database dropdown per query window, as in SSMS; `USE` in a script moves it too
 - Right-click a database to reopen it read-only or read-write, or to detach it, which releases
-  the file so other programs can open it
+  the file so other programs can open it. A database that a script attached with an encryption
+  key or other `ATTACH` options is not reopened this way, since the app cannot repeat them: it
+  is left as it is, and you are told to `DETACH` and `ATTACH` it again in a query window
 - Completion that knows your databases: tables and views after `FROM`, columns of the tables in
   the query (and after `alias.`), schemas and databases after a dot, DuckDB's functions and
   keywords. Tab takes a suggestion; Enter always starts a new line
@@ -65,7 +67,12 @@ query, press F5 and read the grid.
   text or JSON, going by the file name you give: `.json` is one array of objects, `.jsonl` or
   `.ndjson` one object per line, `.tsv`, `.tab` or `.txt` tab-separated, and any other name
   CSV. Name it `.parquet` and DuckDB runs the query again and writes all of its result as
-  Parquet, with every type kept
+  Parquet, each column with the type it has where Parquet has that type. Where it has not, the
+  column is written as the nearest type it has: a HUGEINT or UHUGEINT (which is what the sum of
+  a BIGINT column is) as DECIMAL(38,0), with every digit kept, and a number of more than 38
+  digits is not saved at all rather than saved wrong; an ENUM, BIT or BIGNUM as VARCHAR; a UNION
+  as a STRUCT; a TIMESTAMP_S or TIMESTAMP_MS as TIMESTAMP; an array of fixed length as a list;
+  and a TIME WITH TIME ZONE as the same time in UTC
 - Messages tab with row counts and DuckDB's error text
 - Object Explorer listing databases, tables, views and columns, refreshed after each run
 - Format SQL (Shift+Alt+F, or Ctrl+K Ctrl+D) with DuckDB's own formatter, the one the DuckDB CLI ships

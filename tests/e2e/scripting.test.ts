@@ -1,10 +1,10 @@
 /** Object Explorer's right-click scripts for tables and views, in the real app. */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { _electron as electron } from 'playwright-core'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { closeAndRemove, launchApp } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -17,6 +17,15 @@ const tabCount = (): Promise<number> => page.locator('.doc-tabs [role="tab"]').c
 const editorText = async (): Promise<string> =>
   (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
 
+/**
+ * Passes if the query window in front has not been run. A window is running
+ * from the moment it opens if it is run at all, and says how the run went from
+ * then on, so this cannot be met by looking too early.
+ */
+async function neverRan(): Promise<void> {
+  await expect.poll(() => page.locator('.status-bar .status-text').innerText()).toBe('Connected.')
+}
+
 async function choose(rowText: string, item: string): Promise<void> {
   await page.locator('.tree-row', { hasText: rowText }).first().click({ button: 'right' })
   await page.getByRole('menuitem', { name: item, exact: true }).click()
@@ -24,7 +33,7 @@ async function choose(rowText: string, item: string): Promise<void> {
 
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
-  app = await electron.launch({
+  app = await launchApp({
     args: [root],
     cwd: root,
     env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
@@ -42,10 +51,7 @@ beforeAll(async () => {
   await page.locator('.tree-row', { hasText: 'main.people' }).waitFor()
 })
 
-afterAll(async () => {
-  await app?.close()
-  rmSync(userData, { recursive: true, force: true, maxRetries: 5 })
-})
+afterAll(() => closeAndRemove(app, userData))
 
 describe('right-click scripting', () => {
   it('Select Top 1000 Rows opens a new query window and shows the rows', async () => {
@@ -67,17 +73,24 @@ describe('right-click scripting', () => {
     await choose('main.people', 'Script as CREATE')
     await expect.poll(tabCount).toBe(before + 1)
     await expect.poll(editorText).toContain('CREATE TABLE people(')
-    // Nothing ran: the new window has no results and the table is still there once.
+    // Nothing ran. Run against the table that is there, the statement would fail and
+    // leave no results either, so it is the window's state that tells: one that has
+    // been run never says Connected again.
+    await neverRan()
     expect(await page.locator('.grid').count()).toBe(0)
   })
 
   it('Script as SELECT, INSERT and DROP write their statements', async () => {
     await choose('main.people', 'Script as SELECT')
     await expect.poll(editorText).toContain('FROM memory.main.people;')
+    await neverRan()
     await choose('main.people', 'Script as INSERT')
     await expect.poll(editorText).toContain('INSERT INTO memory.main.people (id, name)')
+    await neverRan()
     await choose('main.people', 'Script as DROP')
     await expect.poll(editorText).toContain('DROP TABLE memory.main.people;')
+    // The table is in the tree either way at this moment; that the window never ran is what keeps it there.
+    await neverRan()
     await page.locator('.tree-row', { hasText: 'main.people' }).waitFor()
   })
 
@@ -87,6 +100,7 @@ describe('right-click scripting', () => {
     expect(items).toEqual(['Select Top 1000 Rows', 'Summarize', 'Script as CREATE', 'Script as SELECT', 'Script as DROP'])
     await page.getByRole('menuitem', { name: 'Script as DROP', exact: true }).click()
     await expect.poll(editorText).toContain('DROP VIEW memory.main.adults;')
+    await neverRan()
   })
 
   it('opens the menu from the keyboard as well', async () => {

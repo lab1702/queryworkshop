@@ -9,19 +9,18 @@
  * one to stumble over. What the tests do share is on disk: the first one makes
  * the database and writes the rows that the later ones count.
  */
-import type { ChildProcess } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { _electron as electron } from 'playwright-core'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { closeApp, launchApp, removeFolders } from './app'
 
 const root = resolve(__dirname, '../..')
 
 let app: ElectronApplication
 /** The app the test under way launched. It is closed after the test if the test did not see to that. */
-let launched: { app: ElectronApplication; child: ChildProcess } | undefined
+let launched: ElectronApplication | undefined
 let page: Page
 let userData: string
 let dataDir: string
@@ -38,14 +37,13 @@ interface Asked {
  * after the other and the last one from then on: 0 Cancel, 1 Close Anyway.
  */
 async function launch(...buttons: number[]): Promise<void> {
-  app = await electron.launch({
+  app = await launchApp({
     args: [root],
     cwd: root,
     env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
   })
+  launched = app
   const child = app.process()
-  // The process is kept too: an app that has closed can no longer be asked for it.
-  launched = { app, child }
   exited = new Promise((done) => child.once('exit', () => done()))
   await app.evaluate(
     ({ dialog }, { path, responses }) => {
@@ -93,37 +91,14 @@ beforeAll(() => {
   databaseFile = join(dataDir, 'ledger.duckdb')
 })
 
-/** How long an app that is left running gets to close, and then to die, in milliseconds. */
-const CLOSE_MS = 15_000
-
-/** Whether the process ended within the time. */
-const endedWithin = (gone: Promise<void>, ms: number): Promise<boolean> =>
-  new Promise((done) => {
-    const timer = setTimeout(() => done(false), ms)
-    void gone.then(() => {
-      clearTimeout(timer)
-      done(true)
-    })
-  })
-
 // The app allows one instance for each profile: one that is left running would make the next launch quit at once.
 afterEach(async () => {
   const left = launched
   launched = undefined
-  if (!left) return
-  const { app: stillOpen, child } = left
-  if (child.exitCode !== null || child.signalCode !== null) return
-  const gone = new Promise<void>((done) => child.once('exit', () => done()))
-  // Not waited for: an app that asks before closing, or hangs, never answers.
-  void stillOpen.close().catch(() => undefined)
-  if (await endedWithin(gone, CLOSE_MS)) return
-  child.kill()
-  await endedWithin(gone, CLOSE_MS)
+  await closeApp(left)
 })
 
-afterAll(() => {
-  for (const dir of [userData, dataDir]) rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
-})
+afterAll(() => removeFolders(userData, dataDir))
 
 describe('closing the app', () => {
   it('quits without a question when nothing is at risk, and leaves no .wal file behind', async () => {

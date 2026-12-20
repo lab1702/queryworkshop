@@ -22,7 +22,7 @@ import {
 } from './exportFiles'
 import { installMenu } from './menu'
 import type { MenuState } from './menu'
-import { launchFiles, saveDialogPath } from './paths'
+import { launchFiles, RESULT_FILTERS, saveDialogPath } from './paths'
 import type { AppCommand, FileStamp, WriteOutcome } from '../shared/protocol'
 import { fileStamp, isFileStamp, isTextEncoding, readTextFile, writeTextFile } from './textFiles'
 
@@ -486,19 +486,13 @@ ipcMain.on('clipboard:write', (event, text: unknown) => {
 
 // --- Save Results As: the page sends the text, and it goes only to the file the user picked ---
 
-ipcMain.handle('export:start', async (event, suggestedName: unknown, parquet: unknown): Promise<{ id: number | null; path: string; part?: string } | null> => {
+ipcMain.handle('export:start', async (event, suggestedName: unknown): Promise<{ id: number | null; path: string; part?: string } | null> => {
   const window = mainWindow
   if (!window || event.sender !== window.webContents) return null
   const result = await dialog.showSaveDialog(window, {
     title: 'Save Results As',
     defaultPath: saveDialogPath(suggestedName, 'results.csv'),
-    filters: [
-      { name: 'CSV (comma-separated)', extensions: ['csv'] },
-      { name: 'Tab-separated', extensions: ['tsv', 'txt'] },
-      { name: 'JSON', extensions: ['json'] },
-      { name: 'JSON Lines (one row per line)', extensions: ['jsonl', 'ndjson'] },
-      ...(parquet === true ? [{ name: 'Parquet', extensions: ['parquet'] }] : [])
-    ]
+    filters: RESULT_FILTERS
   })
   if (result.canceled || !result.filePath) return null
   const path = result.filePath

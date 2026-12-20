@@ -1,13 +1,15 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterAll, describe, expect, it } from 'vitest'
-import { launchFiles, saveDialogPath } from '../src/main/paths'
+import { launchFiles, RESULT_FILTERS, saveDialogPath } from '../src/main/paths'
+import { formatOf } from '../src/shared/results'
 
 const dir = mkdtempSync(join(tmpdir(), 'querywright-paths-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
-for (const name of ['report.sql', 'shop.duckdb', 'data.csv', 'notes.txt']) writeFileSync(join(dir, name), '')
+for (const name of ['report.sql', 'shop.duckdb', 'data.csv', 'notes.txt', 'my query.sql']) writeFileSync(join(dir, name), '')
 mkdirSync(join(dir, 'folder.sql'))
 mkdirSync(join(dir, 'sub'))
 writeFileSync(join(dir, 'sub', 'inner.sql'), '')
@@ -38,6 +40,22 @@ describe('launchFiles', () => {
     expect(await launchFiles(['report.sql', join(dir, 'report.sql')], dir)).toEqual([join(dir, 'report.sql')])
   })
 
+  it('takes a file given by its address, as "Open with" gives it on Linux desktops', async () => {
+    const address = pathToFileURL(join(dir, 'my query.sql')).href
+    expect(address).toMatch(/^file:\/\/\/.*my%20query\.sql$/)
+    expect(await launchFiles([address, pathToFileURL(join(dir, 'shop.duckdb')).href], '/')).toEqual([
+      join(dir, 'shop.duckdb'),
+      join(dir, 'my query.sql')
+    ])
+    // Named once, whichever way it is given.
+    expect(await launchFiles([address, join(dir, 'my query.sql')], dir)).toEqual([join(dir, 'my query.sql')])
+  })
+
+  it('leaves out an address that is not of a file here, or of a file of another kind', async () => {
+    const args = ['file://%zz/report.sql', 'file:report.sql', pathToFileURL(join(dir, 'gone.sql')).href, pathToFileURL(join(dir, 'data.csv')).href]
+    expect(await launchFiles(args, dir)).toEqual([])
+  })
+
   it('finds nothing when there is nothing', async () => {
     expect(await launchFiles([], dir)).toEqual([])
   })
@@ -56,5 +74,21 @@ describe('saveDialogPath', () => {
   it('falls back when the page gives no name', () => {
     expect(saveDialogPath(undefined, 'query.sql')).toBe('query.sql')
     expect(saveDialogPath(42, 'results.csv')).toBe('results.csv')
+  })
+})
+
+describe('the kinds of file Save Results As offers', () => {
+  const offered = RESULT_FILTERS.flatMap((filter) => filter.extensions)
+
+  // Windows adds the first extension offered to a name whose own is not offered:
+  // "results.parquet" would be saved as CSV, as "results.parquet.csv".
+  it('has every name the results are saved by format for, whatever the result', () => {
+    for (const extension of ['csv', 'tsv', 'tab', 'txt', 'json', 'jsonl', 'ndjson', 'parquet']) expect(offered).toContain(extension)
+  })
+
+  it('offers CSV first, and each kind under the format its names are saved in', () => {
+    expect(RESULT_FILTERS[0].extensions).toEqual(['csv'])
+    const formats = RESULT_FILTERS.map((filter) => [...new Set(filter.extensions.map((extension) => formatOf(`results.${extension}`)))])
+    expect(formats).toEqual([['csv'], ['tsv'], ['json'], ['ndjson'], ['parquet']])
   })
 })

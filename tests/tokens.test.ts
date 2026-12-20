@@ -29,6 +29,28 @@ describe('scanSql', () => {
   })
 })
 
+describe('a string continued on the next line', () => {
+  it('is not the same as two strings on one line, which DuckDB refuses', () => {
+    // 'a'<line break>'b' is the one string 'ab'; 'a' 'b' is a syntax error.
+    expect(sameTokens("select 'a'\n  'b' as s", "SELECT 'a' 'b' AS s")).toBe(false)
+    expect(sameTokens("select 'a'\r'b'", "select 'a' 'b'")).toBe(false)
+    expect(sameTokens("select 'a'\n'b'\n'c'", "select 'a'\n'b' 'c'")).toBe(false)
+    expect(sameTokens("select 'a' -- why\n'b'", "select 'a' 'b'")).toBe(false)
+  })
+
+  it('is the same wherever the line break stays between the two', () => {
+    expect(sameTokens("select 'a'\n  'b' as s", "SELECT 'a'\n\n\t'b' AS s")).toBe(true)
+    expect(sameTokens("select 'a' -- why\n'b'", "SELECT 'a' -- why\n    'b'")).toBe(true)
+    expect(sameTokens("select 'a' -- why\n'b'", "SELECT 'a'\n'b'")).toBe(true)
+  })
+
+  it('is no matter between any other two tokens', () => {
+    expect(sameTokens("select 'a',\n'b'", "select 'a', 'b'")).toBe(true)
+    expect(sameTokens("select 'a'\nas x, \"n\"\n'b'", "select 'a' as x, \"n\" 'b'")).toBe(true)
+    expect(scanSql("select 'a'\n,'b'").tokens).toEqual(['select', "'a'", ',', "'b'"])
+  })
+})
+
 describe('scanSql and DuckDB', () => {
   it('takes the Unicode spaces DuckDB takes for a space, and no others', () => {
     expect(scanSql('select\u00a0a\u3000b\u200bc\ufeff').tokens).toEqual(['select', 'a', 'b', 'c'])

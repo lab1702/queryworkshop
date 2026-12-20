@@ -50,6 +50,19 @@ export function noteRecent(path: string, kind: RecentFile['kind'], readOnly = fa
   store(withRecent(list, file, samePath))
 }
 
+/**
+ * Puts a database that was just opened at the top of the list, by `real`, the
+ * path DuckDB knows its file by. That is the path it is noted under when it is
+ * made read-only or read-write where it is open, so an entry under the path it
+ * was `opened` by, a link or a short name of the same file, would keep saying
+ * how it was open before. Such an entry is replaced by this one.
+ */
+export function noteDatabase(opened: string, real: string, readOnly: boolean): void {
+  if (samePath(opened, real)) return noteRecent(real, 'database', readOnly)
+  const file: RecentFile = readOnly ? { path: real, kind: 'database', readOnly } : { path: real, kind: 'database' }
+  store(withRecent(recentFiles().filter((entry) => !samePath(entry.path, opened)), file, samePath))
+}
+
 /** What a listed file is. Falls back on its name for a path that is not on the list. */
 export function recentKind(path: string): RecentFile['kind'] | null {
   const listed = recentFiles().find((entry) => samePath(entry.path, path))

@@ -1,0 +1,120 @@
+/**
+ * Starting and ending the real app for the end-to-end tests.
+ *
+ * An app with a query running or a transaction open asks before it closes,
+ * and nobody is there to answer. So closing is never simply waited for: the
+ * app gets a while to go by itself and is killed if it does not, and the
+ * folders it used are removed either way.
+ */
+import { spawnSync } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
+import { rmSync } from 'node:fs'
+import { _electron as electron } from 'playwright-core'
+import type { ElectronApplication } from 'playwright-core'
+
+type LaunchOptions = NonNullable<Parameters<typeof electron.launch>[0]>
+
+/** How long an app gets to close, and then to die, in milliseconds. */
+export const CLOSE_MS = 15_000
+
+// Kept from the launch on: an app that has closed can no longer be asked for its process.
+const processes = new WeakMap<ElectronApplication, ChildProcess>()
+
+/** Starts the app, and remembers its process for `closeApp`. */
+export async function launchApp(options: LaunchOptions): Promise<ElectronApplication> {
+  const app = await electron.launch(options)
+  processes.set(app, app.process())
+  return app
+}
+
+const hasEnded = (child: ChildProcess): boolean => child.exitCode !== null || child.signalCode !== null
+
+/** Whether the process ended within the time. */
+const endedWithin = (gone: Promise<void>, ms: number): Promise<boolean> =>
+  new Promise((done) => {
+    const timer = setTimeout(() => done(false), ms)
+    void gone.then(() => {
+      clearTimeout(timer)
+      done(true)
+    })
+  })
+
+/**
+ * Kills the app and the processes it started. On Windows those outlive the app
+ * when only it is killed, and keep its profile folder locked.
+ */
+function killTree(child: ChildProcess): void {
+  const pid = child.pid
+  try {
+    if (pid !== undefined && process.platform === 'win32') {
+      if (spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true }).status === 0) return
+    } else if (pid !== undefined) {
+      // Playwright starts the app as the leader of a process group of its own.
+      process.kill(-pid, 'SIGKILL')
+      return
+    }
+  } catch {
+    // The app alone, then.
+  }
+  try {
+    child.kill('SIGKILL')
+  } catch {
+    // It has gone by itself meanwhile.
+  }
+}
+
+/**
+ * Closes the app and waits until its process has ended, killing it if it has
+ * not gone within `ms`. Resolves to whether it went by itself. An app that was
+ * never started, or has ended already, is left alone.
+ */
+export async function closeApp(app: ElectronApplication | undefined, ms = CLOSE_MS): Promise<boolean> {
+  if (!app) return true
+  const child = processes.get(app) ?? (app.process() as ChildProcess | undefined)
+  if (!child || hasEnded(child)) return true
+  const gone = new Promise<void>((done) => child.once('exit', () => done()))
+  // Not waited for: an app that asks before closing, or hangs, never answers.
+  void app.close().catch(() => undefined)
+  if (await endedWithin(gone, ms)) return true
+  killTree(child)
+  await endedWithin(gone, ms)
+  return false
+}
+
+/**
+ * Closes the app in the middle of a test that goes on to start it again. Such
+ * a test is about what the app kept when it closed, so an app that had to be
+ * killed fails it, there and then. The app is gone either way, and the test
+ * after this one starts from a profile that is free.
+ */
+export async function closeForRelaunch(app: ElectronApplication | undefined, ms = CLOSE_MS): Promise<void> {
+  if (!(await closeApp(app, ms))) {
+    throw new Error('The app did not close by itself and was killed: something was at risk, and it asked before closing.')
+  }
+}
+
+/**
+ * What every test file does when it is done: closes the app as `closeApp` does,
+ * then removes the folders it used, also when closing went wrong.
+ */
+export async function closeAndRemove(app: ElectronApplication | undefined, ...dirs: (string | undefined)[]): Promise<void> {
+  try {
+    await closeApp(app)
+  } finally {
+    removeFolders(...dirs)
+  }
+}
+
+/** Removes each folder that was made. One that cannot be removed does not keep the others. */
+export function removeFolders(...dirs: (string | undefined)[]): void {
+  const failures: unknown[] = []
+  for (const dir of dirs) {
+    if (!dir) continue
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+    } catch (error) {
+      failures.push(error)
+    }
+  }
+  if (failures.length > 0) throw failures[0]
+}

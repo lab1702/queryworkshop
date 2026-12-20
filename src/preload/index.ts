@@ -39,7 +39,7 @@ const api: QuerywrightApi = {
   },
   fileIsGone: (path) => invoke('file:gone', path),
   copyText: (text) => ipcRenderer.send('clipboard:write', text),
-  startExport: (suggestedName, parquet) => invoke('export:start', suggestedName, parquet),
+  startExport: (suggestedName) => invoke('export:start', suggestedName),
   parquetDone: (part) => ipcRenderer.send('export:parquetDone', part),
   writeExport: (id, text) => invoke('export:write', id, text),
   endExport: (id, keep) => invoke('export:end', id, keep),

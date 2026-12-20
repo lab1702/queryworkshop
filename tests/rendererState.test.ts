@@ -203,6 +203,22 @@ describe('a page that connects to an engine that was already running', () => {
     expect(open(told(state, 'first', 'second'))).toEqual([false, false])
   })
 
+  it('learns which database each of its query windows is in', () => {
+    const state = reducer(initialState(), { type: 'newTab', id: 'second' })
+    const databases = [
+      { tabId: 'second', database: 'other' },
+      { tabId: 'gone', database: 'other' }
+    ]
+    expect(engine(state, { type: 'tabDatabases', databases }).tabs.map((tab) => tab.database)).toEqual(['memory', 'other'])
+  })
+
+  it('goes by the end of a run for the database of a window that has run something since', () => {
+    let state = started(initialState(), 'use')
+    state = engine(state, { ...of('use'), type: 'runEnd', status: 'ok', elapsedMs: 1, database: 'third' })
+    const told = engine(state, { type: 'tabDatabases', databases: [{ tabId: state.tabs[0].id, database: 'other' }] })
+    expect(told.tabs[0].database).toBe('third')
+  })
+
   it('finds the transactions of windows that did not come back', () => {
     const state = reducer(initialState(), { type: 'newTab', id: 'second' })
     expect(strayTransactions(state.tabs, ['second', 'gone', 'first'])).toEqual(['gone'])

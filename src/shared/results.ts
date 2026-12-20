@@ -3,7 +3,7 @@
  * writes. Works on the values the grid holds, so what is copied or saved is
  * what the grid shows.
  */
-import type { CellValue, ColumnInfo, NumberShape } from './protocol'
+import type { CellValue, ColumnInfo, ExportResult, NumberShape } from './protocol'
 
 /** The formats written as text, from the rows in the grid. `ndjson` is JSON with one row to a line and nothing around them. */
 export type TextFormat = 'csv' | 'tsv' | 'json' | 'ndjson'
@@ -23,11 +23,45 @@ export function isNested(value: CellValue): value is CellValue[] | { [key: strin
   return typeof value === 'object' && value !== null
 }
 
+/**
+ * Negative zero, as DuckDB writes it. JavaScript writes it as `0`, which loses
+ * the sign. With its decimal point it is valid JSON, and DuckDB reads it back
+ * from a file as the DOUBLE it was, where it takes `-0` for the whole number 0.
+ */
+const NEGATIVE_ZERO = '-0.0'
+
+function hasNegativeZero(value: CellValue): boolean {
+  if (!isNested(value)) return Object.is(value, -0)
+  return (Array.isArray(value) ? value : Object.values(value)).some(hasNegativeZero)
+}
+
+/** A value as JSON on one line: what JSON.stringify gives, but for a negative zero. */
+function jsonText(value: CellValue): string {
+  // Nearly every value has none, and is then left to JSON.stringify, which is much the faster.
+  if (!hasNegativeZero(value)) return JSON.stringify(value)
+  if (!isNested(value)) return NEGATIVE_ZERO
+  if (Array.isArray(value)) return '[' + value.map(jsonText).join(',') + ']'
+  return '{' + Object.entries(value).map(([key, member]) => JSON.stringify(key) + ':' + jsonText(member)).join(',') + '}'
+}
+
+/** A nested value as JSON over several lines, each level two spaces in: what JSON.stringify gives, but for a negative zero. */
+export function indentedJson(value: CellValue, indent = ''): string {
+  if (!hasNegativeZero(value)) return JSON.stringify(value, null, 2).replaceAll('\n', '\n' + indent)
+  if (!isNested(value)) return NEGATIVE_ZERO
+  const inner = indent + '  '
+  const lines = Array.isArray(value)
+    ? value.map((item) => indentedJson(item, inner))
+    : Object.entries(value).map(([key, member]) => JSON.stringify(key) + ': ' + indentedJson(member, inner))
+  const [open, close] = Array.isArray(value) ? '[]' : '{}'
+  return `${open}\n${lines.map((line) => inner + line).join(',\n')}\n${indent}${close}`
+}
+
 /** The whole of a value as text. A nested value is written as JSON. */
 export function cellText(value: CellValue): string {
   if (value === null) return 'NULL'
   if (typeof value === 'string') return value
-  return isNested(value) ? JSON.stringify(value) : String(value)
+  if (isNested(value)) return jsonText(value)
+  return Object.is(value, -0) ? NEGATIVE_ZERO : String(value)
 }
 
 /**
@@ -109,18 +143,23 @@ const JSON_NUMBER = /^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/
  * says a number belongs, they are written as numbers again.
  */
 function jsonValue(value: CellValue, numbers: NumberShape | undefined): string {
-  if (numbers === undefined || value === null) return JSON.stringify(value)
-  if (numbers === 'number') return typeof value === 'string' && JSON_NUMBER.test(value) ? value : JSON.stringify(value)
+  if (numbers === undefined || value === null) return jsonText(value)
+  if (numbers === 'number') return typeof value === 'string' && JSON_NUMBER.test(value) ? value : jsonText(value)
   if (Array.isArray(value)) {
     if ('list' in numbers) return '[' + value.map((item) => jsonValue(item, numbers.list)).join(',') + ']'
+    // A struct whose fields have no names arrives as a list of them, and its numbers are listed by their place.
+    if ('struct' in numbers) {
+      const fields = numbers.struct
+      return '[' + value.map((item, place) => jsonValue(item, Object.hasOwn(fields, place) ? fields[place] : undefined)).join(',') + ']'
+    }
     if ('map' in numbers) {
       const entry = (item: CellValue): string =>
         isNested(item) && !Array.isArray(item)
           ? '{"key":' + jsonValue(item.key ?? null, numbers.map.key) + ',"value":' + jsonValue(item.value ?? null, numbers.map.value) + '}'
-          : JSON.stringify(item)
+          : jsonText(item)
       return '[' + value.map(entry).join(',') + ']'
     }
-    return JSON.stringify(value)
+    return jsonText(value)
   }
   if (typeof value === 'object' && 'struct' in numbers) {
     const fields = numbers.struct
@@ -134,7 +173,7 @@ function jsonValue(value: CellValue, numbers: NumberShape | undefined): string {
     const member = Object.hasOwn(members, value.tag) ? members[value.tag] : undefined
     return '{"tag":' + JSON.stringify(value.tag) + ',"value":' + jsonValue(value.value ?? null, member) + '}'
   }
-  return JSON.stringify(value)
+  return jsonText(value)
 }
 
 /**
@@ -235,4 +274,18 @@ export function savedNotice(rowCount: number, path: string, short?: 'truncated' 
     return `Saved the ${count} that had arrived to ${path}. The query was stopped before the rest came, so the file is not all of its result.`
   }
   return `Saved ${count} to ${path}.`
+}
+
+/**
+ * What the status bar says once DuckDB has written a result to a Parquet file.
+ * A column of a type Parquet lacks is in the file as the nearest type it has,
+ * which is said, since whoever reads the file gets that type and not the result's.
+ */
+export function parquetNotice(saved: ExportResult, path: string): string {
+  if (saved.cancelled) return 'Saving the results was cancelled.'
+  const count = `${saved.rows.toLocaleString('en-US')} ${saved.rows === 1 ? 'row' : 'rows'}`
+  const text = `Ran the query again and saved ${count} to ${path}.`
+  if (!saved.retyped || saved.retyped.length === 0) return text
+  const retyped = saved.retyped.map(({ column, from, to }) => `${column} ${from} as ${to}`).join(', ')
+  return `${text} Saved as another type, which Parquet lacks: ${retyped}.`
 }

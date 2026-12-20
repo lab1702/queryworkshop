@@ -82,6 +82,75 @@ describe('cancelling a query while its rows are arriving', () => {
   })
 })
 
+describe('cancelling while the rows a change returns are arriving', () => {
+  /** Starts a run that is cancelled as soon as rows of it have come: more of them are then still to come. */
+  const cancelledAtItsRows = (runId: string, sql: string): { events: RunEvent[]; done: Promise<void> } => {
+    let asked = false
+    return start('tab', runId, sql, (event) => {
+      if (event.type !== 'rows' || asked) return
+      asked = true
+      session.cancel('tab', runId)
+    })
+  }
+  const resultEnds = (events: RunEvent[]): ResultEnd[] => events.filter((event): event is ResultEnd => event.type === 'resultEnd')
+
+  beforeEach(async () => {
+    await run('create table t as select range as i from range(50000)', 'setup')
+  })
+
+  it('does not report as cancelled a change that was made and committed, and says that it was', async () => {
+    for (const [sql, left] of [
+      ['insert into t select * from range(100000) returning i', '150000'],
+      ['update t set i = -1 returning i', '150000'],
+      ['delete from t returning i', '0']
+    ]) {
+      const running = cancelledAtItsRows(`returning-${++runCounter}`, sql)
+      await running.done
+      // The statement was the last of its script, so the cancel stopped nothing.
+      expect(end(running.events).status).toBe('ok')
+      expect(texts(running.events)).toHaveLength(1)
+      expect(texts(running.events)[0]).toMatch(/^Cancelled while the rows .* had already been made, and it is committed/)
+      // The grid is short of rows, and says so.
+      expect(resultEnds(running.events)[0]).toMatchObject({ partial: true, truncated: false })
+      expect(rows(running.events).length).toBeLessThan(50000)
+      expect(await session.openTransaction('tab')).toBe(false)
+      expect(rows(await run('select count(*) from t', 'other'))).toEqual([[left]])
+    }
+    expect(rows(await run('select count(*) from t where i = -1', 'other'))).toEqual([['0']])
+  })
+
+  it('reports the script as cancelled when more of it was left unrun, and still says the change was made', async () => {
+    const running = cancelledAtItsRows('inside', 'begin; insert into t select * from range(100000) returning i; commit; drop table t')
+    await running.done
+    expect(end(running.events).status).toBe('cancelled')
+    expect(texts(running.events)).toEqual([
+      expect.stringMatching(/had already been made, and it is part of the transaction this query window has open/),
+      'Query was cancelled by user.'
+    ])
+    // The COMMIT was not run: the change is there for this window alone, to be committed or rolled back.
+    expect(await session.openTransaction('tab')).toBe(true)
+    expect(rows(await run('select count(*) from t'))).toEqual([['150000']])
+    expect(rows(await run('select count(*) from t', 'other'))).toEqual([['50000']])
+    await run('rollback')
+  })
+
+  it('says as much of an EXECUTE, which may be of a statement that changes data', async () => {
+    await run('prepare add as insert into t select * from range(100000) returning i')
+    const running = cancelledAtItsRows('execute', 'execute add')
+    await running.done
+    expect(end(running.events).status).toBe('ok')
+    expect(texts(running.events)).toEqual([expect.stringMatching(/If what it executes changes data, that change had already been made, and it is committed/)])
+    expect(rows(await run('select count(*) from t', 'other'))).toEqual([['150000']])
+  })
+
+  it('still calls a query cancelled, which a cancel does stop', async () => {
+    const running = cancelledAtItsRows('query', 'select * from range(1000000)')
+    await running.done
+    expect(end(running.events).status).toBe('cancelled')
+    expect(texts(running.events)).toEqual(['Query was cancelled by user.'])
+  })
+})
+
 describe('cancelling a script with more statements to come', () => {
   beforeEach(async () => {
     await run('create table staging(i int); insert into staging values (1)', 'setup')

@@ -1,0 +1,107 @@
+/**
+ * Files the real app is started with: on its own command line, and on that of
+ * a second start while it is running, which hands them over and ends.
+ */
+import { spawn } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
+import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { DuckDBInstance } from '@duckdb/node-api'
+import electronPath from 'electron'
+import type { ElectronApplication, Page } from 'playwright-core'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { closeAndRemove, launchApp } from './app'
+
+const root = resolve(__dirname, '../..')
+
+let app: ElectronApplication
+let page: Page
+let userData: string
+let dir: string
+let second: ChildProcess | undefined
+
+const file = (name: string): string => join(dir, name)
+const env = (): Record<string, string> => ({ ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData })
+const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const activeTitle = (): Promise<string> => page.locator('.doc-tabs [role="tab"][aria-selected="true"]').innerText()
+const tabTitles = (): Promise<string[]> => page.locator('.doc-tabs [role="tab"]').allInnerTexts()
+const currentDatabase = (): Promise<string> => page.getByLabel('Current database').inputValue()
+const editorText = async (): Promise<string> =>
+  (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
+
+/** The files under File > Open Recent, the one opened last first. */
+const recent = (): Promise<string[]> =>
+  app.evaluate(({ Menu }) => {
+    const fileMenu = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === 'File')!
+    const submenu = fileMenu.submenu!.items.find((item) => item.label.replace('&', '') === 'Open Recent')!
+    return submenu.submenu!.items
+      .filter((item) => item.type === 'normal' && /^&\d {2}/.test(item.label))
+      .map((item) => item.label.replace(/^&\d {2}/, ''))
+  })
+
+beforeAll(async () => {
+  userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
+  // As the app itself resolves them: the temporary folder is often reached through a link or a short name.
+  dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'querywright-launch-')))
+  writeFileSync(file('report.sql'), 'select count(*) as n from items;\n')
+    writeFileSync(file('third.sql'), 'select 3 as third;\n')
+  writeFileSync(file('data.csv'), 'a\n1\n')
+  writeFileSync(file('broken.duckdb'), 'This is not a database.\n'.repeat(400))
+  const instance = await DuckDBInstance.create(file('shop.duckdb'))
+  const connection = await instance.connect()
+  await connection.run('create table items(id int); insert into items values (1), (2);')
+  connection.closeSync()
+  instance.closeSync()
+
+  app = await launchApp({
+    // The script before the databases, and a file that is neither among them.
+    args: [root, file('report.sql'), file('data.csv'), file('broken.duckdb'), file('shop.duckdb')],
+    cwd: root,
+    env: env()
+  })
+  page = await app.firstWindow()
+  await page.locator('.monaco-editor').first().waitFor()
+  await status('DuckDB v')
+})
+
+afterAll(async () => {
+  // Only if it did not end by itself, which is what its test is about.
+  if (second && second.exitCode === null && second.signalCode === null) second.kill()
+  await closeAndRemove(app, userData, dir)
+})
+
+describe('files the app is started with', () => {
+  it('opens the scripts and databases on the command line, the databases first', async () => {
+    await expect.poll(activeTitle).toBe('report.sql')
+    expect(await tabTitles()).toEqual(['SQLQuery1.sql', 'report.sql'])
+    await expect.poll(editorText).toContain('select count(*) as n from items;')
+    await page.locator('.explorer-tree .tree-label', { hasText: /^shop$/ }).waitFor()
+    // The script was given first and opened last: it is the most recent, and its window is in the database.
+    await expect.poll(recent).toEqual([file('report.sql'), file('shop.duckdb')])
+    expect(await currentDatabase()).toBe('shop')
+  })
+
+  it('still says what went wrong with one file after the files behind it have opened', async () => {
+    await expect.poll(activeTitle).toBe('report.sql')
+    await status('Could not open "broken.duckdb"')
+    expect(await page.locator('.explorer-tree').innerText()).not.toContain('broken')
+    // And the window of the script is in a database that works.
+    await page.keyboard.press('F5')
+    await status('Query executed successfully.')
+    expect(await page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['2'])
+  })
+
+  it('takes the files of a second start in the window that is open, and the second start ends', async () => {
+    const before = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)
+    // By a name relative to the folder the second start is in, which is not the one the app is in.
+    const child = spawn(electronPath as unknown as string, [root, 'third.sql'], { cwd: dir, env: env(), stdio: 'ignore' })
+    second = child
+    const ended = new Promise<number | null>((done) => child.once('exit', (code) => done(code)))
+    await expect.poll(activeTitle).toBe('third.sql')
+    await expect.poll(editorText).toContain('select 3 as third;')
+    expect(await Promise.race([ended, new Promise((done) => setTimeout(() => done('still running'), 30_000))])).toBe(0)
+    expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(before)
+    expect(await tabTitles()).toEqual(['SQLQuery1.sql', 'report.sql', 'third.sql'])
+  })
+})

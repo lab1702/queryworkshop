@@ -6,7 +6,10 @@
  */
 
 export interface Scan {
-  /** Tokens in order, without whitespace and comments. Words and numbers are lower-cased. */
+  /**
+   * Tokens in order, without whitespace and comments. Words and numbers are lower-cased.
+   * Between two strings in single quotes there is a `CONTINUED` wherever a line ends.
+   */
   tokens: string[]
   /** True when the text ends inside a string, quoted identifier or block comment. */
   open: boolean
@@ -65,6 +68,36 @@ export function dollarTagAt(sql: string, index: number): string | null {
   return matchAt(DOLLAR_TAG, sql, index)
 }
 
+/**
+ * Stands between two strings in single quotes that a line break parts. DuckDB
+ * reads those as one string, and the same two on one line as a syntax error,
+ * so there the line break is no layout. No token is a blank otherwise.
+ */
+export const CONTINUED = '\n'
+
+/**
+ * Whether the string in single quotes that ends before `index` goes on in
+ * another on a later line: only blanks and line comments lie between them, and
+ * a line ends there. A block comment between them makes them two.
+ */
+function continuedAt(sql: string, index: number): boolean {
+  let lineEnded = false
+  for (let i = index; i < sql.length; ) {
+    const ch = sql[i]
+    if (ch === '\r' || ch === '\n') {
+      lineEnded = true
+      i++
+    } else if (isBlank(ch)) {
+      i++
+    } else if (ch === '-' && sql[i + 1] === '-') {
+      i = lineCommentEnd(sql, i)
+    } else {
+      return lineEnded && ch === "'"
+    }
+  }
+  return false
+}
+
 export function scanSql(sql: string): Scan {
   const tokens: string[] = []
   const length = sql.length
@@ -113,6 +146,7 @@ export function scanSql(sql: string): Scan {
       }
       if (!closed) return { tokens, open: true }
       tokens.push(sql.slice(i, j))
+      if (ch === "'" && continuedAt(sql, j)) tokens.push(CONTINUED)
       i = j
     } else if (dollarTagAt(sql, i) !== null) {
       const tag = dollarTagAt(sql, i)!

@@ -1,10 +1,10 @@
 /** Suggestions while typing in the editor of the real app. */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { _electron as electron } from 'playwright-core'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { closeAndRemove, launchApp } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -47,7 +47,7 @@ async function type(sql: string): Promise<void> {
 
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
-  app = await electron.launch({
+  app = await launchApp({
     args: [root],
     cwd: root,
     env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
@@ -64,10 +64,7 @@ beforeAll(async () => {
   await page.locator('.tree-row', { hasText: 'main.people' }).waitFor()
 })
 
-afterAll(async () => {
-  await app?.close()
-  rmSync(userData, { recursive: true, force: true, maxRetries: 5 })
-})
+afterAll(() => closeAndRemove(app, userData))
 
 describe('completion', () => {
   it('suggests tables after FROM and completes with Tab', async () => {

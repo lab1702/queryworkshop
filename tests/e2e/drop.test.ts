@@ -2,12 +2,12 @@
  * Dropping files on the window of the real app. The drops are real browser
  * drag events carrying files on disk, sent through the DevTools protocol.
  */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { _electron as electron } from 'playwright-core'
 import type { CDPSession, ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { closeAndRemove, launchApp } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -50,7 +50,7 @@ beforeAll(async () => {
   writeFileSync(file('notes.txt'), 'not data')
   writeFileSync(file('report.sql'), 'select 1 as one;\n')
   writeFileSync(file('other.sql'), 'select 3 as three;\n')
-  app = await electron.launch({
+  app = await launchApp({
     args: [root],
     cwd: root,
     env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
@@ -61,10 +61,7 @@ beforeAll(async () => {
   await status('DuckDB v')
 })
 
-afterAll(async () => {
-  await app?.close()
-  for (const dir of [userData, dataDir]) rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
-})
+afterAll(() => closeAndRemove(app, userData, dataDir))
 
 describe('dropping files', () => {
   it('shows where the files will land while they are dragged over the window', async () => {
@@ -105,6 +102,10 @@ describe('dropping files', () => {
   })
 
   it('opens nothing for a file it does not know', async () => {
+    // The drop before this one left the same notice behind. Going to a query window
+    // clears it, so that the one waited for below is this drop's own.
+    await page.locator('.doc-tabs [role="tab"][aria-selected="true"]').click()
+    await page.locator('.status-bar', { hasText: 'Cannot open' }).waitFor({ state: 'detached' })
     const before = await tabCount()
     await dropFiles([file('notes.txt')])
     await status(/Cannot open "notes.txt"/)
@@ -133,8 +134,9 @@ describe('dropping files', () => {
     await dropFiles([file('made.duckdb'), file('broken.db'), file('people.csv')])
     await status(/Could not open "broken.db"/)
     expect(await tabCount()).toBe(before + 1)
-    await expect(page.getByLabel('Current database').inputValue()).resolves.toBe('made')
-    await expect(page.locator('.status-bar').innerText()).resolves.toContain('3 rows')
+    await expect.poll(() => page.getByLabel('Current database').inputValue()).toBe('made')
+    // The notice is there as soon as the preview is sent off, before its rows are back.
+    await page.locator('.status-bar .status-item', { hasText: /^3 rows$/ }).waitFor()
   })
 
   it('opens a .sql file dropped on the window in a query window on that file', async () => {

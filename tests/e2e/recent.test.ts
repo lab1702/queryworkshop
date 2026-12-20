@@ -1,10 +1,10 @@
 /** File > Open Recent in the real app. Menu items are clicked through Electron's menu, as the user's click does. */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { _electron as electron } from 'playwright-core'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { closeAndRemove, closeForRelaunch, launchApp } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -19,7 +19,7 @@ const activeTitle = (): Promise<string> => page.locator('.doc-tabs [role="tab"][
 const tabTitles = (): Promise<string[]> => page.locator('.doc-tabs [role="tab"]').allInnerTexts()
 
 async function launch(): Promise<void> {
-  app = await electron.launch({
+  app = await launchApp({
     args: [root],
     cwd: root,
     env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
@@ -69,18 +69,15 @@ async function open(...paths: string[]): Promise<void> {
 
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
-  dir = mkdtempSync(join(tmpdir(), 'querywright-recent-'))
+  // As a file dialog would give it. A database is listed by its real path, whatever link or short name it was opened by.
+  dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'querywright-recent-')))
   writeFileSync(file('one.sql'), 'select 1;')
   writeFileSync(file('two & more.sql'), 'select 2;')
   writeFileSync(file('data.csv'), 'a\n1\n')
   await launch()
 })
 
-afterAll(async () => {
-  await app?.close()
-  rmSync(userData, { recursive: true, force: true, maxRetries: 5 })
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
-})
+afterAll(() => closeAndRemove(app, userData, dir))
 
 describe('Open Recent', () => {
   it('starts with nothing to offer', async () => {
@@ -145,7 +142,7 @@ describe('Open Recent', () => {
   })
 
   it('is still there after a restart, and goes to a database that is open', async () => {
-    await app.close()
+    await closeForRelaunch(app)
     await launch()
     const expected = [file('one.sql'), file('three.sql'), file('made.duckdb'), file('two & more.sql'), 'Clear Recent Files']
     await expect.poll(recent).toEqual(expected)
@@ -166,6 +163,49 @@ describe('Open Recent', () => {
     await clickRecent(file('made.duckdb'))
     await status('Opened "made".')
     await page.locator('.explorer-tree .tree-label', { hasText: /^made$/ }).waitFor()
+  })
+
+  it('opens a database read-only again that was open read-only when it was last used', async () => {
+    const detach = async (): Promise<void> => {
+      await page.locator('.tree-row', { hasText: 'made' }).first().click({ button: 'right' })
+      await page.getByRole('menuitem', { name: 'Detach (Release File)', exact: true }).click()
+      await status('Detached "made".')
+      await page.locator('.explorer-tree .tree-label', { hasText: /^made$/ }).waitFor({ state: 'detached' })
+    }
+    const readOnlyRow = page.locator('.tree-row', { hasText: 'made' }).filter({ hasText: 'read-only' })
+
+    // Opened read-only from the File menu.
+    await detach()
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] })
+    }, file('made.duckdb'))
+    await clickFileMenu('Open Database Read-Only…')
+    await status('Opened "made" read-only.')
+    await detach()
+    await clickRecent(file('made.duckdb'))
+    await status('Opened "made" read-only.')
+    await readOnlyRow.waitFor()
+
+    // Made read-write where it is open, it is read-write the next time; made read-only there, read-only.
+    await readOnlyRow.click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Reopen Read-Write', exact: true }).click()
+    await status('"made" is now open read-write.')
+    await detach()
+    await clickRecent(file('made.duckdb'))
+    await status('Opened "made".')
+    expect(await readOnlyRow.count()).toBe(0)
+    await page.locator('.tree-row', { hasText: 'made' }).first().click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Reopen Read-Only', exact: true }).click()
+    await status('"made" is now open read-only.')
+    await detach()
+    await clickRecent(file('made.duckdb'))
+    await status('Opened "made" read-only.')
+    await readOnlyRow.waitFor()
+
+    // Read-write again, as the tests after this one found it before.
+    await readOnlyRow.click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Reopen Read-Write', exact: true }).click()
+    await status('"made" is now open read-write.')
   })
 
   it('reopens a script saved under a name that does not end in .sql', async () => {
@@ -206,7 +246,7 @@ describe('Open Recent', () => {
   it('forgets everything on Clear Recent Files', async () => {
     await clickRecent('Clear Recent Files')
     await expect.poll(recent).toEqual(['No Recent Files'])
-    await app.close()
+    await closeForRelaunch(app)
     await launch()
     expect(await recent()).toEqual(['No Recent Files'])
   })

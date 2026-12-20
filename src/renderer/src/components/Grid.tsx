@@ -51,7 +51,8 @@ const nestedText = new WeakMap<object, string>()
 /** A value as its cell shows it: on one line, and cut short when it is very long. */
 export function formatCell(value: CellValue): string {
   if (value === null) return 'NULL'
-  if (typeof value !== 'string' && typeof value !== 'object') return String(value)
+  // As it is copied and saved: a negative zero keeps its sign.
+  if (typeof value !== 'string' && typeof value !== 'object') return cellText(value)
   const known = typeof value === 'object' ? nestedText.get(value) : undefined
   if (known !== undefined) return known
   const text = cellText(value)

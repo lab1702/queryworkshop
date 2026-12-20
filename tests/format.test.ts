@@ -91,6 +91,18 @@ describe('EngineSession.format', () => {
     expect(result.problems[0]).toContain('more than the layout')
   })
 
+  it('refuses a result in which a string continued on the next line would stop being one', async () => {
+    // DuckDB reads two strings as one only across a line break, which its formatter takes out.
+    const sql = "select 'line one '\n  'line two' as s"
+    const result = await session.format(sql)
+    expect(result.sql).toBe(sql)
+    expect(result.problems[0]).toContain('more than the layout')
+    // With a comment between them the formatter keeps the line break, and the SQL its meaning.
+    const kept = await session.format("select 'a' -- why\n  'b' as s")
+    expect(kept.problems).toEqual([])
+    expect(kept.sql).toMatch(/'a' -- why\n\s*'b'/)
+  })
+
   it('can run while a query is executing in a tab', async () => {
     // A query that does not end by itself: were formatting to wait for it, this would time out.
     let finished = false

@@ -17,7 +17,8 @@ import {
   wholeSelection
 } from '../src/renderer/src/components/Grid'
 import { ObjectExplorer } from '../src/renderer/src/components/ObjectExplorer'
-import { closesViewer } from '../src/renderer/src/components/ValueViewer'
+import { leavesMenu } from '../src/renderer/src/components/ContextMenu'
+import { ValueViewer, closesViewer } from '../src/renderer/src/components/ValueViewer'
 import type { DatabaseActions } from '../src/renderer/src/components/ObjectExplorer'
 
 const column = (name: string): ColumnInfo => ({ name, type: 'VARCHAR', align: 'left' })
@@ -28,6 +29,14 @@ describe('formatCell', () => {
     expect(formatCell(42)).toBe('42')
     expect(formatCell(true)).toBe('true')
     expect(formatCell('duck')).toBe('duck')
+  })
+
+  it('keeps the sign of a negative zero', () => {
+    expect(formatCell(-0)).toBe('-0.0')
+    // A nested value says it the same way.
+    expect(formatCell([-0, 1])).toBe('[-0.0,1]')
+    expect(formatCell(0)).toBe('0')
+    expect(formatCell(-0.5)).toBe('-0.5')
   })
 
   it('marks line breaks and cuts long text short', () => {
@@ -344,5 +353,37 @@ describe('ObjectExplorer', () => {
     expect(html).toMatch(/aria-expanded="false"[^>]*>(?:(?!tree-row).)*main\.ducks/)
     expect(html).not.toContain('feather_count')
     expect(html).not.toContain('honk')
+  })
+})
+
+describe('the value viewer', () => {
+  const scalars = (value: CellValue): string[] => {
+    const viewed = { column: { name: 'v', type: 'DOUBLE[]', align: 'left' as const }, row: 0, value }
+    const html = renderToStaticMarkup(createElement(ValueViewer, { viewed, onClose: () => {} }))
+    return [...html.matchAll(/<span class="value-scalar">([^<]*)<\/span>/g)].map((match) => match[1])
+  }
+
+  it('keeps the sign of a negative zero inside a list or struct', () => {
+    expect(scalars([-0, 0, 1.5])).toEqual(['-0.0', '0', '1.5'])
+    expect(scalars({ z: -0, inner: [-0], ok: true })).toEqual(['-0.0', '-0.0', 'true'])
+  })
+})
+
+describe('leavesMenu', () => {
+  // A menu holding one item; anything else is outside it.
+  const item = {} as Node
+  const menu = { contains: (node: Node): boolean => node === item }
+
+  it('is so when the keyboard goes to something outside the menu, as when a shortcut puts it in the editor', () => {
+    expect(leavesMenu(menu, {} as Node)).toBe(true)
+  })
+
+  it('is not so for a move between the items of the menu', () => {
+    expect(leavesMenu(menu, item)).toBe(false)
+  })
+
+  it('is not so when the keyboard goes nowhere: the window losing it is handled as that', () => {
+    expect(leavesMenu(menu, null)).toBe(false)
+    expect(leavesMenu(null, {} as Node)).toBe(false)
   })
 })

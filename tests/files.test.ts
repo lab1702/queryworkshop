@@ -3,7 +3,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
-import { MAX_RECENT_FILES, fileKind, fileName, previewScript, previewStatement, withRecent } from '../src/shared/files'
+import {
+  MAX_RECENT_FILES,
+  editorText,
+  fileKind,
+  fileName,
+  lineEnding,
+  previewScript,
+  previewStatement,
+  savedText,
+  withRecent
+} from '../src/shared/files'
 import type { RunEvent } from '../src/shared/protocol'
 
 describe('fileKind', () => {
@@ -123,5 +133,43 @@ describe('withRecent', () => {
     expect(next).toHaveLength(MAX_RECENT_FILES)
     expect(next[0]).toBe('new.sql')
     expect(next).not.toContain(`${MAX_RECENT_FILES - 1}.sql`)
+  })
+})
+
+describe('line endings', () => {
+  it('names the kind most lines have', () => {
+    expect(lineEnding('a\nb\nc')).toBe('lf')
+    expect(lineEnding('a\r\nb\r\nc')).toBe('crlf')
+    expect(lineEnding('a\rb\rc\r')).toBe('cr')
+    expect(lineEnding('a\r\nb\nc\rd\re\r')).toBe('cr')
+    expect(lineEnding('a\r\nb\r\nc\nd\r')).toBe('crlf')
+    expect(lineEnding('a\nb\nc\r\nd\r')).toBe('lf')
+    expect(lineEnding('one line')).toBeNull()
+    expect(lineEnding('')).toBeNull()
+  })
+
+  it('gives the editor a file as it is when the editor can hold it', () => {
+    for (const text of ['', 'one line', 'a\nb\n', 'a\r\nb\r\n', 'a\r\nb\nc\n']) expect(editorText(text)).toEqual({ text, cr: false })
+  })
+
+  it('gives the editor a file whose lines end in CR with LF, and puts the CR back when it is saved', () => {
+    const file = "select 1;\rselect 'two';\r"
+    const opened = editorText(file)
+    expect(opened).toEqual({ text: "select 1;\nselect 'two';\n", cr: true })
+    expect(savedText(opened.text, opened.cr)).toBe(file)
+    // Also after an edit, and when the editor has the lines with CRLF.
+    expect(savedText('select 1;\nselect 3;\nselect 2;\n', true)).toBe('select 1;\rselect 3;\rselect 2;\r')
+    expect(savedText('select 1;\r\nselect 2;\r\n', true)).toBe('select 1;\rselect 2;\r')
+  })
+
+  it('saves any other file as the editor has it', () => {
+    for (const text of ['a\nb\n', 'a\r\nb\r\n']) expect(savedText(text, false)).toBe(text)
+  })
+
+  it('gives a file that mixes in a few CRs the kind most of its lines have', () => {
+    // The editor would count each CR on its own as a CRLF, and make CRLF of this one.
+    expect(editorText('a\nb\nc\nd\re\r\nf\r')).toEqual({ text: 'a\nb\nc\nd\ne\nf\n', cr: false })
+    expect(editorText('a\r\nb\r\nc\rd\n')).toEqual({ text: 'a\r\nb\r\nc\r\nd\r\n', cr: false })
+    expect(editorText('a\rb\rc\rd\ne\r\n')).toEqual({ text: 'a\nb\nc\nd\ne\n', cr: true })
   })
 })

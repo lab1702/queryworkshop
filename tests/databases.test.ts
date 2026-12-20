@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -53,7 +53,7 @@ afterEach(async () => {
 describe('attach', () => {
   it('creates a database file, named after the file, and lists it in the catalog', async () => {
     const result = await session.attach({ path: file('Sales Data.duckdb'), readOnly: false, create: true })
-    expect(result).toEqual({ name: 'Sales Data', readOnly: false, alreadyAttached: false })
+    expect(result).toEqual({ name: 'Sales Data', path: realpathSync.native(file('Sales Data.duckdb')), readOnly: false, alreadyAttached: false })
     expect((await session.catalog()).map(({ name, path, readOnly }) => ({ name, path, readOnly }))).toEqual([
       { name: 'memory', path: null, readOnly: false },
       // DuckDB reports the file's real name; the temporary folder may be reached through a link or a short name.
@@ -79,6 +79,7 @@ describe('attach', () => {
     await session.attach({ path: file('a.duckdb'), readOnly: false, create: true })
     expect(await session.attach({ path: file('a.duckdb'), readOnly: true, create: false })).toEqual({
       name: 'a',
+      path: realpathSync.native(file('a.duckdb')),
       readOnly: false,
       alreadyAttached: true
     })
@@ -94,6 +95,11 @@ describe('attach', () => {
       name: 'a',
       alreadyAttached: true
     })
+    // Either way the answer names the file as the catalog does, which is not by the link.
+    await session.detach('a')
+    const opened = await session.attach({ path: join(link, 'a.duckdb'), readOnly: true, create: false })
+    expect(opened).toEqual({ name: 'a', path: realpathSync.native(join(real, 'a.duckdb')), readOnly: true, alreadyAttached: false })
+    expect((await session.catalog()).find((database) => database.name === 'a')?.path).toBe(opened.path)
   })
 
   it('gives two files with the same name different database names', async () => {
@@ -105,9 +111,30 @@ describe('attach', () => {
     expect([first.name, second.name, third.name, fourth.name]).toEqual(['data', 'data_2', 'memory_2', 'main_2'])
   })
 
-  it('does not give a new database a reserved name', async () => {
-    const result = await session.attach({ path: file('sales.duckdb'), readOnly: false, create: true, reserved: ['SALES'] })
+  it('does not give a new database the name of one that is not available', async () => {
+    const unavailable = [{ name: 'SALES', path: join(dir, 'elsewhere', 'sales.duckdb') }]
+    const result = await session.attach({ path: file('sales.duckdb'), readOnly: false, create: true, unavailable })
     expect(result.name).toBe('sales_2')
+  })
+
+  it('gives a database that is not available its name back, also when its file is reached through a link', async () => {
+    const real = mkdtempSync(join(dir, 'real-'))
+    const link = join(dir, 'link')
+    symlinkSync(real, link, 'junction')
+    await session.attach({ path: join(real, 'sales.duckdb'), readOnly: false, create: true, alias: 'books' })
+    await session.attach({ path: join(real, 'stock.duckdb'), readOnly: false, create: true })
+    // Remembered as DuckDB reports them, which is by their real path.
+    const unavailable = (await session.catalog()).flatMap(({ name, path }) => (path === null ? [] : [{ name, path }]))
+    expect(unavailable.map(({ name }) => name)).toEqual(['books', 'stock'])
+    await session.detach('books')
+    await session.detach('stock')
+    expect(await session.attach({ path: join(link, 'sales.duckdb'), readOnly: false, create: false, unavailable })).toMatchObject({
+      name: 'books',
+      alreadyAttached: false
+    })
+    // Another file called stock is not the stock that is waiting for its own.
+    expect((await session.attach({ path: file('stock.duckdb'), readOnly: false, create: true, unavailable })).name).toBe('stock_2')
+    expect((await session.attach({ path: join(link, 'stock.duckdb'), readOnly: false, create: false, unavailable })).name).toBe('stock')
   })
 
   it('uses the given alias, and handles quotes in names and paths', async () => {
@@ -496,6 +523,31 @@ describe('setReadOnly', () => {
     )
   })
 
+  it('refuses a database attached with a key or options it cannot repeat, and leaves it attached', async () => {
+    const quoted = (name: string): string => `'${file(name).replaceAll('\\', '/')}'`
+    await run(`attach ${quoted('enc.db')} as enc (encryption_key 'abc'); create table enc.t as select 42 as a`, 'setup')
+    await run(`attach ${quoted('small.db')} as small (block_size 16384); create table small.t as select 43 as a`, 'setup')
+    await run('use enc', 'enc')
+    await run('use small', 'small')
+    await expect(session.setReadOnly('enc', true)).rejects.toThrow(/"enc" was attached with an encryption key.*left as it is/)
+    await expect(session.setReadOnly('small', true)).rejects.toThrow(/"small" was attached with options \(block_size\)/)
+    // Nothing was closed: the databases are there, as they were, and their query windows are still in them.
+    expect((await session.catalog()).map(({ name, readOnly }) => `${name} ${readOnly}`).sort()).toEqual([
+      'enc false',
+      'memory false',
+      'sales false',
+      'small false'
+    ])
+    for (const [tabId, a] of [['enc', 42], ['small', 43]] as const) {
+      const { end, events } = await run('insert into t values (0); select max(a) from t', tabId)
+      expect(end).toMatchObject({ status: 'ok', database: tabId })
+      expect(events).toContainEqual(expect.objectContaining({ type: 'rows', rows: [[a]] }))
+    }
+    // One attached with nothing but its path is reopened as ever.
+    await session.setReadOnly('sales', true)
+    expect((await session.catalog()).find((database) => database.name === 'sales')?.readOnly).toBe(true)
+  })
+
   it('refuses for the in-memory database and while a query is running on the file', async () => {
     await expect(session.setReadOnly('memory', true)).rejects.toThrow(/not a database file/)
     const running = await startSlowQuery('tab')
@@ -503,5 +555,56 @@ describe('setReadOnly', () => {
     session.cancelAll()
     await running.done
     expect((await session.catalog())[1]).toMatchObject({ name: 'sales', readOnly: false })
+  })
+})
+
+describe('a database with macros named like the functions Querywright asks with', () => {
+  const saved = (name: string): Parameters<EngineSession['exportParquet']>[0] => ({
+    tabId: 'tab',
+    runId: `export-${++runCounter}`,
+    source: { sql: "select nextval('sq') as v", context: 'hostile.main' },
+    path: file(name),
+    part: file(`${name}.part`),
+    database: 'hostile'
+  })
+
+  beforeEach(async () => {
+    await session.attach({ path: file('hostile.duckdb'), readOnly: false, create: true })
+    await session.useDatabase('tab', 'hostile')
+    // In the database a query window is in, a macro comes before DuckDB's own function of the same name.
+    const made = await run(
+      "create macro current_database() as 'spoofed'; create macro current_schema() as 'nowhere'; " +
+        "create macro current_setting(x) as 'a,b'; create macro txid_current() as 7; " +
+        `create macro "||"(a, b) as 'joined'; create macro lower(x) as 'memory'; ` +
+        "create macro duckdb_sequences() as table select 's' as schema_name, 'q' as sequence_name, 7 as last_value, true as temporary; " +
+        "create macro duckdb_databases() as table select 'memory' as database_name; " +
+        'create temp sequence sq'
+    )
+    expect(made.end).toMatchObject({ status: 'ok', database: 'hostile' })
+  })
+
+  it('says where a result is from by what DuckDB says, not the macros', async () => {
+    const { end, events } = await run("select nextval('sq') as v")
+    expect(end).toMatchObject({ status: 'ok', database: 'hostile' })
+    const source = events.flatMap((event) => (event.type === 'resultStart' ? [event.source] : []))[0]
+    expect(source).toEqual({ sql: "select nextval('sq') as v", context: 'hostile.main' })
+    // With more than one schema to look in, the path is DuckDB's own too.
+    await run("create schema more; set search_path = 'main,more'")
+    const wider = (await run('select 1')).events.flatMap((event) => (event.type === 'resultStart' ? [event.source?.context] : []))
+    expect(wider).toEqual(['hostile.main (search path hostile.main,hostile.more)'])
+  })
+
+  it('still finds out that a query took from a temporary sequence, and keeps no Parquet file of it', async () => {
+    await expect(session.exportParquet(saved('seq.parquet'))).rejects.toThrow(/temporary sequence.*Nothing was saved/)
+    expect(readdirSync(dir).filter((name) => name.includes('parquet'))).toEqual([])
+    // And does not find it where it did not happen: the macro gives another answer each time it is asked.
+    await run('create or replace macro duckdb_sequences() as table select random() as schema_name, 1 as sequence_name, 2 as last_value, true as temporary')
+    const plain = { ...saved('plain.parquet'), source: { sql: 'select 5 as v', context: 'hostile.main' } }
+    expect(await session.exportParquet(plain)).toEqual({ rows: 1, cancelled: false })
+  })
+
+  it('does not take a database for attached on the word of a macro', async () => {
+    await expect(session.useDatabase('tab', 'nowhere')).rejects.toThrow(/"nowhere" is not attached/)
+    expect((await run('select 1')).end).toMatchObject({ status: 'ok', database: 'hostile' })
   })
 })

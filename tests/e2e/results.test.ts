@@ -2,9 +2,9 @@
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { _electron as electron } from 'playwright-core'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { closeAndRemove, launchApp } from './app'
 
 const root = resolve(__dirname, '../..')
 const eol = process.platform === 'win32' ? '\r\n' : '\n'
@@ -77,7 +77,7 @@ async function menu(target: Locator, item: string): Promise<void> {
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
   outDir = mkdtempSync(join(tmpdir(), 'querywright-out-'))
-  app = await electron.launch({
+  app = await launchApp({
     args: [root],
     cwd: root,
     env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
@@ -97,11 +97,7 @@ beforeAll(async () => {
   await status('DuckDB v')
 })
 
-afterAll(async () => {
-  await app?.close()
-  rmSync(userData, { recursive: true, force: true, maxRetries: 5 })
-  rmSync(outDir, { recursive: true, force: true, maxRetries: 5 })
-})
+afterAll(() => closeAndRemove(app, userData, outDir))
 
 describe('copying from the grid', () => {
   beforeAll(async () => {
@@ -476,13 +472,14 @@ describe('Save Results As', () => {
     expect(await cell(0, 2).innerText()).toBe('3.00')
   })
 
-  it('does not offer Parquet for a result that is not of a query, and says why if it is asked for', async () => {
+  it('does not save a result that is not of a query as Parquet, and says why when it is asked for', async () => {
     await run('create or replace table saved_t (a integer); insert into saved_t values (1), (2) returning a')
     const path = join(outDir, 'returning.parquet')
     await saveTo(path)
     await menu(cell(0, 0), 'Save Results As…')
     await status('Only the result of a query can be saved as Parquet')
-    expect(await offered()).not.toContain('Parquet')
+    // Offered all the same: Windows would add .csv to a name whose own ending is not offered, and save it as CSV.
+    expect(await offered()).toContain('Parquet')
     expect(readdirSync(outDir).filter((name) => name.startsWith('returning'))).toEqual([])
   })
 

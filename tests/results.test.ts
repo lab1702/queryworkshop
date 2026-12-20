@@ -7,7 +7,9 @@ import {
   exportRows,
   exportStart,
   formatOf,
+  indentedJson,
   isNested,
+  parquetNotice,
   savedNotice,
   uniqueNames
 } from '../src/shared/results'
@@ -42,6 +44,47 @@ describe('cellText', () => {
     expect(isNested([])).toBe(true)
     expect(isNested(null)).toBe(false)
     expect(isNested('{}')).toBe(false)
+  })
+})
+
+describe('negative zero', () => {
+  // As DuckDB writes it, and reads it back: `-0` alone it would take for the whole number 0.
+  it('keeps its sign as text, also inside a list or struct', () => {
+    expect(cellText(-0)).toBe('-0.0')
+    expect(cellText(0)).toBe('0')
+    expect(cellText([-0, 0, { z: -0, t: '-0' }])).toBe('[-0.0,0,{"z":-0.0,"t":"-0"}]')
+    expect(JSON.parse(cellText([-0, { z: [-0] }]))).toEqual([-0, { z: [-0] }])
+    // Anything without one is written as before.
+    const plain: CellValue = { a: [1, null, 'x"y', true], '1': { b: 1e21 } }
+    expect(cellText(plain)).toBe(JSON.stringify(plain))
+  })
+
+  it('keeps its sign on the clipboard', () => {
+    const cols = [column('z', true), column('l')]
+    const data: CellValue[][] = [[-0, [-0]]]
+    expect(clipboardText(cols, data, { top: 0, bottom: 0, left: 0, right: 0 }, false, '\n')).toBe('-0.0')
+    expect(clipboardText(cols, data, { top: 0, bottom: 0, left: 0, right: 1 }, false, '\n')).toBe('-0.0\t[-0.0]')
+  })
+
+  it('keeps its sign in every file format', () => {
+    const cols: ColumnInfo[] = [
+      column('z', true),
+      { name: 'l', type: 'DOUBLE[]', align: 'left', numbers: { list: 'number' } },
+      { name: 's', type: 'STRUCT', align: 'left', numbers: { struct: { n: 'number' } } },
+      { name: 'm', type: 'MAP', align: 'left', numbers: { map: { value: 'number' } } },
+      { name: 'u', type: 'UNION', align: 'left', numbers: { union: { n: 'number' } } },
+      column('v')
+    ]
+    const data: CellValue[][] = [[-0, [-0, 0], { n: -0, o: [-0] }, [{ key: 'k', value: -0 }, -0], { tag: 'n', value: -0 }, { deep: [-0] }]]
+    expect(exportRows('csv', cols, data, 0, 1)).toBe(
+      '-0.0,"[-0.0,0]","{""n"":-0.0,""o"":[-0.0]}","[{""key"":""k"",""value"":-0.0},-0.0]","{""tag"":""n"",""value"":-0.0}","{""deep"":[-0.0]}"\n'
+    )
+    expect(exportRows('tsv', cols.slice(0, 2), data, 0, 1)).toBe('-0.0\t[-0.0,0]\n')
+    const json = exportRows('ndjson', cols, data, 0, 1)
+    expect(json).toBe(
+      '{"z":-0.0,"l":[-0.0,0],"s":{"n":-0.0,"o":[-0.0]},"m":[{"key":"k","value":-0.0},-0.0],"u":{"tag":"n","value":-0.0},"v":{"deep":[-0.0]}}\n'
+    )
+    expect(Object.is(JSON.parse(json).z, -0)).toBe(true)
   })
 })
 
@@ -195,6 +238,18 @@ describe('export', () => {
     )
   })
 
+  it('writes the numbers of an unnamed struct as numbers, going by their place in it', () => {
+    // A row(...) arrives as a list of its fields, which have no names to go by.
+    const cols: ColumnInfo[] = [
+      { name: 'tup', type: 'TUPLE', align: 'left', numbers: { struct: { 0: 'number', 2: { list: 'number' } } } },
+      { name: 'lt', type: 'TUPLE[]', align: 'left', numbers: { list: { struct: { 0: 'number' } } } }
+    ]
+    const data: CellValue[][] = [[['1', '2', ['12345678901234567890'], '4'], [['1.50'], null]], [null, null]]
+    expect(file('ndjson', cols, data)).toBe(
+      '{"tup":[1,"2",[12345678901234567890],"4"],"lt":[[1.50],null]}\n{"tup":null,"lt":null}\n'
+    )
+  })
+
   it('writes a JSON column as the JSON it holds', () => {
     const cols: ColumnInfo[] = [{ name: 'doc', type: 'JSON', align: 'left' }, column('text')]
     const data: CellValue[][] = [
@@ -263,6 +318,35 @@ describe('savedNotice', () => {
   it('says so when the query was stopped while its rows were arriving', () => {
     expect(savedNotice(2048, 'out.csv', 'partial')).toBe(
       'Saved the 2,048 rows that had arrived to out.csv. The query was stopped before the rest came, so the file is not all of its result.'
+    )
+  })
+})
+
+describe('parquetNotice', () => {
+  it('says how many rows went where, or that it was cancelled', () => {
+    expect(parquetNotice({ rows: 1, cancelled: false }, 'out.parquet')).toBe('Ran the query again and saved 1 row to out.parquet.')
+    expect(parquetNotice({ rows: 0, cancelled: true }, 'out.parquet')).toBe('Saving the results was cancelled.')
+  })
+
+  it('says which columns the file holds as another type than the result had', () => {
+    const retyped = [
+      { column: 's', from: 'HUGEINT', to: 'DECIMAL(38,0)' },
+      { column: 'e', from: "ENUM('a', 'b')", to: 'VARCHAR' }
+    ]
+    expect(parquetNotice({ rows: 1234, cancelled: false, retyped }, 'out.parquet')).toBe(
+      "Ran the query again and saved 1,234 rows to out.parquet. Saved as another type, which Parquet lacks: s HUGEINT as DECIMAL(38,0), e ENUM('a', 'b') as VARCHAR."
+    )
+    expect(parquetNotice({ rows: 2, cancelled: false, retyped: [] }, 'out.parquet')).toBe('Ran the query again and saved 2 rows to out.parquet.')
+  })
+})
+
+describe('indentedJson', () => {
+  it('writes what JSON.stringify does with two spaces, but keeps the sign of a negative zero', () => {
+    const plain: CellValue = { a: [1, 'two', null], b: { c: true }, d: [], e: {} }
+    expect(indentedJson(plain)).toBe(JSON.stringify(plain, null, 2))
+    const signed: CellValue = { a: [1, -0, { z: -0, list: [0, 'x\ny'] }], b: -0, d: [], e: {} }
+    expect(indentedJson(signed)).toBe(
+      JSON.stringify({ a: [1, 'Z', { z: 'Z', list: [0, 'x\ny'] }], b: 'Z', d: [], e: {} }, null, 2).replaceAll('"Z"', '-0.0')
     )
   })
 })

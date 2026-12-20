@@ -1,5 +1,6 @@
 /** Reading and writing script files, keeping each file in the encoding it came in. */
 import { open, readFile, stat } from 'node:fs/promises'
+import { resolve } from 'node:path'
 import type { FileHandle } from 'node:fs/promises'
 import { sameStamp } from '../shared/protocol'
 import type { FileStamp, TextEncoding, TextFile, WriteOutcome } from '../shared/protocol'
@@ -87,7 +88,10 @@ export async function readTextFile(path: string): Promise<TextFile> {
   if (size > MAX_TEXT_FILE_BYTES) {
     throw new Error(`The file is ${Math.round(size / (1024 * 1024))} MB, which is too large to open in the editor.`)
   }
-  return { ...decodeText(await readFile(path)), stamp: { mtimeMs, size } }
+  const file = { ...decodeText(await readFile(path)), stamp: { mtimeMs, size } }
+  // Whoever reads the file knows it as it is now, whatever a failed write of ours left of it.
+  halfWritten.delete(resolve(path))
+  return file
 }
 
 /**
@@ -104,6 +108,15 @@ export async function writeAll(file: Pick<FileHandle, 'write'>, bytes: Uint8Arra
 }
 
 /**
+ * Files a write of ours failed on after it had begun, by path, with how each
+ * looked afterwards. Such a file holds part of the new text and looks changed,
+ * but it was not another program that changed it. One that could not be looked
+ * at afterwards is not among them: how our write left it is not known, so a
+ * change to it cannot be told from another program's.
+ */
+const halfWritten = new Map<string, FileStamp>()
+
+/**
  * Writes the text to the file. A file that is there already is written in
  * place, so it stays the same file: its owner, permissions, links and
  * attributes are untouched, and it needs no room in its folder for a second
@@ -114,6 +127,11 @@ export async function writeAll(file: Pick<FileHandle, 'write'>, bytes: Uint8Arra
  * written to it, a file that looks different now is left alone: another
  * program has changed it, and the answer says that nothing was written. A file
  * that is gone has nothing in it to lose and is written again.
+ *
+ * A write that fails part-way leaves the file changed too, by this app and
+ * nobody else. The next write takes a file that still looks as the failed one
+ * left it for its own and replaces it; one that has been changed again since
+ * is left alone like any other.
  *
  * Text that cannot be written as it is, because it holds half of a character
  * pair, is refused, and the file is left as it was.
@@ -144,22 +162,44 @@ export async function writeTextFile(
       throw new Error('The file is read-only, or you do not have permission to change it.')
     } else throw error
   }
+  const key = resolve(path)
   let stamp: FileStamp
+  let begun = false
   try {
-    // A file made just now by the open above is nobody else's.
-    if (expected && existing) {
+    try {
+      // A file made just now by the open above is nobody else's.
+      if (expected && existing) {
+        const { mtimeMs, size } = await file.stat()
+        const now = { mtimeMs, size }
+        if (!sameStamp(expected, now)) {
+          // Unless it is what our own failed write left.
+          const own = halfWritten.get(key)
+          if (!own || !sameStamp(own, now)) return { written: false }
+        }
+      }
+      begun = true
+      await writeAll(file, bytes)
+      await file.truncate(bytes.length)
+      await file.sync()
+      // Asked of the open file, so it is this write that is described and no later one.
       const { mtimeMs, size } = await file.stat()
-      if (!sameStamp(expected, { mtimeMs, size })) return { written: false }
+      stamp = { mtimeMs, size }
+    } finally {
+      await file.close()
     }
-    await writeAll(file, bytes)
-    await file.truncate(bytes.length)
-    await file.sync()
-    // Asked of the open file, so it is this write that is described and no later one.
-    const { mtimeMs, size } = await file.stat()
-    stamp = { mtimeMs, size }
-  } finally {
-    await file.close()
+  } catch (error) {
+    // Part of the text may be in the file now. How it looks is noted before the error goes
+    // on, so that saving again is not answered as if another program had been at the file.
+    // A file that cannot be looked at now, as on a share that has dropped, may not have been
+    // written to at all: the next save asks about it if it looks changed by then.
+    if (begun) {
+      const left = await fileStamp(path)
+      if (left) halfWritten.set(key, left)
+      else halfWritten.delete(key)
+    }
+    throw error
   }
+  halfWritten.delete(key)
   // Some file systems, FAT and some network shares among them, set or round the time
   // only when the file is closed. The file is then known by how it looks afterwards,
   // or every later save would take it for changed. A different size is not that:

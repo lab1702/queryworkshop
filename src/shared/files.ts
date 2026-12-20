@@ -73,3 +73,51 @@ export function previewScript(paths: string[]): string {
   }
   return parts.length === 0 ? '' : `${parts.join('\n\n')}\n`
 }
+
+/** How the lines of a text end. */
+export type LineEnding = 'lf' | 'crlf' | 'cr'
+
+/**
+ * The line ending most lines of the text have, or null for text of one line.
+ * Where two kinds are as common as each other, the one written LF wins over
+ * CRLF, and either over a CR on its own.
+ */
+export function lineEnding(text: string): LineEnding | null {
+  let lf = 0
+  let crlf = 0
+  let cr = 0
+  for (let at = 0; at < text.length; at++) {
+    const code = text.charCodeAt(at)
+    if (code === 10) lf++
+    else if (code === 13) {
+      if (text.charCodeAt(at + 1) === 10) {
+        crlf++
+        at++
+      } else cr++
+    }
+  }
+  if (lf + crlf + cr === 0) return null
+  if (cr > lf && cr > crlf) return 'cr'
+  return crlf > lf ? 'crlf' : 'lf'
+}
+
+/**
+ * A file's text as the editor is given it. The editor keeps lines that end in
+ * LF or CRLF as they are, but it cannot hold a line that ends in a CR on its
+ * own: it would make CRLF of every line of such a file. So a file whose lines
+ * end in CR goes to the editor with LF, and `cr` says to put them back when
+ * the file is saved (see `savedText`). A file with only a few such lines among
+ * others gets the kind most of its lines have here, and not the one the editor
+ * would pick, which counts a CR on its own as a CRLF.
+ */
+export function editorText(text: string): { text: string; cr: boolean } {
+  // Nearly every file: no CR that is not part of a CRLF, so nothing to do.
+  if (!/\r(?!\n)/.test(text)) return { text, cr: false }
+  const kind = lineEnding(text)
+  return { text: text.replace(/\r\n|\r|\n/g, kind === 'crlf' ? '\r\n' : '\n'), cr: kind === 'cr' }
+}
+
+/** The editor's text as it is written to a file whose lines end in a CR on its own, if `cr` says it is one. */
+export function savedText(text: string, cr: boolean): string {
+  return cr ? text.replace(/\r\n|\r|\n/g, '\r') : text
+}
