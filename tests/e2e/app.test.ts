@@ -64,7 +64,7 @@ describe('ending the app after the tests', () => {
       dialog.showMessageBox = (() => new Promise(() => undefined)) as unknown as typeof dialog.showMessageBox
     })
     await page.locator('.monaco-editor').first().click()
-    await page.keyboard.insertText('select count(*) from range(100000000000) a, range(1000) b')
+    await page.keyboard.insertText('select count(*) from range(10000000000) t(i) where i % 7 = 3')
     await page.keyboard.press('F5')
     await page.locator('.status-bar', { hasText: 'Executing query…' }).waitFor()
     await expect(closeForRelaunch(app, 3_000)).rejects.toThrow(/did not close by itself/)
@@ -80,7 +80,7 @@ describe('ending the app after the tests', () => {
       dialog.showMessageBox = (() => new Promise(() => undefined)) as unknown as typeof dialog.showMessageBox
     })
     await page.locator('.monaco-editor').first().click()
-    await page.keyboard.insertText('select count(*) from range(100000000000) a, range(1000) b')
+    await page.keyboard.insertText('select count(*) from range(10000000000) t(i) where i % 7 = 3')
     await page.keyboard.press('F5')
     await page.locator('.status-bar', { hasText: 'Executing query…' }).waitFor()
 

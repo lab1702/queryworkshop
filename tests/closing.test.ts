@@ -89,7 +89,7 @@ describe('openTransaction', () => {
     session = await EngineSession.open()
     const events: RunEvent[] = []
     const running = session.run(
-      { type: 'run', tabId: 'tab', runId: 'long', sql: 'SELECT count(*) FROM range(100000000000) a, range(1000) b' },
+      { type: 'run', tabId: 'tab', runId: 'long', sql: 'SELECT count(*) FROM range(10000000000) t(i) WHERE i % 7 = 3' },
       (event) => events.push(event)
     )
     await new Promise((resolve) => setTimeout(resolve, 300))
@@ -284,7 +284,7 @@ describe('shutDown', () => {
     session = await EngineSession.open()
     const events: RunEvent[] = []
     const running = session.run(
-      { type: 'run', tabId: 'tab', runId: 'long', sql: 'SELECT count(*) FROM range(100000000000) a, range(1000) b' },
+      { type: 'run', tabId: 'tab', runId: 'long', sql: 'SELECT count(*) FROM range(10000000000) t(i) WHERE i % 7 = 3' },
       (event) => events.push(event)
     )
     // Let the query start, so that there is something to interrupt.

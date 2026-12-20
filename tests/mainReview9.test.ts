@@ -41,10 +41,13 @@ describe('closing while the engine saves results as Parquet and the page cannot 
   })
 
   it('counts the save, and does not wait to ask the window that is saving', async () => {
+    // Runs for half a minute or so, and then ends: a cancel that is lost fails this test instead of
+    // holding up every one after it. On a machine fast enough to end it sooner, the time the cancel
+    // took still fails it.
     const saving = session.exportParquet({
       tabId: 'saving',
       runId: 'export-1',
-      source: { sql: 'select count(*) as n from range(100000000000) a, range(1000) b', context: 'memory.main' },
+      source: { sql: 'select count(*) as n from range(10000000000) t(i) where i % 7 = 3', context: 'memory.main' },
       path: join(folder, 'out.parquet'),
       part: join(folder, 'out.parquet.0123456789ab.part'),
       database: 'memory'
@@ -53,6 +56,7 @@ describe('closing while the engine saves results as Parquet and the page cannot 
       () => undefined,
       () => undefined
     )
+    let stopping = Infinity
     try {
       await expect.poll(() => session.tabDatabaseList().some(({ tabId }) => tabId === 'saving')).toBe(true)
       // As answerCloseRisks asks it: no run is under way, and one window is saving.
@@ -71,9 +75,14 @@ describe('closing while the engine saves results as Parquet and the page cannot 
       expect(risks).toEqual({ ...NO_RISKS, exporting: 1 })
       expect(closeWarnings(risks)).toEqual(['Results are being saved to a file. The file will not be written.'])
     } finally {
+      const cancelled = performance.now()
       session.cancelAll()
       await settled
+      stopping = performance.now() - cancelled
     }
+    // The save was stopped, not left to end on its own.
+    expect(await saving).toEqual({ rows: 0, cancelled: true })
+    expect(stopping).toBeLessThan(3_000)
   })
 
   it('has main read the count from the engine, and the engine count each save while it runs', () => {

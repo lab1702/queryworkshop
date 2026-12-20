@@ -104,11 +104,11 @@ describe('EngineSession.format', () => {
   })
 
   it('can run while a query is executing in a tab', async () => {
-    // A query that does not end by itself: were formatting to wait for it, this would time out.
+    // A query that runs for longer than a test may: were formatting to wait for it, this would time out.
     let finished = false
     const running = session
       .run(
-        { type: 'run', tabId: 'busy', runId: 'r', sql: 'select count(*) from range(100000000000) t(i) where i % 7 = 3' },
+        { type: 'run', tabId: 'busy', runId: 'r', sql: 'select count(*) from range(10000000000) t(i) where i % 7 = 3' },
         () => undefined
       )
       .then(() => (finished = true))

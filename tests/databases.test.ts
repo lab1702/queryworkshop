@@ -24,12 +24,12 @@ const file = (name: string): string => join(dir, name)
 const names = async (): Promise<string[]> => (await session.catalog()).map((database) => database.name)
 
 /**
- * Starts a query that runs until cancelled, and resolves once it is under way.
+ * Starts a query that runs until cancelled, or for half a minute or so, and resolves once it is under way.
  * The run's own promise is wrapped, because an async function would wait for it.
  */
 async function startSlowQuery(tabId: string): Promise<{ done: Promise<void> }> {
   const running = session.run(
-    { type: 'run', tabId, runId: 'slow', sql: 'select count(*) from range(100000000000) t(i) where i % 7 = 3' },
+    { type: 'run', tabId, runId: 'slow', sql: 'select count(*) from range(10000000000) t(i) where i % 7 = 3' },
     () => undefined
   )
   slowQueries.push(running)
@@ -440,7 +440,7 @@ describe('detach', () => {
         type: 'run',
         tabId: 'roamer',
         runId: 'roamer',
-        sql: 'use sales; select count(*) from range(100000000000) t(i) where i % 7 = 3'
+        sql: 'use sales; select count(*) from range(10000000000) t(i) where i % 7 = 3'
       },
       (event) => events.push(event)
     )

@@ -172,7 +172,7 @@ describe('Querywright', () => {
   })
 
   it('cancels a long query from the toolbar', async () => {
-    await replaceScript('select count(*) from range(100000000000) t(i) where i % 7 = 3')
+    await replaceScript('select count(*) from range(10000000000) t(i) where i % 7 = 3')
     await page.keyboard.press('F5')
     await page.locator('.status-bar', { hasText: 'Executing query' }).waitFor()
     await page.getByRole('button', { name: 'Cancel Executing Query' }).click()
@@ -180,7 +180,7 @@ describe('Querywright', () => {
   })
 
   it('cancels a long query with Alt+Break, and from the Query menu', async () => {
-    await replaceScript('select count(*) from range(100000000000) t(i) where i % 7 = 3')
+    await replaceScript('select count(*) from range(10000000000) t(i) where i % 7 = 3')
     await page.keyboard.press('F5')
     await page.locator('.status-bar', { hasText: 'Executing query' }).waitFor()
     // The Break key is called Pause when it is pressed without Ctrl.

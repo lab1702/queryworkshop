@@ -12,7 +12,11 @@ const started: Promise<void>[] = []
 
 type RunEnd = Extract<RunEvent, { type: 'runEnd' }>
 
-const SLOW = 'select count(*) from range(100000000000) t(i) where i % 7 = 3'
+/**
+ * Runs for half a minute or so, longer than a test may take. It does end, so that a cancel that is lost
+ * fails its test instead of holding up every test after it.
+ */
+const SLOW = 'select count(*) from range(10000000000) t(i) where i % 7 = 3'
 
 /** Starts a run without waiting for it. What it emits is in `events` once `done` resolves. */
 function start(tabId: string, runId: string, sql: string, emit?: (event: RunEvent) => void): { events: RunEvent[]; done: Promise<void> } {

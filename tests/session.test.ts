@@ -597,7 +597,7 @@ describe('EngineSession.run', () => {
     const target = await open()
     const events: RunEvent[] = []
     const running = target.run(
-      { type: 'run', tabId: 'tab', runId: 'slow', sql: 'select count(*) from range(100000000000) t(i) where i % 7 = 3' },
+      { type: 'run', tabId: 'tab', runId: 'slow', sql: 'select count(*) from range(10000000000) t(i) where i % 7 = 3' },
       (event) => events.push(event)
     )
     await new Promise((resolve) => setTimeout(resolve, 150))
@@ -620,7 +620,7 @@ describe('EngineSession.run', () => {
     await run(target, 'create temp table keep_me(a int)')
     const events: RunEvent[] = []
     const running = target.run(
-      { type: 'run', tabId: 'tab', runId: 'slow', sql: 'select count(*) from range(100000000000) t(i) where i % 7 = 3' },
+      { type: 'run', tabId: 'tab', runId: 'slow', sql: 'select count(*) from range(10000000000) t(i) where i % 7 = 3' },
       (event) => events.push(event)
     )
     await new Promise((resolve) => setTimeout(resolve, 150))
@@ -638,7 +638,7 @@ describe('EngineSession.run', () => {
     expect(target.tabDatabaseList()).toEqual([{ tabId: 'tab', database: 'memory' }])
     const events: RunEvent[] = []
     const running = target.run(
-      { type: 'run', tabId: 'tab', runId: 'slow', sql: 'use other; select count(*) from range(100000000000) t(i) where i % 7 = 3', database: 'memory' },
+      { type: 'run', tabId: 'tab', runId: 'slow', sql: 'use other; select count(*) from range(10000000000) t(i) where i % 7 = 3', database: 'memory' },
       (event) => events.push(event)
     )
     await new Promise((resolve) => setTimeout(resolve, 150))
@@ -676,7 +676,7 @@ describe('EngineSession.run', () => {
     const target = await open()
     const events: RunEvent[] = []
     const running = target.run(
-      { type: 'run', tabId: 'tab', runId: 'slow', sql: 'select count(*) from range(100000000000) t(i) where i % 7 = 3' },
+      { type: 'run', tabId: 'tab', runId: 'slow', sql: 'select count(*) from range(10000000000) t(i) where i % 7 = 3' },
       (event) => events.push(event)
     )
     await new Promise((resolve) => setTimeout(resolve, 150))

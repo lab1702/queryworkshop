@@ -173,7 +173,7 @@ describe('closing the app', () => {
 
   it('asks before closing with a query running, also on quitting, and closes on Close Anyway', async () => {
     await launch(0, 0, 1)
-    await typeScript('select count(*) from range(100000000000) a, range(1000) b')
+    await typeScript('select count(*) from range(10000000000) t(i) where i % 7 = 3')
     await page.keyboard.press('F5')
     await page.locator('.status-bar', { hasText: 'Executing query…' }).waitFor()
     const question = { message: 'Close Querywright?', detail: '1 query window is running a query. It will be cancelled.' }

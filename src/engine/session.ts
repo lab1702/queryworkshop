@@ -68,6 +68,9 @@ import type {
 /** Rows kept per result set. Paging past this is future work; hitting it is reported. */
 export const DEFAULT_ROW_LIMIT = 200_000
 
+/** How often a cancelled run's query is interrupted again until it has ended: see `stoppable`. */
+const INTERRUPT_AGAIN_MS = 10
+
 const NUMERIC_TYPES = new Set<DuckDBTypeId>([
   DuckDBTypeId.TINYINT,
   DuckDBTypeId.SMALLINT,
@@ -618,6 +621,8 @@ interface ActiveRun {
   /** Set when the tab was closed mid-run; the connection is dropped once the run ends. */
   closeWhenDone: boolean
   connection?: DuckDBConnection
+  /** Set while the query a cancel must stop is under way: interrupts it until it has ended. See `stoppable`. */
+  stop?: () => void
   /** Resolves when the run has ended and its tab is free again. */
   finished: Promise<void>
   finish: () => void
@@ -1316,12 +1321,17 @@ export class EngineSession {
             }
             // Forgotten before it runs: one that fails part way may still have made or dropped a macro.
             if (mayChangeTemporaryMacros(prepared.statementType, text)) this.temporaryMacros.delete(connection)
-            const result = await prepared.stream()
+            const result = await this.stoppable(run, connection, () => prepared.stream())
             let outcome: ResultOutcome = 'whole'
             try {
               outcome = await this.emitResult(result, run, scope, nextResultId, emit, info, { source, zone, changing })
               if (result.returnType === ResultReturnType.QUERY_RESULT) nextResultId++
             } finally {
+              // A query that DuckDB began after the cancel came, and so was not interrupted, has given no row yet:
+              // closed as it is, its result has DuckDB run all of the query first, on this thread, where nothing
+              // else can happen meanwhile. Interrupted, it is closed at once. Not a statement that changes data,
+              // whose change closing the result commits.
+              if (run.cancelled && !changing) connection.interrupt()
               // An unread streaming result blocks its connection until closed.
               result.closeSync()
             }
@@ -1664,7 +1674,11 @@ export class EngineSession {
         const sequences = await this.temporarySequences(connection)
         await connection.run('BEGIN TRANSACTION READ ONLY')
         try {
-          rows = (await prepared.run()).rowsChanged
+          // A cancel that came while the sequences were read or the transaction begun interrupted one of
+          // those, or nothing at all: it must still stop the save before it starts. The ROLLBACK below ends
+          // the transaction, and the part file is deleted.
+          if (run.cancelled) return { rows: 0, cancelled: true }
+          rows = (await this.stoppable(run, connection, () => prepared.run())).rowsChanged
         } catch (error) {
           if (!run.cancelled && /read-only mode/i.test(errorText(error))) {
             throw new Error('This query changes something when it runs, so it cannot be run again to save as Parquet. Save the result as CSV or JSON.')
@@ -1677,6 +1691,9 @@ export class EngineSession {
           }
           throw error
         } finally {
+          // From here a cancel has nothing left to stop, and it must not interrupt the ROLLBACK: the
+          // window would be left inside a read-only transaction it never began.
+          run.connection = undefined
           await connection.run('ROLLBACK').catch(() => {})
         }
         if (!run.cancelled && (await this.temporarySequences(connection)) !== sequences) {
@@ -1810,17 +1827,13 @@ export class EngineSession {
     }
     const run = this.runs.get(tabId)
     if (!run || run.runId !== runId) return
-    run.cancelled = true
-    run.connection?.interrupt()
+    this.stopRun(run)
   }
 
   /** Cancels every running query but keeps the tabs' connections. */
   cancelAll(): void {
     for (const waiting of this.waiting.keys()) waiting.cancelled = true
-    for (const run of this.runs.values()) {
-      run.cancelled = true
-      run.connection?.interrupt()
-    }
+    for (const run of this.runs.values()) this.stopRun(run)
   }
 
   /** Drops the tab's connection, cancelling whatever it is running first. */
@@ -1841,11 +1854,20 @@ export class EngineSession {
     const run = this.runs.get(tabId)
     if (run) {
       run.closeWhenDone = true
-      run.cancelled = true
-      run.connection?.interrupt()
+      this.stopRun(run)
     } else {
       this.dropConnection(tabId)
     }
+  }
+
+  /**
+   * Marks a run cancelled, and interrupts whatever its connection is running. The run looks at the mark
+   * before each query of the user's, and `stoppable` goes on interrupting one that has been started.
+   */
+  private stopRun(run: ActiveRun): void {
+    run.cancelled = true
+    run.connection?.interrupt()
+    run.stop?.()
   }
 
   /** Lists user databases with their tables, views and columns, and their macros. */
@@ -2364,6 +2386,33 @@ export class EngineSession {
       }
     } catch {
       return []
+    }
+  }
+
+  /**
+   * Runs `query`, a query of the user's or one as long, that a cancel of `run` must stop. DuckDB forgets
+   * an interrupt that comes before a query has begun, and a query begins only when one of the threads Node
+   * runs such work on takes it up: that may be a while after it was asked for, seconds when other query
+   * windows' queries keep those threads busy. So once the run is cancelled, whether before the query was
+   * asked for or while it runs, its connection is interrupted again and again until the query has ended.
+   * Nothing else is asked of the connection meanwhile, and an interrupt that comes after the query has
+   * ended is forgotten as the next one begins. A query whose result is streamed may be handed over as soon
+   * as it has begun, with the rest of it to run as its rows are read: `run` sees to that one as it closes it.
+   */
+  private async stoppable<T>(run: ActiveRun, connection: DuckDBConnection, query: () => Promise<T>): Promise<T> {
+    let timer: ReturnType<typeof setInterval> | undefined
+    const stop = (): void => {
+      connection.interrupt()
+      timer ??= setInterval(() => connection.interrupt(), INTERRUPT_AGAIN_MS)
+    }
+    run.stop = stop
+    try {
+      const running = query()
+      if (run.cancelled) stop()
+      return await running
+    } finally {
+      run.stop = undefined
+      clearInterval(timer)
     }
   }
 
