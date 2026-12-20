@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useReducer, useRef, useState } from 'rea
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { fileKind, fileName, previewScript, savedText } from '../../shared/files'
 import { sameStamp } from '../../shared/protocol'
+import { trimBlanks } from '../../shared/tokens'
 import type { AppCommand, AttachResult, ExportResult } from '../../shared/protocol'
 import { exportEnd, exportRows, exportStart, formatOf, parquetNotice, savedNotice } from '../../shared/results'
 import { Editor } from './components/Editor'
@@ -61,6 +62,12 @@ const MIN_DOCUMENT_WIDTH = 260
 const SPLITTER_STEP = 10
 /** Rows written to a file per message to the main process. */
 const EXPORT_CHUNK_ROWS = 5000
+/**
+ * How long closing a query window waits for the engine to say whether it is inside a transaction,
+ * as just after a reload, before it asks the user without knowing. As long as the main process
+ * waits for the page's answer when the app is closed.
+ */
+const TRANSACTIONS_WAIT_MS = 2000
 
 /** What is said when a query window's text did not fit in the space kept between sessions. */
 const STORAGE_FULL: Notice = {
@@ -356,6 +363,9 @@ export function recentAttachMode(launched: boolean, wasReadOnly: boolean): 'open
 export function App() {
   const [state, dispatch] = useReducer(reducer, undefined, initialState)
   const stateRef = useRef<AppState>(state)
+  // The windows the page started with. Only these can have a connection the engine kept from an
+  // earlier page; a window made since has an id the engine has never seen.
+  const startingTabIds = useRef(new Set(state.tabs.map((t) => t.id)))
   stateRef.current = state
   const editorRef = useRef<EditorHandle>(null)
   const documentRef = useRef<HTMLDivElement>(null)
@@ -599,16 +609,32 @@ export function App() {
   const tabKeys = useRef<TabKeys | null>(null)
 
   /**
-   * Resolves once the engine has said which query windows are inside a transaction, which it
-   * does as the page connects, or once there is no engine to have kept one.
+   * Resolves to true once the engine has said which query windows are inside a transaction, which
+   * it does as the page connects, or once there is no engine to have kept one. It may not say for
+   * a while: it says so once its database is open and the work of the page before this one has
+   * let go, which a long Parquet save or the opening of a database can put off. Resolves to false
+   * after TRANSACTIONS_WAIT_MS, so that closing a window is not put off for good, nor with nothing
+   * to show for it.
    */
   const transactionsWaiting = useRef<(() => void)[]>([])
   useEffect(() => {
     if (state.transactionsKnown) for (const resolve of transactionsWaiting.current.splice(0)) resolve()
   }, [state.transactionsKnown])
   const transactionsHeard = useCallback(
-    (): Promise<void> =>
-      stateRef.current.transactionsKnown ? Promise.resolve() : new Promise((resolve) => transactionsWaiting.current.push(resolve)),
+    (): Promise<boolean> =>
+      stateRef.current.transactionsKnown
+        ? Promise.resolve(true)
+        : new Promise((resolve) => {
+            const heard = (): void => {
+              clearTimeout(timer)
+              resolve(true)
+            }
+            const timer = setTimeout(() => {
+              transactionsWaiting.current = transactionsWaiting.current.filter((waiting) => waiting !== heard)
+              resolve(false)
+            }, TRANSACTIONS_WAIT_MS)
+            transactionsWaiting.current.push(heard)
+          }),
     []
   )
 
@@ -621,13 +647,16 @@ export function App() {
       closing.current.add(tabId)
       try {
         // After a reload the engine may have kept a transaction for this window, which it says
-        // as the page connects. Until it has, the window's warnings would leave that out.
-        await transactionsHeard()
+        // as the page connects. Until it has, the window's warnings would leave that out. One that
+        // has run something here was told at the end of the run, and the engine's word is not for it;
+        // nor is it for one made since the page started.
+        const heard = tab.runId !== null || !startingTabIds.current.has(tabId) || (await transactionsHeard())
         const known = stateRef.current.tabs.find((t) => t.id === tabId)
         if (!known) return
         // Its running query, export and open transaction go with its connection, as when the app
-        // is closed, and are asked about as they are then.
-        const warnings = tabCloseWarnings(known)
+        // is closed, and are asked about as they are then. Not heard in time, the user is told
+        // that it may have a transaction, rather than kept waiting or told nothing.
+        const warnings = tabCloseWarnings(known, heard)
         if (warnings.length > 0 && !(await window.querywright.confirmClose(known.title, warnings))) return
         // A query that was never a file is closed without asking, as before; its text is only a scratch pad.
         const asked = stateRef.current.tabs.find((t) => t.id === tabId)
@@ -1113,7 +1142,7 @@ export function App() {
         case 'estimatedPlan': {
           if (tab.status === 'running' || tab.exporting) return
           const sql = editorRef.current?.getRunText() ?? ''
-          if (sql.trim() === '') return
+          if (trimBlanks(sql) === '') return
           const runId = crypto.randomUUID()
           const plan = command === 'estimatedPlan' ? 'estimated' : actualPlanRef.current ? 'actual' : undefined
           dropRows(tab)
@@ -1220,8 +1249,8 @@ export function App() {
     window.querywright.onCloseRequested(() => {
       // What was typed a moment ago is kept first, or is known not to fit.
       editorRef.current?.flushSaves()
-      // Null while the engine has not said which windows are inside a transaction, as just
-      // after a reload: the main process then asks the engine, which knows.
+      // While the engine has not said which windows are inside a transaction, as just after a
+      // reload, the answer says so: the main process asks the engine for those, which knows.
       return pageCloseRisks(stateRef.current)
     })
   }, [])

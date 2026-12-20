@@ -17,10 +17,10 @@ async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
 }
 
 /**
- * Says what closing would lose. Null until the page has loaded far enough to know, and it may
- * answer null itself while it has not yet heard from the engine.
+ * Says what closing would lose. Null until the page has loaded far enough to know. While the
+ * page has not yet heard from the engine, its answer says that it cannot count the transactions.
  */
-let reportCloseRisks: (() => CloseRisks | null) | null = null
+let reportCloseRisks: (() => CloseRisks) | null = null
 
 const api: QuerywrightApi = {
   platform: process.platform,

@@ -233,8 +233,20 @@ describe('a page that connects to an engine', () => {
   })
 
   it('is asked through the engine while it answers null', () => {
-    expect(source).toMatch(/done\(isCloseAnswer\(risks\) \? readCloseRisks\(risks\) : engineRisks\(\)\)/)
-    expect(preloadSource).toMatch(/let reportCloseRisks: \(\(\) => CloseRisks \| null\) \| null = null/)
+    expect(source).toMatch(/if \(!isCloseAnswer\(risks\)\) return done\(engineRisks\(\)\)/)
+  })
+
+  it('still says what else it has while it does not know, and the engine adds the transactions', () => {
+    // It used to answer null then, and only the engine was asked: unsaved windows went unmentioned.
+    expect(preloadSource).toMatch(/let reportCloseRisks: \(\(\) => CloseRisks\) \| null = null/)
+    const asking = part(/function closeRisks[\s\S]*?\n\}/)
+    expect(asking).toMatch(/const page = readCloseRisks\(risks\)/)
+    expect(asking).toMatch(
+      /done\(page\.transactionsUnknown \? engineRisks\(\)\.then\(\(kept\) => withEngineRisks\(page, kept\)\) : page\)/
+    )
+    // Where the engine does not answer either, the user is told that transactions are not known.
+    const ask = part(/async function askToClose[\s\S]*?\n\}/)
+    expect(ask).toMatch(/if \(risks === null\) warnings\.unshift\(NO_ANSWER_WARNING\)\s*else if \(risks\.transactionsUnknown\) warnings\.unshift\(NO_ENGINE_ANSWER_WARNING\)/)
   })
 })
 

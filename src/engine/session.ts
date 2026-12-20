@@ -44,7 +44,7 @@ import type { DuckDBDataChunk, DuckDBPreparedStatement, DuckDBType, DuckDBValue,
 import { joinScript, splitBatches, splitScript } from '../shared/batches'
 import { PREVIEW_ROWS } from '../shared/files'
 import { estimateOf, firstWord, leadingWords, planFromExplain, planFromProfile, splitStatements } from '../shared/plans'
-import { sameTokens } from '../shared/tokens'
+import { sameTokens, trimBlanks, withoutBlanks } from '../shared/tokens'
 import type {
   AttachResult,
   CatalogDatabase,
@@ -907,8 +907,7 @@ async function schemaIsDatabase(connection: DuckDBConnection, schema: string): P
 async function formatted(connection: DuckDBConnection, sql: string): Promise<string> {
   const result = ((await connection.runAndReadAll('SELECT system.main.duckdb_format_sql($1)', [sql])).getRowsJson() as CellValue[][])[0]?.[0]
   if (typeof result !== 'string') return sql
-  const squeezed = (text: string): string => text.replace(/\s+/g, '')
-  return sameTokens(sql, result) && squeezed(sql) === squeezed(result) ? result.trim() : sql
+  return sameTokens(sql, result) && withoutBlanks(sql) === withoutBlanks(result) ? trimBlanks(result) : sql
 }
 
 /**

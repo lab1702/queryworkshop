@@ -7,7 +7,7 @@ import { complete } from '../src/shared/completion'
 import type { CompletionContext, CompletionItem } from '../src/shared/completion'
 import { estimateOf, firstWord, planFromProfile, splitStatements } from '../src/shared/plans'
 import type { RunEvent } from '../src/shared/protocol'
-import { trimBlanks, trimBlanksStart } from '../src/shared/tokens'
+import { trimBlanks, trimBlanksStart, withoutBlanks } from '../src/shared/tokens'
 
 let dir: string
 let session: EngineSession
@@ -160,5 +160,13 @@ describe('the zero-width spaces DuckDB reads as blanks', () => {
     const rolledBack = await run('\u200bROLLBACK', 'A')
     expect(end(rolledBack).status).toBe('ok')
     expect(await session.openTransaction('A')).toBe(false)
+  })
+})
+
+describe('withoutBlanks', () => {
+  it('takes out the blanks DuckDB skips, zero-width ones too, and keeps the ones it does not skip', () => {
+    expect(withoutBlanks('select\u200b 1,\u00a0\t2\r\n\u2060')).toBe('select1,2')
+    // DuckDB reads U+2028, U+2029 and U+1680 as text, not as blanks.
+    expect(withoutBlanks('a\u2028b\u2029c\u1680d')).toBe('a\u2028b\u2029c\u1680d')
   })
 })

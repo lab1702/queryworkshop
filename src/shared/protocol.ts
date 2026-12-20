@@ -254,7 +254,8 @@ export type EngineEvent =
    * The query windows that are inside a transaction, said to a page as it connects, also when
    * there are none. A page that was reloaded has the windows it had, and the engine still has
    * their connections and what they left open; the page would otherwise not know until a
-   * window's next run ended. Until it has been told, it cannot say what closing would lose.
+   * window's next run ended. Until it has been told, it cannot say which of its windows
+   * closing would roll back.
    */
   | { type: 'transactions'; tabIds: string[] }
   /**
@@ -410,10 +411,11 @@ export interface QuerywrightApi {
   onEngineExited(callback: () => void): void
   /**
    * Sets what answers the main process when it asks, before the window closes,
-   * what closing would lose. Null when the page cannot say yet: the engine is
-   * asked instead.
+   * what closing would lose. While the page has not yet heard from the engine
+   * which of its query windows are inside a transaction, the answer says so,
+   * and the engine is asked for those.
    */
-  onCloseRequested(report: () => CloseRisks | null): void
+  onCloseRequested(report: () => CloseRisks): void
 }
 
 /** `window.postMessage` marker the preload uses to hand the engine port to the page. */

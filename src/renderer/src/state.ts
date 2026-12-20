@@ -429,22 +429,37 @@ export function closeRisks(tabs: QueryTab[]): CloseRisks {
 }
 
 /**
- * What closing the app now would lose, as the page answers the main process: null while the
- * engine has not yet said which query windows are inside a transaction. The main process then
- * asks the engine, which knows, instead of being told that nothing is at risk.
+ * What closing the app now would lose, as the page answers the main process. While the engine
+ * has not yet said which query windows are inside a transaction, the answer says so: the main
+ * process then asks the engine for those, and is still told of the rest, such as the windows
+ * whose changes were not kept.
  */
-export function pageCloseRisks(state: AppState): CloseRisks | null {
-  return state.transactionsKnown ? closeRisks(state.tabs) : null
+export function pageCloseRisks(state: AppState): CloseRisks {
+  const risks = closeRisks(state.tabs)
+  return state.transactionsKnown ? risks : { ...risks, transactionsUnknown: true }
 }
+
+/**
+ * Said of a query window that is closed before the engine has said whether it is inside a
+ * transaction, and that has not run anything in this page to say so itself.
+ */
+export const UNKNOWN_TRANSACTION_WARNING =
+  'The database engine has not yet said whether this query window has an open transaction. If it has, it will be rolled back.'
 
 /**
  * What closing one query window now would lose, in the words used when the
  * app is closed: its running query or the work in its open transaction, which
  * go with its connection. Its text is not on the list: closing a window that
- * is not on a file has always let its text go without asking.
+ * is not on a file has always let its text go without asking. `transactionsKnown`
+ * false says that the engine has not yet said which windows it kept a transaction
+ * for, as just after a reload.
  */
-export function tabCloseWarnings(tab: QueryTab): string[] {
-  return closeWarnings({ ...closeRisks([tab]), unsaved: [] })
+export function tabCloseWarnings(tab: QueryTab, transactionsKnown = true): string[] {
+  const warnings = closeWarnings({ ...closeRisks([tab]), unsaved: [] })
+  // A window that has run something here was told at the end of that run, and one that is
+  // running is warned of already.
+  if (!transactionsKnown && !tab.transaction && tab.runId === null) warnings.push(UNKNOWN_TRANSACTION_WARNING)
+  return warnings
 }
 
 export interface SavedDatabase {

@@ -1,6 +1,6 @@
 // A query window whose file a failed save left incomplete, what the page says closing would lose
-// before the engine has told it of the transactions it kept, Ctrl+R with the keyboard on the
-// splitter, and a database the app is given to open.
+// before the engine has told it of the transactions it kept, and closing one window then, Ctrl+R
+// with the keyboard on the splitter, and a database the app is given to open.
 /// <reference path="../src/renderer/src/env.d.ts" />
 // The page module brings in the editor, which loads its worker as Vite does.
 /// <reference types="vite/client" />
@@ -8,13 +8,17 @@ import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   closeRisks,
+  forgetSql,
   incompleteTabFile,
   initialState,
   pageCloseRisks,
   reducer,
   refreshableFile,
   savedTabFile,
-  saveTabs
+  saveSql,
+  saveTabs,
+  tabCloseWarnings,
+  UNKNOWN_TRANSACTION_WARNING
 } from '../src/renderer/src/state'
 import type { AppState, QueryTab, TabFile } from '../src/renderer/src/state'
 import type { EngineEvent } from '../src/shared/protocol'
@@ -104,12 +108,28 @@ describe('what the page says closing would lose', () => {
     return engine(state, { type: 'ready', duckdbVersion: 'v1', database: 'memory' })
   }
 
-  it('is nothing the page can say until the engine has told it of the transactions it kept', () => {
+  it('says the transactions are not known until the engine has told it of those it kept', () => {
     const state = restored()
     expect(state.transactionsKnown).toBe(false)
-    expect(pageCloseRisks(state)).toBeNull()
+    expect(pageCloseRisks(state)).toEqual({ ...closeRisks(state.tabs), transactionsUnknown: true })
     const told = engine(state, { type: 'transactions', tabIds: ['kept'] })
     expect(pageCloseRisks(told)).toEqual({ ...closeRisks(told.tabs), transactions: 1 })
+    expect(pageCloseRisks(told).transactionsUnknown).toBeUndefined()
+  })
+
+  it('still names the windows whose changes were not kept before the engine has told it', () => {
+    // It used to answer null then, and the main process, asking only the engine, said nothing of them.
+    vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => {
+      throw new Error('full')
+    })
+    expect(saveSql('kept', 'select 1;')).toBe(false)
+    try {
+      const state = reducer(restored(), { type: 'tabDirty', tabId: 'kept', dirty: true })
+      const title = state.tabs.find((tab) => tab.id === 'kept')!.title
+      expect(pageCloseRisks(state)).toMatchObject({ unsaved: [title], transactionsUnknown: true })
+    } finally {
+      forgetSql('kept')
+    }
   })
 
   it('is what the page has once it is told that none are in one', () => {
@@ -126,9 +146,39 @@ describe('what the page says closing would lose', () => {
   it('goes to the main process through the page state, and a window waits for it before it is closed', () => {
     expect(appSource).toMatch(/onCloseRequested\(\(\) => \{[\s\S]*?return pageCloseRisks\(stateRef\.current\)/)
     const closing = part(/const closeTab = useCallback\([\s\S]*?\n {2}\)\n/)
-    expect(closing).toMatch(/await transactionsHeard\(\)\s*const known = stateRef\.current\.tabs\.find\(\(t\) => t\.id === tabId\)/)
-    expect(closing).toMatch(/const warnings = tabCloseWarnings\(known\)/)
+    expect(closing).toMatch(
+      /const heard = tab\.runId !== null \|\| !startingTabIds\.current\.has\(tabId\) \|\| \(await transactionsHeard\(\)\)\s*const known = stateRef\.current\.tabs\.find\(\(t\) => t\.id === tabId\)/
+    )
+    expect(closing).toMatch(/const warnings = tabCloseWarnings\(known, heard\)/)
     expect(appSource).toMatch(/if \(state\.transactionsKnown\) for \(const resolve of transactionsWaiting\.current\.splice\(0\)\) resolve\(\)/)
+  })
+
+  it('is not waited for when a window made since the page started is closed', () => {
+    // Its id is new, so the engine cannot have kept a connection or transaction for it.
+    expect(appSource).toMatch(/const startingTabIds = useRef\(new Set\(state\.tabs\.map\(\(t\) => t\.id\)\)\)/)
+    expect(appSource).not.toMatch(/startingTabIds\.current\.(add|delete|clear)\(/)
+  })
+
+  it('is waited for only so long when a window is closed', () => {
+    // It used to be waited for with no end, and closing the window did nothing, without a word, until it came.
+    const waiting = part(/const transactionsHeard = useCallback\([\s\S]*?\n {2}\)\n/)
+    expect(waiting).toMatch(/setTimeout\(\(\) => \{[\s\S]*?resolve\(false\)\s*\}, TRANSACTIONS_WAIT_MS\)/)
+    expect(appSource).toMatch(/const TRANSACTIONS_WAIT_MS = \d+/)
+  })
+})
+
+describe('a query window closed before the engine has said which windows are in a transaction', () => {
+  const tab = (fields: Partial<QueryTab>): QueryTab => ({ ...initialState().tabs[0], status: 'ok', ...fields })
+
+  it('warns that it may have one', () => {
+    expect(tabCloseWarnings(tab({}), false)).toEqual([UNKNOWN_TRANSACTION_WARNING])
+    expect(tabCloseWarnings(tab({}))).toEqual([])
+  })
+
+  it('says only what is known of one that has run something here, or is known to be in one', () => {
+    expect(tabCloseWarnings(tab({ runId: 'run' }), false)).toEqual([])
+    expect(tabCloseWarnings(tab({ transaction: true }), false)).toEqual(tabCloseWarnings(tab({ transaction: true })))
+    expect(tabCloseWarnings(tab({ transaction: true }), false)).not.toContain(UNKNOWN_TRANSACTION_WARNING)
   })
 })
 
@@ -152,5 +202,12 @@ describe('a database file the app is given to open', () => {
     expect(recentAttachMode(false, false)).toBe('open')
     expect(appSource).toMatch(/onOpenRecent\(\(path, launched\) => \{/)
     expect(appSource).toMatch(/attachDatabase\(path, recentAttachMode\(launched, recentReadOnly\(path\)\)\)/)
+  })
+})
+
+describe('an empty script', () => {
+  it('is known by the blanks DuckDB skips, not by JavaScript trim()', () => {
+    expect(appSource).toContain("if (trimBlanks(sql) === '') return")
+    expect(appSource).not.toMatch(/sql\.trim\(\) === ''/)
   })
 })

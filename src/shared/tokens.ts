@@ -66,6 +66,13 @@ export function trimBlanks(text: string): string {
   return rest.slice(0, end)
 }
 
+const ALL_BLANKS = new RegExp(`[${BLANKS}]+`, 'g')
+
+/** `text` with every blank DuckDB skips taken out, wherever it is. */
+export function withoutBlanks(text: string): string {
+  return text.replace(ALL_BLANKS, '')
+}
+
 /** True for a character that can go on a name: a letter, digit, `_` or `$`. */
 export function isWordChar(ch: string): boolean {
   return WORD_CHAR.test(ch)

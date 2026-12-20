@@ -3,7 +3,7 @@ import { stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, MessageChannelMain, nativeTheme, shell, utilityProcess } from 'electron'
 import type { IpcMainEvent, UtilityProcess } from 'electron'
-import { closeWarnings, isCloseAnswer, NO_RISKS, readCloseRisks } from '../shared/closing'
+import { closeWarnings, isCloseAnswer, NO_RISKS, readCloseRisks, withEngineRisks } from '../shared/closing'
 import type { CloseRisks } from '../shared/closing'
 import { MAX_RECENT_FILES } from '../shared/files'
 import { formatOf } from '../shared/results'
@@ -275,6 +275,13 @@ const NO_ANSWER_WARNING =
   'Querywright is not responding, so it cannot say what closing would lose. A query that is running will be cancelled, and an open transaction rolled back.'
 
 /**
+ * What is said when the page answered but could not count the transactions, as just after a
+ * reload, and the engine, which could, did not answer in time.
+ */
+const NO_ENGINE_ANSWER_WARNING =
+  'The database engine is not responding, so it cannot say which query windows have an open transaction. An open transaction will be rolled back.'
+
+/**
  * Asks the engine what closing would lose, for when the page cannot say. The engine
  * keeps the query windows' connections through a crash or a reload of the page,
  * with their transactions and the runs they started, until a new page connects.
@@ -289,8 +296,9 @@ async function engineRisks(): Promise<CloseRisks | null> {
 
 /**
  * Asks the page what closing would lose. Where the page is gone, has not loaded,
- * or cannot answer yet, the engine is asked instead. Resolves to null, not known,
- * if neither answers in time.
+ * or cannot answer yet, the engine is asked instead. A page that does not yet know
+ * which of its windows are inside a transaction says what else it has, and the
+ * engine is asked for those. Resolves to null, not known, if neither answers in time.
  */
 function closeRisks(window: BrowserWindow): Promise<CloseRisks | null> {
   const contents = window.webContents
@@ -307,9 +315,12 @@ function closeRisks(window: BrowserWindow): Promise<CloseRisks | null> {
     }
     const answered = (event: IpcMainEvent, question: unknown, risks: unknown): void => {
       if (event.sender !== contents || question !== id) return
-      // A page that is still starting answers null: it has not been told what it has open. So
-      // does one that has not yet heard from the engine which of its windows are in a transaction.
-      done(isCloseAnswer(risks) ? readCloseRisks(risks) : engineRisks())
+      // A page that is still starting answers null: it has not been told what it has open.
+      if (!isCloseAnswer(risks)) return done(engineRisks())
+      const page = readCloseRisks(risks)
+      // One that has not yet heard from the engine which of its windows are in a transaction, as
+      // just after a reload, has its unsaved windows to tell of all the same: the engine adds the rest.
+      done(page.transactionsUnknown ? engineRisks().then((kept) => withEngineRisks(page, kept)) : page)
     }
     const gone = (): void => done(engineRisks())
     // Not the same as nothing at risk: the user is asked, and may close anyway.
@@ -327,6 +338,7 @@ async function askToClose(window: BrowserWindow): Promise<boolean> {
     // Results the page is writing through this process are known here, not there.
     const warnings = closeWarnings({ ...(risks ?? NO_RISKS), exporting: (risks?.exporting ?? 0) + exportsOpenCount() })
     if (risks === null) warnings.unshift(NO_ANSWER_WARNING)
+    else if (risks.transactionsUnknown) warnings.unshift(NO_ENGINE_ANSWER_WARNING)
     if (warnings.length === 0 || window.isDestroyed()) return true
     if (window.isMinimized()) window.restore()
     const { response } = await dialog.showMessageBox(window, {

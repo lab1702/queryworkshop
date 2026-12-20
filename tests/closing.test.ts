@@ -6,7 +6,7 @@ import { DuckDBInstance } from '@duckdb/node-api'
 import { openTransaction, shutDown } from '../src/engine/closing'
 import { EngineSession } from '../src/engine/session'
 import type { EngineEvent, RunEvent } from '../src/shared/protocol'
-import { closeWarnings, NO_RISKS, readCloseRisks } from '../src/shared/closing'
+import { closeWarnings, NO_RISKS, readCloseRisks, withEngineRisks } from '../src/shared/closing'
 
 let session: EngineSession | undefined
 let dir: string | undefined
@@ -312,6 +312,48 @@ describe('readCloseRisks', () => {
       transactions: 1,
       unsaved: ['a.sql']
     })
+  })
+
+  it('keeps a page saying that it cannot count the transactions yet, and nothing else for it', () => {
+    expect(readCloseRisks({ ...NO_RISKS, unsaved: ['a.sql'], transactionsUnknown: true })).toEqual({
+      ...NO_RISKS,
+      unsaved: ['a.sql'],
+      transactionsUnknown: true
+    })
+    expect(readCloseRisks({ ...NO_RISKS, transactionsUnknown: 'yes' })).not.toHaveProperty('transactionsUnknown')
+    expect(readCloseRisks(NO_RISKS)).not.toHaveProperty('transactionsUnknown')
+  })
+})
+
+describe('withEngineRisks', () => {
+  const page = { running: 1, exporting: 0, transactions: 0, unsaved: ['big.sql'], transactionsUnknown: true as const }
+
+  it("keeps the page's unsaved windows and takes the transactions the engine kept", () => {
+    // The main process used to ask only the engine then, and big.sql was lost without a word.
+    expect(withEngineRisks(page, { running: 0, exporting: 1, transactions: 2, unsaved: [] })).toEqual({
+      running: 1,
+      exporting: 1,
+      transactions: 2,
+      unsaved: ['big.sql']
+    })
+  })
+
+  it('counts a window both know of once', () => {
+    expect(withEngineRisks({ ...page, transactions: 1 }, { running: 1, exporting: 0, transactions: 1, unsaved: [] })).toEqual({
+      running: 1,
+      exporting: 0,
+      transactions: 1,
+      unsaved: ['big.sql']
+    })
+  })
+
+  it('leaves the transactions not known when the engine did not answer', () => {
+    expect(withEngineRisks(page, null)).toEqual(page)
+  })
+
+  it('leaves alone a page that knew', () => {
+    const knew = { running: 0, exporting: 0, transactions: 1, unsaved: ['big.sql'] }
+    expect(withEngineRisks(knew, { running: 3, exporting: 3, transactions: 3, unsaved: [] })).toBe(knew)
   })
 })
 

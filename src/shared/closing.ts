@@ -12,6 +12,13 @@ export interface CloseRisks {
   transactions: number
   /** Titles of the query windows whose changes could not be kept for the next launch. */
   unsaved: string[]
+  /**
+   * Set by a page that has not yet heard from the engine which of its query windows are inside
+   * a transaction, as just after a reload: its count of them leaves out those the engine kept
+   * from the page before it. The rest it can say, and the engine is asked for the transactions.
+   * Still set when the engine did not answer either: then they are not known at all.
+   */
+  transactionsUnknown?: true
 }
 
 export const NO_RISKS: CloseRisks = { running: 0, exporting: 0, transactions: 0, unsaved: [] }
@@ -35,19 +42,39 @@ export function readCloseRisks(value: unknown): CloseRisks {
     transactions: count(answer.transactions),
     unsaved: Array.isArray(answer.unsaved)
       ? answer.unsaved.filter((title): title is string => typeof title === 'string')
-      : []
+      : [],
+    ...(answer.transactionsUnknown === true ? { transactionsUnknown: true } : {})
   }
 }
 
 /**
  * True when the page gave an answer at all. Its preload answers null until the
- * page has set up its own answer, as it has not while it starts, and the page
- * answers null until the engine has told it which of its query windows are
- * inside a transaction, as after a reload: that says nothing about what is at
- * risk, and the engine is asked instead.
+ * page has set up its own answer, as it has not while it starts: that says
+ * nothing about what is at risk, and the engine is asked instead. A page that
+ * has not yet heard from the engine which of its query windows are inside a
+ * transaction does answer, with what it knows: see withEngineRisks.
  */
 export function isCloseAnswer(value: unknown): boolean {
   return typeof value === 'object' && value !== null
+}
+
+/**
+ * Puts the engine's answer into the page's, for a page that could not count the transactions.
+ * The titles of windows whose changes were not kept are the page's alone. The engine counts the
+ * transactions, and the runs and Parquet saves, also those it still has from the page before
+ * this one; the page may know of a run or a save the engine has not been sent yet. Each count is
+ * the larger of the two, as one counts the same windows as the other: better a window warned of
+ * twice than one left out. Where the engine did not answer, the page's answer stays as it was,
+ * and still says that the transactions are not known.
+ */
+export function withEngineRisks(page: CloseRisks, engine: CloseRisks | null): CloseRisks {
+  if (!page.transactionsUnknown || engine === null) return page
+  return {
+    running: Math.max(page.running, engine.running),
+    exporting: Math.max(page.exporting, engine.exporting),
+    transactions: Math.max(page.transactions, engine.transactions),
+    unsaved: page.unsaved
+  }
 }
 
 /**

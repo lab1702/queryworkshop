@@ -77,7 +77,7 @@ describe('closing after the page crashed or while it loads', () => {
     const asking = part(/function closeRisks[\s\S]*?\n\}/)
     expect(asking).toMatch(/isCrashed\(\) \|\| contents\.isLoadingMainFrame\(\)\) return engineRisks\(\)/)
     expect(asking).toMatch(/const gone = \(\): void => done\(engineRisks\(\)\)/)
-    expect(asking).toMatch(/isCloseAnswer\(risks\) \? readCloseRisks\(risks\) : engineRisks\(\)/)
+    expect(asking).toMatch(/if \(!isCloseAnswer\(risks\)\) return done\(engineRisks\(\)\)/)
     expect(asking).not.toContain('NO_RISKS')
     const engine = part(/async function engineRisks[\s\S]*?\n\}/)
     expect(engine).toMatch(/askCloseRisks\(engine, CLOSE_ANSWER_MS\)/)
