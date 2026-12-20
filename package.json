@@ -20,7 +20,8 @@
     "icon": "electron scripts/icon.cjs",
     "dist": "electron-vite build && electron-builder",
     "dist:dir": "electron-vite build && electron-builder --dir",
-    "test:dist": "node scripts/test-dist.cjs"
+    "test:dist": "node scripts/test-dist.cjs",
+    "screenshot": "electron-vite build && node scripts/screenshot.mjs"
   },
   "dependencies": {
     "@duckdb/node-api": "2.0.1-r.1"

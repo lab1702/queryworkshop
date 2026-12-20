@@ -1,0 +1,58 @@
+# Keeps the screenshot at the top of the README up to date. After every push to
+# main that could change how the app looks, it builds the app, takes the
+# picture again (npm run screenshot) and commits it if it came out different.
+#
+# It runs on Windows, as the picture was first taken there: fonts differ from
+# one system to another, and a picture taken elsewhere would change every time.
+# A push made with the workflow's own token starts no other workflow, so the
+# commit does not start this one again.
+#
+# The actions are named by commit, not by a tag that can be moved; the tag each
+# commit is, is beside it.
+name: Screenshot
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'scripts/screenshot.mjs'
+      - 'package-lock.json'
+      - '.github/workflows/screenshot.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# One at a time, so that two pushes do not commit pictures over each other.
+concurrency:
+  group: screenshot
+  cancel-in-progress: false
+
+jobs:
+  screenshot:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run screenshot
+
+      - name: Commit the picture if it changed
+        shell: bash
+        run: |
+          if git diff --quiet -- docs/screenshot.png; then
+            echo "The screenshot is unchanged."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898299+github-actions[bot]@users.noreply.github.com'
+          git add docs/screenshot.png
+          git commit -m 'Take the README screenshot again'
+          git push origin HEAD:main

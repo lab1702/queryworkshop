@@ -1,5 +1,7 @@
 # Querywright
 
+![Querywright with a query in the editor and its estimated plan underneath](docs/screenshot.png)
+
 A SQL IDE for DuckDB, for people who are used to SQL Server Management Studio: Object
 Explorer on the left, tabbed query windows, F5 to execute, Results and Messages
 underneath, and a status bar that tells you what happened.
@@ -137,7 +139,11 @@ npm run dev        # run the app with hot reload
 npm test           # unit tests: the engine and everything else that runs without a window
 npm run test:e2e   # builds, launches the app, and drives it
 npm run typecheck
+npm run screenshot # builds, and takes docs/screenshot.png again
 ```
+
+The screenshot at the top of this file is taken again on Windows after every
+push to main that changes `src/`, and committed when it came out different.
 
 ## Installers
 
