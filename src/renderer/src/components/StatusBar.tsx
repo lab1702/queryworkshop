@@ -7,6 +7,11 @@ interface Props {
   notice: Notice | null
   /** True while Tab moves out of the editor and does not indent. */
   tabMovesFocus: boolean
+  /**
+   * The database the query window is switching to while a run waits for that, which can take
+   * seconds. Undefined when no run waits.
+   */
+  waitingFor?: string
 }
 
 function clock(ms: number): string {
@@ -33,7 +38,7 @@ function statusText(engine: EngineInfo, tab: QueryTab): string {
 }
 
 /** The yellow SSMS-style bar under the query window. */
-export function StatusBar({ engine, tab, notice, tabMovesFocus }: Props) {
+export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor }: Props) {
   const running = tab.status === 'running'
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -45,12 +50,20 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus }: Props) {
 
   const elapsed = running && tab.startedAt !== null ? Math.max(0, now - tab.startedAt) : tab.elapsedMs
   const rows = tab.results.reduce((sum, result) => sum + result.rowCount, 0)
+  // A run that waits is said for as long as it waits, over news that is only for a moment. A
+  // problem, such as a switch before the last one failing, is said over it until the next action.
+  const shown = notice?.error || waitingFor === undefined ? notice : null
+  const text = shown
+    ? shown.text
+    : waitingFor !== undefined
+      ? `Waiting for this query window to switch to "${waitingFor}".`
+      : statusText(engine, tab)
 
   return (
     <div className={`status-bar status-${notice?.error ? 'error' : tab.status}`}>
       {/* Only the state is a live region: the clock and row count change too often to announce. */}
-      <span className="status-text" role="status" title={notice?.detail}>
-        {notice ? notice.text : statusText(engine, tab)}
+      <span className="status-text" role="status" title={shown?.detail}>
+        {text}
       </span>
       <span className="status-spacer" />
       {/* Said for as long as it is so, whatever else the bar has to say meanwhile. */}

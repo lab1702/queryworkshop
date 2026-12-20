@@ -3,7 +3,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerE
 import { fileKind, fileName, previewScript, savedText } from '../../shared/files'
 import { sameStamp } from '../../shared/protocol'
 import { trimBlanks } from '../../shared/tokens'
-import type { AppCommand, AttachResult, ExportResult } from '../../shared/protocol'
+import type { AppCommand, AttachResult, ExportResult, RunRequest } from '../../shared/protocol'
 import { exportEnd, exportRows, exportStart, formatOf, parquetNotice, savedNotice } from '../../shared/results'
 import { Editor } from './components/Editor'
 import type { EditorHandle } from './components/Editor'
@@ -14,6 +14,8 @@ import { StatusBar } from './components/StatusBar'
 import { engine } from './engineClient'
 import { letterOf } from './keys'
 import { clearRecent, forgetRecent, noteDatabase, noteRecent, noteScript, publishRecent, recentKind, recentReadOnly } from './recent'
+import { databaseSwitches } from './switches'
+import type { SwitchResult } from './switches'
 import { currentTheme, onThemeChange } from './theme'
 import { inTurns } from './turns'
 import {
@@ -333,17 +335,14 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
 
 /**
  * What to say once a database file is open: that it was opened, or was open already, and if the
- * query window could not be put in it, why. `moved` is null when the window was not to be moved.
+ * query window could not be put in it, why. `moved` is null when the window was not to be moved,
+ * and says it was closed when it was closed before it could be.
  */
-export function attachNotice(
-  path: string,
-  result: AttachResult,
-  moved: { name: string } | { error: string } | null
-): Notice {
+export function attachNotice(path: string, result: AttachResult, moved: SwitchResult | null): Notice {
   const opened = result.alreadyAttached
     ? `"${result.name}" is already open${result.readOnly ? ' (read-only)' : ''}`
     : `Opened "${result.name}"${result.readOnly ? ' read-only' : ''}`
-  if (!moved || 'name' in moved) return { text: `${opened}.`, error: false }
+  if (!moved || !('error' in moved)) return { text: `${opened}.`, error: false }
   // Not told as a file that could not be opened: it is open, and the Object Explorer shows it. Only
   // the query window stays where it was, as one in a failed transaction that has not been rolled back does.
   const text = `${opened}, but this query window stays in its current database: ${moved.error.split('\n')[0]}`
@@ -638,6 +637,41 @@ export function App() {
     []
   )
 
+  /**
+   * The database last chosen for each query window that has a switch the engine has not answered
+   * yet, which the dropdown shows meanwhile. The engine makes a switch in turn with its other work
+   * on databases, such as opening a large file for another window, so that can take seconds.
+   */
+  const [switching, setSwitching] = useState<ReadonlyMap<string, string>>(() => new Map())
+  /** Every move of a query window's database goes through here: see `useTabDatabase`. */
+  const switches = useRef(
+    databaseSwitches((tabId, chosen) =>
+      setSwitching((now) => {
+        const next = new Map(now)
+        if (chosen === null) next.delete(tabId)
+        else next.set(tabId, chosen)
+        return next
+      })
+    )
+  )
+  /**
+   * The run of each query window that waits for its database switches to be over, as when F5 is
+   * pressed just after a database is chosen. One at a time: pressing F5 again meanwhile sends no
+   * second run. Taken out when the run is called off or its window is closed, and then not run.
+   */
+  const waitingRuns = useRef(new Map<string, object>())
+  /**
+   * The query windows with a run waiting, which the status bar says for as long as it waits: that
+   * can be seconds, longer than a notice is shown.
+   */
+  const [waitingTabs, setWaitingTabs] = useState<ReadonlySet<string>>(() => new Set())
+  /** Notes the run that waits in a query window, or with null that none does. */
+  const setWaitingRun = (tabId: string, waiting: object | null): void => {
+    if (waiting) waitingRuns.current.set(tabId, waiting)
+    else if (!waitingRuns.current.delete(tabId)) return
+    setWaitingTabs(new Set(waitingRuns.current.keys()))
+  }
+
   const closing = useRef(new Set<string>())
   const closeTab = useCallback(
     async (tabId: string, byKeys = false) => {
@@ -671,6 +705,10 @@ export function App() {
       }
       const current = stateRef.current.tabs.find((t) => t.id === tabId)
       if (!current) return
+      // A run waiting for a database switch goes with the window, and is never sent. Nor are the
+      // window's switches that are still to be sent: they would come after the window is closed.
+      setWaitingRun(tabId, null)
+      switches.current.close(tabId)
       engine.send({ type: 'closeTab', tabId })
       dropRows(current)
       forgetSql(tabId)
@@ -681,16 +719,22 @@ export function App() {
     [saveTab, transactionsHeard]
   )
 
-  /** Makes `database` the current database of a tab. Resolves to its name, or to the reason it failed. */
-  const useTabDatabase = async (tabId: string, database: string): Promise<{ name: string } | { error: string }> => {
-    try {
-      const name = await engine.request<string>({ type: 'useDatabase', tabId, database })
-      dispatch({ type: 'setTabDatabase', tabId, database: name })
-      return { name }
-    } catch (error) {
-      return { error: error instanceof Error ? error.message : String(error) }
-    }
-  }
+  /**
+   * Makes `database` the current database of a tab. Resolves to its name, or to the reason it failed.
+   * Every move of a window's database goes through here, the dropdown's and that of a database file
+   * just opened, and is pending until the engine has answered: after the window's switches before
+   * it, and before whatever is to run in the window then.
+   */
+  const useTabDatabase = (tabId: string, database: string): Promise<SwitchResult> =>
+    switches.current.begin(tabId, database, async () => {
+      try {
+        const name = await engine.request<string>({ type: 'useDatabase', tabId, database })
+        dispatch({ type: 'setTabDatabase', tabId, database: name })
+        return { name }
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) }
+      }
+    })
 
   const switchDatabase = useCallback(
     async (tabId: string, database: string) => {
@@ -885,8 +929,13 @@ export function App() {
 
       const sql = previewScript(paths)
       if (sql !== '') {
+        // The preview's window starts in the database of the active one, which a switch of it that
+        // is under way decides: it is waited for, and the database it left the window in is taken,
+        // which the state may not have yet.
+        const activeId = stateRef.current.activeId
+        const moved = switches.current.pending(activeId) ? (await switches.current.settled(activeId)).name : undefined
         const current = stateRef.current
-        const active = current.tabs.find((tab) => tab.id === current.activeId)?.database
+        const active = moved ?? current.tabs.find((tab) => tab.id === activeId)?.database
         // The preview needs no particular database, so one that is not attached must not stop it.
         const usable = current.catalog.some((entry) => entry.name.toLowerCase() === active?.toLowerCase())
         const database = attached ?? (usable ? active : current.engine.database || 'memory')
@@ -1029,10 +1078,21 @@ export function App() {
   const saveParquet = useCallback(
     async (result: ResultSet, path: string, part: string) => {
       const problem = (text: string): void => dispatch({ type: 'notice', notice: { text, error: true } })
-      const tab = stateRef.current.tabs.find((candidate) => candidate.results.some((other) => other.key === result.key))
+      const found = (): QueryTab | undefined =>
+        stateRef.current.tabs.find((candidate) => candidate.results.some((other) => other.key === result.key))
+      let tab = found()
       if (!tab) return problem('These results are no longer there. Run the query again.')
       if (result.source === undefined) {
         return problem('Only the result of a query can be saved as Parquet, because DuckDB runs it again to write the file. Save this one as CSV or JSON.')
+      }
+      // The query runs again in the window's database, which a switch of it that is under way
+      // decides: it is waited for, and the database it left the window in is taken, which the
+      // state may not have yet. Meanwhile the window may have been closed or run something else.
+      let moved: string | undefined
+      if (switches.current.pending(tab.id)) {
+        moved = (await switches.current.settled(tab.id)).name
+        tab = found()
+        if (!tab) return problem('These results are no longer there. Run the query again.')
       }
       if (tab.status === 'running' || tab.exporting) {
         return problem('This query window is busy. Save the results as Parquet when it has finished.')
@@ -1047,7 +1107,7 @@ export function App() {
           source: result.source,
           path,
           part,
-          database: tab.database
+          database: moved ?? tab.database
         })
         dispatch({ type: 'notice', notice: { text: parquetNotice(saved, path), error: false } })
       } catch (error) {
@@ -1109,6 +1169,14 @@ export function App() {
     [failed, saveParquet]
   )
 
+  /** Runs `sql` in a query window, in `database`, which is where the window is. */
+  const startRun = (tab: QueryTab, sql: string, plan: RunRequest['plan'], database: string): void => {
+    const runId = crypto.randomUUID()
+    dropRows(tab)
+    dispatch({ type: 'runStarted', tabId: tab.id, runId, now: Date.now(), planOnly: plan === 'estimated' })
+    engine.send({ type: 'run', tabId: tab.id, runId, sql, database, plan })
+  }
+
   const lastShortcut = useRef<{ command: AppCommand; source: CommandSource; at: number } | null>(null)
   const runCommand = useCallback(
     (command: AppCommand, source: CommandSource) => {
@@ -1140,22 +1208,58 @@ export function App() {
       switch (command) {
         case 'execute':
         case 'estimatedPlan': {
-          if (tab.status === 'running' || tab.exporting) return
+          if (tab.status === 'running' || tab.exporting || waitingRuns.current.has(tab.id)) return
           const sql = editorRef.current?.getRunText() ?? ''
           if (trimBlanks(sql) === '') return
-          const runId = crypto.randomUUID()
           const plan = command === 'estimatedPlan' ? 'estimated' : actualPlanRef.current ? 'actual' : undefined
-          dropRows(tab)
-          dispatch({ type: 'runStarted', tabId: tab.id, runId, now: Date.now(), planOnly: plan === 'estimated' })
-          engine.send({ type: 'run', tabId: tab.id, runId, sql, database: tab.database, plan })
+          if (!switches.current.pending(tab.id)) {
+            startRun(tab, sql, plan, tab.database)
+            break
+          }
+          // A database just chosen in the dropdown is not the window's until the engine has said so.
+          // Sent now, the run would go to the database the window is leaving, and the switch would
+          // then fail for the run under way. It waits for that switch and any chosen after it, and
+          // runs the text as it was when it was asked for, in the database the window ended up in.
+          // The status bar says it waits, for as long as it does. What it said before is cleared, as
+          // when a run starts.
+          const waiting = {}
+          setWaitingRun(tab.id, waiting)
+          dispatch({ type: 'notice', notice: null })
+          void switches.current.settled(tab.id).then(({ failed, name }) => {
+            // Called off meanwhile, or its window closed.
+            if (waitingRuns.current.get(tab.id) !== waiting) return
+            setWaitingRun(tab.id, null)
+            // Not after the last switch failed, which the user is told of: the window is not in the
+            // database chosen last, where the run was meant for.
+            if (failed) return
+            const now = stateRef.current.tabs.find((t) => t.id === tab.id)
+            if (!now) return
+            // Nor in a window being closed, or one that has started something else, which is said:
+            // the status bar no longer says the run waits, and must not leave the user thinking it ran.
+            const why = closing.current.has(now.id) ? 'being closed' : now.status === 'running' || now.exporting ? 'busy' : null
+            if (why) {
+              const text = `The query was not run: this query window was ${why} when it had switched databases.`
+              dispatch({ type: 'notice', notice: { text, error: true } })
+              return
+            }
+            // The state may not have the database the switch put the window in yet: the switch says it.
+            startRun(now, sql, plan, name ?? now.database)
+          })
           break
         }
         case 'cancel':
           if (tab.status === 'running' && tab.runId) engine.send({ type: 'cancel', tabId: tab.id, runId: tab.runId })
           else if (tab.exporting) engine.send({ type: 'cancel', tabId: tab.id, runId: tab.exporting })
+          else if (waitingRuns.current.has(tab.id)) {
+            setWaitingRun(tab.id, null)
+            const text = 'The query was not run. It was waiting for this query window to switch databases.'
+            dispatch({ type: 'notice', notice: { text, error: false } })
+          }
           break
         case 'newQuery':
-          dispatch({ type: 'newTab', id: crypto.randomUUID() })
+          // It starts in the database the window was last put in, as its dropdown shows, also while
+          // the engine has not yet made that switch.
+          dispatch({ type: 'newTab', id: crypto.randomUUID(), database: switches.current.chosen(tab.id) })
           break
         case 'closeQuery':
           void closeTab(tab.id)
@@ -1311,9 +1415,11 @@ export function App() {
   const stableTabIds = useRef(tabIds)
   if (stableTabIds.current.join('|') !== tabIdsKey) stableTabIds.current = tabIds
 
+  // While a switch is pending the box shows the database chosen, where what is run next will run,
+  // and not the one the window is leaving. It goes back if the switch fails.
   const databaseBox = databaseChoices(
     state.catalog.map((database) => database.name),
-    activeTab.database
+    switching.get(activeTab.id) ?? activeTab.database
   )
   const panelId = `${useId()}-panel`
   const tabIdOf = (id: string): string => `${panelId}-tab-${id}`
@@ -1346,6 +1452,9 @@ export function App() {
           title="Current database of this query window"
           aria-label="Current database"
           value={databaseBox.value}
+          // Only while the window is busy, and not while a switch is pending: a box that is disabled
+          // loses the keyboard, and the next arrow key would not choose the next database. The
+          // switches are made in the order they were chosen.
           disabled={running}
           onChange={(e) => void switchDatabase(activeTab.id, e.target.value)}
         >
@@ -1488,7 +1597,13 @@ export function App() {
               </div>
             </div>
           )}
-          <StatusBar engine={state.engine} tab={activeTab} notice={state.notice} tabMovesFocus={state.tabMovesFocus} />
+          <StatusBar
+            engine={state.engine}
+            tab={activeTab}
+            notice={state.notice}
+            tabMovesFocus={state.tabMovesFocus}
+            waitingFor={waitingTabs.has(activeTab.id) ? switching.get(activeTab.id) : undefined}
+          />
         </div>
       </div>
       {dropping && (

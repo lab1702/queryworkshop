@@ -33,11 +33,16 @@ async function launch(): Promise<void> {
   await page.locator('.status-bar', { hasText: 'DuckDB v' }).waitFor()
 }
 
-async function runScript(sql: string): Promise<void> {
+/** Puts `sql` in the query window's editor, in place of what it had. */
+async function typeScript(sql: string): Promise<void> {
   await page.locator('.monaco-editor').first().click()
   await page.keyboard.press('ControlOrMeta+A')
   await page.keyboard.press('Delete')
   await page.keyboard.insertText(sql)
+}
+
+async function runScript(sql: string): Promise<void> {
+  await typeScript(sql)
   await page.keyboard.press('F5')
   await page.locator('.status-bar', { hasText: /Query (executed|completed)/ }).waitFor()
 }
@@ -60,6 +65,91 @@ async function clickFileMenu(label: string): Promise<void> {
 const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
 const currentDatabase = (): Promise<string> => page.getByLabel('Current database').inputValue()
 const treeText = (): Promise<string> => page.locator('.explorer-tree').innerText()
+const cells = (): Promise<string[]> => page.locator('.grid-row .grid-cell').allInnerTexts()
+/** The database the status bar says the query window is in, which is where the engine has put it. */
+const windowDatabase = (): Promise<string> =>
+  page.locator('.status-bar [title="Current database of this query window"]').innerText()
+
+type Message = { type?: string; tabId?: string; database?: string; sql?: string }
+/** The runs the page has sent to the engine since `holdEngine` began, held or not. */
+const sentRuns = (): Promise<Message[]> => page.evaluate(() => (globalThis as unknown as { runs: Message[] }).runs)
+/** All the page has sent to the engine since `holdEngine` began, held or not, in order. */
+const sentMessages = (): Promise<Message[]> => page.evaluate(() => (globalThis as unknown as { sent: Message[] }).sent)
+const statusText = (): Promise<string> => page.locator('.status-bar .status-text').innerText()
+const queryTabs = (): Promise<number> => page.locator('.doc-tabs [role="tab"]').count()
+
+/**
+ * From here on, what the page sends the engine waits, from the first database switch on, until
+ * `releaseEngine`: as when the engine is busy opening a large file for another window, and makes
+ * the switch only after that. Everything after the switch waits behind it, in order, as it would
+ * in the engine. Only the engine's port is held: the page goes on as it would, React included,
+ * which schedules its work with messages of its own. Every run and every other message the page
+ * sends the engine is noted, held or not.
+ */
+async function holdEngine(): Promise<void> {
+  await page.evaluate(() => {
+    const kept = globalThis as unknown as {
+      runs: unknown[]
+      sent: unknown[]
+      held: { port: MessagePort; message: unknown }[]
+      holding: boolean
+      engine?: MessagePort
+      post?: typeof MessagePort.prototype.postMessage
+    }
+    kept.runs = []
+    kept.sent = []
+    kept.held = []
+    kept.holding = true
+    kept.post ??= MessagePort.prototype.postMessage
+    const post = kept.post
+    MessagePort.prototype.postMessage = function (this: MessagePort, message: unknown, ...rest: unknown[]) {
+      const type = (message as { type?: unknown } | null)?.type
+      if (typeof type === 'string') {
+        const { tabId, database, sql } = message as Message
+        kept.sent.push({ type, tabId, database, sql })
+      }
+      if (type === 'run') kept.runs.push(message)
+      if (type === 'useDatabase') kept.engine ??= this
+      if (kept.holding && this === kept.engine && (kept.held.length > 0 || type === 'useDatabase')) {
+        kept.held.push({ port: this, message })
+        return
+      }
+      return (post as (...args: unknown[]) => void).call(this, message, ...rest)
+    } as typeof MessagePort.prototype.postMessage
+  })
+}
+
+/**
+ * Sends what was held, in order, and holds nothing more, or with `holdOn` goes on holding the
+ * switches sent after. Given `switchTo`, the switches held are sent as switches to that database
+ * instead.
+ */
+async function releaseEngine(switchTo?: string, holdOn = false): Promise<void> {
+  await page.evaluate(
+    ([database, on]) => {
+      const kept = globalThis as unknown as {
+        held: { port: MessagePort; message: Message }[]
+        holding: boolean
+        post: typeof MessagePort.prototype.postMessage
+      }
+      kept.holding = on
+      for (const { port, message } of kept.held.splice(0)) {
+        const sent = database !== null && message.type === 'useDatabase' ? { ...message, database } : message
+        ;(kept.post as (...args: unknown[]) => void).call(port, sent)
+      }
+    },
+    [switchTo ?? null, holdOn] as const
+  )
+}
+
+/** Puts back what the page sends the engine as it was. */
+async function stopHolding(): Promise<void> {
+  await releaseEngine()
+  await page.evaluate(() => {
+    const kept = globalThis as unknown as { post?: typeof MessagePort.prototype.postMessage }
+    if (kept.post) MessagePort.prototype.postMessage = kept.post
+  })
+}
 
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
@@ -89,11 +179,203 @@ describe('database files', () => {
     await runScript('select count(*) as n from items')
     await status('Query completed with errors.')
     await page.getByLabel('Current database').selectOption('shop')
-    // The window is in "shop" once the engine has said so; a query run before then runs in "memory".
+    // The box shows "shop" at once. The window is in it once the engine has said so, and a query
+    // run before then waits for that.
     await expect.poll(currentDatabase).toBe('shop')
     await runScript('select count(*) as n from items')
     await status('Query executed successfully.')
     expect(await page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['2'])
+  })
+
+  it('runs a query in the database just picked, with F5 pressed at once', async () => {
+    await typeScript('select current_database() as db')
+    await page.getByLabel('Current database').selectOption('memory')
+    await page.keyboard.press('F5')
+    await expect.poll(cells).toEqual(['memory'])
+    await status('Query executed successfully.')
+    await page.getByLabel('Current database').selectOption('shop')
+    await page.keyboard.press('F5')
+    await expect.poll(cells).toEqual(['shop'])
+    await status('Query executed successfully.')
+    expect(await windowDatabase()).toBe('shop')
+  })
+
+  // On a Mac the arrow keys open the box's menu rather than choose the next database.
+  it.skipIf(process.platform === 'darwin')('runs a query in the database chosen with the arrow keys and F5 at once', async () => {
+    await typeScript('select current_database() as db')
+    const box = page.getByLabel('Current database')
+    const names = await box.locator('option').allInnerTexts()
+    const steps = names.indexOf('memory') - names.indexOf('shop')
+    await box.focus()
+    // As a keyboard macro would: one key after another, with no wait.
+    for (let step = 0; step < Math.abs(steps); step++) await page.keyboard.press(steps > 0 ? 'ArrowDown' : 'ArrowUp')
+    await page.keyboard.press('F5')
+    await expect.poll(cells).toEqual(['memory'])
+    // The box is disabled while the query runs, which takes the keyboard out of it.
+    await expect.poll(() => box.isEnabled()).toBe(true)
+    await box.focus()
+    for (let step = 0; step < Math.abs(steps); step++) await page.keyboard.press(steps > 0 ? 'ArrowUp' : 'ArrowDown')
+    await page.keyboard.press('F5')
+    await expect.poll(cells).toEqual(['shop'])
+    await status('Query executed successfully.')
+  })
+
+  it('holds a query back until a switch the engine is slow to make is done, and sends it once', async () => {
+    await typeScript('select current_database() as db')
+    await holdEngine()
+    try {
+      await page.getByLabel('Current database').selectOption('memory')
+      // The box shows the database picked; the window is still where it was.
+      expect(await currentDatabase()).toBe('memory')
+      expect(await windowDatabase()).toBe('shop')
+      await page.keyboard.press('F5')
+      await page.keyboard.press('F5')
+      await status('Waiting for this query window to switch to "memory".')
+      expect(await sentRuns()).toEqual([])
+      // Said for as long as it waits, longer than a notice is shown, and F5 again changes nothing.
+      await page.waitForTimeout(4500)
+      expect(await statusText()).toBe('Waiting for this query window to switch to "memory".')
+      expect(await currentDatabase()).toBe('memory')
+      await page.keyboard.press('F5')
+      expect(await statusText()).toBe('Waiting for this query window to switch to "memory".')
+      expect(await sentRuns()).toEqual([])
+      await releaseEngine()
+      await expect.poll(cells).toEqual(['memory'])
+      await status('Query executed successfully.')
+      expect(await windowDatabase()).toBe('memory')
+      const runs = await sentRuns()
+      expect(runs).toHaveLength(1)
+      expect(runs[0]).toMatchObject({ database: 'memory', sql: 'select current_database() as db' })
+    } finally {
+      await stopHolding()
+    }
+  })
+
+  it('does not run a query held back for a switch that fails, and says why', async () => {
+    await typeScript('select current_database() as db')
+    await holdEngine()
+    try {
+      await page.getByLabel('Current database').selectOption('shop')
+      expect(await currentDatabase()).toBe('shop')
+      await page.keyboard.press('F5')
+      await status('Waiting for this query window to switch to "shop".')
+      // The engine cannot make the switch, as when the database was detached meanwhile.
+      await releaseEngine('not_there')
+      await status(/Could not switch to "shop"/)
+      expect(await currentDatabase()).toBe('memory')
+      expect(await windowDatabase()).toBe('memory')
+      expect(await sentRuns()).toEqual([])
+      // The grid still has the last query's result.
+      expect(await cells()).toEqual(['memory'])
+    } finally {
+      await stopHolding()
+    }
+  })
+
+  it('runs nothing for a window closed while its query waits for a switch', async () => {
+    await page.keyboard.press('ControlOrMeta+N')
+    await expect.poll(queryTabs).toBe(2)
+    await typeScript('select current_database() as db')
+    await holdEngine()
+    try {
+      await page.getByLabel('Current database').selectOption('shop')
+      await page.keyboard.press('F5')
+      await status('Waiting for this query window to switch to "shop".')
+      await page.keyboard.press('ControlOrMeta+F4')
+      await expect.poll(queryTabs).toBe(1)
+      await releaseEngine()
+      // The engine answers in order: once a query sent after the switch has run, the page has
+      // had the switch's answer, and has done all it does with it.
+      await runScript('select 42 as answer')
+      await expect.poll(cells).toEqual(['42'])
+      const runs = await sentRuns()
+      expect(runs).toHaveLength(1)
+      expect(runs[0]).toMatchObject({ sql: 'select 42 as answer' })
+    } finally {
+      await stopHolding()
+    }
+    // Back where the tests after this one expect it.
+    await page.getByLabel('Current database').selectOption('shop')
+    await expect.poll(windowDatabase).toBe('shop')
+  })
+
+  it('opens a new window in the database just picked, before the engine has made the switch', async () => {
+    await holdEngine()
+    try {
+      await page.getByLabel('Current database').selectOption('memory')
+      expect(await windowDatabase()).toBe('shop')
+      await page.keyboard.press('ControlOrMeta+N')
+      await expect.poll(queryTabs).toBe(2)
+      // As the box of the window it came from showed, not where that window still was.
+      expect(await currentDatabase()).toBe('memory')
+      await releaseEngine()
+    } finally {
+      await stopHolding()
+    }
+    await page.keyboard.press('ControlOrMeta+F4')
+    await expect.poll(queryTabs).toBe(1)
+    await expect.poll(windowDatabase).toBe('memory')
+    // Back where the tests after this one expect it.
+    await page.getByLabel('Current database').selectOption('shop')
+    await expect.poll(windowDatabase).toBe('shop')
+  })
+
+  it('sends no switch for a window once it is closed', async () => {
+    await page.keyboard.press('ControlOrMeta+N')
+    await expect.poll(queryTabs).toBe(2)
+    expect(await currentDatabase()).toBe('shop')
+    await holdEngine()
+    try {
+      // The first switch is held as the engine would hold it; the second waits its turn in the page.
+      await page.getByLabel('Current database').selectOption('memory')
+      await page.getByLabel('Current database').selectOption('shop')
+      await page.keyboard.press('ControlOrMeta+F4')
+      await expect.poll(queryTabs).toBe(1)
+      await releaseEngine()
+      // Once a query sent after the first switch has run, the page has had its answer, and the
+      // second switch would have been sent by now.
+      await runScript('select 42 as answer')
+      await expect.poll(cells).toEqual(['42'])
+      const sent = await sentMessages()
+      const closed = sent.find((message) => message.type === 'closeTab')?.tabId
+      expect(closed).toBeDefined()
+      const ofClosed = sent.filter(
+        (message) => message.tabId === closed && (message.type === 'useDatabase' || message.type === 'closeTab')
+      )
+      expect(ofClosed.map(({ type, database }) => ({ type, database }))).toEqual([
+        { type: 'useDatabase', database: 'memory' },
+        { type: 'closeTab', database: undefined }
+      ])
+    } finally {
+      await stopHolding()
+    }
+    await expect.poll(windowDatabase).toBe('shop')
+  })
+
+  it('runs a query held back for the last switch when one chosen before it failed', async () => {
+    await typeScript('select current_database() as db')
+    await holdEngine()
+    try {
+      await page.getByLabel('Current database').selectOption('memory')
+      await page.getByLabel('Current database').selectOption('shop')
+      // The first switch fails, as when the database was detached meanwhile. The second is sent
+      // after it, and held.
+      await releaseEngine('not_there', true)
+      await status(/Could not switch to "memory"/)
+      expect(await currentDatabase()).toBe('shop')
+      await page.keyboard.press('F5')
+      await status('Waiting for this query window to switch to "shop".')
+      expect(await sentRuns()).toEqual([])
+      // The switch it waits for, the last one chosen, succeeds: the failure before it does not count.
+      await releaseEngine()
+      await expect.poll(cells).toEqual(['shop'])
+      await status('Query executed successfully.')
+      const runs = await sentRuns()
+      expect(runs).toHaveLength(1)
+      expect(runs[0]).toMatchObject({ database: 'shop', sql: 'select current_database() as db' })
+    } finally {
+      await stopHolding()
+    }
   })
 
   it('follows a USE statement typed in a script', async () => {
