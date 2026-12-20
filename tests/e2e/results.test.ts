@@ -284,9 +284,14 @@ describe('copying from the grid', () => {
     // The editor uses the real clipboard, so what was on it is put back afterwards.
     const before = await app.evaluate(({ clipboard }) => clipboard.readText())
     const copies = await copyCount()
+    // Text that cannot already be on the clipboard, so that finding it there shows the editor copied it.
+    const text = `select ${Date.now()} as copied_from_the_editor`
     try {
       await page.keyboard.press('ControlOrMeta+A')
+      await page.keyboard.insertText(text)
+      await page.keyboard.press('ControlOrMeta+A')
       await page.keyboard.press('ControlOrMeta+C')
+      await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toBe(text)
       // Nothing may have come through the grid's path. A copy from the grid after it is
       // the only one counted, which shows that the editor's went another way.
       await cell(2, 1).click()

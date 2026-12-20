@@ -213,6 +213,29 @@ describe('a page that connects to the engine', () => {
     expect(first.posted).not.toContainEqual(expect.objectContaining({ type: 'transactions' }))
     expect(second.posted).toContainEqual({ type: 'transactions', tabIds: ['tab'] })
   })
+
+  it('is told only once when the pages before it are still being answered as it connects', async () => {
+    // The first page's question about transactions stays unanswered until the third page has
+    // connected. The second page's answer waits for it, as for a cancelled run that is still
+    // unwinding, so it reads the databases only once the third page is there. Neither of
+    // those answers was meant for the third page, and it must hear only its own.
+    let release: (tabIds: string[]) => void = () => undefined
+    let asked = 0
+    const databases = [{ tabId: 'tab', database: 'other' }]
+    const connect = await startEngine(
+      () => (++asked === 1 ? new Promise<string[]>((resolve) => (release = resolve)) : Promise.resolve(['tab'])),
+      () => databases
+    )
+    const pages = [new FakePort(), new FakePort(), new FakePort()]
+    for (const page of pages) await connect(page)
+    const third = pages[2]
+    expect(third.posted).not.toContainEqual(expect.objectContaining({ type: 'transactions' }))
+    release(['tab'])
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(asked).toBe(3)
+    expect(third.posted.filter((event) => event.type === 'tabDatabases')).toEqual([{ type: 'tabDatabases', databases }])
+    expect(third.posted.filter((event) => event.type === 'transactions')).toEqual([{ type: 'transactions', tabIds: ['tab'] }])
+  })
 })
 
 describe('shutDown', () => {

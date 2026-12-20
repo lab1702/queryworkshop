@@ -1000,6 +1000,11 @@ export function App() {
         window.querywright.setActualPlan(on)
         return
       }
+      // Nor is this: it needs no query window, and main counts it done once it is sent.
+      if (command === 'clearRecent') {
+        clearRecent()
+        return
+      }
       if (document.querySelector('dialog[open]')) return
       const current = stateRef.current
       const tab = current.tabs.find((t) => t.id === current.activeId)
@@ -1038,9 +1043,6 @@ export function App() {
           break
         case 'saveFileAs':
           void saveTab(tab.id, true)
-          break
-        case 'clearRecent':
-          clearRecent()
           break
         case 'nextQuery':
         case 'previousQuery': {

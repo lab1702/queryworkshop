@@ -1,12 +1,13 @@
+import { existsSync, rmSync, writeFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, MessageChannelMain, nativeTheme, shell, utilityProcess } from 'electron'
 import type { IpcMainEvent, UtilityProcess } from 'electron'
-import { closeWarnings, NO_RISKS, readCloseRisks } from '../shared/closing'
+import { closeWarnings, isCloseAnswer, NO_RISKS, readCloseRisks } from '../shared/closing'
 import type { CloseRisks } from '../shared/closing'
 import { MAX_RECENT_FILES } from '../shared/files'
 import { formatOf } from '../shared/results'
-import { stopProcess } from './engineStop'
+import { askCloseRisks, stopProcess } from './engineStop'
 import {
   abandonExports,
   endExport,
@@ -185,14 +186,52 @@ function sendToPage(channel: PageChannel, value: string): void {
     return
   }
   // Only what opens something is a reason to make a window: Close Query with no window is nothing to do.
-  if (!mainWindow && channel === 'app:command' && !OPENS_SOMETHING.has(value)) return
+  if (!mainWindow && channel === 'app:command' && !OPENS_SOMETHING.has(value)) {
+    commandWithoutWindow(value)
+    return
+  }
   waitingForPage.push({ channel, value })
   if (!mainWindow && app.isReady() && !quitting && !quitDecided) createWindow()
 }
 
 function pageIsListening(): void {
   pageListening = true
-  for (const { channel, value } of waitingForPage.splice(0)) mainWindow?.webContents.send(channel, value)
+  for (const { channel, value } of waitingForPage.splice(0)) {
+    mainWindow?.webContents.send(channel, value)
+    if (channel === 'app:command' && value === 'clearRecent') recentClearedLater(false)
+  }
+}
+
+/** Where it is noted that the recent list was cleared with no page to clear it, for the next start. */
+const recentClearedPath = (): string => join(app.getPath('userData'), 'recent-cleared')
+
+/** Notes, or forgets, that the next page must clear its recent list. A failure only means the list comes back. */
+function recentClearedLater(cleared: boolean): void {
+  try {
+    if (cleared) writeFileSync(recentClearedPath(), '')
+    else rmSync(recentClearedPath(), { force: true })
+  } catch {
+    // The menu still shows the list cleared now.
+  }
+}
+
+/**
+ * A menu command that opens nothing, given with no window, as on macOS once it is
+ * closed. Most have nothing to act on then. Clear Recent Files does: the list is the
+ * page's own, kept with it, so the menu shows it cleared now and the next page is
+ * told to clear it, in a later run of the app too if none comes in this one.
+ */
+function commandWithoutWindow(command: string): void {
+  if (command === 'clearRecent') {
+    menuState.recent = []
+    if (!waitingForPage.some((waiting) => waiting.channel === 'app:command' && waiting.value === command)) {
+      waitingForPage.push({ channel: 'app:command', value: command })
+    }
+    recentClearedLater(true)
+  }
+  // A checkbox item, as Include Actual Execution Plan is, ticks itself as it is clicked, and
+  // with no page nothing keeps that. The menu is built again to show what is so.
+  installMenu(sendToPage, menuState, setDark)
 }
 
 /**
@@ -225,16 +264,30 @@ const NO_ANSWER_WARNING =
   'Querywright is not responding, so it cannot say what closing would lose. A query that is running will be cancelled, and an open transaction rolled back.'
 
 /**
- * Asks the page what closing would lose. Resolves to nothing at risk if the page
- * is gone or cannot answer, and to null, not known, if it does not answer in time.
+ * Asks the engine what closing would lose, for when the page cannot say. The engine
+ * keeps the query windows' connections through a crash or a reload of the page,
+ * with their transactions and the runs they started, until a new page connects.
+ * Resolves to null, not known, if the engine does not answer in time.
+ */
+async function engineRisks(): Promise<CloseRisks | null> {
+  // One that is not running, or is already shutting down, holds nothing that closing could save.
+  if (!engine || engineStopping) return NO_RISKS
+  const answer = await askCloseRisks(engine, CLOSE_ANSWER_MS)
+  return answer === null ? null : readCloseRisks(answer)
+}
+
+/**
+ * Asks the page what closing would lose. Where the page is gone, has not loaded,
+ * or cannot answer yet, the engine is asked instead. Resolves to null, not known,
+ * if neither answers in time.
  */
 function closeRisks(window: BrowserWindow): Promise<CloseRisks | null> {
   const contents = window.webContents
-  // A page that has not loaded has nothing to lose, and nothing in it would answer.
-  if (contents.isCrashed() || contents.isLoadingMainFrame()) return Promise.resolve(NO_RISKS)
+  // Nothing in a page that crashed or is loading would answer, but what it had open may still be.
+  if (contents.isCrashed() || contents.isLoadingMainFrame()) return engineRisks()
   return new Promise((resolve) => {
     const id = nextCloseQuestion++
-    const done = (risks: CloseRisks | null): void => {
+    const done = (risks: CloseRisks | null | Promise<CloseRisks | null>): void => {
       clearTimeout(timer)
       ipcMain.removeListener('app:closeRisks', answered)
       contents.removeListener('render-process-gone', gone)
@@ -242,9 +295,11 @@ function closeRisks(window: BrowserWindow): Promise<CloseRisks | null> {
       resolve(risks)
     }
     const answered = (event: IpcMainEvent, question: unknown, risks: unknown): void => {
-      if (event.sender === contents && question === id) done(readCloseRisks(risks))
+      if (event.sender !== contents || question !== id) return
+      // A page that is still starting answers null: it has not been told what it has open.
+      done(isCloseAnswer(risks) ? readCloseRisks(risks) : engineRisks())
     }
-    const gone = (): void => done(NO_RISKS)
+    const gone = (): void => done(engineRisks())
     // Not the same as nothing at risk: the user is asked, and may close anyway.
     const timer = setTimeout(() => done(null), CLOSE_ANSWER_MS)
     ipcMain.on('app:closeRisks', answered)
@@ -302,7 +357,8 @@ async function recoverPage(window: BrowserWindow): Promise<void> {
   const { response } = await dialog.showMessageBox(window, {
     type: 'error',
     message: 'The Querywright window stopped working.',
-    detail: 'Reload brings it back with the query text that was kept. Results are lost, and a query that was running is cancelled.',
+    detail:
+      'Reload brings it back with the query text that was kept. Results are lost, and a query that was running is cancelled. Close asks first if a query window has an open transaction.',
     buttons: ['Reload', 'Close'],
     defaultId: 0,
     cancelId: 1,
@@ -366,8 +422,10 @@ function createWindow(): void {
     if (mainWindow === window) {
       mainWindow = null
       pageListening = false
-      // Meant for the window that is gone, not for whichever comes next.
-      waitingForPage.length = 0
+      // Meant for the window that is gone, not for whichever comes next. Clearing the recent
+      // list is not: the list is the app's, and the next page still keeps it.
+      const kept = waitingForPage.filter((waiting) => waiting.channel === 'app:command' && waiting.value === 'clearRecent')
+      waitingForPage.splice(0, waitingForPage.length, ...kept.slice(0, 1))
     }
     void abandonExports()
     // Nothing is left to use the engine. Where the app goes on without a window, the
@@ -725,6 +783,9 @@ void app.whenReady().then(() => {
   // Before the window: its first frame is drawn in the theme.
   applyTheme(readTheme(themePath()), false)
   installMenu(sendToPage, menuState, setDark)
+  // The recent list was cleared with no window, and the app ended before a page could clear it.
+  // At the front: a file the app was opened with, queued already, goes on the cleared list.
+  if (existsSync(recentClearedPath())) waitingForPage.unshift({ channel: 'app:command', value: 'clearRecent' })
   createWindow()
   void openLaunchFiles(process.argv.slice(1), process.cwd())
   app.on('activate', () => {

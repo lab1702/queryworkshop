@@ -366,3 +366,12 @@ export const ENGINE_PORT_MESSAGE = 'querywright:engine-port'
  */
 export const ENGINE_SHUTDOWN = 'shutdown'
 export const ENGINE_SHUTDOWN_DONE = 'shutdownDone'
+
+/**
+ * What the main process sends the engine process, with an `id`, to ask what closing
+ * would lose when the page cannot say, as after it crashed or while it is loading
+ * again: the engine keeps the query windows' connections through both. The engine
+ * answers with the same `id` and the counts of a `CloseRisks`.
+ */
+export const ENGINE_CLOSE_RISKS = 'closeRisks'
+export const ENGINE_CLOSE_RISKS_ANSWER = 'closeRisksAnswer'

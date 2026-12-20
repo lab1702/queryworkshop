@@ -10,12 +10,35 @@ import { randomBytes } from 'node:crypto'
 import { rmSync, writeFileSync } from 'node:fs'
 import { open, readFile, rename, rm } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
-import { isAbsolute } from 'node:path'
+import { basename, isAbsolute } from 'node:path'
 import { writeAll } from './textFiles'
 
-/** A name of its own, so it cannot be a file that is already there or one another save is writing. */
+/**
+ * The longest a file's own name may be. Most file systems allow 255: NTFS counts
+ * UTF-16 units and the others mostly count bytes, and a name of at most 255
+ * UTF-8 bytes is within both.
+ */
+const NAME_LIMIT = 255
+
+/**
+ * A name of its own, so it cannot be a file that is already there or one another save is writing.
+ * It is in the same folder as the chosen name, so that giving it that name is a rename on the same disk.
+ */
 export function partName(path: string): string {
-  return `${path}.${randomBytes(6).toString('hex')}.part`
+  const suffix = `.${randomBytes(6).toString('hex')}.part`
+  const name = basename(path)
+  const folder = path.slice(0, path.length - name.length)
+  // A chosen name that is close to the limit would be past it with the suffix, and the file
+  // could not be made, so it is cut short. The random part keeps the name its own all the same.
+  let kept = ''
+  let room = NAME_LIMIT - Buffer.byteLength(suffix)
+  for (const char of name) {
+    // By whole characters, so that a character is never cut in half.
+    room -= Buffer.byteLength(char)
+    if (room < 0) break
+    kept += char
+  }
+  return `${folder}${kept}${suffix}`
 }
 
 /** A name partName made: the only kind of file the list on disk can have removed. */

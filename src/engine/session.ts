@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import {
@@ -386,6 +386,9 @@ function collectInstants(value: DuckDBValue, into: Instants): void {
     for (const item of value.items) collectInstants(item, into)
   } else if (value instanceof DuckDBStructValue) {
     for (const field of Object.values(value.entries)) collectInstants(field, into)
+  } else if (value instanceof DuckDBTupleValue) {
+    // An unnamed struct, as row(...) makes, is read as a tuple and not as a struct.
+    for (const item of value.items) collectInstants(item, into)
   } else if (value instanceof DuckDBMapValue) {
     for (const entry of value.entries) {
       collectInstants(entry.key, into)
@@ -625,11 +628,6 @@ function movedMeanwhile(asked: string, now: string): Error {
   )
 }
 
-/** A new file in the temporary folder for DuckDB to write the profiles of a query window to. */
-function profilePath(): string {
-  return join(tmpdir(), `querywright-profile-${process.pid}-${randomUUID()}.json`)
-}
-
 /**
  * A column's name for a placeholder of Script as INSERT: as it is when it is
  * made of letters, digits, underscores and spaces, which is to say nearly
@@ -668,10 +666,14 @@ function separatorsQuoted(sql: string): string {
   )
 }
 
-/** Deletes a temporary file. Never throws: what is done after it, as freeing a query window, must not depend on it. */
-function discard(path: string): void {
+/**
+ * Deletes a temporary file, or the folder of profiles when `folder` is set; never a
+ * folder otherwise, as some paths come from the page. Never throws: what is done
+ * after it, as freeing a query window, must not depend on it.
+ */
+function discard(path: string, folder = false): void {
   try {
-    rmSync(path, { force: true })
+    rmSync(path, { recursive: folder, force: true })
   } catch {
     // Held open by another program, say. A stray file in the temporary folder is all it costs.
   }
@@ -763,6 +765,12 @@ export class EngineSession {
 
   /** Tabs whose connection is writing profiles for actual plans: the file, and the settings to put back. */
   private readonly profiling = new Map<string, { path: string; mode: string | null; output: string }>()
+  /**
+   * The folder those files are written in, made when first needed and deleted on close. A profile holds
+   * the text of the query, and DuckDB makes its files readable by everyone; on Linux the temporary
+   * folder is shared by all users. A folder made by mkdtemp is open to its owner alone (0700).
+   */
+  private profileFolder?: string
 
   private constructor(
     private readonly instance: DuckDBInstance,
@@ -1688,12 +1696,27 @@ export class EngineSession {
   }
 
   close(): void {
-    for (const tabId of [...this.connections.keys()]) this.dropConnection(tabId)
-    this.utilityConnection?.closeSync()
-    this.utilityConnection = undefined
-    this.clock?.connection.closeSync()
-    this.clock = undefined
-    this.instance.closeSync()
+    try {
+      for (const tabId of [...this.connections.keys()]) this.dropConnection(tabId)
+      this.utilityConnection?.closeSync()
+      this.utilityConnection = undefined
+      this.clock?.connection.closeSync()
+      this.clock = undefined
+      this.instance.closeSync()
+    } finally {
+      // Also when closing failed: the profiles in it hold the text of queries.
+      if (this.profileFolder) discard(this.profileFolder, true)
+      this.profileFolder = undefined
+    }
+  }
+
+  /** A new file for DuckDB to write the profiles of a query window to, in a folder only this user can read. */
+  private profilePath(): string {
+    // Made again if something cleaning the temporary folder took it away meanwhile.
+    if (!this.profileFolder || !existsSync(this.profileFolder)) {
+      this.profileFolder = mkdtempSync(join(tmpdir(), `querywright-profiles-${process.pid}-`))
+    }
+    return join(this.profileFolder, `${randomUUID()}.json`)
   }
 
   /**
@@ -1846,7 +1869,7 @@ export class EngineSession {
       "VALUES (system.main.current_setting('enable_profiling'), system.main.current_setting('profiling_output'))"
     )
     const [mode, output] = reader.getRowsJson()[0] as CellValue[]
-    const path = profilePath()
+    const path = this.profilePath()
     this.profiling.set(tabId, { path, mode: typeof mode === 'string' ? mode : null, output: typeof output === 'string' ? output : '' })
     // The user's own file may not go with JSON, which DuckDB refuses; so the file is let go of first.
     await connection.run('RESET profiling_output')
@@ -1863,8 +1886,10 @@ export class EngineSession {
   private async moveProfile(tabId: string, connection: DuckDBConnection): Promise<string | null> {
     const profiling = this.profiling.get(tabId)
     if (!profiling) return null
-    const path = profilePath()
+    let path: string
     try {
+      // Inside the try: a temporary folder that cannot be written to makes this throw.
+      path = this.profilePath()
       await connection.run(`SET profiling_output = ${literal(path.replaceAll('\\', '/'))}`)
     } catch {
       return null

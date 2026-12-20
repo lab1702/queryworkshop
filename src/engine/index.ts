@@ -4,7 +4,8 @@
  * requests and results then flow directly between renderer and engine.
  */
 import type { MessagePortMain } from 'electron'
-import { ENGINE_SHUTDOWN, ENGINE_SHUTDOWN_DONE } from '../shared/protocol'
+import { engineCloseRisks } from '../shared/closing'
+import { ENGINE_CLOSE_RISKS, ENGINE_CLOSE_RISKS_ANSWER, ENGINE_SHUTDOWN, ENGINE_SHUTDOWN_DONE } from '../shared/protocol'
 import type { EngineEvent, EngineRequest, RunEvent } from '../shared/protocol'
 import { openTransaction, shutDown } from './closing'
 import { EngineSession } from './session'
@@ -107,10 +108,15 @@ async function handle(request: EngineRequest): Promise<void> {
     case 'run': {
       // The end of the run is held back until it is known whether it left a transaction open.
       let end: Extract<RunEvent, { type: 'runEnd' }> | undefined
-      await session.run(request, (event) => {
-        if (event.type === 'runEnd') end = event
-        else post(event)
-      })
+      const stopRunning = noteRunning(request.tabId)
+      try {
+        await session.run(request, (event) => {
+          if (event.type === 'runEnd') end = event
+          else post(event)
+        })
+      } finally {
+        stopRunning()
+      }
       // Asking gives the tab no connection: one that was closed meanwhile, or refused its database, stays without.
       if (end) post({ ...end, transaction: await openTransaction(session, request.tabId) })
       await pushCatalog(session, false)
@@ -156,6 +162,39 @@ async function handle(request: EngineRequest): Promise<void> {
   }
 }
 
+/**
+ * The query windows with a run under way, and how many each has. Kept for the main
+ * process, which asks when the page cannot say what closing would lose: a run goes
+ * on after its page has crashed, until a new page connects.
+ */
+const runningTabs = new Map<string, number>()
+
+function noteRunning(tabId: string): () => void {
+  runningTabs.set(tabId, (runningTabs.get(tabId) ?? 0) + 1)
+  return () => {
+    const left = (runningTabs.get(tabId) ?? 1) - 1
+    if (left > 0) runningTabs.set(tabId, left)
+    else runningTabs.delete(tabId)
+  }
+}
+
+/**
+ * Answers the main process's question of what closing would lose. Always answered,
+ * so that the user is not told the app is not responding when it is only that the
+ * database never opened: then there is nothing to lose.
+ */
+async function answerCloseRisks(id: unknown): Promise<void> {
+  let risks = { running: 0, transactions: 0 }
+  try {
+    const session = await sessionReady
+    const tabIds = session.tabDatabaseList().map(({ tabId }) => tabId)
+    risks = await engineCloseRisks(tabIds, new Set(runningTabs.keys()), (tabId) => openTransaction(session, tabId))
+  } catch {
+    // The database never opened: nothing is open in it.
+  }
+  process.parentPort.postMessage({ type: ENGINE_CLOSE_RISKS_ANSWER, id, running: risks.running, transactions: risks.transactions })
+}
+
 /** Requests that are being worked on. Shutting down waits for them to let go of their connections. */
 const working = new Set<Promise<void>>()
 let shuttingDown = false
@@ -187,8 +226,14 @@ async function shutdown(): Promise<void> {
 }
 
 process.parentPort.on('message', (message) => {
-  if ((message.data as { type?: unknown } | null)?.type === ENGINE_SHUTDOWN) {
+  const data = message.data as { type?: unknown; id?: unknown } | null
+  if (data?.type === ENGINE_SHUTDOWN) {
     void shutdown()
+    return
+  }
+  if (data?.type === ENGINE_CLOSE_RISKS) {
+    // Not once shutting down: the main process has decided to close by then, and no longer asks.
+    if (!shuttingDown) void answerCloseRisks(data.id)
     return
   }
   const [newPort] = message.ports

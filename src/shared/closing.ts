@@ -20,8 +20,9 @@ export const NO_RISKS: CloseRisks = { running: 0, exporting: 0, transactions: 0,
 const NAMED_TITLES = 5
 
 /**
- * Reads the page's answer. Anything that is not an answer counts as nothing
- * at risk: a page that cannot say must not keep the window open.
+ * Reads the page's or the engine's answer. Anything that is not an answer counts
+ * as nothing at risk: one that cannot say must not keep the window open. A page
+ * that answers null is not read with this: see isCloseAnswer.
  */
 export function readCloseRisks(value: unknown): CloseRisks {
   if (typeof value !== 'object' || value === null) return NO_RISKS
@@ -36,6 +37,32 @@ export function readCloseRisks(value: unknown): CloseRisks {
       ? answer.unsaved.filter((title): title is string => typeof title === 'string')
       : []
   }
+}
+
+/**
+ * True when the page gave an answer at all. Its preload answers null until the
+ * page has set up its own answer, as it has not while it starts: that says
+ * nothing about what is at risk, and the engine is asked instead.
+ */
+export function isCloseAnswer(value: unknown): boolean {
+  return typeof value === 'object' && value !== null
+}
+
+/**
+ * What closing would lose as the engine sees it, for when the page cannot say:
+ * the query windows running something, and those of the rest that are inside a
+ * transaction. One that is running cannot be asked until its run ends, and is
+ * already counted as running. Nothing that is the page's own is known here.
+ */
+export async function engineCloseRisks(
+  tabIds: readonly string[],
+  running: ReadonlySet<string>,
+  inTransaction: (tabId: string) => Promise<boolean>
+): Promise<CloseRisks> {
+  const asked = await Promise.all(
+    tabIds.filter((tabId) => !running.has(tabId)).map((tabId) => inTransaction(tabId).catch(() => false))
+  )
+  return { running: running.size, exporting: 0, transactions: asked.filter(Boolean).length, unsaved: [] }
 }
 
 const windows = (count: number): string => (count === 1 ? '1 query window' : `${count} query windows`)

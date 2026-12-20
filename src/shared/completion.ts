@@ -196,8 +196,16 @@ const TABLE_INTRODUCERS = new Set([
   'view',
   'describe',
   'summarize',
-  'truncate'
+  'truncate',
+  // Only where they start a statement; see pivotsTable.
+  'pivot',
+  'unpivot',
+  'pivot_wider',
+  'pivot_longer'
 ])
+
+/** The words of DuckDB's PIVOT and UNPIVOT, which can start a statement or follow a table in FROM. */
+const PIVOTS = new Set(['pivot', 'unpivot', 'pivot_wider', 'pivot_longer'])
 
 /** Functions written with FROM inside their brackets: extract(year FROM d), trim(both ' ' FROM s). */
 const FROM_INSIDE = new Set(['extract', 'trim', 'substring', 'overlay', 'position'])
@@ -225,18 +233,62 @@ function enclosingBrackets(tokens: Token[]): Int32Array {
  * "x IS DISTINCT FROM y" or inside the brackets of extract() and its kin.
  * `inside` is what `enclosingBrackets` gives for the tokens.
  */
-function introducesTable(tokens: Token[], inside: Int32Array, index: number): boolean {
+function introducesTable(tokens: Token[], inside: Int32Array, start: number, index: number): boolean {
+  if (PIVOTS.has(tokens[index].word)) return pivotsTable(tokens, inside, start, index)
   if (tokens[index].word !== 'from') return true
   if (tokens[index - 1]?.word === 'distinct' && ['is', 'not'].includes(tokens[index - 2]?.word ?? '')) return false
   const open = inside[index]
   return open === -1 || !FROM_INSIDE.has(tokens[open - 1]?.word ?? '')
 }
 
+/**
+ * Whether the PIVOT or UNPIVOT at token `index` is the statement form, as in
+ * "PIVOT t ON a USING sum(b)", where the table comes right after it. It is
+ * when it starts the statement, a bracket, a UNION branch or the query of
+ * CREATE ... AS, or comes after a WITH list. In "FROM t PIVOT (...)" it
+ * follows the table instead and names none.
+ */
+function pivotsTable(tokens: Token[], inside: Int32Array, start: number, index: number): boolean {
+  if (index === start) return true
+  const before = tokens[index - 1]
+  if (isPunct(before, '(') || SET_OPERATORS.has(before.word)) return true
+  // CREATE ... AS PIVOT t: the AS of the statement, not a column's as in "SELECT id AS pivot".
+  if (before.word === 'as') return tokens[start]?.word === 'create' && !createHasQuery(tokens, inside, start, index - 1)
+  if (['all', 'distinct'].includes(before.word) && SET_OPERATORS.has(tokens[index - 2]?.word ?? '')) return true
+  if (isPunct(before, ')')) {
+    // The end of a WITH query: its brackets come after AS or AS MATERIALIZED.
+    const open = isPunct(tokens[index - 2], '(') ? index - 2 : inside[index - 2]
+    return ['as', 'materialized'].includes(tokens[open - 1]?.word ?? '')
+  }
+  return false
+}
+
+/**
+ * Whether the WITH at token `index` starts a list of named queries: WITH RECURSIVE,
+ * or a name followed by AS, its column names or USING KEY. Not the WITH of
+ * "range(3) WITH ORDINALITY AS r", "TIMESTAMP WITH TIME ZONE" or "WITH (options)".
+ */
+function startsWithList(tokens: Token[], index: number): boolean {
+  const name = tokens[index + 1]
+  if (name?.word === 'recursive') return true
+  if (!name || (name.kind !== 'word' && name.kind !== 'quoted') || name.word === 'ordinality') return false
+  const after = tokens[index + 2]
+  return after?.word === 'as' || after?.word === 'using' || isPunct(after, '(')
+}
+
+/** Whether a SELECT or FROM comes before token `index` at the level of the CREATE statement that starts at `start`. */
+function createHasQuery(tokens: Token[], inside: Int32Array, start: number, index: number): boolean {
+  for (let k = start; k < index; k++) {
+    if (inside[k] === inside[start] && (tokens[k].word === 'select' || tokens[k].word === 'from')) return true
+  }
+  return false
+}
+
 /** Words that start a clause, for telling which clause a comma belongs to. */
 const CLAUSE_WORDS = new Set(
   (
     'select from where group order having limit on set values using qualify window returning by join into update ' +
-    'offset partition'
+    'offset partition with'
   ).split(' ')
 )
 
@@ -292,7 +344,8 @@ function skipNames(tokens: Token[], open: number, end: number): number {
 
 /**
  * Finds the tables a statement reads from or writes to, the names it defines
- * in WITH, and the commas after which another table of a FROM list follows.
+ * in WITH, the commas after which another table of a FROM list follows, and
+ * the USING words after which no table does, as in PIVOT t ON a USING sum(b).
  * `typed` is the word the cursor is in, if it is in one.
  */
 function readStatement(
@@ -302,15 +355,18 @@ function readStatement(
   end: number,
   reserved: Set<string>,
   typed: Token | undefined
-): { references: TableReference[]; ctes: CommonTable[]; tableCommas: Set<number> } {
+): { references: TableReference[]; ctes: CommonTable[]; tableCommas: Set<number>; otherUsings: Set<number> } {
   const references: TableReference[] = []
   const ctes: CommonTable[] = []
   const tableCommas = new Set<number>()
+  const otherUsings = new Set<number>()
   // For each bracket (-1 for none), the clause its last comma would belong to, and whether
   // a JOIN came after its last FROM: then the ON condition can be followed by ", next_table".
   // Kept while going forward, as looking back from every comma is slow on a long VALUES list.
   const clauses = new Map<number, string>()
   const joined = new Map<number, boolean>()
+  // The brackets (-1 for none) whose query is a PIVOT statement, until a SELECT or FROM.
+  const pivots = new Set<number>()
   const canBeAlias = (token: Token | undefined): token is Token =>
     token?.kind === 'quoted' || (token?.kind === 'word' && !NEVER_ALIAS.has(token.word) && !reserved.has(token.word))
 
@@ -377,7 +433,11 @@ function readStatement(
       continue
     }
     if (token.kind !== 'word') continue
-    if (CLAUSE_WORDS.has(token.word) && introducesTable(tokens, inside, i)) {
+    // WITH RECURSIVE t(a) USING KEY (a) AS (...) names the key columns; it starts no USING clause.
+    const usingKey = token.word === 'using' && tokens[i + 1]?.word === 'key' && isPunct(tokens[i + 2], '(')
+    // The WITH of WITH ORDINALITY, TIMESTAMP WITH TIME ZONE or WITH (options) starts no WITH list.
+    const notWithList = token.word === 'with' && !startsWithList(tokens, i)
+    if (CLAUSE_WORDS.has(token.word) && !usingKey && !notWithList && introducesTable(tokens, inside, start, i)) {
       // The FROM of "a IS DISTINCT FROM b" starts no clause.
       clauses.set(inside[i], token.word)
       // A SELECT starts a new query, whose DISTINCT ON (...) is no join condition; this
@@ -386,25 +446,38 @@ function readStatement(
     }
     if (token.word === 'join') joined.set(inside[i], true)
     // PIVOT t ON a, b lists columns.
-    if (token.word === 'pivot' || token.word === 'unpivot') joined.set(inside[i], false)
+    if (PIVOTS.has(token.word)) joined.set(inside[i], false)
+    // The statement form PIVOT t ... names its table; its USING lists aggregates, not a table.
+    const pivot = PIVOTS.has(token.word) && pivotsTable(tokens, inside, start, i)
+    if (pivot) pivots.add(inside[i])
+    else if (token.word === 'select' || token.word === 'from') pivots.delete(inside[i])
+    if (token.word === 'using' && (usingKey || pivots.has(inside[i]))) otherUsings.add(i)
     // JOIN b USING (id) lists columns and USING SAMPLE is no table; MERGE and DELETE ... USING name one.
-    const using = token.word === 'using' && !isPunct(tokens[i + 1], '(') && tokens[i + 1]?.word !== 'sample'
+    const using =
+      token.word === 'using' && !isPunct(tokens[i + 1], '(') && tokens[i + 1]?.word !== 'sample' && !otherUsings.has(i)
     if (
       using ||
-      (token.word === 'from' && introducesTable(tokens, inside, i)) ||
+      pivot ||
+      (token.word === 'from' && introducesTable(tokens, inside, start, i)) ||
       token.word === 'join' ||
       token.word === 'update' ||
       token.word === 'into'
     ) {
       readReference(i + 1, token.word)
     } else if (!reserved.has(token.word)) {
-      // WITH name AS (...), other AS MATERIALIZED (...), third(a, b) AS (...)
+      // WITH name AS (...), other AS MATERIALIZED (...), third(a, b) AS (...). A comma only
+      // brings another in a WITH list: in WINDOW w1 AS (...), w2 AS (...) it brings a window.
       const before = tokens[i - 1]
-      const introduced = i === start || before?.word === 'with' || before?.word === 'recursive' || isPunct(before, ',')
+      const listed = isPunct(before, ',') && clauses.get(inside[i]) === 'with'
+      const introduced = i === start || before?.word === 'with' || before?.word === 'recursive' || listed
       if (!introduced) continue
       let j = i + 1
       // The names the query's columns go by.
       if (isPunct(tokens[j], '(')) j = skipNames(tokens, j, end)
+      // The key columns of a recursive query: USING KEY (a).
+      if (j !== -1 && tokens[j]?.word === 'using' && tokens[j + 1]?.word === 'key' && isPunct(tokens[j + 2], '(')) {
+        j = skipBrackets(tokens, j + 2, end)
+      }
       if (j === -1 || tokens[j]?.word !== 'as' || j >= end) continue
       j++
       if (tokens[j]?.word === 'not') j++
@@ -414,7 +487,7 @@ function readStatement(
       }
     }
   }
-  return { references, ctes, tableCommas }
+  return { references, ctes, tableCommas, otherUsings }
 }
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
@@ -687,7 +760,14 @@ export function complete(sql: string, offset: number, context: CompletionContext
   while (start > 0 && !isPunct(tokens[start - 1], ';')) start--
   let end = Math.max(before + 1, 0)
   while (end < tokens.length && !isPunct(tokens[end], ';')) end++
-  const { references, ctes, tableCommas } = readStatement(tokens, inside, start, end, suggestions.reservedWords, typed)
+  const { references, ctes, tableCommas, otherUsings } = readStatement(
+    tokens,
+    inside,
+    start,
+    end,
+    suggestions.reservedWords,
+    typed
+  )
 
   // After AS comes a new name, which only the user knows. Except in CAST(x AS type), where a
   // type follows, and after the AS of CREATE VIEW, TABLE, MACRO or TYPE, where a query or an
@@ -702,7 +782,10 @@ export function complete(sql: string, offset: number, context: CompletionContext
   const wantsDatabase = previous?.word === 'use'
   const wantsTable =
     previous !== undefined &&
-    ((TABLE_INTRODUCERS.has(previous.word) && introducesTable(tokens, inside, before)) || tableCommas.has(before))
+    ((TABLE_INTRODUCERS.has(previous.word) &&
+      introducesTable(tokens, inside, start, before) &&
+      !otherUsings.has(before)) ||
+      tableCommas.has(before))
   // Retyping the name of a call that is already written: "av|(total)".
   const called = isPunct(tokens.find((token) => token.start >= to), '(')
   const cteNames = ctes.map((cte) => cte.name)
