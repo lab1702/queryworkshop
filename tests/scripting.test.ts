@@ -44,7 +44,9 @@ describe('scripts for a table with plain names', () => {
 
   it('summarizes', async () => {
     const sql = await script('summarize')
-    expect(sql).toBe('SUMMARIZE memory.main.orders;')
+    expect(sql).toMatch(/^-- What SUMMARIZE gives/)
+    expect(sql).toContain('system.main.min(id)')
+    expect(sql.endsWith('FROM memory.main.orders\n);')).toBe(true)
     expect(rows(await run(sql)).map((row) => row[0])).toEqual(['id', 'customer', 'total'])
   })
 

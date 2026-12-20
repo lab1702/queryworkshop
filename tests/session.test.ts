@@ -1123,7 +1123,12 @@ describe('EngineSession.exportParquet', () => {
   it('runs on the connection of the query window, where its temporary tables are', async () => {
     const target = await open()
     await run(target, 'create temp table mine as select 7 as seven')
-    expect(await save(target, 'select * from mine', 'mine.parquet')).toMatchObject({ rows: 1 })
+    // The source the run recorded says which temporary objects the window had, so the
+    // export can tell they are still the same.
+    const recorded = ofType(await run(target, 'select * from mine'), 'resultStart')[0].source!
+    expect(
+      await target.exportParquet({ tabId: 'tab', runId: `export-${++runCounter}`, source: recorded, path: out('mine.parquet'), part: out('mine.parquet.part') })
+    ).toMatchObject({ rows: 1 })
     await expect(save(target, 'select * from mine', 'other.parquet', 'another-tab')).rejects.toThrow(/mine/)
     expect(readdirSync(dir)).toEqual(['mine.parquet'])
   })

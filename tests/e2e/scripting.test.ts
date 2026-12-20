@@ -63,9 +63,11 @@ describe('right-click scripting', () => {
     await status(/Query executed successfully\..*2 rows/s)
   })
 
-  it('Summarize runs SUMMARIZE on the table', async () => {
+  it('Summarize runs the query SUMMARIZE runs, written out, on the table', async () => {
     await choose('main.people', 'Summarize')
-    await expect.poll(editorText).toContain('SUMMARIZE memory.main.people;')
+    // The query is longer than the window shows, and only the lines shown can be read.
+    await expect.poll(editorText).toContain('-- What SUMMARIZE gives')
+    expect(await editorText()).toContain('SELECT summary.*')
     await page.locator('.grid-hcell-text', { hasText: 'column_name' }).waitFor()
   })
 

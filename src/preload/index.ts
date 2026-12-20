@@ -16,8 +16,11 @@ async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
   }
 }
 
-/** Says what closing would lose. Null until the page has loaded far enough to know. */
-let reportCloseRisks: (() => CloseRisks) | null = null
+/**
+ * Says what closing would lose. Null until the page has loaded far enough to know, and it may
+ * answer null itself while it has not yet heard from the engine.
+ */
+let reportCloseRisks: (() => CloseRisks | null) | null = null
 
 const api: QuerywrightApi = {
   platform: process.platform,
@@ -29,15 +32,20 @@ const api: QuerywrightApi = {
   fileStamp: (path) => invoke('file:stamp', path),
   writeTextFile: (path, text, encoding, expected) => invoke('file:write', path, text, encoding, expected),
   confirmOverwrite: (name) => invoke('dialog:confirmOverwrite', name),
-  confirmSave: (name) => invoke('dialog:confirmSave', name),
+  confirmSave: (name, incomplete) => invoke('dialog:confirmSave', name, incomplete === true),
   confirmClose: (name, warnings) => invoke('dialog:confirmClose', name, warnings),
   setActualPlan: (on) => ipcRenderer.send('menu:actualPlan', on),
   setTheme: (theme) => ipcRenderer.send('theme:set', theme),
   setRecentFiles: (paths) => ipcRenderer.send('recent:set', paths),
   onOpenRecent: (callback) => {
-    const listener = (_event: unknown, path: string): void => callback(path)
-    ipcRenderer.on('app:openRecent', listener)
-    return () => ipcRenderer.removeListener('app:openRecent', listener)
+    const recent = (_event: unknown, path: string): void => callback(path, false)
+    const launched = (_event: unknown, path: string): void => callback(path, true)
+    ipcRenderer.on('app:openRecent', recent)
+    ipcRenderer.on('app:openLaunched', launched)
+    return () => {
+      ipcRenderer.removeListener('app:openRecent', recent)
+      ipcRenderer.removeListener('app:openLaunched', launched)
+    }
   },
   fileIsGone: (path) => invoke('file:gone', path),
   copyText: (text) => ipcRenderer.send('clipboard:write', text),

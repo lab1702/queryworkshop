@@ -47,6 +47,25 @@ export function isBlank(ch: string): boolean {
   return BLANK.test(ch)
 }
 
+/**
+ * `text` without the blanks DuckDB skips at its start. JavaScript's own
+ * trimStart() keeps U+200B and U+2060, which DuckDB skips, and drops U+2028,
+ * U+2029 and U+1680, which DuckDB does not.
+ */
+export function trimBlanksStart(text: string): string {
+  let start = 0
+  while (start < text.length && isBlank(text[start])) start++
+  return text.slice(start)
+}
+
+/** `text` without the blanks DuckDB skips at either end, as trimBlanksStart has them. */
+export function trimBlanks(text: string): string {
+  const rest = trimBlanksStart(text)
+  let end = rest.length
+  while (end > 0 && isBlank(rest[end - 1])) end--
+  return rest.slice(0, end)
+}
+
 /** True for a character that can go on a name: a letter, digit, `_` or `$`. */
 export function isWordChar(ch: string): boolean {
   return WORD_CHAR.test(ch)

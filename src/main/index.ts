@@ -36,7 +36,7 @@ import {
   saveDialogPath
 } from './paths'
 import type { AppCommand, FileStamp, Theme, WriteOutcome } from '../shared/protocol'
-import { fileStamp, isFileStamp, isTextEncoding, readTextFile, writeTextFile } from './textFiles'
+import { confirmSaveDetail, fileStamp, isFileStamp, isTextEncoding, readTextFile, saveTextFile } from './textFiles'
 import { isTheme, readTheme, WINDOW_BACKGROUND, writeTheme } from './theme'
 
 // Lets tests run against a throwaway profile.
@@ -174,7 +174,8 @@ function stopEngine(): Promise<void> {
 /** True once the page of the window has said it is there. A window that was just made has no page yet. */
 let pageListening = false
 const waitingForPage: { channel: PageChannel; value: string }[] = []
-type PageChannel = 'app:command' | 'app:openRecent'
+/** Commands, files picked from File > Open Recent, and files the app was given to open. */
+type PageChannel = 'app:command' | 'app:openRecent' | 'app:openLaunched'
 const OPENS_SOMETHING: ReadonlySet<string> = new Set<AppCommand>([
   'newQuery',
   'openFile',
@@ -242,11 +243,14 @@ function commandWithoutWindow(command: string): void {
 }
 
 /**
- * Opens the script and database files the app was started with. The page takes
- * them as it takes a file from File > Open Recent, which opens either kind by its path.
+ * Opens the script and database files the app was started with, or given later on its command
+ * line, through "Open with" or from the Finder. The page takes them as it takes a file from
+ * File > Open Recent, which opens either kind by its path, but on a channel of their own: a
+ * database given this way is opened read-write, whether or not it was read-only when it was
+ * last open. Only Open Recent opens one again as it was.
  */
 async function openLaunchFiles(args: readonly string[], workingDirectory: string): Promise<void> {
-  for (const path of await launchFiles(args, workingDirectory)) sendToPage('app:openRecent', path)
+  for (const path of await launchFiles(args, workingDirectory)) sendToPage('app:openLaunched', path)
 }
 
 // --- Closing: the page is asked what would be lost, and the user is asked once if anything would ---
@@ -303,7 +307,8 @@ function closeRisks(window: BrowserWindow): Promise<CloseRisks | null> {
     }
     const answered = (event: IpcMainEvent, question: unknown, risks: unknown): void => {
       if (event.sender !== contents || question !== id) return
-      // A page that is still starting answers null: it has not been told what it has open.
+      // A page that is still starting answers null: it has not been told what it has open. So
+      // does one that has not yet heard from the engine which of its windows are in a transaction.
       done(isCloseAnswer(risks) ? readCloseRisks(risks) : engineRisks())
     }
     const gone = (): void => done(engineRisks())
@@ -644,13 +649,17 @@ ipcMain.handle('dialog:saveScript', async (event, suggestedName: unknown): Promi
   return result.canceled || !result.filePath ? null : realPath(result.filePath)
 })
 
-ipcMain.handle('dialog:confirmSave', async (event, name: unknown): Promise<'save' | 'discard' | 'cancel'> => {
+/** Save, Don't Save or Cancel, asked before a query window with changes closes. */
+type SaveAnswer = 'save' | 'discard' | 'cancel'
+
+// Told when an earlier save left the file incomplete: not saving then leaves it so.
+ipcMain.handle('dialog:confirmSave', async (event, name: unknown, incomplete: unknown): Promise<SaveAnswer> => {
   const window = mainWindow
   if (!window || event.sender !== window.webContents) return 'cancel'
   const { response } = await dialog.showMessageBox(window, {
     type: 'question',
     message: `Save changes to ${typeof name === 'string' ? name : 'this file'}?`,
-    detail: 'Your changes will be lost if you do not save them.',
+    detail: confirmSaveDetail(incomplete === true),
     buttons: ['Save', "Don't Save", 'Cancel'],
     defaultId: 0,
     cancelId: 2,
@@ -697,7 +706,7 @@ ipcMain.handle(
     if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error('Not allowed.')
     if (typeof path !== 'string' || typeof text !== 'string' || !isTextEncoding(encoding)) throw new Error('Not allowed.')
     // Without a stamp it is not known how the file should look, and it is written as it always was.
-    return writeTextFile(path, text, encoding, isFileStamp(expected) ? expected : undefined)
+    return saveTextFile(path, text, encoding, isFileStamp(expected) ? expected : undefined)
   }
 )
 

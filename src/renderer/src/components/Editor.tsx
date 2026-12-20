@@ -29,6 +29,11 @@ export interface EditorHandle {
   /** Says the text `snapshot` returned is now what the tab's file holds. */
   markSaved(tabId: string, version: number | null): void
   /**
+   * Says the tab's file holds none of the tab's texts any more, as after a save that left it
+   * incomplete: the tab has changes until it is saved, also when they are all undone.
+   */
+  markUnsaved(tabId: string): void
+  /**
    * Replaces a tab's text with what its file holds now, as if it had just been
    * opened. Does nothing, and returns false, for a tab with unsaved changes.
    */
@@ -145,6 +150,12 @@ export function Editor(props: Props) {
       if (!model) return dirtyRef.current.onDirty(tabId, false)
       savedVersions.current.set(tabId, version ?? model.getAlternativeVersionId())
       reportDirty(tabId, model)
+    },
+    markUnsaved(tabId) {
+      // -1 is no version of the text, so no undo can make the tab match it. A tab that has not
+      // been shown yet starts that way when it is, being changed.
+      if (monaco.editor.getModel(modelUri(tabId))) savedVersions.current.set(tabId, -1)
+      dirtyRef.current.onDirty(tabId, true)
     },
     reload(tabId, text) {
       const model = monaco.editor.getModel(modelUri(tabId))

@@ -41,8 +41,10 @@ export function readCloseRisks(value: unknown): CloseRisks {
 
 /**
  * True when the page gave an answer at all. Its preload answers null until the
- * page has set up its own answer, as it has not while it starts: that says
- * nothing about what is at risk, and the engine is asked instead.
+ * page has set up its own answer, as it has not while it starts, and the page
+ * answers null until the engine has told it which of its query windows are
+ * inside a transaction, as after a reload: that says nothing about what is at
+ * risk, and the engine is asked instead.
  */
 export function isCloseAnswer(value: unknown): boolean {
   return typeof value === 'object' && value !== null

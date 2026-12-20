@@ -55,22 +55,33 @@ async function pushVocabulary(session: EngineSession, force: boolean): Promise<v
 
 /**
  * Tells the page that has just connected on `to` which database each query window's connection
- * is in, and which query windows are inside a transaction, if any are. A page that was reloaded
- * comes back with the windows it had, whose connections are still here, in the database a script
- * left them in and with what they left open: it must show the one, and ask before closing loses
- * the other. `unwinding` is the work that was under way for the page before it: a run of its that
- * was cancelled is over only once it has let go, and until then its window cannot be asked.
+ * is in, and which query windows are inside a transaction. A page that was reloaded comes back
+ * with the windows it had, whose connections are still here, in the database a script left them
+ * in and with what they left open: it must show the one, and ask before closing loses the other.
+ * `unwinding` is the work that was under way for the page before it: a run of its that was
+ * cancelled is over only once it has let go, and until then its window cannot be asked.
+ *
+ * Which windows are inside a transaction is said also when none are: until the page has heard
+ * it, it leaves the question of what closing would lose to the engine, which knows.
  */
-async function pushTransactions(session: EngineSession, to: MessagePortMain, unwinding: Promise<void>[]): Promise<void> {
+async function pushTransactions(session: EngineSession, to: MessagePortMain, unwinding: Promise<void>[], before: number): Promise<void> {
   try {
     await Promise.allSettled(unwinding)
     const databases = session.tabDatabaseList()
     if (port === to && databases.length > 0) post({ type: 'tabDatabases', databases })
-    const tabIds = await session.tabsInTransaction()
-    if (port === to && tabIds.length > 0) post({ type: 'transactions', tabIds })
+    // The new page's own runs are not waited for: each says at its end whether its window is in one.
+    const tabIds = await session.tabsInTransaction(before)
+    if (port === to) post({ type: 'transactions', tabIds })
   } catch (error) {
     // Left unanswered, this would never count as finished, and closing would wait on it for good.
     console.error('Could not tell which query windows are inside a transaction:', error)
+    // Every window kept from before is said to be in one: better asked about needlessly than
+    // rolled back without a word.
+    try {
+      if (port === to) post({ type: 'transactions', tabIds: session.tabDatabaseList().map(({ tabId }) => tabId) })
+    } catch {
+      // The page goes on asking the engine, which answers for itself.
+    }
   }
 }
 
@@ -285,7 +296,8 @@ process.parentPort.on('message', (message) => {
       post({ type: 'ready', duckdbVersion: session.duckdbVersion, database: session.database })
       track(pushCatalog(session, true))
       track(pushVocabulary(session, true))
-      track(pushTransactions(session, newPort, unwinding))
+      // Before anything the new page asks for: its requests are handled once the session is ready, after this.
+      track(pushTransactions(session, newPort, unwinding, session.askedSoFar()))
     },
     (error) => {
       if (port !== newPort) return

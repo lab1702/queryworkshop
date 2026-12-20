@@ -3,7 +3,7 @@
  * where each operator goes in the picture of it.
  */
 import type { PlanNode, QueryPlan } from './protocol'
-import { dollarTagAt, isBlank, lineCommentEnd } from './tokens'
+import { dollarTagAt, isBlank, lineCommentEnd, trimBlanks, trimBlanksStart } from './tokens'
 
 /**
  * Splits a batch into its statements, at the semicolons that are not inside a
@@ -18,7 +18,7 @@ export function splitStatements(sql: string): string[] {
   let hasToken = false
   let i = 0
   const flush = (end: number): void => {
-    if (hasToken) statements.push(sql.slice(start, end).trim())
+    if (hasToken) statements.push(trimBlanks(sql.slice(start, end)))
     start = end + 1
     hasToken = false
   }
@@ -71,14 +71,13 @@ export function splitStatements(sql: string): string[] {
   return statements
 }
 
-/** The statement without the comments and blanks in front of it. */
+/** The statement without the comments and the blanks DuckDB skips in front of it. */
 function body(statement: string): string {
   let rest = statement
   for (;;) {
-    const trimmed = rest.trimStart()
+    const trimmed = trimBlanksStart(rest)
     if (trimmed.startsWith('--')) {
-      const end = trimmed.search(/[\r\n]/)
-      rest = end === -1 ? '' : trimmed.slice(end)
+      rest = trimmed.slice(lineCommentEnd(trimmed, 0))
     } else if (trimmed.startsWith('/*')) {
       let depth = 1
       let i = 2
@@ -95,6 +94,22 @@ function body(statement: string): string {
 /** The word a statement starts with, in lower case. */
 export function firstWord(statement: string): string {
   return /^[A-Za-z_]+/.exec(body(statement))?.[0].toLowerCase() ?? ''
+}
+
+/**
+ * The words a statement starts with, in lower case, up to `count` of them; with the comments
+ * and blanks between them skipped. They end at the first thing that is not a word.
+ */
+export function leadingWords(statement: string, count: number): string[] {
+  const words: string[] = []
+  let rest = body(statement)
+  while (words.length < count) {
+    const word = /^[A-Za-z_]+/.exec(rest)?.[0]
+    if (word === undefined) break
+    words.push(word.toLowerCase())
+    rest = body(rest.slice(word.length))
+  }
+  return words
 }
 
 /** Statements DuckDB cannot explain. */
@@ -230,7 +245,7 @@ export function planFromProfile(json: string, fallbackSql: string): QueryPlan {
   const query = profile.query
   const facts = query !== null && typeof query === 'object' && !Array.isArray(query) ? query : {}
   // DuckDB gives the statement with the semicolon that ended it.
-  const sql = typeof facts.sql === 'string' ? facts.sql.trim().replace(/;$/, '').trimEnd() : ''
+  const sql = typeof facts.sql === 'string' ? trimBlanks(trimBlanks(facts.sql).replace(/;$/, '')) : ''
   return {
     actual: true,
     sql: sql !== '' ? sql : fallbackSql,

@@ -19,15 +19,22 @@ query, press F5 and read the grid.
   mixes line endings is saved with the kind most of its lines have
 - A file that another program changed is not saved over without asking. On the next launch a
   window with no changes of its own shows the file as it is now; one with unsaved changes keeps them
+- A save that fails part-way, as on a full disk or a network drive that drops, puts back what the
+  file held. If even that fails, the status bar says the file may now be incomplete, and the query
+  window keeps its text as unsaved changes, also if you undo them, until a save succeeds. A file
+  over 64 MiB, which only Save As can write over, is not kept while it is written, so a failed save
+  over one leaves it incomplete, and the status bar says so
 - File > Open Recent lists the last ten scripts and database files you opened or saved; a
   database that was open read-only is opened read-only again from there
 - `.sql` and database files given on the command line, or through "Open with", are opened, also
-  when Querywright is already running. The installers register Querywright for `.duckdb` and
-  `.ddb` databases: on Windows the installer makes it the default app for them, and on macOS and
-  Linux it is offered under "Open with" for them and for `.sql` scripts too. On Windows it is not
-  registered for `.sql`, so that it does not take over the app those scripts open in. It is
-  not registered for `.db`, which many other programs use. On Linux, `.duckdb` files are offered
-  to it only where the tool that integrates the AppImage installs the file type it carries
+  when Querywright is already running. A database opened this way, or with a double-click, is
+  opened read-write, even if it was open read-only last time. The installers register
+  Querywright for `.duckdb` and `.ddb` databases: on Windows the installer makes it the default
+  app for them, and on macOS and Linux it is offered under "Open with" for them and for `.sql`
+  scripts too. On Windows it is not registered for `.sql`, so that it does not take over the app
+  those scripts open in. It is not registered for `.db`, which many other programs use. On
+  Linux, `.duckdb` files are offered to it only where the tool that integrates the AppImage
+  installs the file type it carries
 - Graphical query plans, as in SSMS: Ctrl+L draws the estimated plan without executing the
   statements; with Include Actual Execution Plan on (Ctrl+M), each query you execute also shows
   its plan with the rows and time of every operator. To plan a script, DuckDB still opens the
@@ -47,8 +54,10 @@ query, press F5 and read the grid.
   the query (and after `alias.`), schemas and databases after a dot, DuckDB's functions and
   keywords. Tab takes a suggestion; Enter always starts a new line
 - Right-click a table or view in Object Explorer: Select Top 1000 Rows and Summarize run in a
-  new query window; Script as CREATE, SELECT, INSERT or DROP writes the statement there for you
-  to read first
+  new query window; Script as CREATE, SELECT or DROP, and for a table Script as INSERT, writes
+  the statement there for you to read first. Summarize is written out as the query DuckDB's
+  SUMMARIZE runs, with DuckDB's own functions named in full, so a macro named min, avg or the
+  like cannot answer in their place
 - Macros made with `CREATE MACRO` are listed under each database's Macros folder, table macros
   marked as such; open one to see how it is called. Right-click it for Script as CREATE, SELECT
   or DROP. DuckDB's catalog does not keep a parameter's default, so Script as CREATE and SELECT ask DuckDB
@@ -122,7 +131,10 @@ JSON saves what the grid holds, so a result that was cut off is saved cut off,
 and the status bar says so; the same goes for the rows of a query that was
 cancelled while they were arriving. Saving as Parquet runs the query again and
 saves all of it. That is refused once the query window is in another time zone
-than when the query ran, which could change the instants, dates and hours. A
+than when the query ran, which could change the instants, dates and hours. It
+is also refused once temporary tables, views or macros have been made, replaced
+or dropped in the window since the query ran, because DuckDB looks in those
+first. A
 query that takes numbers from a temporary sequence cannot be saved as Parquet,
 which is only found out by running it: the sequence has moved on by then.
 Temporary tables, views and macros work, but Object Explorer does not list them yet:

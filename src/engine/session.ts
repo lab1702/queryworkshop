@@ -43,7 +43,7 @@ import {
 import type { DuckDBDataChunk, DuckDBPreparedStatement, DuckDBType, DuckDBValue, DuckDBValueConverter, Json } from '@duckdb/node-api'
 import { joinScript, splitBatches, splitScript } from '../shared/batches'
 import { PREVIEW_ROWS } from '../shared/files'
-import { estimateOf, firstWord, planFromExplain, planFromProfile, splitStatements } from '../shared/plans'
+import { estimateOf, firstWord, leadingWords, planFromExplain, planFromProfile, splitStatements } from '../shared/plans'
 import { sameTokens } from '../shared/tokens'
 import type {
   AttachResult,
@@ -443,6 +443,60 @@ const CHANGING = new Set<StatementType>([
 ])
 
 /**
+ * The statements that cannot make, replace or drop a temporary macro. Any other may, an EXECUTE
+ * or an EXPLAIN ANALYZE of one say, and a ROLLBACK takes back one made in its transaction.
+ */
+const KEEPS_TEMPORARY_MACROS = new Set<StatementType>([
+  StatementType.SELECT,
+  StatementType.INSERT,
+  StatementType.UPDATE,
+  StatementType.DELETE,
+  StatementType.MERGE_INTO,
+  StatementType.COPY,
+  StatementType.SET,
+  StatementType.VARIABLE_SET,
+  StatementType.ANALYZE,
+  StatementType.VACUUM,
+  StatementType.PREPARE,
+  StatementType.ATTACH,
+  StatementType.DETACH
+])
+
+/** The words that may come between CREATE, DROP or ALTER and the kind of object it is of. */
+const BEFORE_KIND = new Set(['create', 'drop', 'alter', 'or', 'replace', 'temp', 'temporary', 'unique', 'persistent'])
+
+/**
+ * The kinds of object a CREATE, DROP or ALTER of which cannot make, replace or drop a macro. A CREATE
+ * SCHEMA makes an empty one. Not a DROP SCHEMA ... CASCADE, which drops the macros in it: DuckDB makes
+ * no schema in the temporary catalog but its main, which cannot be dropped, but that may change.
+ */
+const NOT_MACROS: Partial<Record<StatementType, Set<string>>> = {
+  [StatementType.CREATE]: new Set(['table', 'view', 'sequence', 'index', 'type', 'secret', 'schema']),
+  [StatementType.DROP]: new Set(['table', 'view', 'sequence', 'index', 'type', 'secret']),
+  [StatementType.ALTER]: new Set(['table', 'view', 'sequence'])
+}
+
+/**
+ * Whether a statement may make, replace or drop a temporary macro, or take one back. A CREATE TABLE
+ * has the same type as a CREATE MACRO, so for a CREATE, a DROP or an ALTER its text says which kind
+ * of object it is of; a BEGIN only starts a transaction, and an EXPLAIN runs nothing unless it is an
+ * EXPLAIN ANALYZE. Where the text is not known, or does not read as one of those, it may.
+ */
+function mayChangeTemporaryMacros(type: StatementType, text: string | undefined): boolean {
+  if (KEEPS_TEMPORARY_MACROS.has(type)) return false
+  if (text === undefined) return true
+  const words = leadingWords(text, 6)
+  const kinds = NOT_MACROS[type]
+  if (kinds !== undefined) {
+    const kind = words.find((word) => !BEFORE_KIND.has(word))
+    return kind === undefined || !kinds.has(kind)
+  }
+  if (type === StatementType.TRANSACTION) return words[0] !== 'begin' && words[0] !== 'start'
+  if (type === StatementType.EXPLAIN) return /analy[sz]e/i.test(text)
+  return true
+}
+
+/**
  * The column types of a prepared statement. Null where DuckDB does not know
  * them until the statement is run: a PIVOT takes its columns from the data,
  * and a parameter without a value has no type. The library throws for those.
@@ -458,6 +512,59 @@ function columnTypes(prepared: DuckDBPreparedStatement): DuckDBType[] | null {
 /** A type as the user wrote it: a named type such as JSON says VARCHAR of itself. */
 function typeName(type: DuckDBType): string {
   return type.alias ?? String(type)
+}
+
+/** The column types SUMMARIZE averages and takes the standard deviation of, as duckdb_columns() names them. */
+const SUMMARIZED_NUMBERS = /^(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|UTINYINT|USMALLINT|UINTEGER|UBIGINT|UHUGEINT|FLOAT|DOUBLE|DECIMAL\(\d+,\d+\))$/
+
+/** And those it averages but takes no standard deviation of. Not TIME_NS, an INTERVAL or a BIGNUM. */
+const SUMMARIZED_TIMES = /^(DATE|TIME|TIME WITH TIME ZONE|TIMESTAMP|TIMESTAMP_S|TIMESTAMP_MS|TIMESTAMP_NS|TIMESTAMP WITH TIME ZONE)$/
+
+/**
+ * The query DuckDB 2.0 runs for `SUMMARIZE target`, written out: the same rows, in the same
+ * columns of the same types. SUMMARIZE calls min, avg, count and the rest by their bare names,
+ * and a query window of a database looks for those in that database before DuckDB's own: a
+ * macro of the file, or a temporary one, named avg would answer for avg. Here every function
+ * and operator is named in full, which only DuckDB's own answers to. A comparison, a CASE and a
+ * cast are not looked up by name.
+ */
+function summarizeQuery(target: string, columns: { name: string; type: string }[], quote: (name: string) => string): string {
+  const call = (name: string, ...args: string[]): string => `system.main.${name}(${args.join(', ')})`
+  const text = (expression: string): string => `CAST(${expression} AS VARCHAR)`
+  const none = 'CAST(NULL AS VARCHAR)'
+  const summaries = columns.map(({ name, type }) => {
+    const column = quote(name)
+    const number = SUMMARIZED_NUMBERS.test(type)
+    const averaged = number || SUMMARIZED_TIMES.test(type)
+    const quantile = (fraction: string): string =>
+      averaged ? text(call('approx_quantile', column, `CAST(${fraction} AS FLOAT)`)) : none
+    // As SUMMARIZE works it out: the share of the rows that are NULL, as 100 * (1 - count / count(*)).
+    const counted = `CAST(${text(call('count', column))} AS DOUBLE)`
+    const share = call('"/"', counted, `CAST(${call('count_star')} AS DOUBLE)`)
+    const percentage = call('"*"', call('"-"', 'CAST(1 AS DOUBLE)', share), 'CAST(100 AS DOUBLE)')
+    const fields: [string, string][] = [
+      ['column_name', literal(name)],
+      ['column_type', literal(type)],
+      ['min', text(call('min', column))],
+      ['max', text(call('max', column))],
+      ['approx_unique', `CAST(${text(call('approx_count_distinct', column))} AS BIGINT)`],
+      ['avg', averaged ? text(call('avg', column)) : none],
+      ['std', number ? text(call('stddev', column)) : none],
+      ['q25', quantile('0.25')],
+      ['q50', quantile('0.5')],
+      ['q75', quantile('0.75')],
+      ['count', call('count_star')],
+      ['null_percentage', `CAST(CASE WHEN ${call('count_star')} > 0 THEN ${percentage} ELSE CAST(NULL AS DOUBLE) END AS DECIMAL(9,2))`]
+    ]
+    return `        system.main.struct_pack(\n${fields.map(([field, value]) => `            ${field} := ${value}`).join(',\n')}\n        )`
+  })
+  return (
+    // Not naming the object: a name with a line break in it would end the comment.
+    "-- What SUMMARIZE gives, written out with DuckDB's own functions named in full, so that\n" +
+    '-- no macro of the same name as one of them answers in its place.\n' +
+    'SELECT summary.*\nFROM (\n    SELECT system.main.unnest(system.main.list_value(\n' +
+    `${summaries.join(',\n')}\n    )) AS summary\n    FROM ${target}\n);`
+  )
 }
 
 /** The coordinate system DuckDB's Parquet writer gives a GEOMETRY column that has none. */
@@ -519,6 +626,8 @@ interface ActiveRun {
    * That takes a moment only, so what would be refused while a query runs waits for it instead.
    */
   probe?: true
+  /** Counts the runs and exports in the order they were asked for, from 1. Absent for a probe. */
+  order?: number
 }
 
 /** How the sending of one result ended: whole, cut off at the row limit, or left where a cancel found it. */
@@ -903,6 +1012,8 @@ export class EngineSession {
   /** Runs waiting for a cancelled run of their tab to unwind, with their tab. Not in `runs` yet, but a cancel must reach them. */
   private readonly waiting = new Map<ActiveRun, string>()
   private probes = 0
+  /** How many runs and exports have been asked for. */
+  private asked = 0
   /** What `openTransaction` is asking each tab, while it waits for its turn and while it asks. */
   private readonly probing = new Map<string, Promise<boolean>>()
   /** For work that is not a tab's own: reading the catalog, formatting. */
@@ -938,6 +1049,12 @@ export class EngineSession {
   private readonly uses = new Map<{ closed: boolean }, string>()
   /** Lower-case words that need quotes to be used as a name; read from DuckDB when first needed. */
   private keywords?: Set<string>
+  /**
+   * The temporary macros of each tab's connection, as `temporaryObjects` last found them; forgotten
+   * when a statement that may change them runs there. Only that connection sees them, and finding
+   * them means listing all of DuckDB's own functions too, which takes a while.
+   */
+  private readonly temporaryMacros = new WeakMap<DuckDBConnection, string[]>()
 
   /** Tabs whose connection is writing profiles for actual plans: the file, and the settings to put back. */
   private readonly profiling = new Map<string, { path: string; mode: string | null; output: string }>()
@@ -978,7 +1095,7 @@ export class EngineSession {
 
     let finish = (): void => undefined
     const finished = new Promise<void>((resolve) => (finish = resolve))
-    const run: ActiveRun = { runId, cancelled: false, stopped: false, closeWhenDone: false, finished, finish }
+    const run: ActiveRun = { runId, cancelled: false, stopped: false, closeWhenDone: false, finished, finish, order: ++this.asked }
 
     // A cancelled run may still be unwinding, or the tab is being asked whether it is in a transaction;
     // wait for it. A live one blocks the tab.
@@ -1027,8 +1144,10 @@ export class EngineSession {
     let nextPlanId = 0
     // The database and schema the script is in: undefined when to be found out, null when it cannot be.
     let context: string | null | undefined
-    // And the time zone it is in, found out with it: only another kind of statement can change either.
+    // And the time zone it is in, and its temporary objects, found out with it: only another kind of
+    // statement can change any of them.
     let sourceZone: string | null = null
+    let temporary: string | null = null
     // Where DuckDB writes what a query really did, when actual plans are asked for.
     let profile: string | null = null
     try {
@@ -1160,8 +1279,16 @@ export class EngineSession {
               if (context === undefined) {
                 context = await this.context(connection)
                 sourceZone = await this.timeZone(connection)
+                temporary = await this.temporaryObjects(connection)
               }
-              if (context !== null) source = { sql: text, context, ...(sourceZone !== null ? { timeZone: sourceZone } : {}) }
+              if (context !== null && temporary !== null) {
+                source = {
+                  sql: text,
+                  context,
+                  ...(sourceZone !== null ? { timeZone: sourceZone } : {}),
+                  ...(temporary !== '' ? { temporary } : {})
+                }
+              }
             } else context = undefined
             // Only a profile written by this statement may be shown for it.
             if (profile) {
@@ -1188,6 +1315,8 @@ export class EngineSession {
               run.stopped = true
               break batchLoop
             }
+            // Forgotten before it runs: one that fails part way may still have made or dropped a macro.
+            if (mayChangeTemporaryMacros(prepared.statementType, text)) this.temporaryMacros.delete(connection)
             const result = await prepared.stream()
             let outcome: ResultOutcome = 'whole'
             try {
@@ -1454,7 +1583,7 @@ export class EngineSession {
     if (this.runs.has(tabId)) throw new Error('A query is running in this query window. Save the results when it has finished.')
     let finish = (): void => undefined
     const finished = new Promise<void>((resolve) => (finish = resolve))
-    const run: ActiveRun = { runId, cancelled: false, stopped: false, closeWhenDone: false, finished, finish }
+    const run: ActiveRun = { runId, cancelled: false, stopped: false, closeWhenDone: false, finished, finish, order: ++this.asked }
     this.runs.set(tabId, run)
     try {
       await this.adminQueue
@@ -1480,6 +1609,15 @@ export class EngineSession {
         throw new Error(
           `This result was produced in the time zone ${source.timeZone}, and the query window is now in ${zone ?? 'one it cannot say'}. ` +
             `Run SET TimeZone = '${source.timeZone.replaceAll("'", "''")}' there, or run the query again, before saving it as Parquet.`
+        )
+      }
+      // DuckDB looks for a name among the window's temporary objects first, so one made since under the name
+      // of a table, view or macro the query read would be read in its place; and one the query read that is
+      // gone now leaves another of its name to be read.
+      if ((await this.temporaryObjects(connection)) !== (source.temporary ?? '')) {
+        throw new Error(
+          'Since this result was produced, temporary tables, views or macros have been made, replaced or dropped in this ' +
+            'query window, and the query could now read other ones than it did. Run the query again before saving it as Parquet.'
         )
       }
       if (await this.inTransaction(connection)) {
@@ -1624,14 +1762,32 @@ export class EngineSession {
   }
 
   /**
+   * The runs and exports asked for so far, as a mark for `tabsInTransaction`: those
+   * asked for after it are not waited for.
+   */
+  askedSoFar(): number {
+    return this.asked
+  }
+
+  /**
    * The query windows that are inside a transaction right now, a failed one
    * included. One that is running something is asked when it has finished.
    * Never rejects: a window that cannot be asked is left out.
+   *
+   * A run or export asked for after `before` is not waited for, and its window is
+   * left out: it is a page's that has connected since, and it is told at the end
+   * of its own run whether the window is inside a transaction. Waited for, a long
+   * query run in a window kept through a reload would hold back the answer until
+   * it had finished, and closing any window of that page waits for the answer.
    */
-  async tabsInTransaction(): Promise<string[]> {
+  async tabsInTransaction(before = Infinity): Promise<string[]> {
+    const later = (run: ActiveRun): boolean => run.order !== undefined && run.order > before
     const asked = [...this.connections.keys()].map(async (tabId): Promise<string[]> => {
       try {
-        for (let run = this.runs.get(tabId); run; run = this.runs.get(tabId)) await run.finished
+        for (let run = this.runs.get(tabId); run; run = this.runs.get(tabId)) {
+          if (later(run)) return []
+          await run.finished
+        }
         return (await this.openTransaction(tabId)) ? [tabId] : []
       } catch {
         return []
@@ -1770,7 +1926,7 @@ export class EngineSession {
         case 'selectTop':
           return `SELECT * FROM ${target} LIMIT ${PREVIEW_ROWS};`
         case 'summarize':
-          return `SUMMARIZE ${target};`
+          return summarizeQuery(target, await columns(), quote)
         case 'drop':
           return `DROP ${kind === 'view' ? 'VIEW' : 'TABLE'} ${target};`
         case 'select': {
@@ -2076,10 +2232,50 @@ export class EngineSession {
     return JSON.stringify((reader.getRowsJson() as CellValue[][]).map((row) => JSON.stringify(row)).sort())
   }
 
-  /** DuckDB's numbers for the databases attached now; null when the connection cannot say. */
+  /**
+   * The connection's temporary tables, views and macros, each with DuckDB's number for it, which one
+   * replaced under the same name does not keep: '' when it has none, null when it cannot say. Asked
+   * as a query is recorded to be run again, and before it is; unprofiled, so that this lookup's profile
+   * does not take the place of the user's query's in a file of theirs.
+   */
+  private async temporaryObjects(connection: DuckDBConnection): Promise<string | null> {
+    // DuckDB's own functions, named in full, for the reason `context` gives; and sorted here, since
+    // ordering is looked up along the search path too.
+    const read = async (sql: string): Promise<string[]> =>
+      ((await connection.runAndReadAll(sql)).getRowsJson() as CellValue[][]).map((row) => JSON.stringify(row))
+    try {
+      return await this.unprofiled(connection, async () => {
+        const objects = await read(
+          `SELECT 'table', schema_name, table_name, table_oid FROM system.main.duckdb_tables() WHERE database_name = 'temp'
+           UNION ALL
+           SELECT 'view', schema_name, view_name, view_oid FROM system.main.duckdb_views() WHERE database_name = 'temp'`
+        )
+        let macros = this.temporaryMacros.get(connection)
+        if (macros === undefined) {
+          macros = await read(
+            `SELECT 'macro', schema_name, function_name, function_oid FROM system.main.duckdb_functions() WHERE database_name = 'temp'`
+          )
+          this.temporaryMacros.set(connection, macros)
+        }
+        const all = [...objects, ...macros].sort()
+        return all.length > 0 ? JSON.stringify(all) : ''
+      })
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * DuckDB's numbers for the databases attached now; null when the connection cannot say.
+   * Asked just before and after a statement of the user's, whose profile is read after it:
+   * unprofiled, so that this query's profile does not take its place, in the file actual
+   * plans are read from or in a file of the user's own.
+   */
   private async databaseOids(connection: DuckDBConnection): Promise<Set<string> | null> {
     try {
-      const reader = await connection.runAndReadAll('SELECT database_oid FROM system.main.duckdb_databases()')
+      const reader = await this.unprofiled(connection, () =>
+        connection.runAndReadAll('SELECT database_oid FROM system.main.duckdb_databases()')
+      )
       return new Set((reader.getRowsJson() as Json[][]).map(([oid]) => String(oid)))
     } catch {
       return null

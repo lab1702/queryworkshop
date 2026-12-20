@@ -182,6 +182,13 @@ export interface ResultSource {
   context: string
   /** The time zone it ran in, where the window could say. Run in another, it could give other instants, dates and hours. */
   timeZone?: string
+  /**
+   * The temporary tables, views and macros the query window had as the query ran, absent
+   * when it had none. DuckDB looks in those first, so one made, replaced or dropped since
+   * could change what the query reads. It is the engine's to fill in and read: a source is
+   * sent back to it as it came, this field with it.
+   */
+  temporary?: string
 }
 
 export interface ExportResult {
@@ -244,9 +251,10 @@ export type EngineEvent =
   | RunEvent
   | { type: 'ready'; duckdbVersion: string; database: string }
   /**
-   * The query windows that are inside a transaction, said to a page as it connects. A page
-   * that was reloaded has the windows it had, and the engine still has their connections and
-   * what they left open; the page would otherwise not know until a window's next run ended.
+   * The query windows that are inside a transaction, said to a page as it connects, also when
+   * there are none. A page that was reloaded has the windows it had, and the engine still has
+   * their connections and what they left open; the page would otherwise not know until a
+   * window's next run ended. Until it has been told, it cannot say what closing would lose.
    */
   | { type: 'transactions'; tabIds: string[] }
   /**
@@ -295,8 +303,17 @@ export interface TextFile {
   path?: string
 }
 
-/** What became of a save: the file as it is now, or nothing written because another program changed the file. */
-export type WriteOutcome = { written: true; stamp: FileStamp } | { written: false }
+/**
+ * What became of a save: the file as it is now; nothing written because another
+ * program changed the file; or a write that failed part-way and could not be
+ * undone either, which may have left the file holding only part of the text.
+ * Then `incomplete` says why the write failed, and `stamp` is how the file looks
+ * now, where it could be looked at.
+ */
+export type WriteOutcome =
+  | { written: true; stamp: FileStamp }
+  | { written: false; incomplete?: undefined }
+  | { written: false; incomplete: string; stamp?: FileStamp }
 
 export type AppCommand =
   | 'execute'
@@ -339,14 +356,18 @@ export interface QuerywrightApi {
    * Replaces the file's contents. With `expected`, the file is only written if
    * it still looks as it did then; if another program has changed it since,
    * nothing is written and the answer says so. Without it, the file is written
-   * whatever it holds. A file that is there already is written in place, so a
-   * write that fails part-way can leave it holding part of the new text.
+   * whatever it holds. A file that is there already is written in place; a
+   * write that fails part-way puts back what it held, and if it cannot, the
+   * answer says the file is incomplete.
    */
   writeTextFile(path: string, text: string, encoding: TextEncoding, expected?: FileStamp): Promise<WriteOutcome>
   /** Asks whether to save over a file that another program has changed. True to overwrite. */
   confirmOverwrite(name: string): Promise<boolean>
-  /** Asks whether to save a script's changes before its window closes. */
-  confirmSave(name: string): Promise<'save' | 'discard' | 'cancel'>
+  /**
+   * Asks whether to save a script's changes before its window closes. `incomplete` says that
+   * an earlier save left the file incomplete, which the question then tells.
+   */
+  confirmSave(name: string, incomplete?: boolean): Promise<'save' | 'discard' | 'cancel'>
   /** Asks whether to close a query window although closing it loses what `warnings` say. True to close. */
   confirmClose(name: string, warnings: string[]): Promise<boolean>
   /** Tells the main process whether Query > Include Actual Execution Plan is ticked. */
@@ -355,8 +376,12 @@ export interface QuerywrightApi {
   setTheme(theme: Theme): void
   /** Tells the main process what File > Open Recent should list, most recent first. */
   setRecentFiles(paths: string[]): void
-  /** Called when a file is picked from File > Open Recent. Returns a function that removes the listener. */
-  onOpenRecent(callback: (path: string) => void): () => void
+  /**
+   * Called when a file is picked from File > Open Recent, with `launched` false, and when the
+   * app is given a file to open, on its command line, through "Open with" or from the Finder,
+   * with `launched` true. Returns a function that removes the listener.
+   */
+  onOpenRecent(callback: (path: string, launched: boolean) => void): () => void
   /**
    * True when the file is gone although its folder is there. False for a file
    * that cannot be looked at right now, such as one on a drive that is not connected.
@@ -385,9 +410,10 @@ export interface QuerywrightApi {
   onEngineExited(callback: () => void): void
   /**
    * Sets what answers the main process when it asks, before the window closes,
-   * what closing would lose.
+   * what closing would lose. Null when the page cannot say yet: the engine is
+   * asked instead.
    */
-  onCloseRequested(report: () => CloseRisks): void
+  onCloseRequested(report: () => CloseRisks | null): void
 }
 
 /** `window.postMessage` marker the preload uses to hand the engine port to the page. */

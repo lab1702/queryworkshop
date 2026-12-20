@@ -56,6 +56,36 @@ export interface TabFile {
    * those: it has the lines with LF, and saving puts the CR back.
    */
   cr?: true
+  /**
+   * Set when a save failed part-way and what the file held could not be put
+   * back: the file may hold only part of the text, and the window has the only
+   * whole copy. The window counts as changed until a save succeeds, whatever is
+   * undone, and is not shown the file again when the app starts.
+   */
+  incomplete?: true
+}
+
+/** The file as a save that succeeded leaves it: as it is now, and whole again. */
+export function savedTabFile(file: TabFile, stamp: FileStamp): TabFile {
+  return { path: file.path, encoding: file.encoding, stamp, ...(file.cr ? { cr: true } : {}) }
+}
+
+/**
+ * The file as a save that left it incomplete leaves it. Known by how it looks now if it could be
+ * looked at, so that saving again does not take this app's own failed write for another program's.
+ */
+export function incompleteTabFile(file: TabFile, stamp: FileStamp | undefined): TabFile {
+  return { ...file, ...(stamp ? { stamp } : {}), incomplete: true }
+}
+
+/**
+ * The file a query window kept from the last session is on, if the window is to show the file
+ * as it is now when another program has changed it: only one without changes of its own, and not
+ * one whose file a failed save of this app's left incomplete. That file is not another program's
+ * change, and the window has the only whole copy of the text.
+ */
+export function refreshableFile(tab: QueryTab | undefined): TabFile | null {
+  return tab && !tab.dirty && !tab.file?.incomplete ? tab.file : null
 }
 
 /**
@@ -124,6 +154,12 @@ export interface AppState {
   vocabulary: Vocabulary
   /** Database files that should be open but could not be opened. */
   unavailable: UnavailableDatabase[]
+  /**
+   * Whether the engine has said which query windows are inside a transaction, which it does as
+   * the page connects. After a reload the engine may have kept a transaction for a window, and
+   * until it has said so the page does not know what closing would lose.
+   */
+  transactionsKnown: boolean
 }
 
 export type Action =
@@ -393,6 +429,15 @@ export function closeRisks(tabs: QueryTab[]): CloseRisks {
 }
 
 /**
+ * What closing the app now would lose, as the page answers the main process: null while the
+ * engine has not yet said which query windows are inside a transaction. The main process then
+ * asks the engine, which knows, instead of being told that nothing is at risk.
+ */
+export function pageCloseRisks(state: AppState): CloseRisks | null {
+  return state.transactionsKnown ? closeRisks(state.tabs) : null
+}
+
+/**
  * What closing one query window now would lose, in the words used when the
  * app is closed: its running query or the work in its open transaction, which
  * go with its connection. Its text is not on the list: closing a window that
@@ -557,7 +602,8 @@ function savedFile(saved: unknown): TabFile | null {
     path: file.path,
     encoding: file.encoding,
     ...(known ? { stamp: { mtimeMs: stamp.mtimeMs!, size: stamp.size! } } : {}),
-    ...(file.cr === true ? { cr: true } : {})
+    ...(file.cr === true ? { cr: true } : {}),
+    ...(file.incomplete === true ? { incomplete: true } : {})
   }
 }
 
@@ -569,7 +615,8 @@ export function initialState(): AppState {
     engine: { state: 'connecting', version: '', database: '' },
     catalog: [],
     vocabulary: { keywords: [], functions: [] },
-    unavailable: []
+    unavailable: [],
+    transactionsKnown: false
   }
   try {
     const saved = JSON.parse(localStorage.getItem(TABS_KEY) ?? 'null') as {
@@ -620,6 +667,7 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
       // left a transaction open, and says it of a later moment than this does.
       return {
         ...state,
+        transactionsKnown: true,
         tabs: state.tabs.map((tab) =>
           tab.runId === null && event.tabIds.includes(tab.id) ? { ...tab, transaction: true } : tab
         )
@@ -638,6 +686,8 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
       return {
         ...state,
         engine: { ...state.engine, state: 'failed' },
+        // The engine's transactions ended with it, or it never opened: none are kept.
+        transactionsKnown: true,
         catalog: [],
         tabs: state.tabs.map((tab) => {
           const interrupted = tab.status === 'running'

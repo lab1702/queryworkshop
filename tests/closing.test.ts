@@ -139,8 +139,9 @@ describe('a page that connects to the engine', () => {
    * Returns what hands it the port of a page that has connected.
    */
   async function startEngine(
-    tabsInTransaction: () => Promise<string[]>,
-    tabDatabaseList: () => { tabId: string; database: string }[] = () => []
+    tabsInTransaction: (before?: number) => Promise<string[]>,
+    tabDatabaseList: () => { tabId: string; database: string }[] = () => [],
+    askedSoFar: () => number = () => 0
   ): Promise<(port: FakePort) => Promise<void>> {
     let onMessage: (message: { data: unknown; ports: FakePort[] }) => void = () => undefined
     parent.parentPort = { on: (_event: 'message', listener: typeof onMessage) => (onMessage = listener), postMessage: () => undefined }
@@ -151,6 +152,7 @@ describe('a page that connects to the engine', () => {
       catalog: async () => [],
       vocabulary: async () => ({ keywords: [], functions: [] }),
       tabsInTransaction,
+      askedSoFar,
       tabDatabaseList
     }
     vi.resetModules()
@@ -182,11 +184,28 @@ describe('a page that connects to the engine', () => {
     ])
   })
 
-  it('is told nothing of transactions when there are none', async () => {
+  it("is told without waiting for the runs it asks for itself, which say so at their end", async () => {
+    let marks = 3
+    const asked: (number | undefined)[] = []
+    const connect = await startEngine(
+      async (before) => {
+        asked.push(before)
+        return []
+      },
+      () => [],
+      () => marks++
+    )
+    await connect(new FakePort())
+    // The mark is taken as the page connects, before anything it asks for.
+    expect(asked).toEqual([3])
+  })
+
+  it('is told also when no query window is inside a transaction', async () => {
     const connect = await startEngine(async () => [])
     const port = new FakePort()
     await connect(port)
-    expect(port.posted.map((event) => event.type)).toEqual(['ready', 'catalog', 'vocabulary'])
+    expect(port.posted.map((event) => event.type)).toEqual(['ready', 'catalog', 'vocabulary', 'transactions'])
+    expect(port.posted.at(-1)).toEqual({ type: 'transactions', tabIds: [] })
   })
 
   it('is told the rest when the transactions cannot be read', async () => {
@@ -196,7 +215,8 @@ describe('a page that connects to the engine', () => {
     })
     const port = new FakePort()
     await connect(port)
-    expect(port.posted.map((event) => event.type)).toEqual(['ready', 'catalog', 'vocabulary'])
+    expect(port.posted.map((event) => event.type)).toEqual(['ready', 'catalog', 'vocabulary', 'transactions'])
+    expect(port.posted.at(-1)).toEqual({ type: 'transactions', tabIds: [] })
     expect(logged).toHaveBeenCalledWith(expect.stringContaining('inside a transaction'), expect.any(Error))
     logged.mockRestore()
   })
@@ -210,7 +230,7 @@ describe('a page that connects to the engine', () => {
     const second = new FakePort()
     await connect(second)
     expect(first.closed).toBe(true)
-    expect(first.posted).not.toContainEqual(expect.objectContaining({ type: 'transactions' }))
+    expect(first.posted).not.toContainEqual({ type: 'transactions', tabIds: ['tab'] })
     expect(second.posted).toContainEqual({ type: 'transactions', tabIds: ['tab'] })
   })
 

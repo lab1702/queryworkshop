@@ -17,25 +17,28 @@ import { currentTheme, onThemeChange } from './theme'
 import { inTurns } from './turns'
 import {
   activeGrid,
-  closeRisks,
   combinedNotice,
   dialogsClosed,
   dropRows,
   forgetSql,
   forgetStraySql,
+  incompleteTabFile,
   initialState,
   forgetSavedDatabase,
   keepRows,
   keptConnections,
   loadDatabases,
+  refreshableFile,
   reservedDatabases,
   noticesInTurns,
   openedFile,
+  pageCloseRisks,
   reducer,
   rowStore,
   samePath,
   saveDatabases,
   saveSql,
+  savedTabFile,
   saveTabs,
   sqlStorage,
   stageSql,
@@ -340,6 +343,16 @@ export function attachNotice(
   return { text, detail: `${path}\n${moved.error}`, error: true }
 }
 
+/**
+ * How a database file given to the app is opened. From File > Open Recent it opens as it was last
+ * open: one that was open read-only may have been opened that way to be safe. One given on the
+ * command line, through "Open with" or by a double-click is opened read-write, as a double-click
+ * opens a file in any other program.
+ */
+export function recentAttachMode(launched: boolean, wasReadOnly: boolean): 'open' | 'readOnly' {
+  return !launched && wasReadOnly ? 'readOnly' : 'open'
+}
+
 export function App() {
   const [state, dispatch] = useReducer(reducer, undefined, initialState)
   const stateRef = useRef<AppState>(state)
@@ -474,7 +487,7 @@ export function App() {
   useEffect(() => forgetStraySql(stateRef.current.tabs.map((tab) => tab.id)), [])
 
   const tabsSignature = state.tabs
-    .map((tab) => `${tab.id}\n${tab.title}\n${tab.database}\n${tab.file?.path}\n${tab.file?.encoding}\n${tab.file?.stamp?.mtimeMs}\n${tab.file?.stamp?.size}\n${tab.file?.cr}\n${tab.dirty}`)
+    .map((tab) => `${tab.id}\n${tab.title}\n${tab.database}\n${tab.file?.path}\n${tab.file?.encoding}\n${tab.file?.stamp?.mtimeMs}\n${tab.file?.stamp?.size}\n${tab.file?.cr}\n${tab.file?.incomplete}\n${tab.dirty}`)
     .join('\n')
   useEffect(() => {
     saveTabs(stateRef.current)
@@ -516,13 +529,38 @@ export function App() {
         // With the line endings the file came in, where the editor could not hold them.
         const text = savedText(shown, file.cr === true)
         let outcome = await window.querywright.writeTextFile(file.path, text, file.encoding, expected)
-        if (!outcome.written) {
+        if (!outcome.written && outcome.incomplete === undefined) {
           // Another program changed the file. Nothing was written; the user says which text stays.
           if (!(await window.querywright.confirmOverwrite(fileName(file.path)))) return false
           outcome = await window.querywright.writeTextFile(file.path, text, file.encoding)
-          if (!outcome.written) return false
         }
-        file = { ...file, stamp: outcome.stamp }
+        if (!outcome.written) {
+          if (outcome.incomplete !== undefined) {
+            // The write failed part-way, and what the file held could not be put back. The window
+            // has the only whole copy of the text now: it stays changed, whatever is undone, until
+            // a save succeeds, and the next save goes to this file as the failed one left it.
+            const left = incompleteTabFile(file, outcome.stamp)
+            const open = stateRef.current.tabs.find((t) => t.id === tabId)
+            if (open) {
+              written.current.set(tabId, { before: open.file, after: left })
+              dispatch({ type: 'tabFile', tabId, file: left })
+              editor.markUnsaved(tabId)
+            }
+            const reason = outcome.incomplete
+            dispatch({
+              type: 'notice',
+              notice: {
+                text: `Could not save "${fileName(file.path)}", and the file on disk may now be incomplete: ${reason.split('\n')[0]}`,
+                detail:
+                  `${file.path}\n${reason}\n\nThe save failed part-way, and what the file held before could not be put back. ` +
+                  'This query window has the only whole copy of the text. Save again, or use Save As to save it to another file.',
+                error: true
+              }
+            })
+          }
+          return false
+        }
+        file = savedTabFile(file, outcome.stamp)
         const open = stateRef.current.tabs.find((t) => t.id === tabId)
         if (open) {
           written.current.set(tabId, { before: open.file, after: file })
@@ -560,6 +598,20 @@ export function App() {
    */
   const tabKeys = useRef<TabKeys | null>(null)
 
+  /**
+   * Resolves once the engine has said which query windows are inside a transaction, which it
+   * does as the page connects, or once there is no engine to have kept one.
+   */
+  const transactionsWaiting = useRef<(() => void)[]>([])
+  useEffect(() => {
+    if (state.transactionsKnown) for (const resolve of transactionsWaiting.current.splice(0)) resolve()
+  }, [state.transactionsKnown])
+  const transactionsHeard = useCallback(
+    (): Promise<void> =>
+      stateRef.current.transactionsKnown ? Promise.resolve() : new Promise((resolve) => transactionsWaiting.current.push(resolve)),
+    []
+  )
+
   const closing = useRef(new Set<string>())
   const closeTab = useCallback(
     async (tabId: string, byKeys = false) => {
@@ -568,14 +620,20 @@ export function App() {
       // Asked about once, however many times closing is tried while a question is open.
       closing.current.add(tabId)
       try {
+        // After a reload the engine may have kept a transaction for this window, which it says
+        // as the page connects. Until it has, the window's warnings would leave that out.
+        await transactionsHeard()
+        const known = stateRef.current.tabs.find((t) => t.id === tabId)
+        if (!known) return
         // Its running query, export and open transaction go with its connection, as when the app
         // is closed, and are asked about as they are then.
-        const warnings = tabCloseWarnings(tab)
-        if (warnings.length > 0 && !(await window.querywright.confirmClose(tab.title, warnings))) return
+        const warnings = tabCloseWarnings(known)
+        if (warnings.length > 0 && !(await window.querywright.confirmClose(known.title, warnings))) return
         // A query that was never a file is closed without asking, as before; its text is only a scratch pad.
         const asked = stateRef.current.tabs.find((t) => t.id === tabId)
         if (asked?.file && asked.dirty) {
-          const answer = await window.querywright.confirmSave(asked.title)
+          // A file a failed save left incomplete stays so if the changes are not saved, and the question says so.
+          const answer = await window.querywright.confirmSave(asked.title, asked.file.incomplete === true)
           if (answer === 'cancel') return
           if (answer === 'save' && !(await saveTab(tabId, false))) return
         }
@@ -591,7 +649,7 @@ export function App() {
       if (byKeys) tabKeys.current = { closed: tabId }
       dispatch({ type: 'closeTab', id: tabId, replacementId: crypto.randomUUID() })
     },
-    [saveTab]
+    [saveTab, transactionsHeard]
   )
 
   /** Makes `database` the current database of a tab. Resolves to its name, or to the reason it failed. */
@@ -740,10 +798,8 @@ export function App() {
   // changes keeps them: saving it asks first. Looked into after the window is up, not before.
   useEffect(() => {
     const refresh = async (tabId: string): Promise<void> => {
-      const found = (): TabFile | null => {
-        const tab = stateRef.current.tabs.find((t) => t.id === tabId)
-        return tab && !tab.dirty ? tab.file : null
-      }
+      // Not a window with changes, nor one whose file a failed save of this app's left incomplete.
+      const found = (): TabFile | null => refreshableFile(stateRef.current.tabs.find((t) => t.id === tabId))
       const kept = found()
       if (!kept) return
       const onDisk = await window.querywright.fileStamp(kept.path)
@@ -1095,8 +1151,8 @@ export function App() {
           break
         }
         case 'toggleResults':
-          // Hiding the pane takes away a grid or tab that has focus, and the keys would then reach
-          // nothing at all. The editor has them instead.
+          // Hiding the pane takes away a grid, a tab or the splitter above it that has focus, and
+          // the keys would then reach nothing at all. The editor has them instead.
           if (current.resultsVisible && resultsRef.current?.contains(document.activeElement)) editorRef.current?.focus()
           dispatch({ type: 'toggleResults' })
           break
@@ -1164,7 +1220,9 @@ export function App() {
     window.querywright.onCloseRequested(() => {
       // What was typed a moment ago is kept first, or is known not to fit.
       editorRef.current?.flushSaves()
-      return closeRisks(stateRef.current.tabs)
+      // Null while the engine has not said which windows are inside a transaction, as just
+      // after a reload: the main process then asks the engine, which knows.
+      return pageCloseRisks(stateRef.current)
     })
   }, [])
 
@@ -1189,7 +1247,7 @@ export function App() {
   const openNotices = useRef(noticesInTurns((notice) => dispatch({ type: 'notice', notice })))
   useEffect(
     () =>
-      window.querywright.onOpenRecent((path) => {
+      window.querywright.onOpenRecent((path, launched) => {
         const notices = openNotices.current
         notices.begin()
         const turn = openTurns.current('', async () => {
@@ -1203,10 +1261,9 @@ export function App() {
             const text = `"${fileName(path)}" is no longer there. It has been taken off the recent list.`
             return { text, detail: path, error: true }
           }
-          // Opened as what it was last time, which its name need not say. A database that was
-          // open read-only is opened read-only again: it may have been opened that way to be safe.
+          // Opened as what it was last time, which its name need not say.
           return recentKind(path) === 'database'
-            ? (await attachDatabase(path, recentReadOnly(path) ? 'readOnly' : 'open')).notice
+            ? (await attachDatabase(path, recentAttachMode(launched, recentReadOnly(path)))).notice
             : await openScript(path)
         })
         // A turn that fails has nothing to say, and must still be counted as over.
@@ -1379,7 +1436,9 @@ export function App() {
           </div>
 
           {state.resultsVisible && (
-            <>
+            // All that goes when the pane is hidden, the splitter too, so that a toggle can tell
+            // whether the keyboard goes with it. It takes no room of its own in the layout.
+            <div className="results-part" ref={resultsRef} style={{ display: 'contents' }}>
               <Splitter
                 direction="horizontal"
                 label="Results height"
@@ -1389,7 +1448,7 @@ export function App() {
                 max={resultsMax}
                 onResize={setResultsHeight}
               />
-              <div className="results-wrap" ref={resultsRef} style={{ height: resultsHeight }}>
+              <div className="results-wrap" style={{ height: resultsHeight }}>
                 <ResultsPane
                   key={activeTab.id}
                   tab={activeTab}
@@ -1398,7 +1457,7 @@ export function App() {
                   onProblem={(text) => dispatch({ type: 'notice', notice: { text, error: true } })}
                 />
               </div>
-            </>
+            </div>
           )}
           <StatusBar engine={state.engine} tab={activeTab} notice={state.notice} tabMovesFocus={state.tabMovesFocus} />
         </div>

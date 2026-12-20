@@ -301,6 +301,16 @@ interface CommonTable {
   open: number
   /** The closing bracket, or the end of the statement while it is not typed yet. */
   close: number
+  /**
+   * Where the name stops meaning this query: the bracket that closes the one
+   * the WITH list is in, or the end of the statement.
+   */
+  scopeEnd: number
+  /**
+   * In a WITH RECURSIVE list, the UNION that starts the part of the query
+   * that reads the query itself; -1 when it has none.
+   */
+  recursiveFrom: number
 }
 
 /** A table named in the statement. */
@@ -325,6 +335,26 @@ function closingBracket(tokens: Token[], open: number, end: number): number {
     else if (isPunct(tokens[i], ')') && --depth === 0) return i
   }
   return end
+}
+
+/**
+ * The UNION in the brackets from `open` to `close` after which a query of a
+ * WITH RECURSIVE list reads itself, or -1 when it does not. DuckDB makes the
+ * query recursive only when the last UNION or EXCEPT at the top of its
+ * brackets is a UNION without BY NAME; the name then means the query in all
+ * that follows it, and the table of that name in all that comes before.
+ * An INTERSECT binds tighter, so one after the UNION is part of what follows.
+ */
+function recursiveTerm(tokens: Token[], inside: Int32Array, open: number, close: number): number {
+  let found = -1
+  for (let k = open + 1; k < close; k++) {
+    const word = tokens[k].word
+    if (inside[k] !== open || (word !== 'union' && word !== 'except')) continue
+    let next = k + 1
+    if (tokens[next]?.word === 'all' || tokens[next]?.word === 'distinct') next++
+    found = word === 'union' && tokens[next]?.word !== 'by' ? k : -1
+  }
+  return found
 }
 
 /** The index after the bracket that closes the one at `open`; the end of the tokens if it is never closed. */
@@ -370,6 +400,8 @@ function readStatement(
   const joined = new Map<number, boolean>()
   // The brackets (-1 for none) whose query is a PIVOT statement, until a SELECT or FROM.
   const pivots = new Set<number>()
+  // The brackets (-1 for none) whose last WITH list is WITH RECURSIVE.
+  const recursive = new Set<number>()
   const canBeAlias = (token: Token | undefined): token is Token =>
     token?.kind === 'quoted' || (token?.kind === 'word' && !NEVER_ALIAS.has(token.word) && !reserved.has(token.word))
 
@@ -440,6 +472,10 @@ function readStatement(
     const usingKey = token.word === 'using' && tokens[i + 1]?.word === 'key' && isPunct(tokens[i + 2], '(')
     // The WITH of WITH ORDINALITY, TIMESTAMP WITH TIME ZONE or WITH (options) starts no WITH list.
     const notWithList = token.word === 'with' && !startsWithList(tokens, i)
+    if (token.word === 'with' && !notWithList) {
+      if (tokens[i + 1]?.word === 'recursive') recursive.add(inside[i])
+      else recursive.delete(inside[i])
+    }
     if (CLAUSE_WORDS.has(token.word) && !usingKey && !notWithList && introducesTable(tokens, inside, start, i)) {
       // The FROM of "a IS DISTINCT FROM b" starts no clause.
       clauses.set(inside[i], token.word)
@@ -486,7 +522,14 @@ function readStatement(
       if (tokens[j]?.word === 'not') j++
       if (tokens[j]?.word === 'materialized') j++
       if (j < end && isPunct(tokens[j], '(')) {
-        ctes.push({ name: token.value, open: j, close: closingBracket(tokens, j, end) })
+        const close = closingBracket(tokens, j, end)
+        ctes.push({
+          name: token.value,
+          open: j,
+          close,
+          scopeEnd: inside[i] === -1 ? end : closingBracket(tokens, inside[i], end),
+          recursiveFrom: recursive.has(inside[i]) ? recursiveTerm(tokens, inside, j, close) : -1
+        })
       }
     }
   }
@@ -794,11 +837,17 @@ export function complete(sql: string, offset: number, context: CompletionContext
   const cteNames = ctes.map((cte) => cte.name)
   /**
    * A name defined in WITH hides a table of the same name, whose columns are
-   * then not the ones to suggest. Inside its own definition it does not:
-   * "WITH orders AS (SELECT ... FROM orders)" reads the real table.
+   * then not the ones to suggest. It does so after its definition, up to the
+   * end of the brackets the WITH list is in. Inside its own definition it does
+   * not, nor in the queries before it in the list: "WITH orders AS (SELECT ...
+   * FROM orders)" reads the real table. In WITH RECURSIVE it does after the
+   * UNION that makes the query recursive, where the name is the query itself.
    */
+  const hides = (cte: CommonTable): boolean =>
+    (before >= cte.close && before < cte.scopeEnd) ||
+    (cte.recursiveFrom !== -1 && before >= cte.recursiveFrom && before < cte.close)
   const hidden = (parts: string[]): boolean =>
-    parts.length === 1 && ctes.some((cte) => same(cte.name, parts[0]) && !(before >= cte.open && before < cte.close))
+    parts.length === 1 && ctes.some((cte) => same(cte.name, parts[0]) && hides(cte))
   const lookUp = (parts: string[] | null): CatalogObject | undefined =>
     parts === null || hidden(parts) ? undefined : suggestions.resolve(parts)
 

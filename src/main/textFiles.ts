@@ -108,6 +108,35 @@ export async function writeAll(file: Pick<FileHandle, 'write'>, bytes: Uint8Arra
 }
 
 /**
+ * Says that a write failed part-way and that the file could not be put back as
+ * it was either: it may hold the start of the new text and the rest of the old,
+ * and the query window has the only whole copy of the text. The message is the
+ * write's own. `stamp` is how the file looks now, or null if it cannot be looked at.
+ */
+export class IncompleteFileError extends Error {
+  readonly stamp: FileStamp | null
+
+  constructor(cause: unknown, stamp: FileStamp | null) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause })
+    this.name = 'IncompleteFileError'
+    this.stamp = stamp
+  }
+}
+
+/** Writes back what the file held before a write that failed. True if all of it is back. */
+async function restoreBytes(file: FileHandle, original: Uint8Array): Promise<boolean> {
+  try {
+    await writeAll(file, original)
+    // The new text may have been longer than the old.
+    await file.truncate(original.length)
+    await file.sync()
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * Files a write of ours failed on after it had begun, by path, with how each
  * looked afterwards. Such a file holds part of the new text and looks changed,
  * but it was not another program that changed it. One that could not be looked
@@ -128,10 +157,15 @@ const halfWritten = new Map<string, FileStamp>()
  * program has changed it, and the answer says that nothing was written. A file
  * that is gone has nothing in it to lose and is written again.
  *
- * A write that fails part-way leaves the file changed too, by this app and
- * nobody else. The next write takes a file that still looks as the failed one
- * left it for its own and replaces it; one that has been changed again since
- * is left alone like any other.
+ * What the file held is kept while it is written. A write that fails part-way
+ * puts it back, so the file is not left with the start of the new text and the
+ * rest of the old; if that fails too, an IncompleteFileError says so, as it
+ * does for a file larger than MAX_TEXT_FILE_BYTES, which is not kept. Either
+ * way the file has been changed, by this app and nobody else. The next write
+ * takes a file that still looks as the failed one left it for its own and
+ * replaces it; one that has been changed again since is left alone like any
+ * other. A file made by the write had nothing in it to lose, and is left as
+ * the write left it.
  *
  * Text that cannot be written as it is, because it holds half of a character
  * pair, is refused, and the file is left as it was.
@@ -165,22 +199,32 @@ export async function writeTextFile(
   const key = resolve(path)
   let stamp: FileStamp
   let begun = false
+  let putBack = true
   try {
     try {
       // A file made just now by the open above is nobody else's.
-      if (expected && existing) {
-        const { mtimeMs, size } = await file.stat()
-        const now = { mtimeMs, size }
+      const now = existing ? await file.stat() : null
+      if (expected && now) {
         if (!sameStamp(expected, now)) {
           // Unless it is what our own failed write left.
           const own = halfWritten.get(key)
           if (!own || !sameStamp(own, now)) return { written: false }
         }
       }
+      // Read through the same open file, so it is the file that is written that is kept. Not one larger
+      // than a query window opens, which Save As may write over: Node reads no file past 2 GiB into
+      // memory at all, and reading one that size would double what every save of it moves.
+      const original = now && now.size <= MAX_TEXT_FILE_BYTES ? await file.readFile() : null
       begun = true
-      await writeAll(file, bytes)
-      await file.truncate(bytes.length)
-      await file.sync()
+      try {
+        await writeAll(file, bytes)
+        await file.truncate(bytes.length)
+        await file.sync()
+      } catch (error) {
+        // An existing file whose bytes were not kept cannot be put back.
+        putBack = original ? await restoreBytes(file, original) : !existing
+        throw error
+      }
       // Asked of the open file, so it is this write that is described and no later one.
       const { mtimeMs, size } = await file.stat()
       stamp = { mtimeMs, size }
@@ -188,14 +232,15 @@ export async function writeTextFile(
       await file.close()
     }
   } catch (error) {
-    // Part of the text may be in the file now. How it looks is noted before the error goes
-    // on, so that saving again is not answered as if another program had been at the file.
-    // A file that cannot be looked at now, as on a share that has dropped, may not have been
-    // written to at all: the next save asks about it if it looks changed by then.
+    // The file has been written to, if only to put it back. How it looks is noted before the
+    // error goes on, so that saving again is not answered as if another program had been at the
+    // file. A file that cannot be looked at now, as on a share that has dropped, may not have
+    // been written to at all: the next save asks about it if it looks changed by then.
     if (begun) {
       const left = await fileStamp(path)
       if (left) halfWritten.set(key, left)
       else halfWritten.delete(key)
+      if (!putBack) throw new IncompleteFileError(error, left)
     }
     throw error
   }
@@ -206,4 +251,34 @@ export async function writeTextFile(
   // someone else has written to it already, and the next save must find that out.
   const closed = await fileStamp(path)
   return { written: true, stamp: closed && closed.size === stamp.size ? closed : stamp }
+}
+
+/**
+ * Saves as writeTextFile does, but answers a write that has left the file
+ * incomplete with what became of it rather than with an error. An error that
+ * goes to the page arrives as its message alone, and the page has to know that
+ * its query window now holds the only whole copy of the text.
+ */
+export async function saveTextFile(
+  path: string,
+  text: string,
+  encoding: TextEncoding,
+  expected?: FileStamp
+): Promise<WriteOutcome> {
+  try {
+    return await writeTextFile(path, text, encoding, expected)
+  } catch (error) {
+    if (!(error instanceof IncompleteFileError)) throw error
+    return { written: false, incomplete: error.message, ...(error.stamp ? { stamp: error.stamp } : {}) }
+  }
+}
+
+/**
+ * What the question before a query window with changes closes says under it. After a save
+ * that left the file incomplete, not saving leaves it so, and that is said.
+ */
+export function confirmSaveDetail(incomplete: boolean): string {
+  return incomplete
+    ? 'An earlier save failed part-way, and the file may now hold only part of the text. If you do not save, the file stays that way and your changes are lost.'
+    : 'Your changes will be lost if you do not save them.'
 }

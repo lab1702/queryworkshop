@@ -77,7 +77,8 @@ export function installMenu(
         command('&Close Query', 'closeQuery', CLOSE_QUERY_KEY),
         { type: 'separator' },
         command('Open Data&base…', 'openDatabase'),
-        command('Open Database &Read-Only…', 'openDatabaseReadOnly'),
+        // Not R, which is Open Recent's: every item of a menu has a letter of its own.
+        command('Open Database Read-Onl&y…', 'openDatabaseReadOnly'),
         command('New &Database…', 'newDatabase'),
         { type: 'separator' },
         command('Save Res&ults As…', 'saveResults'),
