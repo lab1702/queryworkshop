@@ -20,7 +20,11 @@ query, press F5 and read the grid.
 - File > Open Recent lists the last ten scripts and database files you opened or saved; a
   database that was open read-only is opened read-only again from there
 - `.sql` and database files given on the command line, or through "Open with", are opened, also
-  when Querywright is already running
+  when Querywright is already running. The installers offer Querywright under "Open with" for
+  `.duckdb` and `.ddb` databases, and on macOS and Linux for `.sql` scripts too; on Windows it is
+  not registered for `.sql`, so that it does not take over the app those scripts open in. It is
+  not registered for `.db`, which many other programs use. On Linux, `.duckdb` files are offered
+  to it only where the tool that integrates the AppImage installs the file type it carries
 - Graphical query plans, as in SSMS: Ctrl+L draws the estimated plan without executing the
   statements; with Include Actual Execution Plan on (Ctrl+M), each query you execute also shows
   its plan with the rows and time of every operator. To plan a script, DuckDB still opens the
@@ -47,7 +51,8 @@ query, press F5 and read the grid.
 - The databases you had open are opened again, in the same mode, on the next launch; one whose
   file cannot be opened stays listed as "not available" until you try again, open its file
   again or forget it. This is for database files on this computer: one a script attached by
-  address (`https://`, `s3://`, `md:`) is not opened again
+  address (`https://`, `s3://`, `md:`) is not opened again, and neither is one it attached with
+  an encryption key or other `ATTACH` options, which the app cannot repeat
 - A query never runs in a different database from the one its window shows: if that database
   is gone, nothing runs and the message says so
 - A file cannot be detached or reopened while a query is running or a query window has an open
@@ -57,7 +62,7 @@ query, press F5 and read the grid.
 - Multi-statement scripts with one grid per result set; `GO` is accepted as a batch separator
 - Cancel a running query (toolbar, Query menu, or Alt+Break)
 - Results grid that only renders the rows in view, and of a very wide result only the columns
-  near it; nested values shown as JSON
+  near it; nested values shown as JSON, with the numbers in them as numbers
 - Select cells as in a spreadsheet: click, drag, Shift+click, the arrow keys, a column header, a
   row number, or the corner for everything. Ctrl+C copies, Ctrl+Shift+C copies with the column
   names; both are on the right-click menu too
@@ -66,7 +71,8 @@ query, press F5 and read the grid.
 - Save Results As (right-click a grid, or the File menu) writes the grid to CSV, tab-separated
   text or JSON, going by the file name you give: `.json` is one array of objects, `.jsonl` or
   `.ndjson` one object per line, `.tsv`, `.tab` or `.txt` tab-separated, and any other name
-  CSV. Name it `.parquet` and DuckDB runs the query again and writes all of its result as
+  CSV. A name ending in `.gz` or `.zst` is refused, since what is written is not compressed and
+  could not be read back under that name. Name it `.parquet` or `.parq` and DuckDB runs the query again and writes all of its result as
   Parquet, each column with the type it has where Parquet has that type. Where it has not, the
   column is written as the nearest type it has: a HUGEINT or UHUGEINT (which is what the sum of
   a BIGINT column is) as DECIMAL(38,0), with every digit kept, and a number of more than 38
@@ -79,7 +85,9 @@ query, press F5 and read the grid.
   with; formats the selection if there is one, keeps `GO` lines, and leaves SQL that does not parse alone
 - Ctrl+R toggles the results pane; Ctrl+N opens a new query; Ctrl+F4 closes it
 - Query text is saved as you type and restored on the next launch, whether or not it is in a
-  file; a query that was never saved to a file closes without asking
+  file; a query that was never saved to a file closes without asking about its text. Closing a
+  query window that is running a query or saving results, or that has an open transaction, asks
+  first, since the query would be cancelled and the transaction rolled back
 - Closing Querywright asks first if a query is running, results are being saved, a query window
   has an open transaction, or there are changes too large to keep for the next launch; otherwise
   it closes without a word

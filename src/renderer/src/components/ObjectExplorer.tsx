@@ -45,6 +45,8 @@ interface NodeProps {
   menu?: () => MenuItem[]
   onMenu(menu: MenuState): void
   tabStop: TabStop
+  /** The id of the node the last click in the tree landed on, shared by every node of the tree. */
+  lastClick: { current: string | null }
   children?: ReactNode
 }
 
@@ -106,6 +108,17 @@ export function treeTarget(levels: number[], index: number, key: string, open: b
   }
 }
 
+/**
+ * Whether a click, the `detail`th in a row, opens or closes `node`, when the click before it landed
+ * on `previous`. Only the first click on a node does: the second click of a double-click, the usual
+ * way to open a node, would otherwise close it straight away. The count is the system's and knows
+ * nothing of rows, so a quick click on a row that closing the one above slid under the pointer counts
+ * as a second; it is a first click on that row, and toggles it.
+ */
+export function togglesOnClick(detail: number, node: string, previous: string | null): boolean {
+  return detail <= 1 || node !== previous
+}
+
 /** Node ids are JSON arrays, so names containing any separator cannot collide. */
 const nodeId = (...parts: string[]): string => JSON.stringify(parts)
 
@@ -118,7 +131,7 @@ function focusTarget(row: HTMLElement, key: string, open: boolean): void {
 
 function TreeNode(props: NodeProps) {
   const { id, depth, position, of, icon, label, detail, title } = props
-  const { toggled, startsClosed, onToggle, menu, onMenu, tabStop, children } = props
+  const { toggled, startsClosed, onToggle, menu, onMenu, tabStop, lastClick, children } = props
   const expandable = children !== undefined
   const open = expandable && toggled.has(id) === Boolean(startsClosed)
   // Until a row has had the keyboard, Tab stops at the first row of the tree.
@@ -181,7 +194,11 @@ function TreeNode(props: NodeProps) {
         aria-expanded={expandable ? open : undefined}
         aria-haspopup={menu ? 'menu' : undefined}
         style={{ paddingLeft: 6 + depth * 16 }}
-        onClick={expandable ? () => onToggle(id) : undefined}
+        onClick={(event) => {
+          const previous = lastClick.current
+          lastClick.current = id
+          if (expandable && togglesOnClick(event.detail, id, previous)) onToggle(id)
+        }}
         onFocus={() => tabStop.move(id)}
         onKeyDown={onKeyDown}
         onContextMenu={onContextMenu}
@@ -201,6 +218,7 @@ export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props)
   const [toggled, setToggled] = useState<Set<string>>(new Set())
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [tabStop] = useState(createTabStop)
+  const lastClick = useRef<string | null>(null)
   const treeRef = useRef<HTMLDivElement>(null)
   const toggle = useCallback(
     (id: string): void =>
@@ -217,7 +235,7 @@ export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props)
   latest.current = actions
   const act = (): DatabaseActions => latest.current
 
-  const common = { toggled, onToggle: toggle, onMenu: setMenu, tabStop }
+  const common = { toggled, onToggle: toggle, onMenu: setMenu, tabStop, lastClick }
   const connectionLabel =
     engine.state === 'connecting' ? 'Connecting…' : `Local${engine.version ? ` (DuckDB ${engine.version})` : ''}`
 

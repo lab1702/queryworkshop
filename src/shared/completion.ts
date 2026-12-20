@@ -48,6 +48,12 @@ interface Token {
 }
 
 const NUMBER = /(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/y
+/**
+ * What can follow a number, with nothing between, while the number is still
+ * being typed: digit separators as in `1_000`, and an exponent with no digits
+ * yet as in `1e`. NUMBER stops before these, so they lex as a word.
+ */
+const NUMBER_TAIL = /^(?:_[\d_]*)?(?:[eE][\d_]*)?$/
 /** A line with nothing on it before GO, and nothing after it but a semicolon and a line comment. */
 const BEFORE_GO = new RegExp(`^[${LINE_BLANKS}]*$`)
 const AFTER_GO = new RegExp(`^[${LINE_BLANKS}]*;?[${LINE_BLANKS}]*(--.*)?\\r?$`)
@@ -143,6 +149,11 @@ function lex(sql: string, offset: number): { tokens: Token[]; blocked: boolean }
       const number = word ? null : matchAt(NUMBER, sql, i)
       if (word) {
         const end = i + word.length
+        // "1e" and "1_00" are a number still being typed, not a number followed by a name.
+        const previous = tokens.at(-1)
+        if (previous?.kind === 'number' && previous.end === i && NUMBER_TAIL.test(word) && offset > i && offset <= end) {
+          blocked = true
+        }
         // GO alone on its line separates batches, as a semicolon separates statements.
         // Not while it is being typed: it may be the start of a longer name.
         if (word.length === 2 && /^go$/i.test(word) && !(offset > i && offset <= end) && aloneOnLine(sql, i, end)) {
@@ -233,6 +244,7 @@ const CLAUSE_WORDS = new Set(
 interface CommonTable {
   name: string
   open: number
+  /** The closing bracket, or the end of the statement while it is not typed yet. */
   close: number
 }
 
@@ -241,19 +253,27 @@ interface TableReference {
   /** The name's parts as written: [table], [schema, table] or [database, schema, table]. Null for a subquery or function. */
   parts: string[] | null
   alias: string | null
+  /** The names given to the first columns, as in FROM t AS x(a, b); empty when none are. */
+  columnAliases: string[]
 }
 
 const isName = (token: Token | undefined): token is Token => token?.kind === 'word' || token?.kind === 'quoted'
 const isPunct = (token: Token | undefined, value: string): boolean => token?.kind === 'punct' && token.value === value
 
-/** The index after the bracket that closes the one at `open`; the end of the tokens if it is never closed. */
-function skipBrackets(tokens: Token[], open: number, end: number): number {
+/** The index of the bracket that closes the one at `open`; `end` if it is never closed. */
+function closingBracket(tokens: Token[], open: number, end: number): number {
   let depth = 0
   for (let i = open; i < end; i++) {
     if (isPunct(tokens[i], '(')) depth++
-    else if (isPunct(tokens[i], ')') && --depth === 0) return i + 1
+    else if (isPunct(tokens[i], ')') && --depth === 0) return i
   }
   return end
+}
+
+/** The index after the bracket that closes the one at `open`; the end of the tokens if it is never closed. */
+function skipBrackets(tokens: Token[], open: number, end: number): number {
+  const close = closingBracket(tokens, open, end)
+  return close === end ? end : close + 1
 }
 
 /**
@@ -269,8 +289,9 @@ function skipNames(tokens: Token[], open: number, end: number): number {
 }
 
 /**
- * Finds the tables a statement reads from or writes to, and the names it
- * defines in WITH. `typed` is the word the cursor is in, if it is in one.
+ * Finds the tables a statement reads from or writes to, the names it defines
+ * in WITH, and the commas after which another table of a FROM list follows.
+ * `typed` is the word the cursor is in, if it is in one.
  */
 function readStatement(
   tokens: Token[],
@@ -279,9 +300,15 @@ function readStatement(
   end: number,
   reserved: Set<string>,
   typed: Token | undefined
-): { references: TableReference[]; ctes: CommonTable[] } {
+): { references: TableReference[]; ctes: CommonTable[]; tableCommas: Set<number> } {
   const references: TableReference[] = []
   const ctes: CommonTable[] = []
+  const tableCommas = new Set<number>()
+  // For each bracket (-1 for none), the clause its last comma would belong to, and whether
+  // a JOIN came after its last FROM: then the ON condition can be followed by ", next_table".
+  // Kept while going forward, as looking back from every comma is slow on a long VALUES list.
+  const clauses = new Map<number, string>()
+  const joined = new Map<number, boolean>()
   const canBeAlias = (token: Token | undefined): token is Token =>
     token?.kind === 'quoted' || (token?.kind === 'word' && !NEVER_ALIAS.has(token.word) && !reserved.has(token.word))
 
@@ -300,7 +327,7 @@ function readStatement(
       if (isPunct(tokens[i], '(') && i < end) {
         // INSERT INTO t (a, b): the table, then the columns to fill. No alias follows.
         if (introducer === 'into') {
-          references.push({ parts, alias: null })
+          references.push({ parts, alias: null, columnAliases: [] })
           return skipBrackets(tokens, i, end)
         }
         // A table function such as read_csv(...): its columns are not known here.
@@ -311,21 +338,52 @@ function readStatement(
       return i
     }
     let alias: string | null = null
+    const columnAliases: string[] = []
     if (i < end && tokens[i].word === 'as') i++
     if (i < end && canBeAlias(tokens[i])) {
       // The word being typed is not an alias yet: it may be the start of WHERE or JOIN.
       if (tokens[i] !== typed) alias = tokens[i].value
       i++
-      // Column aliases: FROM t AS x(a, b).
-      if (isPunct(tokens[i], '(') && i < end) i = skipBrackets(tokens, i, end)
+      // Column aliases: FROM t AS x(a, b). They rename the table's first columns.
+      if (isPunct(tokens[i], '(') && i < end) {
+        const after = skipNames(tokens, i, end)
+        for (let k = i + 1; k < after - 1; k++) {
+          if (isName(tokens[k]) && tokens[k] !== typed) columnAliases.push(tokens[k].value)
+        }
+        i = after === -1 ? skipBrackets(tokens, i, end) : after
+      }
     }
-    references.push({ parts, alias })
+    references.push({ parts, alias, columnAliases })
     return i
   }
 
   for (let i = start; i < end; i++) {
     const token = tokens[i]
+    if (isPunct(token, ',')) {
+      // FROM a, b and FROM a JOIN b ON ..., c and DELETE ... USING a, b
+      const clause = clauses.get(inside[i])
+      if (
+        clause === 'from' ||
+        clause === 'join' ||
+        clause === 'using' ||
+        (clause === 'on' && joined.get(inside[i]) === true)
+      ) {
+        tableCommas.add(i)
+        readReference(i + 1, clause)
+      }
+      continue
+    }
     if (token.kind !== 'word') continue
+    if (CLAUSE_WORDS.has(token.word) && introducesTable(tokens, inside, i)) {
+      // The FROM of "a IS DISTINCT FROM b" starts no clause.
+      clauses.set(inside[i], token.word)
+      // A SELECT starts a new query, whose DISTINCT ON (...) is no join condition; this
+      // matters in FROM-first queries and in a UNION branch whose FROM comes later.
+      if (token.word === 'from' || token.word === 'select') joined.set(inside[i], false)
+    }
+    if (token.word === 'join') joined.set(inside[i], true)
+    // PIVOT t ON a, b lists columns.
+    if (token.word === 'pivot' || token.word === 'unpivot') joined.set(inside[i], false)
     // JOIN b USING (id) lists columns and USING SAMPLE is no table; MERGE and DELETE ... USING name one.
     const using = token.word === 'using' && !isPunct(tokens[i + 1], '(') && tokens[i + 1]?.word !== 'sample'
     if (
@@ -335,11 +393,7 @@ function readStatement(
       token.word === 'update' ||
       token.word === 'into'
     ) {
-      let next = readReference(i + 1, token.word)
-      // FROM a, b, c
-      while ((token.word === 'from' || using) && next < end && isPunct(tokens[next], ',')) {
-        next = readReference(next + 1, token.word)
-      }
+      readReference(i + 1, token.word)
     } else if (!reserved.has(token.word)) {
       // WITH name AS (...), other AS MATERIALIZED (...), third(a, b) AS (...)
       const before = tokens[i - 1]
@@ -353,11 +407,11 @@ function readStatement(
       if (tokens[j]?.word === 'not') j++
       if (tokens[j]?.word === 'materialized') j++
       if (j < end && isPunct(tokens[j], '(')) {
-        ctes.push({ name: token.value, open: j, close: skipBrackets(tokens, j, end) - 1 })
+        ctes.push({ name: token.value, open: j, close: closingBracket(tokens, j, end) })
       }
     }
   }
-  return { references, ctes }
+  return { references, ctes, tableCommas }
 }
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
@@ -401,12 +455,24 @@ class Suggestions {
     this.items.push(item)
   }
 
-  /** The table or view a name in the script refers to, as DuckDB would resolve it from this window. */
+  /**
+   * The table or view a name in the script most likely refers to from this
+   * window. A name with its schema is found as DuckDB finds it. A bare name is
+   * looked for in the default schema first. Failing that, it is taken from
+   * another schema of the database, the first by schema name, though DuckDB
+   * may not find it there: which schemas it searches (USE db.schema, the
+   * search_path setting) is not known here, and a guess that may be wrong is
+   * more use while typing than nothing.
+   */
   resolve(parts: string[]): CatalogObject | undefined {
     const find = (database: CatalogDatabase | undefined, schema: string | null, name: string): CatalogObject | undefined => {
       const objects = database?.objects.filter((object) => same(object.name, name)) ?? []
       if (schema !== null) return objects.find((object) => same(object.schema, schema))
-      return objects.find((object) => same(object.schema, DEFAULT_SCHEMA)) ?? objects[0]
+      const others = objects.filter((object) => !same(object.schema, DEFAULT_SCHEMA))
+      return (
+        objects.find((object) => same(object.schema, DEFAULT_SCHEMA)) ??
+        others.sort((a, b) => a.schema.localeCompare(b.schema))[0]
+      )
     }
     if (parts.length === 1) return find(this.current, null, parts[0])
     if (parts.length === 2) {
@@ -502,6 +568,23 @@ class Suggestions {
   }
 }
 
+/** The columns of a table under an alias that names its first columns: FROM t AS x(a, b). */
+function renamed(columns: CatalogColumn[], names: string[]): CatalogColumn[] {
+  return names.length === 0 ? columns : columns.map((column, k) => (k < names.length ? { ...column, name: names[k] } : column))
+}
+
+/**
+ * Whether the AS at token `index` is the one of CREATE ... AS, after which
+ * comes the query, expression or type definition: the first AS of a CREATE
+ * statement outside any bracket. A later one, as in CREATE TABLE t AS
+ * SELECT 1 AS n, names a column.
+ */
+function startsCreateBody(tokens: Token[], inside: Int32Array, start: number, index: number): boolean {
+  if (tokens[start]?.word !== 'create' || inside[index] !== -1) return false
+  for (let i = start; i < index; i++) if (tokens[i].word === 'as' && inside[i] === -1) return false
+  return true
+}
+
 const NOTHING = (offset: number): Completion => ({ from: offset, to: offset, items: [] })
 
 /** What to suggest when the cursor is at `offset` in `sql`. */
@@ -538,30 +621,22 @@ export function complete(sql: string, offset: number, context: CompletionContext
   while (start > 0 && !isPunct(tokens[start - 1], ';')) start--
   let end = Math.max(before + 1, 0)
   while (end < tokens.length && !isPunct(tokens[end], ';')) end++
-  const { references, ctes } = readStatement(tokens, inside, start, end, suggestions.reservedWords, typed)
+  const { references, ctes, tableCommas } = readStatement(tokens, inside, start, end, suggestions.reservedWords, typed)
 
-  // After AS comes a new name, which only the user knows.
-  if (previous?.word === 'as' && qualifiers.length === 0) return NOTHING(offset)
-
-  /** Which clause a comma at token `index` separates items of. */
-  const clauseOf = (index: number): string | null => {
-    let depth = 0
-    for (let i = index; i >= start; i--) {
-      if (isPunct(tokens[i], ')')) depth++
-      else if (isPunct(tokens[i], '(')) {
-        if (--depth < 0) return null
-      } else if (depth === 0 && CLAUSE_WORDS.has(tokens[i].word) && introducesTable(tokens, inside, i)) {
-        // The FROM of "a IS DISTINCT FROM b" starts no clause.
-        return tokens[i].word
-      }
-    }
-    return null
+  // After AS comes a new name, which only the user knows. Except in CAST(x AS type), where a
+  // type follows, and after the AS of CREATE VIEW, TABLE, MACRO or TYPE, where a query or an
+  // expression does.
+  let wantsType = false
+  if (previous?.word === 'as' && qualifiers.length === 0) {
+    const open = inside[before]
+    wantsType = open !== -1 && ['cast', 'try_cast'].includes(tokens[open - 1]?.word ?? '')
+    if (!wantsType && !startsCreateBody(tokens, inside, start, before)) return NOTHING(offset)
   }
+
   const wantsDatabase = previous?.word === 'use'
-  const listOf = previous !== undefined && isPunct(previous, ',') ? clauseOf(before) : null
   const wantsTable =
     previous !== undefined &&
-    ((TABLE_INTRODUCERS.has(previous.word) && introducesTable(tokens, inside, before)) || listOf === 'from' || listOf === 'using')
+    ((TABLE_INTRODUCERS.has(previous.word) && introducesTable(tokens, inside, before)) || tableCommas.has(before))
   // Retyping the name of a call that is already written: "av|(total)".
   const called = isPunct(tokens.find((token) => token.start >= to), '(')
   const cteNames = ctes.map((cte) => cte.name)
@@ -575,7 +650,10 @@ export function complete(sql: string, offset: number, context: CompletionContext
   const lookUp = (parts: string[] | null): CatalogObject | undefined =>
     parts === null || hidden(parts) ? undefined : suggestions.resolve(parts)
 
-  if (qualifiers.length > 0) {
+  if (wantsType) {
+    // The type names DuckDB knows as keywords: integer, varchar, decimal and the like.
+    suggestions.keywords(0)
+  } else if (qualifiers.length > 0) {
     if (!wantsTable && !wantsDatabase) {
       // alias.column or table.column
       const reference =
@@ -584,7 +662,7 @@ export function complete(sql: string, offset: number, context: CompletionContext
             references.find((ref) => ref.alias === null && ref.parts !== null && same(ref.parts.at(-1)!, qualifiers[0])))
           : undefined
       const object = lookUp(reference ? reference.parts : qualifiers)
-      if (object) suggestions.columns(object.columns, object.name, 0)
+      if (object) suggestions.columns(renamed(object.columns, reference?.columnAliases ?? []), object.name, 0)
     }
     // database.schema, database.table, schema.table, database.schema.table
     if (qualifiers.length === 1) {
@@ -611,7 +689,7 @@ export function complete(sql: string, offset: number, context: CompletionContext
   } else {
     for (const reference of references) {
       const object = lookUp(reference.parts)
-      if (object) suggestions.columns(object.columns, reference.alias ?? object.name, 0)
+      if (object) suggestions.columns(renamed(object.columns, reference.columnAliases), reference.alias ?? object.name, 0)
     }
     suggestions.names(
       references.flatMap((reference) => (reference.alias === null ? [] : [reference.alias])),

@@ -70,7 +70,8 @@ function ensureEngine(): UtilityProcess {
   })
   child.on('exit', () => {
     // What it was writing as Parquet is unfinished, and nothing else will remove it.
-    void removeEngineParts()
+    // Only its own: a newer engine may already be writing a file of its own.
+    void removeEngineParts(child)
     if (engine === child) engine = null
     if (!quitting && !stoppedOnPurpose.has(child)) mainWindow?.webContents.send('engine:exited')
   })
@@ -92,7 +93,7 @@ function stopEngine(): Promise<void> {
     // One that would not even be killed is given up on, and what it was writing with it.
     if (engine === child) {
       engine = null
-      void removeEngineParts()
+      void removeEngineParts(child)
     }
     engineStopping = null
   })
@@ -399,6 +400,11 @@ ipcMain.handle('file:gone', async (event, path: unknown): Promise<boolean> => {
 })
 
 const SQL_FILTER = { name: 'SQL Files', extensions: ['sql'] }
+/**
+ * What the Open dialog shows by default: every file fileKind knows. A dialog filter
+ * matches only the last extension, so compressed data files are shown by theirs.
+ */
+const OPEN_EXTENSIONS = ['sql', 'csv', 'tsv', 'parquet', 'parq', 'json', 'jsonl', 'ndjson', 'gz', 'zst', 'duckdb', 'db', 'ddb']
 
 ipcMain.handle('dialog:open', async (event): Promise<string[]> => {
   const window = mainWindow
@@ -407,7 +413,7 @@ ipcMain.handle('dialog:open', async (event): Promise<string[]> => {
     title: 'Open',
     properties: ['openFile', 'multiSelections'],
     filters: [
-      { name: 'SQL, Data and Database Files', extensions: ['sql', 'csv', 'tsv', 'parquet', 'json', 'jsonl', 'ndjson', 'duckdb', 'db', 'ddb'] },
+      { name: 'SQL, Data and Database Files', extensions: OPEN_EXTENSIONS },
       SQL_FILTER,
       { name: 'All Files', extensions: ['*'] }
     ]
@@ -439,6 +445,23 @@ ipcMain.handle('dialog:confirmSave', async (event, name: unknown): Promise<'save
     noLink: true
   })
   return response === 0 ? 'save' : response === 1 ? 'discard' : 'cancel'
+})
+
+// Asked as closing the app is asked, for the one query window, with what closing it would lose.
+ipcMain.handle('dialog:confirmClose', async (event, name: unknown, warnings: unknown): Promise<boolean> => {
+  const window = mainWindow
+  if (!window || event.sender !== window.webContents) return false
+  const lines = Array.isArray(warnings) ? warnings.filter((line): line is string => typeof line === 'string') : []
+  const { response } = await dialog.showMessageBox(window, {
+    type: 'warning',
+    message: `Close ${typeof name === 'string' ? name : 'this query window'}?`,
+    detail: lines.join('\n'),
+    buttons: ['Close', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true
+  })
+  return response === 0
 })
 
 // Script files are read and written at the path the page gives. The page can
@@ -498,7 +521,7 @@ ipcMain.handle('export:start', async (event, suggestedName: unknown): Promise<{ 
   const path = result.filePath
   // The engine writes Parquet; there is nothing to open here. The name it writes under is
   // made here, so the file can be removed if the engine does not live to do it.
-  if (formatOf(path) === 'parquet') return { id: null, path, part: expectEnginePart(path) }
+  if (formatOf(path) === 'parquet') return { id: null, path, part: expectEnginePart(path, engine) }
   return { id: await startExport(path), path }
 })
 

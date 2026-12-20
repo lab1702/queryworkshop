@@ -42,10 +42,35 @@ afterPack: ./scripts/check-binding.cjs
 publish: null
 artifactName: ${productName}-${version}-${os}-${arch}.${ext}
 
+# So Querywright is offered under "Open with" for scripts and DuckDB databases. Not .db:
+# many programs keep files of their own under that name (SQLite, Thumbs.db), and the
+# app would be offered, or on Windows even made the default, for every one of them.
+# Such a file can still be opened from File > Open or by dropping it on the window.
+# One extension to an entry, as the Linux type made from an entry names a single one.
+# `name` is the Windows type's identifier, so it has no spaces; macOS shows it, too.
+# Each platform has its own list, as what an association does differs between them.
 win:
   target:
     - target: nsis
       arch: x64
+  # Not .sql: the installer makes the app the default for every extension it registers,
+  # over SSMS or whatever else the machine has, and its uninstaller leaves .sql pointing
+  # at a type that is gone, so such files ask which app to use from then on.
+  fileAssociations:
+    - &duckdb
+      ext: duckdb
+      name: Querywright.duckdb
+      description: DuckDB Database
+      mimeType: application/x-duckdb
+      role: Editor
+      rank: Default
+    - &ddb
+      ext: ddb
+      name: Querywright.ddb
+      description: DuckDB Database
+      mimeType: application/x-duckdb
+      role: Editor
+      rank: Default
 nsis:
   oneClick: false
   perMachine: false
@@ -59,9 +84,31 @@ mac:
   # Not signed with a certificate. An Apple Silicon Mac runs nothing without a
   # signature at all, so the app gets an ad-hoc one.
   identity: '-'
+  fileAssociations:
+    - ext: sql
+      name: Querywright.sql
+      description: SQL Script
+      mimeType: application/sql
+      role: Editor
+      # A script is everyone's: Querywright is one of the apps offered, not its owner.
+      rank: Alternate
+    - *duckdb
+    - *ddb
 
 linux:
   category: Development
+  # application/sql is a type the desktop already knows, so .sql files are offered to the
+  # app once the AppImage is integrated. application/x-duckdb is defined only inside the
+  # AppImage, and a file manager knows it only where the tool integrating the AppImage
+  # installs the definitions it carries; elsewhere .duckdb files are not offered to it.
+  fileAssociations:
+    - ext: sql
+      name: Querywright.sql
+      description: SQL Script
+      mimeType: application/sql
+      role: Editor
+    - *duckdb
+    - *ddb
   target:
     - target: AppImage
       arch: x64

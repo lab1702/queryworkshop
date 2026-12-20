@@ -16,13 +16,16 @@ export interface ColumnInfo {
   /**
    * Where in the column's values there are numbers that may arrive as text
    * (BIGINT, DECIMAL and the like), so that they can be written as numbers
-   * again. Absent when there are none.
+   * again. Absent when there are none. It also says where there are JSON
+   * values, which arrive as their text, so that they can be written as JSON.
    */
   numbers?: NumberShape
 }
 
 export type NumberShape =
   | 'number'
+  /** A JSON value, as its text. */
+  | 'json'
   | { list: NumberShape }
   /** An unnamed struct (row(...)) arrives as a list of its fields; its numbers are then listed by their place, '0', '1', ... */
   | { struct: { [field: string]: NumberShape } }
@@ -49,6 +52,13 @@ export interface CatalogDatabase {
   /** The database file, or null for an in-memory database. */
   path: string | null
   readOnly: boolean
+  /**
+   * False when the database was attached as a kind that its path alone does not open (not DuckDB's
+   * own or SQLite, which DuckDB knows by their headers), or with a key or other
+   * options, so that attaching its path again would not open it as it is. The app does not remember
+   * such a database. Left out for one that can be reopened.
+   */
+  reopenable?: false
   objects: CatalogObject[]
 }
 
@@ -299,6 +309,8 @@ export interface QuerywrightApi {
   confirmOverwrite(name: string): Promise<boolean>
   /** Asks whether to save a script's changes before its window closes. */
   confirmSave(name: string): Promise<'save' | 'discard' | 'cancel'>
+  /** Asks whether to close a query window although closing it loses what `warnings` say. True to close. */
+  confirmClose(name: string, warnings: string[]): Promise<boolean>
   /** Tells the main process whether Query > Include Actual Execution Plan is ticked. */
   setActualPlan(on: boolean): void
   /** Tells the main process what File > Open Recent should list, most recent first. */

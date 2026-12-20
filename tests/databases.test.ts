@@ -410,22 +410,19 @@ describe('detach', () => {
     expect((await run('drop table t', 'tab', 'memory')).end).toMatchObject({ status: 'ok', database: 'memory' })
   })
 
-  it('leaves a tab usable whose search path names the database, and lets it put the path right', async () => {
+  it('takes the database out of the search path of a tab that names it, and leaves the tab usable', async () => {
     await run("create temp table mine as select 42 as answer; set search_path = 'memory.main,sales.main'")
-    // The tab is in the home database, so the detach does not move it.
+    // The tab is in the home database, so the detach does not move it; it takes sales out of its path.
     await session.detach('sales')
-    // DuckDB now finds no table, function or operator for this connection. Its database is still
-    // there, though, so its scripts are run: the error is DuckDB's own, and names what is missing.
-    const lost = await run('select * from mine')
-    expect(lost.end).toMatchObject({ status: 'error', database: 'memory' })
-    expect(texts(lost.events)[0]).toContain('Catalog "sales" does not exist')
+    const kept = await run("select current_setting('search_path'), answer from mine")
+    expect(kept.end).toMatchObject({ status: 'ok', database: 'memory' })
+    expect(kept.events).toContainEqual(expect.objectContaining({ type: 'rows', rows: [['memory.main', 42]] }))
     // Nor is it taken to be inside a transaction, which would be in the way of every detach.
     expect(await session.openTransaction('tab')).toBe(false)
     await session.attach({ path: file('other.duckdb'), readOnly: false, create: true })
     await session.detach('other')
     expect((await run('begin')).end.status).toBe('ok')
     expect(await session.openTransaction('tab')).toBe(true)
-    // The script that puts the path right is run too, on the connection the tab had all along.
     const repaired = await run('rollback; reset search_path; select answer + 1 from mine')
     expect(repaired.end).toMatchObject({ status: 'ok', database: 'memory' })
     expect(repaired.events).toContainEqual(expect.objectContaining({ type: 'rows', rows: [[43]] }))

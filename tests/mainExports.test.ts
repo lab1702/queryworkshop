@@ -19,6 +19,7 @@ import {
   startExport,
   writeExport
 } from '../src/main/exportFiles'
+import { fileKind } from '../src/shared/files'
 
 const dir = mkdtempSync(join(tmpdir(), 'querywright-exports-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
@@ -201,6 +202,60 @@ describe('a Parquet file the engine is writing', () => {
 
   it('gives each file a different name', () => {
     expect(partName('a.parquet')).not.toBe(partName('a.parquet'))
+  })
+
+  it('is removed only by the end of the engine writing it, not of an older one that ends late', async () => {
+    const out = folder()
+    const older = {}
+    const newer = {}
+    const olders = expectEnginePart(join(out, 'old.parquet'), older)
+    writeFileSync(olders, 'x')
+    const newers = expectEnginePart(join(out, 'new.parquet'), newer)
+    writeFileSync(newers, 'y')
+    // The older engine was given up on, and reports its end after the newer one has begun.
+    await removeEngineParts(older)
+    expect(readdirSync(out)).toEqual([newers.slice(out.length + 1)])
+    await removeEngineParts(newer)
+    expect(readdirSync(out)).toEqual([])
+  })
+
+  it('is removed by the end of any engine if none was running when it was asked for', async () => {
+    const out = folder()
+    const part = expectEnginePart(join(out, 'early.parquet'), null)
+    writeFileSync(part, 'x')
+    await removeEngineParts({})
+    expect(readdirSync(out)).toEqual([])
+  })
+})
+
+describe('the Open dialog', () => {
+  it('shows by default every kind of file Querywright opens', () => {
+    const source = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8')
+    const list = /const OPEN_EXTENSIONS = \[([^\]]*)\]/.exec(source)?.[1] ?? ''
+    const shown = new Set([...list.matchAll(/'([^']+)'/g)].map((match) => match[1]))
+    // The names are taken from what files.ts knows, so an extension or compressor added
+    // there and not to the dialog fails here. Neither list is exported, so they are read
+    // from the source as the dialog's is.
+    const files = readFileSync(new URL('../src/shared/files.ts', import.meta.url), 'utf8')
+    const table = /const EXTENSIONS[^=]*= \{([^}]*)\}/.exec(files)?.[1] ?? ''
+    const extensions = [...table.matchAll(/^\s*(\w+):/gm)].map((match) => match[1])
+    const compressors = (/const COMPRESSED = \/\\\.\(([^)]*)\)\$\//.exec(files)?.[1] ?? '').split('|').filter(Boolean)
+    expect(extensions).toContain('sql')
+    expect(compressors).toContain('gz')
+    const names = extensions.map((extension) => `a.${extension}`)
+    for (const compressor of compressors) {
+      for (const extension of extensions) {
+        // Only text data files are read compressed; fileKind says null for the rest.
+        if (fileKind(`a.${extension}.${compressor}`) !== null) names.push(`a.${extension}.${compressor}`)
+      }
+      // A compressor nothing is read through would be a list out of step with fileKind.
+      expect(names.some((name) => name.endsWith(`.${compressor}`)), compressor).toBe(true)
+    }
+    // A dialog filter matches the last extension only, which for a compressed file is gz or zst.
+    for (const name of names) {
+      expect(fileKind(name), name).not.toBeNull()
+      expect(shown.has(name.slice(name.lastIndexOf('.') + 1)), name).toBe(true)
+    }
   })
 })
 

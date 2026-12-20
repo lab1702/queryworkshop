@@ -80,8 +80,10 @@ const NUMERIC_TYPES = new Set<DuckDBTypeId>([
   DuckDBTypeId.BIGNUM
 ])
 
-/** Where a type has numbers in it, however deeply nested. */
+/** Where a type has numbers in it, and JSON, however deeply nested. */
 function numberShape(type: DuckDBType): NumberShape | undefined {
+  // A JSON value nested in a list or struct is known only by this: the type of the whole says VARCHAR of it.
+  if (type.alias === 'JSON') return 'json'
   if (NUMERIC_TYPES.has(type.typeId)) return 'number'
   if (type instanceof DuckDBListType || type instanceof DuckDBArrayType) {
     const list = numberShape(type.valueType)
@@ -466,8 +468,11 @@ interface ActiveRun {
   /** Resolves when the run has ended and its tab is free again. */
   finished: Promise<void>
   finish: () => void
-  /** Set when this is no run but the tab being asked whether it is inside a transaction: the answer. */
-  transaction?: Promise<boolean>
+  /**
+   * Set when this is no run but the tab being asked whether it is inside a transaction.
+   * That takes a moment only, so what would be refused while a query runs waits for it instead.
+   */
+  probe?: true
 }
 
 /** How the sending of one result ended: whole, cut off at the row limit, or left where a cancel found it. */
@@ -527,6 +532,53 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** Words that start a statement that ends a transaction, and does nothing else. */
+const TRANSACTION_ENDS = new Set(['commit', 'rollback', 'abort', 'end'])
+
+/** Whether a script has statements, and each of them ends a transaction. */
+function endsTransactionOnly(batches: { sql: string }[]): boolean {
+  const statements = batches.flatMap((batch) => splitStatements(batch.sql))
+  return statements.length > 0 && statements.every((statement) => TRANSACTION_ENDS.has(firstWord(statement)))
+}
+
+/**
+ * The entries of a search path as DuckDB writes it, each with the database it
+ * names: `memory.main,"my db".main`. Names in double quotes may hold commas
+ * and dots, and a doubled quote stands for one. An entry of one name, as in
+ * `main,sales`, is a schema of the current database, whatever database has
+ * that name too: DuckDB keeps one written so only where there is such a
+ * schema, and writes one that names a database out in full, as `sales.main`.
+ * Such an entry names no database.
+ */
+function searchPathEntries(path: string): { text: string; database?: string }[] {
+  const entries: { text: string; database?: string }[] = []
+  let start = 0
+  let database: string | undefined
+  let name = ''
+  let quoted = false
+  for (let index = 0; index <= path.length; index++) {
+    const char = path[index]
+    if (quoted) {
+      if (char === '"' && path[index + 1] === '"') {
+        name += '"'
+        index++
+      } else if (char === '"') quoted = false
+      else name += char ?? ''
+    } else if (char === '"') quoted = true
+    else if (char === '.' && database === undefined) {
+      database = name
+      name = ''
+    } else if (char === ',' || char === undefined) {
+      const text = path.slice(start, index).trim()
+      if (text !== '') entries.push({ text, ...(database === undefined ? {} : { database: database.trim() }) })
+      start = index + 1
+      database = undefined
+      name = ''
+    } else name += char
+  }
+  return entries
+}
+
 function notAttached(database: string): Error {
   return new Error(
     `Database "${database}" is not attached, so nothing was run. ` +
@@ -573,6 +625,19 @@ interface AttachedDatabase {
   options: string[]
 }
 
+/** The kinds of database file that attaching by path alone opens as they are: DuckDB tells them by their header. */
+const REOPENABLE_TYPES = new Set(['duckdb', 'sqlite'])
+
+/**
+ * What a database was attached with that Querywright cannot repeat when it attaches the file
+ * again, as a phrase for a message, or null when there is nothing. DuckDB does not give a key back,
+ * and the options are known only by name.
+ */
+function unrepeatable(database: AttachedDatabase): string | null {
+  if (database.encrypted) return 'an encryption key'
+  return database.options.length > 0 ? `options (${database.options.join(', ')})` : null
+}
+
 /**
  * One DuckDB instance: its home database (in memory, unless a file was given)
  * plus any database files attached to it. Every query tab gets its own
@@ -586,6 +651,8 @@ export class EngineSession {
   /** Runs waiting for a cancelled run of their tab to unwind, with their tab. Not in `runs` yet, but a cancel must reach them. */
   private readonly waiting = new Map<ActiveRun, string>()
   private probes = 0
+  /** What `openTransaction` is asking each tab, while it waits for its turn and while it asks. */
+  private readonly probing = new Map<string, Promise<boolean>>()
   /** For work that is not a tab's own: reading the catalog, formatting. */
   private utilityConnection?: DuckDBConnection
   private utilityQueue: Promise<unknown> = Promise.resolve()
@@ -605,6 +672,11 @@ export class EngineSession {
   private adminQueue: Promise<unknown> = Promise.resolve()
   /** How many of those are waiting or under way. They go through the tabs' connections, so none is closed meanwhile. */
   private adminTasks = 0
+  /**
+   * Set while the one under way goes through the tabs' connections, which a detach or a USE does and an
+   * attach does not; settled when it is over. `openTransaction` waits for this, and not for the whole queue.
+   */
+  private tabsHeld?: { released: Promise<void>; release: () => void }
   /** Tabs closed while one was. Their connections are dropped when the one under way is over. */
   private readonly closing = new Set<string>()
   /** Lower-case words that need quotes to be used as a name; read from DuckDB when first needed. */
@@ -638,11 +710,12 @@ export class EngineSession {
     const finished = new Promise<void>((resolve) => (finish = resolve))
     const run: ActiveRun = { runId, cancelled: false, stopped: false, closeWhenDone: false, finished, finish }
 
-    // A cancelled run may still be unwinding; wait for it. A live one blocks the tab.
+    // A cancelled run may still be unwinding, or the tab is being asked whether it is in a transaction;
+    // wait for it. A live one blocks the tab.
     this.waiting.set(run, tabId)
     try {
       for (let previous = this.runs.get(tabId); previous; previous = this.runs.get(tabId)) {
-        if (!previous.cancelled) {
+        if (!previous.cancelled && !previous.probe) {
           emit({ ...scope, type: 'message', severity: 'error', text: 'A query is already running in this tab.' })
           emit({ ...scope, type: 'runEnd', status: 'error', elapsedMs: 0, database: this.databaseOf(tabId) })
           return
@@ -692,8 +765,15 @@ export class EngineSession {
       // Another tab's script may have detached this tab's database. Running the
       // script somewhere else instead could change the wrong data, so stop.
       this.requireStillIn(tabId, request.database)
-      await this.rejoin(tabId, connection)
-      if ((await this.currentDatabase(connection)) === null) throw notAttached(this.databaseOf(tabId))
+      // DuckDB lets a database be detached while a transaction is open on it. A script that does no more
+      // than end that transaction touches no database, and must be able to run, or the window could never
+      // end it; and while it is open no database file can be closed.
+      if (endsTransactionOnly(batches)) {
+        await this.rejoin(tabId, connection).catch(() => undefined)
+      } else {
+        await this.rejoin(tabId, connection)
+        if ((await this.currentDatabase(connection)) === null) throw notAttached(this.databaseOf(tabId))
+      }
 
       if (request.plan === 'estimated') {
         // No statement is executed. One that cannot be planned is reported, and the rest still are.
@@ -809,6 +889,13 @@ export class EngineSession {
             // Where the columns are not known yet, one of them may be a TIMESTAMPTZ.
             const zone = (columnTypes(prepared)?.some(hasInstant) ?? true) ? await this.timeZone(connection) : null
             const changing = CHANGING.has(prepared.statementType)
+            // The queries just asked of the connection catch what goes wrong with them, so an interrupt that
+            // landed on one of them was swallowed there; and a statement that changes data does its work in
+            // stream() itself. So the cancel is honoured here, and not first when its result is read.
+            if (run.cancelled) {
+              run.stopped = true
+              break batchLoop
+            }
             const result = await prepared.stream()
             let outcome: ResultOutcome = 'whole'
             try {
@@ -958,6 +1045,7 @@ export class EngineSession {
         await this.moveTabsBack(moved, name)
         throw error
       }
+      await this.dropFromSearchPaths(name)
     })
   }
 
@@ -974,7 +1062,7 @@ export class EngineSession {
       // Reopening is a DETACH and an ATTACH of the file by its path. What else the database was attached
       // with is not all known here, its key least of all, and without it the file could not be opened again:
       // so it is refused before anything is closed, rather than leave the user without their database.
-      const how = database.encrypted ? 'an encryption key' : database.options.length > 0 ? `options (${database.options.join(', ')})` : null
+      const how = unrepeatable(database)
       if (how !== null) {
         throw new Error(
           `"${database.name}" was attached with ${how}, which Querywright cannot repeat, so it was left as it is. ` +
@@ -1013,6 +1101,7 @@ export class EngineSession {
   /** Makes `database` the tab's current database. Resolves to its name as DuckDB spells it. */
   useDatabase(tabId: string, database: string): Promise<string> {
     return this.admin(async () => {
+      await this.holdTabs(tabId)
       if (this.runs.has(tabId)) throw new Error('A query is running in this tab.')
       const existing = this.connections.get(tabId)
       if (existing) await this.switchTo(existing, database)
@@ -1039,6 +1128,8 @@ export class EngineSession {
     database?: string
   }): Promise<ExportResult> {
     const { tabId, runId, source, path, part } = request
+    // Waited for only when there is one: otherwise the tab is taken at once, before a run can take it.
+    if (this.runs.get(tabId)?.probe) await this.afterProbes(tabId)
     if (this.runs.has(tabId)) throw new Error('A query is running in this query window. Save the results when it has finished.')
     let finish = (): void => undefined
     const finished = new Promise<void>((resolve) => (finish = resolve))
@@ -1053,7 +1144,9 @@ export class EngineSession {
       // Run somewhere else, the query could read another table of the same name. This also
       // refuses a window that a detach under way has moved since the save was asked for.
       const context = await this.context(connection)
-      if (context !== source.context) {
+      // DuckDB's names are the same whatever their case, and current_database() echoes the spelling USE
+      // was given: `USE SALES` and the window's own `USE "sales".main` are the same place.
+      if (context === null || !sameName(context, source.context)) {
         throw new Error(
           `This result is from ${source.context}, and the query window is now in ${context ?? 'a failed transaction'}. ` +
             'Go back there, or run the query again, before saving it as Parquet.'
@@ -1153,30 +1246,51 @@ export class EngineSession {
    * database, whatever database it was refused.
    */
   openTransaction(tabId: string): Promise<boolean> {
-    const busy = this.runs.get(tabId)
     // Being asked this very thing already, as for a page that has just connected: that answer is this one's
     // too. Answered false instead, the end of a run would say there is no transaction where there is one.
-    if (busy) return busy.transaction ?? Promise.resolve(false)
-    // The tab is busy while it is asked, so that nothing else takes its connection meanwhile.
-    let finish = (): void => undefined
-    const finished = new Promise<void>((resolve) => (finish = resolve))
-    const run: ActiveRun = { runId: `transaction-${++this.probes}`, cancelled: false, stopped: false, closeWhenDone: false, finished, finish }
-    this.runs.set(tabId, run)
-    run.transaction = (async (): Promise<boolean> => {
+    const asked = this.probing.get(tabId)
+    if (asked) return asked
+    if (this.runs.has(tabId)) return Promise.resolve(false)
+    const probe = (async (): Promise<boolean> => {
       try {
-        await this.adminQueue
+        // Only a detach or a USE that is going through the tabs' connections right now is waited for, and
+        // outside `runs`, so the tab does not look busy meanwhile. Not the rest of the queue: the end of the
+        // run that has just finished is held back until this is answered, and an attach that takes its time,
+        // as one that replays a large file's log does, would keep the window showing a run with nothing to
+        // cancel. One that starts going through the connections later waits for this to be answered first.
+        while (this.tabsHeld) await this.tabsHeld.released
+        // A run took the tab meanwhile, and nothing can be told of it until that has finished.
+        if (this.runs.has(tabId)) return false
         const connection = this.connections.get(tabId)
         if (!connection) return false
-        // A detached database answers nothing, which would look like a failed transaction.
-        if ((await this.currentDatabase(connection)) === null) return false
-        return await this.inTransaction(connection)
+        // The tab is busy while it is asked, so that nothing else takes its connection meanwhile.
+        let finish = (): void => undefined
+        const finished = new Promise<void>((resolve) => (finish = resolve))
+        const run: ActiveRun = {
+          runId: `transaction-${++this.probes}`,
+          cancelled: false,
+          stopped: false,
+          closeWhenDone: false,
+          finished,
+          finish,
+          probe: true
+        }
+        this.runs.set(tabId, run)
+        try {
+          // Also where a script has detached the connection's database: DuckDB lets a transaction stay open
+          // there, and the window must say so, as the user has to end it before any file can be closed.
+          return await this.inTransaction(connection)
+        } finally {
+          this.runs.delete(tabId)
+          if (run.closeWhenDone) this.dropConnection(tabId)
+          run.finish()
+        }
       } finally {
-        this.runs.delete(tabId)
-        if (run.closeWhenDone) this.dropConnection(tabId)
-        run.finish()
+        this.probing.delete(tabId)
       }
     })()
-    return run.transaction
+    this.probing.set(tabId, probe)
+    return probe
   }
 
   /**
@@ -1256,19 +1370,21 @@ export class EngineSession {
     return this.utility(async (connection) => {
       const read = async (sql: string): Promise<CellValue[][]> =>
         (await connection.runAndReadAll(sql)).getRowsJson() as CellValue[][]
+      // DuckDB's own functions, named in full: the utility connection is in the home database, where a macro
+      // of the same name would otherwise answer in their place.
       const keywords = await read(
-        `SELECT keyword_name, bool_or(keyword_category <> 'unreserved') FROM duckdb_keywords() GROUP BY 1 ORDER BY 1`
+        `SELECT keyword_name, system.main.bool_or(keyword_category <> 'unreserved') FROM system.main.duckdb_keywords() GROUP BY 1 ORDER BY 1`
       )
       // Operators are functions too ("+", "**"); only those called by name are of use here.
       const functions = await read(
-        `SELECT function_name, min(CASE function_type
+        `SELECT function_name, system.main.min(CASE function_type
             WHEN 'table' THEN 'table' WHEN 'table_macro' THEN 'table'
             WHEN 'aggregate' THEN 'aggregate' WHEN 'macro' THEN 'macro' ELSE 'scalar' END),
-            bool_or(function_type IN ('table', 'table_macro')),
+            system.main.bool_or(function_type IN ('table', 'table_macro')),
             -- unnest is listed as a table function only, but is mostly written in a SELECT list
-            bool_or(function_type NOT IN ('table', 'table_macro')) OR function_name = 'unnest'
-         FROM duckdb_functions()
-         WHERE function_type <> 'pragma' AND regexp_matches(function_name, '^[a-z][a-z0-9_]*$')
+            system.main.bool_or(function_type NOT IN ('table', 'table_macro')) OR function_name = 'unnest'
+         FROM system.main.duckdb_functions()
+         WHERE function_type <> 'pragma' AND system.main.regexp_matches(function_name, '^[a-z][a-z0-9_]*$')
          GROUP BY 1 ORDER BY 1`
       )
       return {
@@ -1295,10 +1411,11 @@ export class EngineSession {
       const rows = async (sql: string, values: string[] = [database, schema, name]): Promise<CellValue[][]> =>
         (await connection.runAndReadAll(sql, values)).getRowsJson() as CellValue[][]
 
+      // DuckDB's own functions are named in full throughout, for the reason `vocabulary` gives.
       const found = await rows(
-        `SELECT 'table', sql FROM duckdb_tables() WHERE database_name = $1 AND schema_name = $2 AND table_name = $3
+        `SELECT 'table', sql FROM system.main.duckdb_tables() WHERE database_name = $1 AND schema_name = $2 AND table_name = $3
          UNION ALL
-         SELECT 'view', sql FROM duckdb_views() WHERE database_name = $1 AND schema_name = $2 AND view_name = $3`
+         SELECT 'view', sql FROM system.main.duckdb_views() WHERE database_name = $1 AND schema_name = $2 AND view_name = $3`
       )
       if (found.length === 0) {
         throw new Error(`"${schema}.${name}" no longer exists in "${database}". Refresh Object Explorer.`)
@@ -1307,7 +1424,7 @@ export class EngineSession {
 
       if (!this.keywords) {
         // Words that cannot stand as a name without quotes. Words DuckDB lists as unreserved can.
-        const words = await rows(`SELECT keyword_name FROM duckdb_keywords() WHERE keyword_category <> 'unreserved'`, [])
+        const words = await rows(`SELECT keyword_name FROM system.main.duckdb_keywords() WHERE keyword_category <> 'unreserved'`, [])
         this.keywords = new Set(words.map(([word]) => String(word).toLowerCase()))
       }
       const keywords = this.keywords
@@ -1317,7 +1434,7 @@ export class EngineSession {
           : ident(identifier)
       const target = [database, schema, name].map(quote).join('.')
       const format = async (sql: string): Promise<string> => {
-        const formatted = (await rows('SELECT duckdb_format_sql($1)', [sql]))[0]?.[0]
+        const formatted = (await rows('SELECT system.main.duckdb_format_sql($1)', [sql]))[0]?.[0]
         if (typeof formatted !== 'string') return sql
         // The formatter upper-cases a name that is also a keyword (a column called
         // "first"), which would rename it in the new table. Use its layout only
@@ -1328,7 +1445,7 @@ export class EngineSession {
       const columns = async (): Promise<{ name: string; type: string }[]> =>
         (
           await rows(
-            `SELECT column_name, data_type FROM duckdb_columns()
+            `SELECT column_name, data_type FROM system.main.duckdb_columns()
              WHERE database_name = $1 AND schema_name = $2 AND table_name = $3 ORDER BY column_index`
           )
         ).map(([column, type]) => ({ name: String(column), type: String(type) }))
@@ -1371,7 +1488,7 @@ export class EngineSession {
           const statements = [createSql]
           if (kind === 'table') {
             const indexes = await rows(
-              `SELECT sql FROM duckdb_indexes()
+              `SELECT sql FROM system.main.duckdb_indexes()
                WHERE database_name = $1 AND schema_name = $2 AND table_name = $3 AND sql IS NOT NULL ORDER BY index_name`
             )
             for (const [sql] of indexes) statements.push(String(sql))
@@ -1383,7 +1500,7 @@ export class EngineSession {
           // a view that selects from its own schema still gives a script that has to be
           // touched up by hand when that schema shares its name with a database.
           const clash = await rows(
-            'SELECT 1 FROM duckdb_databases() WHERE lower(database_name) = lower($1) LIMIT 1',
+            'SELECT 1 FROM system.main.duckdb_databases() WHERE system.main.lower(database_name) = system.main.lower($1) LIMIT 1',
             [schema]
           )
           if (clash.length > 0) {
@@ -1427,7 +1544,7 @@ export class EngineSession {
         try {
           // Throws on a syntax error, which is then reported for this batch.
           await connection.extractStatements(part.sql)
-          const reader = await connection.runAndReadAll('SELECT duckdb_format_sql($1)', [part.sql])
+          const reader = await connection.runAndReadAll('SELECT system.main.duckdb_format_sql($1)', [part.sql])
           let formatted = reader.getRows()[0]?.[0]
           if (typeof formatted !== 'string' || formatted.trim() === '') continue
           // The formatter works on text, not on a parse tree, and has no notion of GO.
@@ -1914,6 +2031,8 @@ export class EngineSession {
    * even after DETACH, so that it could not be opened again.
    */
   private async requireQuiet(name: string): Promise<void> {
+    // A tab being asked whether it is in a transaction is not running anything, and is done in a moment.
+    await this.holdTabs()
     if (this.runs.size > 0) {
       throw new Error(`A query is running. Cancel it or wait for it to finish before closing "${name}".`)
     }
@@ -1935,6 +2054,33 @@ export class EngineSession {
     }
   }
 
+  /**
+   * Waits until no tab, or only `tabId` when given, is being asked whether it
+   * is in a transaction. Such a probe waits for nothing once it has started.
+   */
+  private async afterProbes(tabId?: string): Promise<void> {
+    const probes = (): ActiveRun[] =>
+      [...this.runs].flatMap(([tab, run]) => (run.probe && (tabId === undefined || tab === tabId) ? [run] : []))
+    for (let pending = probes(); pending.length > 0; pending = probes()) {
+      await Promise.all(pending.map((run) => run.finished))
+    }
+  }
+
+  /**
+   * For the admin task under way, before it goes through the tabs' connections: no tab starts being
+   * asked whether it is in a transaction from now until the task is over, and those that are being
+   * asked, all of them or only `tabId`'s, are let finish. The hold is taken before the wait, so that
+   * no probe can start between the two.
+   */
+  private async holdTabs(tabId?: string): Promise<void> {
+    if (!this.tabsHeld) {
+      let release = (): void => undefined
+      const released = new Promise<void>((resolve) => (release = resolve))
+      this.tabsHeld = { released, release }
+    }
+    await this.afterProbes(tabId)
+  }
+
   /** Runs attach, detach and USE one at a time, on the utility connection. */
   private admin<T>(task: (connection: DuckDBConnection) => Promise<T>): Promise<T> {
     this.adminTasks++
@@ -1942,7 +2088,10 @@ export class EngineSession {
       .then(() => this.utility(task))
       .finally(() => {
         this.adminTasks--
-        // Each of them runs alone, so between two nothing is asking a tab's connection anything.
+        this.tabsHeld?.release()
+        this.tabsHeld = undefined
+        // Each of them runs alone, so between two nothing is asking a tab's connection anything, but
+        // for a tab being asked about its transaction, which `closeNow` leaves to finish first.
         // Dropped now and not after the last: the next one would take a closed window's open
         // transaction for a reason to refuse, and nobody can end that transaction any more.
         for (const tabId of this.closing) this.closeNow(tabId)
@@ -2014,6 +2163,26 @@ export class EngineSession {
     }
   }
 
+  /**
+   * Takes a detached database out of the search path of every tab that still
+   * names it there: DuckDB looks every name along the whole path, and fails
+   * for one that is gone. The tabs that were in it have been moved already;
+   * the first entry of a path is the schema the tab is in, so one is left.
+   */
+  private async dropFromSearchPaths(name: string): Promise<void> {
+    for (const [tabId, connection] of this.connections) {
+      // A stranded tab's connection is at home, with a path of nothing else.
+      if (this.stranded.has(tabId)) continue
+      const path = await this.searchPath(connection)
+      if (!path) continue
+      const entries = searchPathEntries(path)
+      const kept = entries.filter((entry) => entry.database === undefined || !sameName(entry.database, name))
+      if (kept.length === entries.length) continue
+      const reset = kept.length > 0 ? `SET search_path = ${literal(kept.map((entry) => entry.text).join(','))}` : 'RESET search_path'
+      await connection.run(reset).catch(() => undefined)
+    }
+  }
+
   /** The connection's search path as DuckDB writes it, which is empty for one that was never set; null when it cannot say. */
   private async searchPath(connection: DuckDBConnection): Promise<string | null> {
     try {
@@ -2055,29 +2224,33 @@ export class EngineSession {
     const query = async (sql: string): Promise<CellValue[][]> =>
       (await (await connection.runAndReadAll(sql)).getRowsJson()) as CellValue[][]
 
-    const databases = await query(
-      `SELECT database_name, path, readonly FROM duckdb_databases() WHERE NOT internal ORDER BY database_oid`
-    )
+    // DuckDB's own functions, named in full: a table macro of the same name in the home database would
+    // otherwise answer in their place.
+    const databases = await this.attachedDatabases(connection)
     const objects = await query(
-      `SELECT database_name, schema_name, table_name, 'table' FROM duckdb_tables() WHERE NOT internal
+      `SELECT database_name, schema_name, table_name, 'table' FROM system.main.duckdb_tables() WHERE NOT internal
        UNION ALL
-       SELECT database_name, schema_name, view_name, 'view' FROM duckdb_views() WHERE NOT internal
+       SELECT database_name, schema_name, view_name, 'view' FROM system.main.duckdb_views() WHERE NOT internal
        ORDER BY 1, 2, 3`
     )
     const columns = await query(
       `SELECT database_name, schema_name, table_name, column_name, data_type, is_nullable
-       FROM duckdb_columns() WHERE NOT internal
+       FROM system.main.duckdb_columns() WHERE NOT internal
        ORDER BY database_name, schema_name, table_name, column_index`
     )
 
     const key = (...parts: CellValue[]): string => JSON.stringify(parts)
     const byDatabase = new Map<string, CatalogDatabase>()
-    for (const [name, path, readOnly] of databases) {
-      byDatabase.set(String(name), {
-        name: String(name),
-        path: typeof path === 'string' ? path : null,
-        readOnly: readOnly === true,
-        objects: []
+    for (const database of databases) {
+      byDatabase.set(database.name, {
+        name: database.name,
+        path: database.path,
+        readOnly: database.readOnly,
+        objects: [],
+        // The app reopens a remembered database with nothing but its path, its name and whether it is
+        // read-only. One that needs its kind, a key or other options to open would fail at every launch.
+        // DuckDB knows a SQLite file by its header, as it does when the app opens one, so that kind needs no TYPE.
+        ...(REOPENABLE_TYPES.has(database.type.toLowerCase()) && unrepeatable(database) === null ? {} : { reopenable: false })
       })
     }
 

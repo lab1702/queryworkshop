@@ -414,6 +414,22 @@ describe('the database files to open again', () => {
     expect(loadDatabases()).toEqual([{ name: 'stock', path: 'e:\\DATA\\Stock.duckdb', readOnly: true }])
   })
 
+  it('leave out one that a plain attach of its path would not open', () => {
+    // Attached by a script with a key, as another kind of database, or with options.
+    const locked: CatalogDatabase = { ...database('locked', 'C:\\data\\locked.duckdb'), reopenable: false }
+    saveDatabases([database('memory', null), database('sales', 'C:\\data\\sales.duckdb'), locked], [])
+    expect(loadDatabases()).toEqual([{ name: 'sales', path: 'C:\\data\\sales.duckdb', readOnly: false }])
+  })
+
+  it('stop listing one remembered before, once it is open and known not to reopen', () => {
+    // It failed to reopen at launch, and a script has since attached it with its key.
+    const failed: UnavailableDatabase = { name: 'locked', path: 'C:\\data\\locked.duckdb', readOnly: false, error: 'Encrypted.' }
+    saveDatabases([], [failed])
+    expect(loadDatabases()).toEqual([{ name: 'locked', path: failed.path, readOnly: false }])
+    saveDatabases([{ ...database('locked', failed.path), reopenable: false }], [failed])
+    expect(loadDatabases()).toEqual([])
+  })
+
   it('are none when the list cannot be read, and only the entries that are whole', () => {
     expect(loadDatabases()).toEqual([])
     for (const kept of ['{not json', '{"name":"sales"}', 'null']) {

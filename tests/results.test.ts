@@ -14,6 +14,8 @@ import {
   uniqueNames
 } from '../src/shared/results'
 import type { TextFormat } from '../src/shared/results'
+import { EngineSession } from '../src/engine/session'
+import type { RunEvent } from '../src/shared/protocol'
 
 const column = (name: string, numeric = false): ColumnInfo => ({
   name,
@@ -348,5 +350,95 @@ describe('indentedJson', () => {
     expect(indentedJson(signed)).toBe(
       JSON.stringify({ a: [1, 'Z', { z: 'Z', list: [0, 'x\ny'] }], b: 'Z', d: [], e: {} }, null, 2).replaceAll('"Z"', '-0.0')
     )
+  })
+})
+
+describe('numbers and JSON inside nested values', () => {
+  const bigList: ColumnInfo = { name: 'a', type: 'BIGINT[]', align: 'left', numbers: { list: 'number' } }
+  const textList: ColumnInfo = { name: 'c', type: 'VARCHAR[]', align: 'left' }
+  const decimals: ColumnInfo = { name: 'd', type: 'STRUCT(p DECIMAL(5,2))', align: 'left', numbers: { struct: { p: 'number' } } }
+  const data: CellValue[][] = [[['1', '2'], ['1', '2'], { p: '1.50' }]]
+
+  it('shows them as numbers, so a BIGINT list does not look like a VARCHAR list', () => {
+    expect(cellText(['1', '2'], bigList.numbers)).toBe('[1,2]')
+    expect(cellText(['1', '2'])).toBe('["1","2"]')
+    expect(cellText({ p: '1.50' }, decimals.numbers)).toBe('{"p":1.50}')
+    expect(cellText([{ key: '1', value: 'x' }], { map: { key: 'number' } })).toBe('[{"key":1,"value":"x"}]')
+    expect(cellText({ tag: 'n', value: '7' }, { union: { n: 'number' } })).toBe('{"tag":"n","value":7}')
+    // Only what is a number: text that is not one stays a string.
+    expect(cellText(['NaN', '3'], { list: 'number' })).toBe('["NaN",3]')
+    // A value at the top is shown as itself.
+    expect(cellText('12345678901234567890', 'number')).toBe('12345678901234567890')
+  })
+
+  it('copies them as numbers', () => {
+    const cols = [bigList, textList, decimals]
+    expect(clipboardText(cols, data, { top: 0, bottom: 0, left: 0, right: 2 }, false, '\n')).toBe('[1,2]\t["1","2"]\t{"p":1.50}')
+    expect(clipboardText(cols, data, { top: 0, bottom: 0, left: 0, right: 0 }, false, '\n')).toBe('[1,2]')
+  })
+
+  it('writes them as numbers in CSV and TSV, as in JSON', () => {
+    const cols = [bigList, textList, decimals]
+    expect(exportRows('csv', cols, data, 0, 1)).toBe('"[1,2]","[""1"",""2""]","{""p"":1.50}"\n')
+    expect(exportRows('tsv', cols, data, 0, 1)).toBe('[1,2]\t"[""1"",""2""]"\t"{""p"":1.50}"\n')
+    expect(exportRows('ndjson', cols, data, 0, 1)).toBe('{"a":[1,2],"c":["1","2"],"d":{"p":1.50}}\n')
+  })
+
+  it('writes them as numbers over several lines too', () => {
+    const value: CellValue = { p: '1.50', l: ['1', -0], e: [] }
+    const shape = { struct: { p: 'number', l: { list: 'number' } } } as const
+    expect(indentedJson(value, shape)).toBe('{\n  "p": 1.50,\n  "l": [\n    1,\n    -0.0\n  ],\n  "e": []\n}')
+    expect(indentedJson({ p: '1.50' })).toBe(JSON.stringify({ p: '1.50' }, null, 2))
+  })
+
+  it('writes JSON inside a list or struct as the JSON it holds, as for a JSON column', () => {
+    const cols: ColumnInfo[] = [
+      { name: 'j', type: 'JSON', align: 'left', numbers: 'json' },
+      { name: 'l', type: 'VARCHAR[]', align: 'left', numbers: { list: 'json' } },
+      { name: 's', type: 'STRUCT(doc VARCHAR)', align: 'left', numbers: { struct: { doc: 'json' } } }
+    ]
+    const row: CellValue[] = ['{"a":1}', ['{"a":\n1}', 'not json', null], { doc: '[1.10]' }]
+    expect(exportRows('ndjson', cols, [row], 0, 1)).toBe('{"j":{"a":1},"l":[{"a":1},"not json",null],"s":{"doc":[1.10]}}\n')
+    expect(cellText(row[1], cols[1].numbers)).toBe('[{"a":1},"not json",null]')
+    expect(cellText(row[0], cols[0].numbers)).toBe('{"a":1}')
+  })
+})
+
+describe('formatOf and compressed or other names', () => {
+  it('saves a .parq file as Parquet, as one dropped on the window is read', () => {
+    expect(formatOf('/out/a.parq')).toBe('parquet')
+    expect(formatOf('C:\\out\\a.PARQ')).toBe('parquet')
+  })
+
+  it('refuses a compressed name, which DuckDB could not read back as plain text', () => {
+    for (const name of ['out.csv.gz', 'out.json.gz', 'out.tsv.zst', 'C:\\out\\a.CSV.GZ', 'out.gz']) {
+      expect(() => formatOf(name)).toThrow(/compressed/)
+    }
+    // A folder whose name ends so is not the file's name.
+    expect(formatOf('/data.gz/out.csv')).toBe('csv')
+  })
+})
+
+describe('nested numbers and JSON from DuckDB', () => {
+  it('writes what the engine sends as DuckDB writes it', async () => {
+    const session = await EngineSession.open(':memory:')
+    try {
+      const events: RunEvent[] = []
+      const sql = `select [1::bigint, 2] as a, {'p': 1.50::decimal(5,2)} as d, ['{"a":1}'::json] as l, {'doc': '{"a":1}'::json} as s`
+      await session.run({ type: 'run', tabId: 'tab', runId: crypto.randomUUID(), sql }, (event) => events.push(event))
+      const start = events.find((event) => event.type === 'resultStart')
+      const data = events.flatMap((event) => (event.type === 'rows' ? event.rows : []))
+      if (start?.type !== 'resultStart') throw new Error('No result.')
+      expect(start.columns.map((column) => column.numbers)).toEqual([
+        { list: 'number' },
+        { struct: { p: 'number' } },
+        { list: 'json' },
+        { struct: { doc: 'json' } }
+      ])
+      expect(exportRows('csv', start.columns, data, 0, 1)).toBe('"[1,2]","{""p"":1.50}","[{""a"":1}]","{""doc"":{""a"":1}}"\n')
+      expect(exportRows('ndjson', start.columns, data, 0, 1)).toBe('{"a":[1,2],"d":{"p":1.50},"l":[{"a":1}],"s":{"doc":{"a":1}}}\n')
+    } finally {
+      session.close()
+    }
   })
 })

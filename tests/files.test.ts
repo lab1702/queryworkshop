@@ -114,6 +114,32 @@ describe('preview queries against real files', () => {
     expect(previewStatement("/x/it's.csv")).toBe("SELECT * FROM read_csv('/x/it''s.csv') LIMIT 1000;")
     expect(previewStatement('/x/a*b?[c].csv')).toBe("SELECT * FROM read_csv('/x/a[*]b[?][[]c].csv') LIMIT 1000;")
   })
+
+  it('stands a ? in for a backslash in a name, where DuckDB would split the path at it', () => {
+    // DuckDB splits a pattern at a backslash on Linux and macOS too, so no escape keeps the name whole.
+    expect(previewStatement('/home/u/a\\b [1].csv')).toBe("SELECT * FROM read_csv('/home/u/a?b [[]1].csv') LIMIT 1000;")
+    expect(previewStatement('/home/a\\b/c [1].csv')).toBe("SELECT * FROM read_csv('/home/a?b/c [[]1].csv') LIMIT 1000;")
+    // A path with no [, * or ? is not a pattern, and DuckDB opens it as it is written, backslash and all.
+    expect(previewStatement('/home/u/a\\b.csv')).toBe("SELECT * FROM read_csv('/home/u/a\\b.csv') LIMIT 1000;")
+    // On Windows a backslash separates the parts.
+    expect(previewStatement('C:\\data\\a [1].csv')).toBe("SELECT * FROM read_csv('C:\\data\\a [[]1].csv') LIMIT 1000;")
+  })
+
+  it('matches a name with a backslash in it, as DuckDB matches a part of a pattern', async () => {
+    const pattern = /read_csv\('\/home\/u\/([^']*)'\)/.exec(previewStatement('/home/u/a\\b [1]*.csv') ?? '')?.[1]
+    expect(pattern).toBe('a?b [[]1][*].csv')
+    const events = await run(`select 'a\\b [1]*.csv' glob '${pattern}' as matched`)
+    expect(events.flatMap((event) => (event.type === 'rows' ? event.rows : []))).toEqual([[true]])
+  })
+
+  it('reads a file through a part where a ? stands in for one character', async () => {
+    // Windows allows no backslash in a name, so this shows on another character that the ? finds the file.
+    writeFileSync(join(dir, 'q-r [3].csv'), 'who\nstood in\n')
+    const pattern = /read_csv\('([^']*)'\)/.exec(previewStatement('/x/q\\r [3].csv') ?? '')?.[1]
+    expect(pattern).toBe('/x/q?r [[]3].csv')
+    const events = await run(`SELECT * FROM read_csv('${join(dir, pattern?.slice(3) ?? '').replaceAll("'", "''")}');`)
+    expect(events.flatMap((event) => (event.type === 'rows' ? event.rows : []))).toEqual([['stood in']])
+  })
 })
 
 describe('withRecent', () => {

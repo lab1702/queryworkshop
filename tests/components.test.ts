@@ -14,11 +14,12 @@ import {
   movedSelection,
   upToDate,
   rowSelection,
+  scrollToShow,
   wholeSelection
 } from '../src/renderer/src/components/Grid'
-import { ObjectExplorer } from '../src/renderer/src/components/ObjectExplorer'
-import { leavesMenu } from '../src/renderer/src/components/ContextMenu'
-import { ValueViewer, closesViewer } from '../src/renderer/src/components/ValueViewer'
+import { ObjectExplorer, togglesOnClick } from '../src/renderer/src/components/ObjectExplorer'
+import { leavesMenu, movesUnder } from '../src/renderer/src/components/ContextMenu'
+import { ValueViewer, closesViewer, memberShape } from '../src/renderer/src/components/ValueViewer'
 import type { DatabaseActions } from '../src/renderer/src/components/ObjectExplorer'
 
 const column = (name: string): ColumnInfo => ({ name, type: 'VARCHAR', align: 'left' })
@@ -69,6 +70,22 @@ describe('formatCell', () => {
     // Another value that reads the same is still its own.
     expect(formatCell({ name: 'ann' })).toBe('{"name":"ann"}')
   })
+
+  it('shows a large integer or decimal inside a list or struct as a number, as its column says it is', () => {
+    expect(formatCell(['1', '2.50'], { list: 'number' })).toBe('[1,2.50]')
+    expect(formatCell({ id: '9007199254740993', name: '7' }, { struct: { id: 'number' } })).toBe(
+      '{"id":9007199254740993,"name":"7"}'
+    )
+    // Without a shape, as for a VARCHAR list, text stays text.
+    expect(formatCell(['1', '2'])).toBe('["1","2"]')
+  })
+
+  it('does not show the text worked out for one shape for another', () => {
+    const value = ['1'] as CellValue
+    expect(formatCell(value)).toBe('["1"]')
+    expect(formatCell(value, { list: 'number' })).toBe('[1]')
+    expect(formatCell(value, { list: 'number' })).toBe('[1]')
+  })
 })
 
 describe('columnWindow', () => {
@@ -109,6 +126,13 @@ describe('columnWindow', () => {
 })
 
 describe('autoColumnWidth', () => {
+  it('measures a nested value as its cell shows it, with its numbers unquoted', () => {
+    const numbers: ColumnInfo = { name: 'v', type: 'BIGINT[]', align: 'left', numbers: { list: 'number' } }
+    const value = ['1000000000000', '2000000000000', '3000000000000', '4000000000000'] as CellValue
+    expect(autoColumnWidth(numbers, 0, [[value]])).toBe(Math.round(formatCell(value, numbers.numbers).length * 7.3 + 18))
+    expect(formatCell(value, numbers.numbers)).not.toContain('"')
+  })
+
   it('makes room for the name and for the values in the first rows', () => {
     expect(autoColumnWidth(column('customer'), 0, [])).toBe(Math.round(8 * 7.3 + 18))
     expect(autoColumnWidth(column('id'), 1, [[1, 'a longer value']])).toBe(Math.round(14 * 7.3 + 18))
@@ -367,6 +391,48 @@ describe('the value viewer', () => {
     expect(scalars([-0, 0, 1.5])).toEqual(['-0.0', '0', '1.5'])
     expect(scalars({ z: -0, inner: [-0], ok: true })).toEqual(['-0.0', '-0.0', 'true'])
   })
+
+  const shaped = (value: CellValue, numbers: ColumnInfo['numbers'], type = 'STRUCT'): string =>
+    renderToStaticMarkup(
+      createElement(ValueViewer, { viewed: { column: { name: 'v', type, align: 'left', numbers }, row: 0, value }, onClose: () => {} })
+    )
+  const spans = (html: string, kind: string): string[] =>
+    [...html.matchAll(new RegExp(`<span class="${kind}">([^<]*)</span>`, 'g'))].map((match) => match[1])
+
+  it('shows a large integer or decimal inside a struct as a number, and other text as text', () => {
+    const html = shaped({ id: '9007199254740993', name: '7', price: '2.50' }, { struct: { id: 'number', price: 'number' } })
+    expect(spans(html, 'value-scalar')).toEqual(['9007199254740993', '2.50'])
+    expect(spans(html, 'value-string')).toEqual(['7'])
+  })
+
+  it('follows the shape into lists, maps and unions', () => {
+    expect(spans(shaped(['1', '2'], { list: 'number' }, 'BIGINT[]'), 'value-scalar')).toEqual(['1', '2'])
+    const map = shaped([{ key: 'a', value: '10' }], { map: { value: 'number' } }, 'MAP(VARCHAR, HUGEINT)')
+    expect(spans(map, 'value-scalar')).toEqual(['10'])
+    expect(spans(map, 'value-string')).toEqual(['a'])
+    const union = shaped({ tag: 'n', value: '5' }, { union: { n: 'number' } }, 'UNION(n BIGINT, s VARCHAR)')
+    expect(spans(union, 'value-scalar')).toEqual(['5'])
+    expect(spans(union, 'value-string')).toEqual(['n'])
+    // A member the union does not list is text.
+    expect(spans(shaped({ tag: 's', value: '5' }, { union: { n: 'number' } }), 'value-string')).toEqual(['s', '5'])
+  })
+})
+
+describe('memberShape', () => {
+  it('reads a member of a list, a struct, an unnamed struct, a map and a union', () => {
+    expect(memberShape(['1'], { list: 'number' }, '0')).toBe('number')
+    expect(memberShape({ a: '1', b: '2' }, { struct: { a: 'number' } }, 'a')).toBe('number')
+    expect(memberShape({ a: '1', b: '2' }, { struct: { a: 'number' } }, 'b')).toBeUndefined()
+    expect(memberShape(['x', '1'], { struct: { 1: 'number' } }, '1')).toBe('number')
+    expect(memberShape([{ key: 'a', value: '1' }], { map: { value: 'number' } }, '0')).toEqual({ struct: { value: 'number' } })
+    expect(memberShape({ tag: 'n', value: '1' }, { union: { n: 'number' } }, 'value')).toBe('number')
+    expect(memberShape({ tag: 'n', value: '1' }, { union: { n: 'number' } }, 'tag')).toBeUndefined()
+  })
+
+  it('reads nothing from a key an object has of its own', () => {
+    expect(memberShape({ toString: '1' }, { struct: {} }, 'toString')).toBeUndefined()
+    expect(memberShape({ tag: 'constructor', value: '1' }, { union: {} }, 'value')).toBeUndefined()
+  })
 })
 
 describe('leavesMenu', () => {
@@ -385,5 +451,64 @@ describe('leavesMenu', () => {
   it('is not so when the keyboard goes nowhere: the window losing it is handled as that', () => {
     expect(leavesMenu(menu, null)).toBe(false)
     expect(leavesMenu(null, {} as Node)).toBe(false)
+  })
+})
+
+describe('movesUnder', () => {
+  // A grid inside a results pane; the menu was opened on the grid.
+  const grid = {} as Node
+  const pane = { contains: (node: unknown): boolean => node === grid || node === pane }
+  const neighbour = { contains: (node: unknown): boolean => node === neighbour }
+
+  it('is so for a scroll of what holds the grid, as when a wheel over a neighbour scrolls the pane', () => {
+    expect(movesUnder(pane, grid)).toBe(true)
+  })
+
+  it('is not so for a scroll of something beside it', () => {
+    expect(movesUnder(neighbour, grid)).toBe(false)
+  })
+
+  it('is not so when there is nothing it was opened on, or nothing that scrolled', () => {
+    expect(movesUnder(pane, null)).toBe(false)
+    expect(movesUnder(null, grid)).toBe(false)
+    expect(movesUnder({}, grid)).toBe(false)
+  })
+})
+
+describe('scrollToShow', () => {
+  it('scrolls nowhere for a band already in view', () => {
+    expect(scrollToShow(100, 400, 100, 122)).toBe(0)
+    expect(scrollToShow(100, 400, 378, 400)).toBe(0)
+  })
+
+  it('scrolls down just far enough for a band below the view', () => {
+    expect(scrollToShow(100, 400, 450, 472)).toBe(72)
+  })
+
+  it('scrolls up just far enough for a band above the view', () => {
+    expect(scrollToShow(100, 400, 60, 82)).toBe(-40)
+  })
+
+  it('shows the top of a band taller than the view', () => {
+    expect(scrollToShow(100, 110, 150, 172)).toBe(50)
+  })
+})
+
+describe('togglesOnClick', () => {
+  it('opens or closes a node on the first click only, so a double-click leaves it open', () => {
+    expect(togglesOnClick(1, 'tables', null)).toBe(true)
+    expect(togglesOnClick(1, 'tables', 'tables')).toBe(true)
+    expect(togglesOnClick(2, 'tables', 'tables')).toBe(false)
+    expect(togglesOnClick(3, 'tables', 'tables')).toBe(false)
+  })
+
+  it('still does for a click that was not made with the mouse', () => {
+    expect(togglesOnClick(0, 'tables', 'tables')).toBe(true)
+  })
+
+  it('toggles a node that slid under the pointer, though the system counts the click as a second', () => {
+    // Closing Tables moves Views up under the pointer; a quick click there is Views' first.
+    expect(togglesOnClick(2, 'views', 'tables')).toBe(true)
+    expect(togglesOnClick(3, 'views', 'tables')).toBe(true)
   })
 })

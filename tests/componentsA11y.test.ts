@@ -8,7 +8,10 @@ import type { CatalogDatabase, CellValue, ColumnInfo } from '../src/shared/proto
 import { Grid } from '../src/renderer/src/components/Grid'
 import { ObjectExplorer, createTabStop, treeTarget } from '../src/renderer/src/components/ObjectExplorer'
 import type { DatabaseActions } from '../src/renderer/src/components/ObjectExplorer'
+import { PlanView, planTarget } from '../src/renderer/src/components/PlanView'
 import { ResultsPane, tabTarget } from '../src/renderer/src/components/ResultsPane'
+import { layoutPlan } from '../src/shared/plans'
+import type { PlanNode } from '../src/shared/protocol'
 import { gridViews } from '../src/renderer/src/state'
 import type { GridSelection, QueryTab } from '../src/renderer/src/state'
 
@@ -304,5 +307,51 @@ describe('the colours of the style sheet', () => {
 
   it('frames a grid that the keyboard is in', () => {
     expect(css).toMatch(/\.result-slot:has\(> \.grid:focus-visible\)::after \{[^}]*border: 2px solid var\(--accent\);/)
+  })
+})
+
+describe('moving through a plan with the keyboard', () => {
+  const operator = (name: string, ...children: PlanNode[]): PlanNode => ({
+    name,
+    details: [],
+    estimatedRows: null,
+    rows: null,
+    seconds: null,
+    children
+  })
+  // 0 PROJECTION, 1 HASH_JOIN, 2 FILTER, 3 SCAN a, 4 SCAN b: the join's inputs one above the other.
+  const root = operator('PROJECTION', operator('HASH_JOIN', operator('FILTER', operator('SEQ_SCAN')), operator('SEQ_SCAN')))
+  const { nodes } = layoutPlan(root)
+
+  it('goes right to the first input and left to what an operator feeds, as the lines run', () => {
+    expect(planTarget(nodes, 0, 'ArrowRight')).toBe(1)
+    expect(planTarget(nodes, 1, 'ArrowRight')).toBe(2)
+    expect(planTarget(nodes, 3, 'ArrowRight')).toBe(-1)
+    expect(planTarget(nodes, 4, 'ArrowLeft')).toBe(1)
+    expect(planTarget(nodes, 0, 'ArrowLeft')).toBe(-1)
+  })
+
+  it('goes up and down in a column, to the nearest operator there', () => {
+    expect(planTarget(nodes, 2, 'ArrowDown')).toBe(4)
+    expect(planTarget(nodes, 4, 'ArrowUp')).toBe(2)
+    expect(planTarget(nodes, 4, 'ArrowDown')).toBe(-1)
+    expect(planTarget(nodes, 0, 'ArrowUp')).toBe(-1)
+  })
+
+  it('goes to the first and the last operator, and leaves the other keys alone', () => {
+    expect(planTarget(nodes, 3, 'Home')).toBe(0)
+    expect(planTarget(nodes, 0, 'End')).toBe(4)
+    expect(planTarget(nodes, 0, 'Home')).toBe(-1)
+    expect(planTarget(nodes, 0, 'Enter')).toBe(-1)
+  })
+
+  it('stops Tab once in a plan, at the chosen operator', () => {
+    const html = renderToStaticMarkup(
+      createElement(PlanView, { plans: [{ id: 1, actual: false, sql: 'select 1', seconds: null, root }] })
+    )
+    const operators = tagsWith(html, 'plan-node').filter((tag) => tag.startsWith('<button'))
+    expect(operators).toHaveLength(5)
+    expect(operators.filter((tag) => tag.includes('tabindex="0"'))).toHaveLength(1)
+    expect(operators[0]).toContain('tabindex="0"')
   })
 })

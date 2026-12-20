@@ -64,7 +64,7 @@ describe('EngineSession.run', () => {
       { map: { value: 'number' } },
       undefined,
       undefined,
-      undefined,
+      'json',
       { list: 'number' }
     ])
     const unions = await run(
@@ -271,7 +271,7 @@ describe('EngineSession.run', () => {
     // And in a file the result is saved to.
     const { columns } = ofType(events, 'resultStart')[0]
     expect(exportRows('ndjson', columns.slice(0, 2), [row], 0, 1)).toBe('{"p":{"__proto__":1,"k":2},"n":{"__proto__":{"x":1},"b":[1]}}\n')
-    expect(exportRows('tsv', columns.slice(0, 1), [row], 0, 1)).toBe('"{""__proto__"":""1"",""k"":2}"\n')
+    expect(exportRows('tsv', columns.slice(0, 1), [row], 0, 1)).toBe('"{""__proto__"":1,""k"":2}"\n')
   })
 
   it('sends an INTERVAL as DuckDB writes it, also inside a list or struct', async () => {
@@ -456,7 +456,7 @@ describe('EngineSession.run', () => {
     const events = await run(target, sql)
     const { columns } = ofType(events, 'resultStart')[0]
     const [row] = rowsOf(structuredClone(events), 0)
-    expect(row.map(cellText)).toEqual(['-0.0', '-0.0', '[-0.0,0]', '{"z":-0.0}', '-0.0'])
+    expect(row.map((value) => cellText(value))).toEqual(['-0.0', '-0.0', '[-0.0,0]', '{"z":-0.0}', '-0.0'])
     // The text DuckDB gives for the same values.
     const cast = await run(target, `select z::varchar, f::varchar, l[1]::varchar from (${sql})`)
     expect(rowsOf(cast, 0)).toEqual([['-0.0', '-0.0', '-0.0']])

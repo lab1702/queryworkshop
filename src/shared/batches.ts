@@ -1,4 +1,4 @@
-import { LINE_BLANKS, dollarTagAt, isBlank } from './tokens'
+import { LINE_BLANKS, dollarTagAt, isBlank, isWordChar } from './tokens'
 
 export interface Batch {
   sql: string
@@ -17,7 +17,6 @@ export type ScriptPart =
 
 /** A line holding only `GO`, optionally followed by `;` or a line comment. */
 const GO_LINE = new RegExp(`^[${LINE_BLANKS}]*GO[${LINE_BLANKS}]*;?[${LINE_BLANKS}]*(--.*)?$`, 'i')
-const IDENTIFIER_CHAR = /[A-Za-z0-9_$]/
 
 /** `escaped` is an `E'...'` string, where a backslash escapes the next character. */
 type ScanState = 'normal' | 'single' | 'escaped' | 'double' | 'block' | 'dollar'
@@ -100,9 +99,10 @@ export function splitScript(script: string): ScriptPart[] {
         }
         if (ch !== ';' && !isBlank(ch)) hasCode = true
         if (ch === "'") {
+          // E'...' only when the E is a word of its own: after `äe` the quote starts a plain string,
+          // as it does for DuckDB and for the other scanners, which take a letter outside ASCII for a letter.
           const prefix = line[i - 1]
-          const isEscapeString =
-            (prefix === 'e' || prefix === 'E') && (i < 2 || !IDENTIFIER_CHAR.test(line[i - 2]))
+          const isEscapeString = (prefix === 'e' || prefix === 'E') && (i < 2 || !isWordChar(line[i - 2]))
           state = isEscapeString ? 'escaped' : 'single'
         } else if (ch === '"') {
           state = 'double'

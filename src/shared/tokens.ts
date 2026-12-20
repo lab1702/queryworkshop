@@ -47,6 +47,11 @@ export function isBlank(ch: string): boolean {
   return BLANK.test(ch)
 }
 
+/** True for a character that can go on a name: a letter, digit, `_` or `$`. */
+export function isWordChar(ch: string): boolean {
+  return WORD_CHAR.test(ch)
+}
+
 /** The name or keyword that starts at `index`, if one does. */
 export function wordAt(sql: string, index: number): string | null {
   return matchAt(WORD, sql, index)
@@ -64,7 +69,7 @@ export function lineCommentEnd(sql: string, index: number): number {
  * `a$b$` is a name.
  */
 export function dollarTagAt(sql: string, index: number): string | null {
-  if (sql[index] !== '$' || WORD_CHAR.test(sql[index - 1] ?? '')) return null
+  if (sql[index] !== '$' || isWordChar(sql[index - 1] ?? '')) return null
   return matchAt(DOLLAR_TAG, sql, index)
 }
 

@@ -44,23 +44,78 @@ function jsonText(value: CellValue): string {
   return '{' + Object.entries(value).map(([key, member]) => JSON.stringify(key) + ':' + jsonText(member)).join(',') + '}'
 }
 
-/** A nested value as JSON over several lines, each level two spaces in: what JSON.stringify gives, but for a negative zero. */
-export function indentedJson(value: CellValue, indent = ''): string {
-  if (!hasNegativeZero(value)) return JSON.stringify(value, null, 2).replaceAll('\n', '\n' + indent)
-  if (!isNested(value)) return NEGATIVE_ZERO
-  const inner = indent + '  '
-  const lines = Array.isArray(value)
-    ? value.map((item) => indentedJson(item, inner))
-    : Object.entries(value).map(([key, member]) => JSON.stringify(key) + ': ' + indentedJson(member, inner))
+const JSON_NUMBER = /^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/
+
+/**
+ * A value as JSON: on one line when `indent` is null, and otherwise over
+ * several, each level two spaces further in than `indent`. Large integers and
+ * decimals arrive as text; where `shape` says a number belongs, they are
+ * written as numbers again, and where it says JSON belongs, as the JSON the
+ * text holds. So a BIGINT list is [1,2], as DuckDB writes it, and not the
+ * ["1","2"] of a VARCHAR list.
+ */
+function jsonOf(value: CellValue, shape: NumberShape | undefined, indent: string | null): string {
+  if (shape === undefined || value === null) {
+    if (indent === null) return jsonText(value)
+    // Nearly every value has no negative zero, and is then left to JSON.stringify, which is much the faster.
+    if (!hasNegativeZero(value)) return JSON.stringify(value, null, 2).replaceAll('\n', '\n' + indent)
+  }
+  if (!isNested(value)) {
+    if (shape === 'number' && typeof value === 'string' && JSON_NUMBER.test(value)) return value
+    if (shape === 'json' && typeof value === 'string') return embeddedJson(value)
+    return jsonText(value)
+  }
+  const inner = indent === null ? null : indent + '  '
+  const nested = typeof shape === 'object' ? shape : undefined
+  const write = (member: CellValue, memberShape: NumberShape | undefined): string => jsonOf(member, memberShape, inner)
+  let parts: string[]
+  if (Array.isArray(value)) {
+    let itemShape: (place: number) => NumberShape | undefined = () => undefined
+    if (nested && 'list' in nested) itemShape = () => nested.list
+    // A struct whose fields have no names arrives as a list of them, and its numbers are listed by their place.
+    else if (nested && 'struct' in nested) itemShape = (place) => (Object.hasOwn(nested.struct, place) ? nested.struct[place] : undefined)
+    else if (nested && 'map' in nested) {
+      // A map arrives as a list of {key, value}, which is a struct of those two.
+      const fields: { [field: string]: NumberShape } = {}
+      if (nested.map.key) fields.key = nested.map.key
+      if (nested.map.value) fields.value = nested.map.value
+      itemShape = () => ({ struct: fields })
+    }
+    parts = value.map((item, place) => write(item, itemShape(place)))
+  } else {
+    let memberShape: (key: string) => NumberShape | undefined = () => undefined
+    if (nested && 'struct' in nested) memberShape = (key) => (Object.hasOwn(nested.struct, key) ? nested.struct[key] : undefined)
+    else if (nested && 'union' in nested && typeof value.tag === 'string') {
+      const members = nested.union
+      const member = Object.hasOwn(members, value.tag) ? members[value.tag] : undefined
+      memberShape = (key) => (key === 'value' ? member : undefined)
+    }
+    const colon = inner === null ? ':' : ': '
+    parts = Object.entries(value).map(([key, member]) => JSON.stringify(key) + colon + write(member, memberShape(key)))
+  }
   const [open, close] = Array.isArray(value) ? '[]' : '{}'
-  return `${open}\n${lines.map((line) => inner + line).join(',\n')}\n${indent}${close}`
+  if (inner === null) return open + parts.join(',') + close
+  if (parts.length === 0) return open + close
+  return `${open}\n${parts.map((part) => inner + part).join(',\n')}\n${indent}${close}`
 }
 
-/** The whole of a value as text. A nested value is written as JSON. */
-export function cellText(value: CellValue): string {
+/**
+ * A nested value as JSON over several lines, each level two spaces in: what
+ * JSON.stringify gives, but for a negative zero, and for the numbers and JSON
+ * `shape` (its column's `numbers`) says are in it.
+ */
+export function indentedJson(value: CellValue, shape?: NumberShape): string {
+  return jsonOf(value, shape, '')
+}
+
+/**
+ * The whole of a value as text. A nested value is written as JSON, with the
+ * numbers and JSON `shape` (its column's `numbers`) says are in it written as such.
+ */
+export function cellText(value: CellValue, shape?: NumberShape): string {
   if (value === null) return 'NULL'
   if (typeof value === 'string') return value
-  if (isNested(value)) return jsonText(value)
+  if (isNested(value)) return jsonOf(value, shape, null)
   return Object.is(value, -0) ? NEGATIVE_ZERO : String(value)
 }
 
@@ -80,7 +135,7 @@ export function clipboardText(
   const right = range ? range.right : columns.length - 1
   const lines: string[] = []
   const single = range !== null && !headers && range.top === range.bottom && left === right
-  if (single) return cellText(rows[range.top]?.[left] ?? null)
+  if (single) return cellText(rows[range.top]?.[left] ?? null, columns[left]?.numbers)
 
   const field = (text: string): string =>
     /[\t\r\n]/.test(text) || text.startsWith('"') ? '"' + text.replaceAll('"', '""') + '"' : text
@@ -94,20 +149,29 @@ export function clipboardText(
     for (let r = range.top; r <= bottom; r++) {
       const row = rows[r]
       const fields: string[] = []
-      for (let c = left; c <= right; c++) fields.push(field(cellText(row[c])))
+      for (let c = left; c <= right; c++) fields.push(field(cellText(row[c], columns[c].numbers)))
       lines.push(fields.join('\t'))
     }
   }
   return lines.join(eol)
 }
 
-/** The format a file gets, going by its name. `.tsv`, `.tab` and `.txt` are tab-separated; anything unknown is CSV. */
+/**
+ * The format a file gets, going by its name. `.tsv`, `.tab` and `.txt` are
+ * tab-separated; anything unknown is CSV. Throws for a name that says the file
+ * is compressed (`.gz`, `.zst`): rows are written as plain text, and DuckDB
+ * reads a file of that name as compressed, so it could not be read back.
+ */
 export function formatOf(path: string): ExportFormat {
   const extension = /\.([^.\\/]+)$/.exec(path)?.[1].toLowerCase()
+  if (extension === 'gz' || extension === 'zst') {
+    throw new Error('Querywright does not write compressed files. Save the results under a name without .gz or .zst.')
+  }
   if (extension === 'json') return 'json'
   // Dropped on the window, these are read as JSON; written as CSV they could not be read back.
   if (extension === 'jsonl' || extension === 'ndjson') return 'ndjson'
-  if (extension === 'parquet') return 'parquet'
+  // Dropped on the window, a .parq file is read as Parquet too.
+  if (extension === 'parquet' || extension === 'parq') return 'parquet'
   if (extension === 'tsv' || extension === 'tab' || extension === 'txt') return 'tsv'
   return 'csv'
 }
@@ -136,46 +200,6 @@ function delimited(text: string, delimiter: string): string {
   return text
 }
 
-const JSON_NUMBER = /^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/
-
-/**
- * A value as JSON. Large integers and decimals arrive as text; where `numbers`
- * says a number belongs, they are written as numbers again.
- */
-function jsonValue(value: CellValue, numbers: NumberShape | undefined): string {
-  if (numbers === undefined || value === null) return jsonText(value)
-  if (numbers === 'number') return typeof value === 'string' && JSON_NUMBER.test(value) ? value : jsonText(value)
-  if (Array.isArray(value)) {
-    if ('list' in numbers) return '[' + value.map((item) => jsonValue(item, numbers.list)).join(',') + ']'
-    // A struct whose fields have no names arrives as a list of them, and its numbers are listed by their place.
-    if ('struct' in numbers) {
-      const fields = numbers.struct
-      return '[' + value.map((item, place) => jsonValue(item, Object.hasOwn(fields, place) ? fields[place] : undefined)).join(',') + ']'
-    }
-    if ('map' in numbers) {
-      const entry = (item: CellValue): string =>
-        isNested(item) && !Array.isArray(item)
-          ? '{"key":' + jsonValue(item.key ?? null, numbers.map.key) + ',"value":' + jsonValue(item.value ?? null, numbers.map.value) + '}'
-          : jsonText(item)
-      return '[' + value.map(entry).join(',') + ']'
-    }
-    return jsonText(value)
-  }
-  if (typeof value === 'object' && 'struct' in numbers) {
-    const fields = numbers.struct
-    const members = Object.entries(value).map(
-      ([key, member]) => JSON.stringify(key) + ':' + jsonValue(member, Object.hasOwn(fields, key) ? fields[key] : undefined)
-    )
-    return '{' + members.join(',') + '}'
-  }
-  if (typeof value === 'object' && !Array.isArray(value) && 'union' in numbers && typeof value.tag === 'string') {
-    const members = numbers.union
-    const member = Object.hasOwn(members, value.tag) ? members[value.tag] : undefined
-    return '{"tag":' + JSON.stringify(value.tag) + ',"value":' + jsonValue(value.value ?? null, member) + '}'
-  }
-  return jsonText(value)
-}
-
 /**
  * Valid JSON without its line breaks and the indentation that follows them.
  * Outside a string they mean nothing, and valid JSON has none inside a string.
@@ -201,7 +225,7 @@ function onOneLine(json: string): string {
   return kept.join('')
 }
 
-/** The text of a JSON column's value, to put into a JSON file as the value it describes. */
+/** The text of a JSON value, to put into JSON as the value it describes. */
 function embeddedJson(text: string): string {
   try {
     JSON.parse(text)
@@ -238,7 +262,9 @@ export function exportRows(
       const row = rows[r]
       const members = columns.map((column, c) => {
         const value = row[c]
-        const json = column.type === 'JSON' && typeof value === 'string' ? embeddedJson(value) : jsonValue(value, column.numbers)
+        // A JSON column from an engine that does not say so in `numbers` is still known by its type.
+        const shape = column.numbers ?? (column.type === 'JSON' ? 'json' : undefined)
+        const json = jsonOf(value, shape, null)
         return keys[c] + ':' + json
       })
       const object = '{' + members.join(',') + '}'
@@ -249,7 +275,7 @@ export function exportRows(
   const delimiter = format === 'csv' ? ',' : '\t'
   for (let r = from; r < to; r++) {
     const row = rows[r]
-    const fields = columns.map((_, c) => (row[c] === null ? '' : delimited(cellText(row[c]), delimiter)))
+    const fields = columns.map((column, c) => (row[c] === null ? '' : delimited(cellText(row[c], column.numbers), delimiter)))
     out.push(fields.join(delimiter) + '\n')
   }
   return out.join('')

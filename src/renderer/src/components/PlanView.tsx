@@ -1,4 +1,5 @@
-import { memo, useId, useMemo, useState } from 'react'
+import { memo, useId, useMemo, useRef, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { formatSeconds, layoutPlan, operatorSeconds, operatorSubject, operatorTitle } from '../../../shared/plans'
 import type { PlacedNode } from '../../../shared/plans'
 import type { PlanNode, QueryPlan } from '../../../shared/protocol'
@@ -22,6 +23,39 @@ function lineWidth(node: PlanNode): number {
 
 function share(node: PlanNode, total: number): number | null {
   return node.seconds !== null && total > 0 ? node.seconds / total : null
+}
+
+/**
+ * The operator a key moves to from operator `index`, as an index into `nodes`, or -1 when the key
+ * does not move. Left goes to the operator it feeds and right to its first input, as the lines
+ * run; up and down go to the nearest operator above or below in the same column.
+ */
+export function planTarget(nodes: PlacedNode[], index: number, key: string): number {
+  const here = nodes[index]
+  if (!here) return -1
+  switch (key) {
+    case 'ArrowLeft':
+      return here.parent ?? -1
+    case 'ArrowRight':
+      // The first input is placed right after the operator it feeds.
+      return nodes[index + 1]?.parent === index ? index + 1 : -1
+    case 'ArrowUp':
+    case 'ArrowDown': {
+      let best = -1
+      for (const other of nodes) {
+        if (other.column !== here.column) continue
+        const gap = key === 'ArrowDown' ? other.row - here.row : here.row - other.row
+        if (gap > 0 && (best === -1 || gap < Math.abs(nodes[best].row - here.row))) best = other.id
+      }
+      return best
+    }
+    case 'Home':
+      return index > 0 ? 0 : -1
+    case 'End':
+      return index < nodes.length - 1 ? nodes.length - 1 : -1
+    default:
+      return -1
+  }
 }
 
 function Details({ id, node, total, actual }: { id: string; node: PlanNode; total: number; actual: boolean }) {
@@ -68,6 +102,7 @@ const Plan = memo(function Plan({ plan, number }: { plan: QueryPlan; number: num
   const total = useMemo(() => operatorSeconds(plan.root), [plan.root])
   const [selected, setSelected] = useState(0)
   const detailsId = useId()
+  const canvas = useRef<HTMLDivElement>(null)
 
   const left = (placed: PlacedNode): number => MARGIN + placed.column * (NODE_WIDTH + GAP_X)
   const top = (placed: PlacedNode): number => MARGIN + placed.row * (NODE_HEIGHT + GAP_Y)
@@ -80,6 +115,14 @@ const Plan = memo(function Plan({ plan, number }: { plan: QueryPlan; number: num
     const parent = layout.nodes[placed.parent].node
     const of = parent.children.length
     return `${of > 1 ? `input ${parent.children.indexOf(placed.node) + 1} of ${of}` : 'input'} to ${operatorTitle(parent.name)}`
+  }
+  // Tab stops once in a plan, at the chosen operator, and the arrow keys go between operators, so
+  // a plan of many operators is not as many presses of Tab to get past.
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    const target = planTarget(layout.nodes, chosen.id, event.key)
+    if (target === -1) return
+    event.preventDefault()
+    canvas.current?.querySelectorAll<HTMLElement>('.plan-node')[target]?.focus()
   }
 
   return (
@@ -95,7 +138,7 @@ const Plan = memo(function Plan({ plan, number }: { plan: QueryPlan; number: num
       </header>
       <div className="plan-body">
         <div className="plan-diagram">
-          <div className="plan-canvas" style={{ width, height }}>
+          <div className="plan-canvas" style={{ width, height }} ref={canvas} onKeyDown={onKeyDown}>
             <svg className="plan-lines" width={width} height={height} aria-hidden="true">
               <defs>
                 {/* The same size on every line, however thick. */}
@@ -161,6 +204,7 @@ const Plan = memo(function Plan({ plan, number }: { plan: QueryPlan; number: num
                   aria-label={label}
                   aria-pressed={placed.id === chosen.id}
                   aria-describedby={placed.id === chosen.id ? detailsId : undefined}
+                  tabIndex={placed.id === chosen.id ? 0 : -1}
                   onClick={() => setSelected(placed.id)}
                   onFocus={() => setSelected(placed.id)}
                 >

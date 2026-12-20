@@ -5,7 +5,7 @@ import type {
   MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent
 } from 'react'
-import type { CellValue, ColumnInfo } from '../../../shared/protocol'
+import type { CellValue, ColumnInfo, NumberShape } from '../../../shared/protocol'
 import { cellText, clipboardText } from '../../../shared/results'
 import type { CellRange } from '../../../shared/results'
 import { letterOf } from '../keys'
@@ -45,22 +45,41 @@ interface Props {
   onProblem?(text: string): void
 }
 
-/** What the cells show for the nested values seen so far, which are costly to write out again on each render. */
-const nestedText = new WeakMap<object, string>()
+/**
+ * How far a scroller has to scroll for the band from `top` to `bottom` to be inside its view from
+ * `viewTop` to `viewBottom`, all in the same pixels: no further than that, and the top of the band
+ * rather than its bottom when the view is too short for all of it.
+ */
+export function scrollToShow(viewTop: number, viewBottom: number, top: number, bottom: number): number {
+  if (top < viewTop) return top - viewTop
+  if (bottom > viewBottom) return Math.min(bottom - viewBottom, top - viewTop)
+  return 0
+}
 
-/** A value as its cell shows it: on one line, and cut short when it is very long. */
-export function formatCell(value: CellValue): string {
+/**
+ * What the cells show for the nested values seen so far, which are costly to
+ * write out again on each render, with the shape each was written for.
+ */
+const nestedText = new WeakMap<object, { shape: NumberShape | undefined; text: string }>()
+
+/**
+ * A value as its cell shows it: on one line, and cut short when it is very
+ * long. `shape` is its column's `numbers`, so a BIGINT in a list shows as 1
+ * and not as the "1" it arrives as.
+ */
+export function formatCell(value: CellValue, shape?: NumberShape): string {
   if (value === null) return 'NULL'
   // As it is copied and saved: a negative zero keeps its sign.
   if (typeof value !== 'string' && typeof value !== 'object') return cellText(value)
   const known = typeof value === 'object' ? nestedText.get(value) : undefined
-  if (known !== undefined) return known
-  const text = cellText(value)
+  // Text worked out for another shape, or for none, is not this one's.
+  if (known !== undefined && known.shape === shape) return known.text
+  const text = cellText(value, shape)
   const capped = text.length > MAX_CELL_CHARS ? text.slice(0, MAX_CELL_CHARS) + '…' : text
   // A row is one line high: show line breaks as a mark rather than hiding what follows them.
   const shown = capped.replace(/\r\n|\r|\n/g, '↵')
   // A value in a result never changes, so its text is worked out once.
-  if (typeof value === 'object') nestedText.set(value, shown)
+  if (typeof value === 'object') nestedText.set(value, { shape, text: shown })
   return shown
 }
 
@@ -163,7 +182,7 @@ export function autoColumnWidth(column: ColumnInfo, index: number, rows: CellVal
   let chars = Math.max(Math.min(column.name.length, MAX_AUTO_CHARS), 4)
   const sample = Math.min(rows.length, SAMPLE_ROWS)
   for (let r = 0; r < sample; r++) {
-    chars = Math.max(chars, Math.min(formatCell(rows[r][index]).length, MAX_AUTO_CHARS))
+    chars = Math.max(chars, Math.min(formatCell(rows[r][index], column.numbers).length, MAX_AUTO_CHARS))
   }
   return Math.round(chars * 7.3 + 18)
 }
@@ -262,7 +281,7 @@ const GridRow = memo(function GridRow(props: RowProps) {
         data-column={c}
         style={{ width: widths[c] }}
       >
-        {formatCell(value)}
+        {formatCell(value, columns[c].numbers)}
       </div>
     )
   }
@@ -397,6 +416,19 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     } else if (top < scroller.scrollTop) scroller.scrollTop = top
     else if (top + ROW_HEIGHT > scroller.scrollTop + scroller.clientHeight - HEADER_HEIGHT) {
       scroller.scrollTop = top + ROW_HEIGHT - scroller.clientHeight + HEADER_HEIGHT
+    }
+    // A short grid stacked with others has no scrolling of its own, and a tall one can be partly
+    // out of view: the results pane around it has to scroll too, or the cell stays hidden.
+    if (toRow) {
+      const box = scroller.getBoundingClientRect()
+      let rowTop = box.top + scroller.clientTop + HEADER_HEIGHT + top - scroller.scrollTop
+      for (let outer = scroller.parentElement; outer; outer = outer.parentElement) {
+        if (!/auto|scroll/.test(getComputedStyle(outer).overflowY)) continue
+        const viewTop = outer.getBoundingClientRect().top + outer.clientTop
+        const before = outer.scrollTop
+        outer.scrollTop += scrollToShow(viewTop, viewTop + outer.clientHeight, rowTop, rowTop + ROW_HEIGHT)
+        rowTop -= outer.scrollTop - before
+      }
     }
     if (!toColumn) return
     let left = 0

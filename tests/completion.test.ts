@@ -390,3 +390,69 @@ describe('where names are not wanted', () => {
     expect(complete('', 0, { catalog: [], database: 'memory', vocabulary: { keywords: [], functions: [] } }).items).toEqual([])
   })
 })
+
+describe('the review findings', () => {
+  it('reads the real table inside a WITH definition whose bracket is not closed yet', () => {
+    expect(labels('with orders as (select * from orders where |', 'column')).toEqual(
+      expect.arrayContaining(['id', 'customer_id', 'total'])
+    )
+  })
+
+  it('suggests after an AS that a query, an expression or a type follows', () => {
+    expect(labels('create view v as sel|', 'keyword')).toContain('select')
+    expect(labels('create table t as sel|', 'keyword')).toContain('select')
+    expect(labels('select cast(id as int|) from orders', 'keyword')).toContain('integer')
+    expect(labels('select cast(id as int|) from orders', 'column')).toEqual([])
+    // A later AS in the statement names a column.
+    expect(labels('create table t as select 1 as n|')).toEqual([])
+    expect(labels('select * from orders as o|')).toEqual([])
+  })
+
+  it('follows a FROM list on after a joined table', () => {
+    const sql = 'select | from orders o join customers c on true, staging.raw_orders r'
+    expect(labels(sql, 'column')).toContain('line')
+    expect(labels(sql, 'alias')).toEqual(['o', 'c', 'r'])
+    expect(labels('select * from orders o join customers c on c.id = o.id, |', 'table')).toContain('orders')
+    expect(labels('select * from orders o cross join customers c, |', 'table')).toContain('orders')
+    expect(labels('select * from orders o join customers c using (id), |', 'table')).toContain('orders')
+    // PIVOT ... ON lists columns, not tables.
+    expect(labels('pivot orders on id, |', 'keyword')).toContain('SELECT')
+    expect(labels('select * from orders o, |', 'table')).toContain('orders')
+  })
+
+  it('reads the commas after a DISTINCT ON that follows a join as select items', () => {
+    const fromFirst = 'from orders o join customers c on true select distinct on (o.id) o.id, |'
+    expect(labels(fromFirst, 'column')).toContain('name')
+    expect(labels(fromFirst, 'alias')).toEqual(['o', 'c'])
+    const union = 'select * from orders o join customers c on true union all select distinct on (id) id, | from k'
+    expect(labels(union, 'column')).toContain('total')
+    expect(labels(union, 'keyword').length).toBeGreaterThan(0)
+    // The select item customers is no table, so the table of that name lends WHERE no columns.
+    const later = 'select * from orders o join orders p on true union all select distinct on (id) id, customers from k where |'
+    expect(labels(later, 'column')).not.toContain('name')
+  })
+
+  it('suggests the column names an alias gives', () => {
+    expect(labels('select c.| from orders o join customers as c(a, b)', 'column')).toEqual(['a', 'b', 'select'])
+    expect(labels('select | from customers c(a)', 'column')).toEqual(['a', 'name', 'select'])
+  })
+
+  it('resolves a bare name outside the default schema to the first schema holding it', () => {
+    const column = (name: string) => ({ name, type: 'INTEGER', nullable: true })
+    const object = (schema: string, columns: string[]) =>
+      ({ kind: 'table', schema, name: 'raw', columns: columns.map(column) }) as const
+    const catalog = [
+      { name: 'memory', path: null, readOnly: false, objects: [object('zeta', ['z']), object('alpha', ['a'])] }
+    ]
+    expect(labels('select | from raw', 'column', { catalog })).toEqual(['a'])
+    catalog[0].objects.push(object('main', ['m']))
+    expect(labels('select | from raw', 'column', { catalog })).toEqual(['m'])
+  })
+
+  it('suggests nothing in a number still being typed', () => {
+    expect(labels('select x from orders where id = 1e|')).toEqual([])
+    expect(labels('select 1_00|')).toEqual([])
+    expect(labels('select 1_000e|')).toEqual([])
+    expect(labels('select 1 e|', 'keyword')).toContain('else')
+  })
+})

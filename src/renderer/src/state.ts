@@ -1,3 +1,4 @@
+import { closeWarnings } from '../../shared/closing'
 import type { CloseRisks } from '../../shared/closing'
 import { editorText, fileName } from '../../shared/files'
 import type {
@@ -390,6 +391,16 @@ export function closeRisks(tabs: QueryTab[]): CloseRisks {
   }
 }
 
+/**
+ * What closing one query window now would lose, in the words used when the
+ * app is closed: its running query or the work in its open transaction, which
+ * go with its connection. Its text is not on the list: closing a window that
+ * is not on a file has always let its text go without asking.
+ */
+export function tabCloseWarnings(tab: QueryTab): string[] {
+  return closeWarnings({ ...closeRisks([tab]), unsaved: [] })
+}
+
 export interface SavedDatabase {
   name: string
   path: string
@@ -408,6 +419,26 @@ export function samePath(a: string, b: string): boolean {
 
 function notAttached(databases: UnavailableDatabase[], catalog: CatalogDatabase[]): UnavailableDatabase[] {
   return databases.filter((entry) => !catalog.some(({ path }) => path !== null && samePath(path, entry.path)))
+}
+
+/**
+ * The names a file being opened must not take, each with its database's file: those listed as not
+ * available, and those still being reopened from the last session. A reopening that is going to
+ * fail is not listed as not available until all of them are done, and a file opened meanwhile
+ * would otherwise be given the name the user's query windows mean another file by. One the user
+ * has forgotten meanwhile has no name to keep.
+ */
+export function reservedDatabases(
+  unavailable: UnavailableDatabase[],
+  reopening: SavedDatabase[],
+  forgotten: ReadonlySet<string>
+): { name: string; path: string }[] {
+  const reserved = unavailable.map(({ name, path }) => ({ name, path }))
+  for (const { name, path } of reopening) {
+    if (forgotten.has(path) || reserved.some((entry) => samePath(entry.path, path))) continue
+    reserved.push({ name, path })
+  }
+  return reserved
 }
 
 const DATABASES_KEY = 'querywright.databases'
@@ -455,10 +486,13 @@ export function isLocalPath(path: string): boolean {
  * the list, so a drive that was unplugged once does not make the app forget it.
  * A database a script attached by address is not remembered: it cannot be
  * opened again as a file, and would be reported as missing at every launch.
+ * Nor is one attached as another kind of database, or with a key or other
+ * options: it would fail to open at every launch. That holds for one that was
+ * remembered before, too, once it is open and known to be such a database.
  */
 export function saveDatabases(catalog: CatalogDatabase[], unavailable: UnavailableDatabase[]): void {
-  const files: SavedDatabase[] = catalog.flatMap(({ name, path, readOnly }) =>
-    path === null || !isLocalPath(path) ? [] : [{ name, path, readOnly }]
+  const files: SavedDatabase[] = catalog.flatMap(({ name, path, readOnly, reopenable }) =>
+    path === null || !isLocalPath(path) || reopenable === false ? [] : [{ name, path, readOnly }]
   )
   for (const { name, path, readOnly } of notAttached(unavailable, catalog)) files.push({ name, path, readOnly })
   keep(DATABASES_KEY, JSON.stringify(files))

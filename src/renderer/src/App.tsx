@@ -26,6 +26,7 @@ import {
   forgetSavedDatabase,
   keepRows,
   loadDatabases,
+  reservedDatabases,
   noticesInTurns,
   openedFile,
   reducer,
@@ -36,10 +37,11 @@ import {
   saveTabs,
   sqlStorage,
   stageSql,
-  strayTransactions
+  strayTransactions,
+  tabCloseWarnings
 } from './state'
 import type { Notice, ResultSet } from './state'
-import type { AppState, TabFile } from './state'
+import type { AppState, SavedDatabase, TabFile } from './state'
 
 const isMac = window.querywright.platform === 'darwin'
 
@@ -150,15 +152,26 @@ export function App() {
   const restoring = useRef(0)
   /** Database files the user chose to forget while their reopening was under way. */
   const forgotten = useRef(new Set<string>())
+  /**
+   * The remembered databases whose reopening has not been seen to succeed, until the list of
+   * those not available has them. A file opened meanwhile must not be given one of their names:
+   * a query window that shows the name means that database, and so does the remembered list.
+   */
+  const reopening = useRef(new Set<SavedDatabase>())
   const restoreDatabases = useCallback(() => {
     const saved = loadDatabases()
     if (saved.length === 0) return
     restoring.current++
+    for (const database of saved) reopening.current.add(database)
     const attempts = saved.map((database) =>
       engine
         .request({ type: 'attach', path: database.path, readOnly: database.readOnly, create: false, alias: database.name })
         .then(
-          () => null,
+          () => {
+            // It is attached under its name now, and the engine keeps that name from any other file.
+            reopening.current.delete(database)
+            return null
+          },
           (error: unknown) => ({ ...database, error: error instanceof Error ? error.message : String(error) })
         )
     )
@@ -166,6 +179,7 @@ export function App() {
       // Not those the user chose to forget while this was under way.
       const failed = results.flatMap((result) => (result && !forgotten.current.has(result.path) ? [result] : []))
       restoring.current--
+      for (const database of reopening.current) if (forgotten.current.has(database.path)) reopening.current.delete(database)
       // Only for what was under way: a file that is opened again later is no longer forgotten.
       if (restoring.current === 0) forgotten.current.clear()
       // Those that failed stay listed, so they can be tried again or forgotten.
@@ -202,6 +216,11 @@ export function App() {
       unsubscribe()
     }
   }, [restoreDatabases])
+
+  // Those that failed are listed as not available once this render is done, and reserved from there on.
+  useEffect(() => {
+    if (restoring.current === 0) reopening.current.clear()
+  }, [state.unavailable])
 
   // Remember which database files are open, once the engine's list is complete.
   useEffect(() => {
@@ -297,16 +316,22 @@ export function App() {
     async (tabId: string) => {
       const tab = stateRef.current.tabs.find((t) => t.id === tabId)
       if (!tab || closing.current.has(tabId)) return
-      // A query that was never a file is closed without asking, as before; its text is only a scratch pad.
-      if (tab.file && tab.dirty) {
-        closing.current.add(tabId)
-        try {
-          const answer = await window.querywright.confirmSave(tab.title)
+      // Asked about once, however many times closing is tried while a question is open.
+      closing.current.add(tabId)
+      try {
+        // Its running query, export and open transaction go with its connection, as when the app
+        // is closed, and are asked about as they are then.
+        const warnings = tabCloseWarnings(tab)
+        if (warnings.length > 0 && !(await window.querywright.confirmClose(tab.title, warnings))) return
+        // A query that was never a file is closed without asking, as before; its text is only a scratch pad.
+        const asked = stateRef.current.tabs.find((t) => t.id === tabId)
+        if (asked?.file && asked.dirty) {
+          const answer = await window.querywright.confirmSave(asked.title)
           if (answer === 'cancel') return
           if (answer === 'save' && !(await saveTab(tabId, false))) return
-        } finally {
-          closing.current.delete(tabId)
         }
+      } finally {
+        closing.current.delete(tabId)
       }
       const current = stateRef.current.tabs.find((t) => t.id === tabId)
       if (!current) return
@@ -356,7 +381,7 @@ export function App() {
       })
       const tabId = stateRef.current.activeId
       try {
-        const result = await engine.request<AttachResult>({
+        const result = await engine.request<AttachResult>(() => ({
           type: 'attach',
           path,
           readOnly: mode === 'readOnly',
@@ -365,8 +390,10 @@ export function App() {
           // If this is its file, it comes back under that name, and no other file is given it.
           // The engine tells which it is: it knows a file by its real name, whatever link or
           // mapped folder the path here goes through.
-          unavailable: stateRef.current.unavailable.map(({ name, path: file }) => ({ name, path: file }))
-        })
+          // Made up as it is sent: if it starts the engine, the databases reopened as the
+          // connection opens are sent first, and their names are reserved by then.
+          unavailable: reservedDatabases(stateRef.current.unavailable, [...reopening.current], forgotten.current)
+        }))
         const tab = stateRef.current.tabs.find((t) => t.id === tabId)
         const moved = tab && tab.status !== 'running' && !tab.exporting ? await useTabDatabase(tab.id, result.name) : null
         if (moved && 'error' in moved) return { notice: problem(moved.error) }

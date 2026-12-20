@@ -28,9 +28,20 @@ export function leavesMenu(menu: { contains(node: Node): boolean } | null, to: u
 }
 
 /**
+ * Whether scrolling `scrolled` moves `source` on screen: it does when `source`
+ * is inside it, or is it. The whole document scrolling moves everything.
+ */
+export function movesUnder(scrolled: unknown, source: unknown): boolean {
+  if (source === null || source === undefined) return false
+  const contains = (scrolled as { contains?: unknown } | null)?.contains
+  return typeof contains === 'function' && Boolean(contains.call(scrolled, source))
+}
+
+/**
  * A right-click menu. Closes on a choice, Escape, a click elsewhere, a turn of
- * the wheel over what it was opened on, when the keyboard goes elsewhere, or
- * when the window loses focus or changes size.
+ * the wheel over what it was opened on, a scroll that moves what it was opened
+ * on, when the keyboard goes elsewhere, or when the window loses focus or
+ * changes size.
  */
 export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): void }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -66,14 +77,31 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): voi
       if (ref.current?.contains(target)) return
       if (scrollerOf(returnFocus.current)?.contains(target)) close()
     }
+    // However it comes about, as when a wheel over a neighbouring grid scrolls the results pane
+    // that holds both, a scroll that moves what the menu was opened on leaves the menu behind.
+    // A scroll event comes a frame after the scrolling, so one that happened before the menu opened,
+    // as when the cell right-clicked was brought into view, arrives now: only what has moved since counts.
+    const offsets = new Map<Element, readonly [number, number]>()
+    for (let outer = returnFocus.current; outer; outer = outer.parentElement) offsets.set(outer, [outer.scrollTop, outer.scrollLeft])
+    const onScroll = (event: Event): void => {
+      if (ref.current?.contains(event.target as Node)) return
+      if (!movesUnder(event.target, returnFocus.current)) return
+      const scrolled = event.target === document ? document.scrollingElement : (event.target as Element)
+      const was = scrolled ? offsets.get(scrolled) : undefined
+      if (was && scrolled!.scrollTop === was[0] && scrolled!.scrollLeft === was[1]) return
+      close()
+    }
     window.addEventListener('pointerdown', onPointerDown, true)
     window.addEventListener('wheel', onWheel, { capture: true, passive: true })
+    // Scrolling does not bubble, but it can be caught on its way down.
+    window.addEventListener('scroll', onScroll, { capture: true, passive: true })
     // Given back here too, or the keyboard would be nowhere when the window is used again.
     window.addEventListener('blur', close)
     window.addEventListener('resize', close)
     return () => {
       window.removeEventListener('pointerdown', onPointerDown, true)
       window.removeEventListener('wheel', onWheel, true)
+      window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('blur', close)
       window.removeEventListener('resize', close)
     }

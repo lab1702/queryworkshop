@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { sameTokens, scanSql } from '../src/shared/tokens'
+import { isWordChar, sameTokens, scanSql } from '../src/shared/tokens'
 
 describe('scanSql', () => {
   it('drops whitespace and comments and lower-cases words', () => {
@@ -81,5 +81,15 @@ describe('sameTokens', () => {
     expect(sameTokens('select 1. e3', 'select 1.e3')).toBe(false)
     expect(sameTokens('select a, b', 'select a')).toBe(false)
     expect(sameTokens('select a -- c\n, b', 'select a -- c , b')).toBe(false)
+  })
+})
+
+describe('isWordChar', () => {
+  it('takes letters outside ASCII for letters, but not the spaces DuckDB skips', () => {
+    expect(isWordChar('ä')).toBe(true)
+    expect(isWordChar('$')).toBe(true)
+    expect(isWordChar('7')).toBe(true)
+    expect(isWordChar('\u00a0')).toBe(false)
+    expect(isWordChar("'")).toBe(false)
   })
 })

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { CellValue, ColumnInfo } from '../../../shared/protocol'
+import type { CellValue, ColumnInfo, NumberShape } from '../../../shared/protocol'
 import { cellText, indentedJson, isNested } from '../../../shared/results'
 
 /** How many members of a list or struct are shown before "Show more". */
@@ -18,22 +18,53 @@ function summary(value: CellValue[] | { [key: string]: CellValue }): string {
   return count === 1 ? '1 field' : `${count.toLocaleString('en-US')} fields`
 }
 
-function Leaf({ value }: { value: CellValue }) {
+/**
+ * The shape of the member `key` of `value`, a nested value of `shape`: what
+ * its column's `numbers` says of that member, as the clipboard and saved
+ * files read it.
+ */
+export function memberShape(value: CellValue, shape: NumberShape | undefined, key: string): NumberShape | undefined {
+  if (typeof shape !== 'object' || !isNested(value)) return undefined
+  if (Array.isArray(value)) {
+    if ('list' in shape) return shape.list
+    // A struct whose fields have no names arrives as a list of them, and its numbers are listed by their place.
+    if ('struct' in shape) return Object.hasOwn(shape.struct, key) ? shape.struct[key] : undefined
+    if ('map' in shape) {
+      // A map arrives as a list of {key, value}, which is a struct of those two.
+      const fields: { [field: string]: NumberShape } = {}
+      if (shape.map.key) fields.key = shape.map.key
+      if (shape.map.value) fields.value = shape.map.value
+      return { struct: fields }
+    }
+    return undefined
+  }
+  if ('struct' in shape) return Object.hasOwn(shape.struct, key) ? shape.struct[key] : undefined
+  if ('union' in shape && key === 'value' && typeof value.tag === 'string') {
+    return Object.hasOwn(shape.union, value.tag) ? shape.union[value.tag] : undefined
+  }
+  return undefined
+}
+
+function Leaf({ value, shape }: { value: CellValue; shape: NumberShape | undefined }) {
   if (value === null) return <span className="value-null">NULL</span>
-  if (typeof value === 'string') return <span className="value-string">{value}</span>
+  // A large integer or decimal arrives as text, but is a number, and is shown as one.
+  if (typeof value === 'string' && shape !== 'number') return <span className="value-string">{value}</span>
   // As it is copied and saved: a negative zero keeps its sign.
   return <span className="value-scalar">{cellText(value)}</span>
 }
 
-/** One value in the tree: a line, and under it the values inside, when it is open. */
-function Node({ label, value, depth }: { label: string; value: CellValue; depth: number }) {
+/**
+ * One value in the tree: a line, and under it the values inside, when it is
+ * open. `shape` is what its column's `numbers` says of it.
+ */
+function Node({ label, value, shape, depth }: { label: string; value: CellValue; shape: NumberShape | undefined; depth: number }) {
   const [open, setOpen] = useState(depth < 2)
   const [shown, setShown] = useState(PAGE)
   if (!isNested(value)) {
     return (
       <div className="value-node" style={{ paddingLeft: depth * 16 + 18 }}>
         <span className="value-key">{label}</span>
-        <Leaf value={value} />
+        <Leaf value={value} shape={shape} />
       </div>
     )
   }
@@ -57,7 +88,7 @@ function Node({ label, value, depth }: { label: string; value: CellValue; depth:
         </span>
       </div>
       {entries.map(([key, child]) => (
-        <Node key={key} label={key} value={child} depth={depth + 1} />
+        <Node key={key} label={key} value={child} shape={memberShape(value, shape, key)} depth={depth + 1} />
       ))}
       {open && total > shown && (
         <div className="value-node" style={{ paddingLeft: (depth + 1) * 16 + 18 }}>
@@ -118,8 +149,10 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
     return null
   }, [value, column.type])
 
-  // A JSON column is copied as its own text, not as the tree read from it.
-  const copy = (): void => window.querywright.copyText(isNested(value) ? indentedJson(value) : cellText(value))
+  // A JSON column is copied as its own text, not as the tree read from it. A nested value
+  // is copied with the numbers in it as numbers, as the grid copies it.
+  const copy = (): void =>
+    window.querywright.copyText(isNested(value) ? indentedJson(value, column.numbers) : cellText(value, column.numbers))
 
   return (
     <dialog
@@ -141,12 +174,13 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
       <div className="value-viewer-body" ref={bodyRef} tabIndex={0}>
         {isNested(tree) ? (
           <div className="value-tree">
-            <Node label={column.name} value={tree} depth={0} />
+            {/* A tree read from a JSON column's text holds real numbers already, and no shape speaks of it. */}
+            <Node label={column.name} value={tree} shape={isNested(value) ? column.numbers : undefined} depth={0} />
           </div>
         ) : value === null ? (
           <div className="value-text value-null">NULL</div>
         ) : (
-          <pre className="value-text">{cellText(value)}</pre>
+          <pre className="value-text">{cellText(value, column.numbers)}</pre>
         )}
       </div>
       <div className="value-viewer-foot">

@@ -169,3 +169,12 @@ describe('splitScript', () => {
     ])
   })
 })
+
+describe('escape strings', () => {
+  it('takes a letter outside ASCII before the E for part of a name, as DuckDB does', () => {
+    // äe'a\' is the name äe and the plain string 'a\', so the GO after it separates.
+    expect(splitBatches("SELECT äe'a\\'\nGO\nSELECT 2").map((batch) => batch.sql)).toEqual(["SELECT äe'a\\'", 'SELECT 2'])
+    // A lone E starts an escape string, in which \' does not close it.
+    expect(splitBatches("SELECT e'a\\'\nGO\nSELECT 2")).toHaveLength(1)
+  })
+})

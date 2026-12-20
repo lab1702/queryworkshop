@@ -11,7 +11,13 @@ type Listener = (event: EngineEvent) => void
 class EngineClient {
   private port: MessagePort | null = null
   private connecting = false
-  private readonly queue: EngineRequest[] = []
+  /** True from the engine process's death until a new one is asked for. */
+  private stopped = false
+  /**
+   * Requests waiting for the connection. A function is a request that is only made up as it is
+   * sent, so that it goes by what has been sent ahead of it, `onConnected`'s requests included.
+   */
+  private readonly queue: (EngineRequest | (() => EngineRequest))[] = []
   private readonly listeners = new Set<Listener>()
   private readonly formats = new Map<string, { sql: string; resolve(result: FormatResult): void }>()
   private readonly replies = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>()
@@ -31,13 +37,14 @@ class EngineClient {
       this.connecting = false
       port.onmessage = (message) => this.emit(message.data as EngineEvent)
       this.onConnected?.()
-      for (const request of this.queue.splice(0)) port.postMessage(request)
+      for (const request of this.queue.splice(0)) port.postMessage(typeof request === 'function' ? request() : request)
     })
 
     window.querywright.onEngineExited(() => {
       this.port?.close()
       this.port = null
       this.connecting = false
+      this.stopped = true
       this.queue.length = 0
       this.emit({ type: 'fatal', text: 'The database engine stopped unexpectedly. Run a query to restart it.' })
     })
@@ -46,10 +53,15 @@ class EngineClient {
   connect(): void {
     if (this.port || this.connecting) return
     this.connecting = true
+    this.stopped = false
     window.querywright.connectEngine()
   }
 
   send(request: EngineRequest): void {
+    // Closing a window or cancelling its run is about a connection or a run in the engine that
+    // died, and both went with it. Starting a new engine for them would reopen and lock every
+    // database file for a request that has nothing left to do.
+    if (this.stopped && (request.type === 'closeTab' || request.type === 'cancel')) return
     if (this.port) {
       this.port.postMessage(request)
     } else {
@@ -67,12 +79,22 @@ class EngineClient {
     })
   }
 
-  /** Sends a request about databases and resolves with the engine's answer, or rejects with its error. */
-  request<T = void>(request: AdminRequest): Promise<T> {
+  /**
+   * Sends a request about databases and resolves with the engine's answer, or rejects with its error.
+   * Given a function, the request is made up only when it is sent: if it waits for the connection,
+   * that is after what `onConnected` sends.
+   */
+  request<T = void>(request: AdminRequest | (() => AdminRequest)): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const requestId = crypto.randomUUID()
       this.replies.set(requestId, { resolve: resolve as (value: unknown) => void, reject })
-      this.send({ ...request, requestId })
+      const build = (): EngineRequest => ({ ...(typeof request === 'function' ? request() : request), requestId })
+      if (this.port) {
+        this.port.postMessage(build())
+      } else {
+        this.queue.push(build)
+        this.connect()
+      }
     })
   }
 

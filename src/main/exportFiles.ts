@@ -121,18 +121,24 @@ export async function removePart(
   }
 }
 
-/** Unfinished Parquet files the engine is writing, by the name they have until they are complete. */
-const engineParts = new Set<string>()
+/**
+ * Unfinished Parquet files the engine is writing, by the name they have until they are
+ * complete, each with the engine process that writes it. An engine that is given up on
+ * may report its end only after a newer one has begun a file, which is not its to remove.
+ */
+const engineParts = new Map<string, object | null>()
 let partsRemoved: Promise<void> = Promise.resolve()
 let removals = 0
 
 /**
  * The name the engine is to write a Parquet file under until it is complete.
  * It is made here, so the file can be removed if the engine does not live to do it.
+ * `owner` is the engine that is to write it, or null if none is running yet: then
+ * the end of any engine removes it.
  */
-export function expectEnginePart(path: string): string {
+export function expectEnginePart(path: string, owner: object | null = null): string {
   const part = partName(path)
-  engineParts.add(part)
+  engineParts.set(part, owner)
   return part
 }
 
@@ -141,10 +147,16 @@ export function enginePartDone(part: string): void {
   engineParts.delete(part)
 }
 
-/** Removes what the engine was writing. Called once the engine is gone and has let go of the files. Never rejects. */
-export function removeEngineParts(): Promise<void> {
-  const parts = [...engineParts]
-  engineParts.clear()
+/**
+ * Removes what the engine `owner` was writing, or what every engine was writing if no
+ * owner is given. Called once the engine is gone and has let go of the files. Never rejects.
+ */
+export function removeEngineParts(owner?: object): Promise<void> {
+  const parts: string[] = []
+  for (const [part, writer] of engineParts) {
+    if (owner === undefined || writer === null || writer === owner) parts.push(part)
+  }
+  for (const part of parts) engineParts.delete(part)
   if (parts.length === 0) return partsRemoved
   removals++
   // After the removal before it, so that waiting for this one is waiting for all of them.

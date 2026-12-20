@@ -58,9 +58,24 @@ export function fileKind(path: string): FileKind | null {
 export function previewStatement(path: string): string | null {
   const kind = fileKind(path)
   if (kind === null || kind === 'database' || kind === 'sql') return null
-  // The readers take a pattern, not a name: without this, "a[1].csv" would read "a1.csv".
-  const literal = path.replace(/[[*?]/g, (character) => `[${character}]`)
+  const literal = literalPattern(path)
   return `SELECT * FROM ${READERS[kind]}('${literal.replaceAll("'", "''")}') LIMIT ${PREVIEW_ROWS};`
+}
+
+/**
+ * A path as a pattern the readers take that matches only that file. Without
+ * this, "a[1].csv" would read "a1.csv". Once a path has [, * or ? in it,
+ * DuckDB splits it into parts at every slash and every backslash, on every
+ * platform, and matches the parts one at a time. On Linux and macOS, where a
+ * backslash can be part of a name, no escape keeps it whole, so a ? stands in
+ * for it there. That ? would also match any other character in its place, but
+ * a name that differs from the dropped one only there is unlikely. On Windows
+ * a backslash separates the parts, which a path that does not start with / says.
+ */
+function literalPattern(path: string): string {
+  if (!/[[*?]/.test(path)) return path
+  const bracketed = path.replace(/[[*?]/g, (character) => `[${character}]`)
+  return path.startsWith('/') ? bracketed.replaceAll('\\', '?') : bracketed
 }
 
 /** One preview query per data file, each under a comment naming the file. Other files are skipped. */
