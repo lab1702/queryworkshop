@@ -26,8 +26,10 @@ import type { EngineEvent } from '../src/shared/protocol'
 // The editor needs Monaco, which needs a real page; what is tried here needs no editor.
 vi.mock('../src/renderer/src/components/Editor', () => ({ Editor: () => null }))
 
-const appSource = readFileSync(new URL('../src/renderer/src/App.tsx', import.meta.url), 'utf8')
-const editorSource = readFileSync(new URL('../src/renderer/src/components/Editor.tsx', import.meta.url), 'utf8')
+// Read with LF line ends, as a Windows checkout may have CRLF, which the patterns below do not expect.
+const source = (path: string): string => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+const appSource = source('../src/renderer/src/App.tsx')
+const editorSource = source('../src/renderer/src/components/Editor.tsx')
 const part = (pattern: RegExp, text = appSource): string => pattern.exec(text)?.[0] ?? ''
 
 const stored = new Map<string, string>()
