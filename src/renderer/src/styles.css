@@ -1,27 +1,58 @@
-/* Querywright shell: the light, blue-grey look of SSMS. */
+/*
+ * Querywright shell: the light, blue-grey look of SSMS, and its dark one.
+ *
+ * The main process picks the theme and hands it to Chromium, so it arrives here
+ * as `prefers-color-scheme`; light unless the user has picked dark, whatever the
+ * system uses. `color-scheme` follows it, and every colour below is a pair that
+ * light-dark() chooses from by it. Scrollbars and the browser's own controls go
+ * with `color-scheme` by themselves.
+ */
 :root {
-  --chrome: #eeeef2;
-  --chrome-dark: #cfd6e5;
-  --border: #c2c6d0;
-  --border-soft: #dcdfe6;
-  --surface: #ffffff;
-  --text: #1e1e1e;
-  --text-dim: #6b6f78;
-  --accent: #0066b8;
-  --hover: #dbe6f7;
-  --selected: #cfe2fb;
-  --selected-dim: #e4e6eb;
-  --tab-active: #fff29d;
-  --status: #fdf4bf;
-  --status-running: #ffe9a8;
-  --status-error: #f9d5d0;
-  --grid-line: #e2e4ea;
-  --grid-header: #f3f4f7;
-  --null-bg: #fffbe0;
-  --error: #c4261d;
+  color-scheme: light;
+  --chrome: light-dark(#eeeef2, #2b2b2f);
+  --chrome-dark: light-dark(#cfd6e5, #3d4049);
+  --border: light-dark(#c2c6d0, #4c4f58);
+  --border-soft: light-dark(#dcdfe6, #3a3c43);
+  --surface: light-dark(#ffffff, #1e1e1e);
+  --text: light-dark(#1e1e1e, #e2e2e4);
+  --text-dim: light-dark(#6b6f78, #a0a4ad);
+  --accent: light-dark(#0066b8, #4aa3ff);
+  --hover: light-dark(#dbe6f7, #2d3c52);
+  --hover-border: light-dark(#a9c1e8, #4f6a92);
+  --selected: light-dark(#cfe2fb, #264f78);
+  --selected-dim: light-dark(#e4e6eb, #3a3d44);
+  --tab-active: light-dark(#fff29d, #5c5119);
+  --status: light-dark(#fdf4bf, #3b3620);
+  --status-border: light-dark(#d9cf8e, #5c5432);
+  --status-running: light-dark(#ffe9a8, #4d4115);
+  --status-error: light-dark(#f9d5d0, #552723);
+  --status-error-border: light-dark(#e0aaa3, #7a3b35);
+  --status-divider: light-dark(rgb(0 0 0 / 0.18), rgb(255 255 255 / 0.18));
+  --grid-line: light-dark(#e2e4ea, #313238);
+  --grid-header: light-dark(#f3f4f7, #26272b);
+  --null-bg: light-dark(#fffbe0, #2c2a1c);
+  --error: light-dark(#c4261d, #f48771);
+  --glyph: light-dark(#5b6270, #b6bcc8);
+  --glyph-run: light-dark(#2e8b3a, #5cbf68);
+  --glyph-stop: light-dark(#c4261d, #f0614f);
+  --splitter-hover: light-dark(#9fb4d8, #55698d);
+  --plan-line: light-dark(#8a93a6, #7f889b);
+  /* Mixed into an operator's box by the share of the time it took: towards orange, or a deep orange on dark. */
+  --plan-heat-color: light-dark(#ff9a3c, #b35400);
+  /* Text in a tree, as the editor colours a string. */
+  --value-string: light-dark(#a31515, #ce9178);
+  --close-hover: light-dark(rgb(0 0 0 / 0.12), rgb(255 255 255 / 0.14));
+  --shadow: light-dark(rgb(0 0 0 / 0.2), rgb(0 0 0 / 0.5));
+  --shadow-deep: light-dark(rgb(0 0 0 / 0.3), rgb(0 0 0 / 0.6));
+  --backdrop: light-dark(rgb(0 0 0 / 0.25), rgb(0 0 0 / 0.5));
+  --drop-veil: light-dark(rgb(255 255 255 / 0.6), rgb(0 0 0 / 0.5));
   font-family: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', sans-serif;
   font-size: 12px;
   color: var(--text);
+
+  @media (prefers-color-scheme: dark) {
+    color-scheme: dark;
+  }
 }
 
 * {
@@ -63,7 +94,9 @@ button {
 
 .tool-button {
   display: inline-flex;
+  flex: none;
   align-items: center;
+  white-space: nowrap;
   gap: 6px;
   height: 24px;
   padding: 0 8px;
@@ -75,7 +108,7 @@ button {
 
 .tool-button:hover:not(:disabled) {
   background: var(--hover);
-  border-color: #a9c1e8;
+  border-color: var(--hover-border);
 }
 
 .tool-button:disabled {
@@ -96,7 +129,7 @@ button {
 }
 
 .glyph-run {
-  border-left: 9px solid #2e8b3a;
+  border-left: 9px solid var(--glyph-run);
   border-top: 6px solid transparent;
   border-bottom: 6px solid transparent;
 }
@@ -104,19 +137,19 @@ button {
 .glyph-stop {
   width: 10px;
   height: 10px;
-  background: #c4261d;
+  background: var(--glyph-stop);
 }
 
 .glyph-new {
   width: 9px;
   height: 11px;
-  border: 1px solid #5b6270;
+  border: 1px solid var(--glyph);
   background: var(--surface);
 }
 
 .tool-button.is-on {
   background: var(--selected);
-  border-color: #a9c1e8;
+  border-color: var(--hover-border);
 }
 
 /* Two boxes feeding one: a small plan. */
@@ -124,13 +157,27 @@ button {
   width: 12px;
   height: 11px;
   background:
-    linear-gradient(#5b6270, #5b6270) 0 3px / 4px 4px no-repeat,
-    linear-gradient(#5b6270, #5b6270) 100% 0 / 4px 4px no-repeat,
-    linear-gradient(#5b6270, #5b6270) 100% 100% / 4px 4px no-repeat,
-    linear-gradient(#5b6270, #5b6270) 5px 2px / 1px 7px no-repeat,
-    linear-gradient(#5b6270, #5b6270) 4px 5px / 2px 1px no-repeat,
-    linear-gradient(#5b6270, #5b6270) 5px 2px / 3px 1px no-repeat,
-    linear-gradient(#5b6270, #5b6270) 5px 8px / 3px 1px no-repeat;
+    linear-gradient(var(--glyph), var(--glyph)) 0 3px / 4px 4px no-repeat,
+    linear-gradient(var(--glyph), var(--glyph)) 100% 0 / 4px 4px no-repeat,
+    linear-gradient(var(--glyph), var(--glyph)) 100% 100% / 4px 4px no-repeat,
+    linear-gradient(var(--glyph), var(--glyph)) 5px 2px / 1px 7px no-repeat,
+    linear-gradient(var(--glyph), var(--glyph)) 4px 5px / 2px 1px no-repeat,
+    linear-gradient(var(--glyph), var(--glyph)) 5px 2px / 3px 1px no-repeat,
+    linear-gradient(var(--glyph), var(--glyph)) 5px 8px / 3px 1px no-repeat;
+}
+
+/* Pushes what follows it to the right-hand end of the toolbar. */
+.toolbar-spacer {
+  flex: 1;
+}
+
+/* Half light, half dark: the usual mark for a theme switch. */
+.glyph-theme {
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid var(--glyph);
+  border-radius: 50%;
+  background: linear-gradient(90deg, var(--glyph) 50%, transparent 50%);
 }
 
 .toolbar-separator {
@@ -140,8 +187,10 @@ button {
   background: var(--border);
 }
 
+/* The one thing in the toolbar that gives up width when the window is narrow. */
 .database-box {
-  min-width: 140px;
+  flex: 0 1 auto;
+  min-width: 90px;
   max-width: 320px;
   height: 22px;
   padding: 0 4px;
@@ -165,7 +214,7 @@ button {
   padding: 3px;
   background: var(--surface);
   border: 1px solid var(--border);
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.2);
+  box-shadow: 0 3px 10px var(--shadow);
 }
 
 .context-menu-item {
@@ -248,7 +297,7 @@ button {
 }
 
 .splitter:hover {
-  background: #9fb4d8;
+  background: var(--splitter-hover);
 }
 
 /* Too thin for an outline to show around it: the whole of it takes the colour instead. */
@@ -441,7 +490,7 @@ button {
 }
 
 .doc-tab-close:hover {
-  background: rgba(0, 0, 0, 0.12);
+  background: var(--close-hover);
   color: var(--text);
 }
 
@@ -602,12 +651,12 @@ button {
 
 .plan-lines path {
   fill: none;
-  stroke: #8a93a6;
+  stroke: var(--plan-line);
   stroke-linejoin: round;
 }
 
 .plan-lines marker path {
-  fill: #8a93a6;
+  fill: var(--plan-line);
   stroke: none;
 }
 
@@ -622,8 +671,8 @@ button {
   text-align: left;
   font: inherit;
   color: var(--text);
-  /* White when the operator took none of the time, towards orange as it took more. */
-  background: color-mix(in srgb, #ff9a3c calc(var(--plan-heat, 0) * 70%), var(--surface));
+  /* The surface when the operator took none of the time, towards orange as it took more. */
+  background: color-mix(in srgb, var(--plan-heat-color) calc(var(--plan-heat, 0) * 70%), var(--surface));
   border: 1px solid var(--border);
   border-radius: 3px;
   cursor: default;
@@ -866,7 +915,7 @@ button {
   color: var(--text);
   background: var(--surface);
   border: 1px solid var(--border);
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.3);
+  box-shadow: 0 8px 30px var(--shadow-deep);
 }
 
 .value-viewer[open] {
@@ -875,7 +924,7 @@ button {
 }
 
 .value-viewer::backdrop {
-  background: rgba(0, 0, 0, 0.25);
+  background: var(--backdrop);
 }
 
 .value-viewer-head {
@@ -955,9 +1004,9 @@ button {
   color: var(--text-dim);
 }
 
-/* Text in a tree has a colour of its own, the red the editor gives text, so it stands apart from numbers. */
+/* Text in a tree has a colour of its own, the one the editor gives text, so it stands apart from numbers. */
 .value-string {
-  color: #a31515;
+  color: var(--value-string);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -1002,7 +1051,7 @@ button {
   height: 22px;
   padding: 0 8px;
   background: var(--status);
-  border-top: 1px solid #d9cf8e;
+  border-top: 1px solid var(--status-border);
   white-space: nowrap;
 }
 
@@ -1012,7 +1061,7 @@ button {
 
 .status-error {
   background: var(--status-error);
-  border-top-color: #e0aaa3;
+  border-top-color: var(--status-error-border);
 }
 
 .status-text {
@@ -1028,7 +1077,7 @@ button {
 .status-item {
   flex: none;
   padding: 0 10px;
-  border-left: 1px solid rgba(0, 0, 0, 0.18);
+  border-left: 1px solid var(--status-divider);
 }
 
 /* --- files dragged over the window --- */
@@ -1041,7 +1090,7 @@ button {
   justify-content: center;
   /* The drop itself is handled by the window; this only shows where it will land. */
   pointer-events: none;
-  background: rgba(255, 255, 255, 0.6);
+  background: var(--drop-veil);
   border: 3px dashed var(--accent);
 }
 
@@ -1050,7 +1099,7 @@ button {
   font-size: 15px;
   background: var(--surface);
   border: 1px solid var(--border);
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.2);
+  box-shadow: 0 3px 10px var(--shadow);
 }
 
 /*

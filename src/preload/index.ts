@@ -32,6 +32,7 @@ const api: QuerywrightApi = {
   confirmSave: (name) => invoke('dialog:confirmSave', name),
   confirmClose: (name, warnings) => invoke('dialog:confirmClose', name, warnings),
   setActualPlan: (on) => ipcRenderer.send('menu:actualPlan', on),
+  setTheme: (theme) => ipcRenderer.send('theme:set', theme),
   setRecentFiles: (paths) => ipcRenderer.send('recent:set', paths),
   onOpenRecent: (callback) => {
     const listener = (_event: unknown, path: string): void => callback(path)

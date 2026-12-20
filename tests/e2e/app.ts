@@ -22,7 +22,8 @@ const processes = new WeakMap<ElectronApplication, ChildProcess>()
 
 /** Starts the app, and remembers its process for `closeApp`. */
 export async function launchApp(options: LaunchOptions): Promise<ElectronApplication> {
-  const app = await electron.launch(options)
+  // Playwright would otherwise hold prefers-color-scheme at light, where the app sets it itself for its theme.
+  const app = await electron.launch({ colorScheme: null, ...options })
   processes.set(app, app.process())
   return app
 }

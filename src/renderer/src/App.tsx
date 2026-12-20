@@ -13,6 +13,7 @@ import { StatusBar } from './components/StatusBar'
 import { engine } from './engineClient'
 import { letterOf } from './keys'
 import { clearRecent, forgetRecent, noteDatabase, noteRecent, publishRecent, recentKind, recentReadOnly } from './recent'
+import { currentTheme, onThemeChange } from './theme'
 import { inTurns } from './turns'
 import {
   activeGrid,
@@ -348,6 +349,9 @@ export function App() {
   }, [])
   // Whether executing also shows each query's plan. The ref is for the command handler.
   const [actualPlan, setActualPlan] = useState(false)
+  // Set by the main process, from this button or View > Dark Mode; heard here as the window changes.
+  const [theme, setTheme] = useState(currentTheme)
+  useEffect(() => onThemeChange(setTheme), [])
   const actualPlanRef = useRef(false)
 
   const activeTab = state.tabs.find((tab) => tab.id === state.activeId) ?? state.tabs[0]
@@ -1264,6 +1268,16 @@ export function App() {
           title="Format SQL (Shift+Alt+F), using DuckDB's own formatter"
         >
           Format
+        </button>
+        <span className="toolbar-spacer" />
+        <button
+          className={'tool-button' + (theme === 'dark' ? ' is-on' : '')}
+          aria-pressed={theme === 'dark'}
+          aria-label="Dark Mode"
+          onClick={() => window.querywright.setTheme(theme === 'dark' ? 'light' : 'dark')}
+          title={theme === 'dark' ? 'Dark Mode is on. Switch to the light theme.' : 'Dark Mode. Switch to the dark theme.'}
+        >
+          <span className="tool-glyph glyph-theme" aria-hidden="true" />
         </button>
       </div>
 

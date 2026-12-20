@@ -9,6 +9,7 @@ import type { CompletionKind } from '../../../shared/completion'
 import type { CatalogDatabase, FormatResult, Vocabulary } from '../../../shared/protocol'
 import { scanSql } from '../../../shared/tokens'
 import { loadSql, saveSql, stageSql, unstageSql } from '../state'
+import { currentTheme, editorTheme, onForcedColorsChange, onThemeChange } from '../theme'
 
 self.MonacoEnvironment = {
   getWorker: () => new EditorWorker()
@@ -168,7 +169,7 @@ export function Editor(props: Props) {
     const editor = monaco.editor.create(hostRef.current!, {
       model: null,
       language: 'sql',
-      theme: 'vs',
+      theme: editorTheme(currentTheme()),
       automaticLayout: true,
       minimap: { enabled: false },
       fontSize: 13,
@@ -292,8 +293,14 @@ export function Editor(props: Props) {
     }
 
     window.addEventListener('beforeunload', flushSaves)
+    // Monaco has one theme for all its editors, so it is set as a whole when the window's changes,
+    // or when a contrast theme is turned on or off.
+    const stopTheme = onThemeChange((theme) => monaco.editor.setTheme(editorTheme(theme)))
+    const stopForced = onForcedColorsChange(() => monaco.editor.setTheme(editorTheme(currentTheme())))
 
     return () => {
+      stopTheme()
+      stopForced()
       window.removeEventListener('beforeunload', flushSaves)
       flushSaves()
       for (const formatter of formatters) formatter.dispose()

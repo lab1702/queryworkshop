@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, MessageChannelMain, shell, utilityProcess } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, MessageChannelMain, nativeTheme, shell, utilityProcess } from 'electron'
 import type { IpcMainEvent, UtilityProcess } from 'electron'
 import { closeWarnings, NO_RISKS, readCloseRisks } from '../shared/closing'
 import type { CloseRisks } from '../shared/closing'
@@ -33,8 +33,9 @@ import {
   RESULT_FILTERS,
   saveDialogPath
 } from './paths'
-import type { AppCommand, FileStamp, WriteOutcome } from '../shared/protocol'
+import type { AppCommand, FileStamp, Theme, WriteOutcome } from '../shared/protocol'
 import { fileStamp, isFileStamp, isTextEncoding, readTextFile, writeTextFile } from './textFiles'
+import { isTheme, readTheme, WINDOW_BACKGROUND, writeTheme } from './theme'
 
 // Lets tests run against a throwaway profile.
 if (process.env.QUERYWRIGHT_USER_DATA) app.setPath('userData', process.env.QUERYWRIGHT_USER_DATA)
@@ -316,11 +317,12 @@ function createWindow(): void {
   const window = new BrowserWindow({
     width: 1280,
     height: 800,
-    minWidth: 640,
+    // Wide enough for the whole toolbar on one line, Dark Mode at its end included.
+    minWidth: 720,
     minHeight: 400,
     show: false,
     title: 'Querywright',
-    backgroundColor: '#eeeef2',
+    backgroundColor: WINDOW_BACKGROUND[menuState.dark ? 'dark' : 'light'],
     // Elsewhere the icon comes with the executable.
     ...(process.platform === 'linux'
       ? { icon: app.isPackaged ? join(process.resourcesPath, 'icon.png') : join(__dirname, '../../build/icon.png') }
@@ -462,19 +464,43 @@ ipcMain.handle('dialog:database', async (event, mode: unknown): Promise<string |
 })
 
 /** What the page has said the menu should show. */
-const menuState: MenuState = { recent: [], actualPlan: false }
+const menuState: MenuState = { recent: [], actualPlan: false, dark: false }
+
+/** Where the theme is kept between starts. */
+const themePath = (): string => join(app.getPath('userData'), 'theme.json')
+
+/**
+ * Switches the window, its menus and dialogs to a theme, and keeps it for the
+ * next start. The page follows by itself: its `prefers-color-scheme` changes.
+ */
+function applyTheme(theme: Theme, save: boolean): void {
+  nativeTheme.themeSource = theme
+  menuState.dark = theme === 'dark'
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setBackgroundColor(WINDOW_BACKGROUND[theme])
+  if (save) writeTheme(themePath(), theme)
+}
+
+function setDark(on: boolean): void {
+  applyTheme(on ? 'dark' : 'light', true)
+  installMenu(sendToPage, menuState, setDark)
+}
+
+ipcMain.on('theme:set', (event, theme: unknown) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents || !isTheme(theme)) return
+  setDark(theme === 'dark')
+})
 
 // The page keeps the list of recent files; the menu that shows it is built here.
 ipcMain.on('recent:set', (event, paths: unknown) => {
   if (!mainWindow || event.sender !== mainWindow.webContents || !Array.isArray(paths)) return
   menuState.recent = paths.filter((path): path is string => typeof path === 'string').slice(0, MAX_RECENT_FILES)
-  installMenu(sendToPage, menuState)
+  installMenu(sendToPage, menuState, setDark)
 })
 
 ipcMain.on('menu:actualPlan', (event, on: unknown) => {
   if (!mainWindow || event.sender !== mainWindow.webContents) return
   menuState.actualPlan = on === true
-  installMenu(sendToPage, menuState)
+  installMenu(sendToPage, menuState, setDark)
   // Every page says this as it starts, after it has begun to listen for what the menu sends.
   pageIsListening()
 })
@@ -696,7 +722,9 @@ void app.whenReady().then(() => {
   if (!firstInstance) return
   // What a run that was ended without warning left half-written is removed now.
   void keepUnfinishedList(join(app.getPath('userData'), 'unfinished-files.json'))
-  installMenu(sendToPage, menuState)
+  // Before the window: its first frame is drawn in the theme.
+  applyTheme(readTheme(themePath()), false)
+  installMenu(sendToPage, menuState, setDark)
   createWindow()
   void openLaunchFiles(process.argv.slice(1), process.cwd())
   app.on('activate', () => {

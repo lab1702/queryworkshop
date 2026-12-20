@@ -283,6 +283,9 @@ export type AppCommand =
   | 'estimatedPlan'
   | 'toggleActualPlan'
 
+/** The window's colours. The page reads which is on from `prefers-color-scheme`. */
+export type Theme = 'light' | 'dark'
+
 /** Exposed on `window.querywright` by the preload script. */
 export interface QuerywrightApi {
   platform: string
@@ -313,6 +316,8 @@ export interface QuerywrightApi {
   confirmClose(name: string, warnings: string[]): Promise<boolean>
   /** Tells the main process whether Query > Include Actual Execution Plan is ticked. */
   setActualPlan(on: boolean): void
+  /** Switches the window to light or dark, and keeps it for the next start. */
+  setTheme(theme: Theme): void
   /** Tells the main process what File > Open Recent should list, most recent first. */
   setRecentFiles(paths: string[]): void
   /** Called when a file is picked from File > Open Recent. Returns a function that removes the listener. */

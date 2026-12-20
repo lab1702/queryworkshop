@@ -93,6 +93,11 @@ query, press F5 and read the grid.
 - Format SQL (Shift+Alt+F, or Ctrl+K Ctrl+D) with DuckDB's own formatter, the one the DuckDB CLI ships
   with; formats the selection if there is one, keeps `GO` lines, and leaves SQL that does not parse alone
 - Ctrl+R toggles the results pane; Ctrl+N opens a new query; Ctrl+F4 closes it
+- Dark mode: the button at the right-hand end of the toolbar, or View > Dark Mode, switches the
+  whole window to dark and back: the editor, grids, plans, the right-click menus and the value
+  viewer. Open, Save and the other dialogs the system draws go with it on macOS; on Windows and
+  Linux they keep the system's own colours. It starts light, whatever the system uses, and keeps
+  your choice for the next launch
 - Query text is saved as you type and restored on the next launch, whether or not it is in a
   file; a query that was never saved to a file closes without asking about its text. Closing a
   query window that is running a query or saving results, or that has an open transaction, asks

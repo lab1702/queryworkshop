@@ -278,7 +278,22 @@ describe('the tabs of the results pane', () => {
 
 describe('the colours of the style sheet', () => {
   const css = readFileSync(new URL('../src/renderer/src/styles.css', import.meta.url), 'utf8')
-  const colour = (name: string): string => new RegExp(`--${name}: (#[0-9a-f]{6});`).exec(css)![1]
+  /** Each colour is a pair, light and dark, that light-dark() picks from by the theme. */
+  type Theme = 'light' | 'dark'
+  const THEMES: Theme[] = ['light', 'dark']
+  let theme: Theme = 'light'
+  const colour = (name: string): string => {
+    const pair = new RegExp(`--${name}: light-dark\\((#[0-9a-f]{6}), (#[0-9a-f]{6})\\);`).exec(css)!
+    return pair[theme === 'light' ? 1 : 2]
+  }
+  /** Runs `check` once in each theme. */
+  const inBothThemes = (check: () => void): void => {
+    for (const each of THEMES) {
+      theme = each
+      check()
+    }
+    theme = 'light'
+  }
   /** The colour a rule gives its text, as the name of the variable. */
   const textOf = (selector: string): string | undefined => {
     const at = css.indexOf(`${selector} {`)
@@ -303,23 +318,56 @@ describe('the colours of the style sheet', () => {
 
   it('keeps NULL readable in a selected cell, with the keyboard in the grid or not', () => {
     const text = textOf('.grid-cell.is-null.is-selected')!
-    expect(contrast(text, 'selected')).toBeGreaterThanOrEqual(4.5)
-    expect(contrast(text, 'selected-dim')).toBeGreaterThanOrEqual(4.5)
-    // Not selected, it is dim on its own background, which is enough.
-    expect(contrast(textOf('.grid-cell.is-null')!, 'null-bg')).toBeGreaterThanOrEqual(4.5)
+    inBothThemes(() => {
+      expect(contrast(text, 'selected'), theme).toBeGreaterThanOrEqual(4.5)
+      expect(contrast(text, 'selected-dim'), theme).toBeGreaterThanOrEqual(4.5)
+      // Not selected, it is dim on its own background, which is enough.
+      expect(contrast(textOf('.grid-cell.is-null')!, 'null-bg'), theme).toBeGreaterThanOrEqual(4.5)
+    })
   })
 
   it('keeps the number of a selected row readable', () => {
     // One rule colours both, and is found by the last of its selectors.
     expect(css).toMatch(/\.grid-rownum\.is-selected,\r?\n\.grid-cell\.is-null\.is-selected \{/)
-    expect(contrast(textOf('.grid-cell.is-null.is-selected')!, 'selected-dim')).toBeGreaterThanOrEqual(4.5)
+    inBothThemes(() => {
+      expect(contrast(textOf('.grid-cell.is-null.is-selected')!, 'selected-dim'), theme).toBeGreaterThanOrEqual(4.5)
+    })
   })
 
   it('keeps the close button of a tab readable on every colour a tab takes', () => {
     const text = textOf('.doc-tab-close')!
-    for (const background of ['chrome-dark', 'hover', 'tab-active']) {
-      expect(contrast(text, background)).toBeGreaterThanOrEqual(4.5)
-    }
+    inBothThemes(() => {
+      for (const background of ['chrome-dark', 'hover', 'tab-active']) {
+        expect(contrast(text, background), `${theme} ${background}`).toBeGreaterThanOrEqual(4.5)
+      }
+    })
+  })
+
+  it('keeps text readable on every background, in the dark theme as in the light', () => {
+    inBothThemes(() => {
+      const backgrounds = ['surface', 'chrome', 'chrome-dark', 'grid-header', 'hover', 'selected', 'selected-dim']
+      for (const background of [...backgrounds, 'tab-active', 'status', 'status-running', 'status-error', 'null-bg']) {
+        expect(contrast('text', background), `${theme} text on ${background}`).toBeGreaterThanOrEqual(4.5)
+      }
+      // Dim text, links, errors and text in a value tree are on the plain backgrounds only.
+      for (const text of ['text-dim', 'accent', 'error', 'value-string']) {
+        for (const background of ['surface', 'grid-header']) {
+          expect(contrast(text, background), `${theme} ${text} on ${background}`).toBeGreaterThanOrEqual(4.5)
+        }
+      }
+    })
+  })
+
+  it('has a dark colour for every colour, and no colour of its own outside them but the tree icons', () => {
+    const root = css.slice(css.indexOf(':root {'), css.indexOf('\n}', css.indexOf(':root {')))
+    const tokens = root.split('\n').filter((line) => /^\s+--[a-z-]+: /.test(line))
+    expect(tokens.length).toBeGreaterThan(20)
+    for (const line of tokens) expect(line).toMatch(/: light-dark\(/)
+    expect(root).toMatch(/color-scheme: light;[\s\S]*@media \(prefers-color-scheme: dark\) \{\s*color-scheme: dark;/)
+    const rest = css.slice(css.indexOf('\n}', css.indexOf(':root {')))
+    const literals = rest.match(/#[0-9a-f]{3,8}\b|rgba?\(/gi) ?? []
+    // The six icons of Object Explorer: mid-tone fills that read on either background.
+    expect(literals).toHaveLength(6)
   })
 
   it('frames a grid that the keyboard is in', () => {

@@ -30,12 +30,21 @@ export interface MenuState {
   recent: string[]
   /** Whether Query > Include Actual Execution Plan is ticked. */
   actualPlan: boolean
+  /** Whether View > Dark Mode is ticked. */
+  dark: boolean
 }
 
 /** Passes a command, or a recent file to open, on to the page. */
 export type SendToPage = (channel: 'app:command' | 'app:openRecent', value: string) => void
 
-export function installMenu(send: SendToPage, { recent, actualPlan }: MenuState = { recent: [], actualPlan: false }): void {
+/** Switches the theme; the main process does that itself, without the page. */
+export type SetDark = (on: boolean) => void
+
+export function installMenu(
+  send: SendToPage,
+  { recent, actualPlan, dark }: MenuState = { recent: [], actualPlan: false, dark: false },
+  setDark: SetDark = () => {}
+): void {
   const command = (label: string, id: AppCommand, accelerator?: string): MenuItemConstructorOptions => ({
     label,
     accelerator,
@@ -99,6 +108,8 @@ export function installMenu(send: SendToPage, { recent, actualPlan }: MenuState 
       label: '&View',
       submenu: [
         command('&Results Pane', 'toggleResults', 'CmdOrCtrl+R'),
+        // The same as the button at the right of the toolbar.
+        { label: '&Dark Mode', type: 'checkbox', checked: dark, click: (item) => setDark(item.checked) },
         { type: 'separator' },
         { role: 'resetZoom' },
         { role: 'zoomIn' },
