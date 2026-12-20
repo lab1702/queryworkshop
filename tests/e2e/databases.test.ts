@@ -89,6 +89,8 @@ describe('database files', () => {
     await runScript('select count(*) as n from items')
     await status('Query completed with errors.')
     await page.getByLabel('Current database').selectOption('shop')
+    // The window is in "shop" once the engine has said so; a query run before then runs in "memory".
+    await expect.poll(currentDatabase).toBe('shop')
     await runScript('select count(*) as n from items')
     await status('Query executed successfully.')
     expect(await page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['2'])
