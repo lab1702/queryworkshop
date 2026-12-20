@@ -47,11 +47,18 @@ const tables = async (): Promise<string[]> =>
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 /**
  * For a run's events: cancels the run once the statement before the slow one has reported
- * `text`, and a moment later, so that the slow one is under way. However long the run takes
- * to get that far, the cancel does not come before it.
+ * `text`, and a moment later. However long the run takes to get that far, the cancel does not
+ * come before it. The slow one may or may not be under way by then.
  */
 const cancelAfter = (tabId: string, runId: string, text: string) => (event: RunEvent): void => {
   if (event.type === 'message' && event.text === text) setTimeout(() => session.cancel(tabId, runId), 50)
+}
+/**
+ * For a run's events: cancels the run a moment after its first result has begun. By then the
+ * engine is waiting on DuckDB for that result's rows, so the cancel interrupts the query as it runs.
+ */
+const cancelWhileReading = (tabId: string, runId: string) => (event: RunEvent): void => {
+  if (event.type === 'resultStart') setTimeout(() => session.cancel(tabId, runId), 50)
 }
 
 beforeEach(async () => {
@@ -199,7 +206,9 @@ describe('cancelling a query inside a transaction', () => {
   it('leaves the transaction open and failed, to be rolled back by the user', async () => {
     await run('create table t(i int); insert into t values (1)')
     const sql = `begin; insert into t values (2); ${SLOW}; commit`
-    const running = start('tab', 'inside', sql, cancelAfter('tab', 'inside', '(1 row affected)'))
+    // Interrupted as it runs, the query fails the transaction. A cancel that came before DuckDB had
+    // begun it would stop the script and leave the transaction as the INSERT left it, still usable.
+    const running = start('tab', 'inside', sql, cancelWhileReading('tab', 'inside'))
     await running.done
     expect(end(running.events).status).toBe('cancelled')
     expect(await session.openTransaction('tab')).toBe(true)
