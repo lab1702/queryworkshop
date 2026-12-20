@@ -31,6 +31,17 @@ export interface DatabaseSwitches {
    */
   settled(tabId: string): Promise<SwitchesSettled>
   /**
+   * Notes that a database is to be chosen for the window later, as when a file being opened is to
+   * put it in its database once it is open, and returns a mark of that choice for `chosenSince`.
+   */
+  mark(tabId: string): number
+  /**
+   * Whether a database has been chosen for the window since `mark` gave `marked`: a switch of it
+   * begun, or another mark taken. A move that was decided on then is not to be made, for the
+   * database chosen last is the one the window is to end in.
+   */
+  chosenSince(tabId: string, marked: number): boolean
+  /**
    * For a window being closed: its switches not sent yet are never sent, and resolve to
    * `{ closed: true }`. Neither are those begun for it while one sent before is still pending.
    * The engine drops the window's connection as it closes it, and a switch that came after that
@@ -58,8 +69,16 @@ export function databaseSwitches(onChange: (tabId: string, chosen: string | null
     closed: boolean
   }
   const windows = new Map<string, Pending>()
+  /** How many times a database has been chosen for each window, its switches and its marks. */
+  const choices = new Map<string, number>()
+  const choose = (tabId: string): number => {
+    const count = (choices.get(tabId) ?? 0) + 1
+    choices.set(tabId, count)
+    return count
+  }
   return {
     begin(tabId, database, send) {
+      choose(tabId)
       let entry = windows.get(tabId)
       if (!entry) {
         entry = { count: 0, chosen: database, last: Promise.resolve(), settled: { failed: false }, waiting: [], closed: false }
@@ -93,9 +112,13 @@ export function databaseSwitches(onChange: (tabId: string, chosen: string | null
       if (!entry) return Promise.resolve({ failed: false })
       return new Promise((resolve) => entry.waiting.push(resolve))
     },
+    mark: choose,
+    chosenSince: (tabId, marked) => choices.get(tabId) !== marked,
     close(tabId) {
       const entry = windows.get(tabId)
       if (entry) entry.closed = true
+      // Nothing is to be moved into a database any more: a mark taken before reads as one chosen since.
+      choices.delete(tabId)
     }
   }
 }

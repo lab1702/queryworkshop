@@ -3,7 +3,7 @@
  * where each operator goes in the picture of it.
  */
 import type { PlanNode, QueryPlan } from './protocol'
-import { dollarTagAt, isBlank, lineCommentEnd, trimBlanks, trimBlanksStart } from './tokens'
+import { dollarTagAt, isBlank, isWordChar, lineCommentEnd, trimBlanks, trimBlanksStart } from './tokens'
 
 /**
  * Splits a batch into its statements, at the semicolons that are not inside a
@@ -44,8 +44,10 @@ export function splitStatements(sql: string): string[] {
         } else i++
       }
     } else if (ch === "'" || ch === '"') {
-      // In E'...' a backslash takes the next character with it.
-      const escapes = ch === "'" && /[eE]/.test(sql[i - 1] ?? '') && !/[A-Za-z0-9_$]/.test(sql[i - 2] ?? '')
+      // In E'...' a backslash takes the next character with it. Only when the E is a word of its own:
+      // after `äe` the quote starts a plain string, as it does for DuckDB, which takes a letter outside
+      // ASCII for a letter of the name.
+      const escapes = ch === "'" && /[eE]/.test(sql[i - 1] ?? '') && !isWordChar(sql[i - 2] ?? '')
       hasToken = true
       i++
       while (i < length) {

@@ -1,6 +1,7 @@
 import { closeWarnings } from '../../shared/closing'
 import type { CloseRisks } from '../../shared/closing'
 import { editorText, fileName } from '../../shared/files'
+import { sameName } from '../../shared/names'
 import type {
   CatalogDatabase,
   CellValue,
@@ -58,11 +59,19 @@ export interface TabFile {
   cr?: true
   /**
    * Set when a save failed part-way and what the file held could not be put
-   * back: the file may hold only part of the text, and the window has the only
+   * back, or the app was stopped while a save was under way (see `startSave`):
+   * the file may hold only part of the text, and the window has the only
    * whole copy. The window counts as changed until a save succeeds, whatever is
    * undone, and is not shown the file again when the app starts.
    */
   incomplete?: true
+  /**
+   * Set with `incomplete` when `stamp` is from before the save that left the file so, as when the
+   * app was stopped in the middle of it or the file could not be looked at after it failed: that
+   * save wrote to the file after the stamp was taken, so a file that differs from it may differ by
+   * this app's own unfinished write, and the next save's question says so.
+   */
+  unfinished?: true
 }
 
 /** The file as a save that succeeded leaves it: as it is now, and whole again. */
@@ -75,7 +84,9 @@ export function savedTabFile(file: TabFile, stamp: FileStamp): TabFile {
  * looked at, so that saving again does not take this app's own failed write for another program's.
  */
 export function incompleteTabFile(file: TabFile, stamp: FileStamp | undefined): TabFile {
-  return { ...file, ...(stamp ? { stamp } : {}), incomplete: true }
+  if (!stamp) return { ...file, incomplete: true, unfinished: true }
+  const { unfinished: _before, ...rest } = file
+  return { ...rest, stamp, incomplete: true }
 }
 
 /**
@@ -85,7 +96,41 @@ export function incompleteTabFile(file: TabFile, stamp: FileStamp | undefined): 
  * change, and the window has the only whole copy of the text.
  */
 export function refreshableFile(tab: QueryTab | undefined): TabFile | null {
-  return tab && !tab.dirty && !tab.file?.incomplete ? tab.file : null
+  // Nor one whose file is being written to now, which may hold only part of the text until that is over.
+  return tab && !tab.dirty && !tab.file?.incomplete && !savesUnderWay.has(tab.id) ? tab.file : null
+}
+
+/** The query windows whose file is being written to now, and the path each is being written to. */
+const savesUnderWay = new Map<string, string>()
+
+/**
+ * Notes that a query window's file is about to be written to, and keeps that for the next launch
+ * now, before the write is asked for: the main process sends it to disk before it writes, as the
+ * browser would otherwise do so only some time later. The file is written over in place, so if the
+ * app is stopped part-way it may hold only part of the text. The next launch then takes the window
+ * as one whose file a failed save left incomplete: it keeps its text rather than showing the file,
+ * and asks before the next save writes over the file.
+ */
+export function startSave(state: AppState, tabId: string, path: string): void {
+  savesUnderWay.set(tabId, path)
+  saveTabs(state)
+}
+
+/**
+ * Notes that a save is over, and keeps the list of query windows without the note. `file` is the
+ * window's file as the save left it, when the state does not have that yet: kept without it, a
+ * save that left the file incomplete would not be known as one if the app stopped just then.
+ */
+export function endSave(state: AppState, tabId: string, file?: TabFile): void {
+  if (!savesUnderWay.delete(tabId)) return
+  saveTabs(file ? updateTab(state, tabId, (tab) => ({ ...tab, file })) : state)
+}
+
+/** The file record a query window is kept with: noted when a save of it is under way. */
+function keptFile(tabId: string, file: TabFile | null): (TabFile & { saving?: true }) | null {
+  const path = savesUnderWay.get(tabId)
+  // A Save As to another file leaves the window's own file as it was.
+  return file && path !== undefined && samePath(file.path, path) ? { ...file, saving: true } : file
 }
 
 /**
@@ -575,7 +620,7 @@ export function saveDatabases(catalog: CatalogDatabase[], unavailable: Unavailab
 
 export function saveTabs(state: AppState): void {
   const saved = {
-    tabs: state.tabs.map(({ id, title, database, file, dirty }) => ({ id, title, database, file, dirty })),
+    tabs: state.tabs.map(({ id, title, database, file, dirty }) => ({ id, title, database, file: keptFile(id, file), dirty })),
     activeId: state.activeId,
     nextNumber: state.nextNumber
   }
@@ -609,7 +654,7 @@ function blankTab(id: string, number: number, database = DEFAULT_DATABASE): Quer
 const ENCODINGS: readonly string[] = ['utf8', 'utf8bom', 'utf16le', 'utf16be']
 
 function savedFile(saved: unknown): TabFile | null {
-  const file = saved as Partial<TabFile> | null
+  const file = saved as (Partial<TabFile> & { saving?: unknown }) | null
   if (typeof file?.path !== 'string' || typeof file.encoding !== 'string' || !ENCODINGS.includes(file.encoding)) return null
   const stamp = file.stamp as Partial<FileStamp> | null | undefined
   const known = typeof stamp?.mtimeMs === 'number' && typeof stamp.size === 'number'
@@ -618,7 +663,11 @@ function savedFile(saved: unknown): TabFile | null {
     encoding: file.encoding,
     ...(known ? { stamp: { mtimeMs: stamp.mtimeMs!, size: stamp.size! } } : {}),
     ...(file.cr === true ? { cr: true } : {}),
-    ...(file.incomplete === true ? { incomplete: true } : {})
+    // A save the app was stopped in the middle of may have left the file holding part of the text.
+    // The stamp kept is the one from before that save, so the next save asks before it writes over
+    // the file as the stopped one left it, and says why it may differ.
+    ...(file.incomplete === true || file.saving === true ? { incomplete: true } : {}),
+    ...((file.incomplete === true && file.unfinished === true) || file.saving === true ? { unfinished: true } : {})
   }
 }
 
@@ -641,12 +690,16 @@ export function initialState(): AppState {
     } | null
     const tabs = (saved?.tabs ?? [])
       .filter((tab) => typeof tab?.id === 'string' && typeof tab?.title === 'string')
-      .map((tab) => ({
-        ...blankTab(tab.id, 0, typeof tab.database === 'string' ? tab.database : DEFAULT_DATABASE),
-        title: tab.title,
-        file: savedFile(tab.file),
-        dirty: tab.dirty === true
-      }))
+      .map((tab) => {
+        const file = savedFile(tab.file)
+        return {
+          ...blankTab(tab.id, 0, typeof tab.database === 'string' ? tab.database : DEFAULT_DATABASE),
+          title: tab.title,
+          file,
+          // A window whose file may be incomplete has changes until a save succeeds.
+          dirty: tab.dirty === true || file?.incomplete === true
+        }
+      })
       // A window on a file whose text was not kept would come back empty, and a save would empty the file.
       .filter((tab) => tab.file === null || hasSavedSql(tab.id))
     if (tabs.length > 0) {
@@ -812,11 +865,11 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'setTabDatabase':
       return updateTab(state, action.tabId, (tab) => ({ ...tab, database: action.database }))
     case 'databaseDetached':
+      // Only the windows in that database, matched as DuckDB matches a name: "äpfel" is another
+      // database from "Äpfel", and its windows stay where they are.
       return {
         ...state,
-        tabs: state.tabs.map((tab) =>
-          tab.database.toLowerCase() === action.name.toLowerCase() ? { ...tab, database: action.home } : tab
-        )
+        tabs: state.tabs.map((tab) => (sameName(tab.database, action.name) ? { ...tab, database: action.home } : tab))
       }
     case 'newTab': {
       // A new query window starts in the database of the one you were in, as in SSMS.

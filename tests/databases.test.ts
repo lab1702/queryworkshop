@@ -584,7 +584,13 @@ describe('a database with macros named like the functions Querywright asks with'
     const { end, events } = await run("select nextval('sq') as v")
     expect(end).toMatchObject({ status: 'ok', database: 'hostile' })
     const source = events.flatMap((event) => (event.type === 'resultStart' ? [event.source] : []))[0]
-    expect(source).toEqual({ sql: "select nextval('sq') as v", context: 'hostile.main', timeZone: expect.any(String) })
+    expect(source).toEqual({
+      sql: "select nextval('sq') as v",
+      context: 'hostile.main',
+      timeZone: expect.any(String),
+      settings: expect.any(String),
+      databases: expect.any(String)
+    })
     // With more than one schema to look in, the path is DuckDB's own too.
     await run("create schema more; set search_path = 'main,more'")
     const wider = (await run('select 1')).events.flatMap((event) => (event.type === 'resultStart' ? [event.source?.context] : []))

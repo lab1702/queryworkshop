@@ -21,7 +21,10 @@ export interface EditorHandle {
    * in SSMS). Several selections, as a column block is, give all of their text.
    */
   getRunText(): string
-  /** Reformats the selection, or the whole script when nothing is selected. */
+  /**
+   * Reformats the lines the selections are on, those next to each other as one piece, or the
+   * whole script when nothing is selected.
+   */
   format(): void
   focus(): void
   /** A tab's text as it is now, and a mark for `markSaved` to say that this is what was saved. */
@@ -82,6 +85,120 @@ function modelUri(tabId: string): monaco.Uri {
   return monaco.Uri.parse(`inmemory://query/${tabId}.sql`)
 }
 
+/** What formatting reads of a query window's text. */
+type FormatModel = Pick<monaco.editor.ITextModel, 'getLineMaxColumn' | 'getValueInRange' | 'isDisposed'>
+
+/** Formats SQL, and hears how a format request went. */
+interface Formatter {
+  formatSql(sql: string): Promise<FormatResult>
+  onFormatted(outcome: { changed: boolean; problems: string[] }): void
+}
+
+const LF = monaco.editor.EndOfLinePreference.LF
+
+/**
+ * Formats each of `ranges` as one piece, and says how the request went once, for all of them
+ * together: said for each piece, the last would hide what happened to the others.
+ * `selection` says whether the ranges are selected lines, which must not start or end inside a
+ * string or comment.
+ */
+async function formatPieces(
+  model: FormatModel,
+  ranges: monaco.IRange[],
+  selection: boolean,
+  token: { readonly isCancellationRequested: boolean },
+  formatter: Formatter
+): Promise<monaco.languages.TextEdit[]> {
+  const edits: monaco.languages.TextEdit[] = []
+  const problems: string[] = []
+  for (const range of ranges) {
+    // Of several pieces, each problem says which lines it is about.
+    const where =
+      ranges.length === 1
+        ? ''
+        : range.startLineNumber === range.endLineNumber
+          ? `Line ${range.startLineNumber}: `
+          : `Lines ${range.startLineNumber} to ${range.endLineNumber}: `
+    const original = model.getValueInRange(range, LF)
+    if (selection) {
+      const before = model.getValueInRange({ startLineNumber: 1, startColumn: 1, endLineNumber: range.startLineNumber, endColumn: 1 }, LF)
+      if (scanSql(before).open || scanSql(before + original).open) {
+        problems.push(`${where}The selection starts or ends inside a string or comment.`)
+        continue
+      }
+    }
+    const result = await formatter.formatSql(original)
+    // Monaco drops the edits if the text or cursor moved meanwhile; then nothing was formatted.
+    if (token.isCancellationRequested || model.isDisposed()) return []
+    problems.push(...result.problems.map((problem) => `${where}${problem}`))
+    if (result.sql !== original) edits.push({ range, text: result.sql })
+  }
+  formatter.onFormatted({ changed: edits.length > 0, problems })
+  return edits
+}
+
+/**
+ * Formats the whole lines the selections are on, never a piece of a line. Selections on lines
+ * next to each other are one piece, as a column block is, so that a statement written over
+ * several lines is formatted as the statement it is and not line by line. Selections apart
+ * from each other are formatted each on its own.
+ */
+export function formatSelections(
+  model: FormatModel,
+  selections: readonly monaco.IRange[],
+  token: { readonly isCancellationRequested: boolean },
+  formatter: Formatter
+): Promise<monaco.languages.TextEdit[]> {
+  const spans = selections
+    .map((selection) => ({
+      first: selection.startLineNumber,
+      // A selection that ends at the start of a line does not include that line.
+      last:
+        selection.endColumn === 1 && selection.endLineNumber > selection.startLineNumber
+          ? selection.endLineNumber - 1
+          : selection.endLineNumber
+    }))
+    .sort((a, b) => a.first - b.first)
+  const pieces: { first: number; last: number }[] = []
+  for (const span of spans) {
+    const previous = pieces[pieces.length - 1]
+    if (previous && span.first <= previous.last + 1) previous.last = Math.max(previous.last, span.last)
+    else pieces.push({ ...span })
+  }
+  const ranges = pieces.map(({ first, last }) => ({
+    startLineNumber: first,
+    startColumn: 1,
+    endLineNumber: last,
+    endColumn: model.getLineMaxColumn(last)
+  }))
+  return formatPieces(model, ranges, true, token, formatter)
+}
+
+/**
+ * Which Format does with the selections a window has: formats those that have text in them, as
+ * F5 runs them all, or the whole script when none has. A cursor beside them is no selection; but
+ * an empty one between them, on lines that are all selected, is a part of a column block drawn
+ * over a blank line, which keeps the block one piece.
+ */
+export function formatTarget<T extends monaco.IRange>(selections: readonly T[]): T[] | 'document' {
+  const empty = (selection: T): boolean =>
+    selection.startLineNumber === selection.endLineNumber && selection.startColumn === selection.endColumn
+  if (selections.every(empty)) return 'document'
+  // Runs of selections on lines next to each other, as formatSelections joins them, each with the
+  // lines from its first selection that has text to its last.
+  const runs: { first: number; last: number; text?: { first: number; last: number } }[] = []
+  for (const selection of [...selections].sort((a, b) => a.startLineNumber - b.startLineNumber)) {
+    const first = selection.startLineNumber
+    const last = selection.endColumn === 1 && selection.endLineNumber > first ? selection.endLineNumber - 1 : selection.endLineNumber
+    let run = runs[runs.length - 1]
+    if (run && first <= run.last + 1) run.last = Math.max(run.last, last)
+    else runs.push((run = { first, last }))
+    if (!empty(selection)) run.text = { first: Math.min(run.text?.first ?? first, first), last: Math.max(run.text?.last ?? last, last) }
+  }
+  const between = (line: number): boolean => runs.some(({ text }) => text !== undefined && text.first < line && line < text.last)
+  return selections.filter((selection) => !empty(selection) || between(selection.startLineNumber))
+}
+
 /** One Monaco editor showing the active tab; each tab keeps its own model and scroll position. */
 export function Editor(props: Props) {
   const { ref, tabIds, activeId, formatSql, onFormatted, catalog, database, vocabulary } = props
@@ -117,9 +234,16 @@ export function Editor(props: Props) {
   const format = (): void => {
     const editor = editorRef.current
     if (!editor) return
-    const selection = editor.getSelection()
-    const action = selection && !selection.isEmpty() ? 'editor.action.formatSelection' : 'editor.action.formatDocument'
-    void editor.getAction(action)?.run()
+    const all = editor.getSelections() ?? []
+    const target = formatTarget(all)
+    if (target === 'document') {
+      void editor.getAction('editor.action.formatDocument')?.run()
+      return
+    }
+    // Monaco's Format Selection would format the line of each empty cursor too, as a piece of its
+    // own. Only what is highlighted is formatted, as only that is run: the cursors beside it are let go first.
+    if (target.length < all.length) editor.setSelections(target)
+    void editor.getAction('editor.action.formatSelection')?.run()
   }
 
   useImperativeHandle(ref, () => ({
@@ -207,42 +331,9 @@ export function Editor(props: Props) {
 
     // Formatting goes through Monaco's own commands, so Format Document and
     // Format Selection work from the context menu and undo in one step.
-    const LF = monaco.editor.EndOfLinePreference.LF
-    const formatRange = async (
-      model: monaco.editor.ITextModel,
-      range: monaco.Range,
-      token: monaco.CancellationToken
-    ): Promise<monaco.languages.TextEdit[]> => {
-      const original = model.getValueInRange(range, LF)
-      const result = await formatRef.current.formatSql(original)
-      // Monaco drops the edit if the text or cursor moved meanwhile; then nothing was formatted.
-      if (token.isCancellationRequested || model.isDisposed()) return []
-      const changed = result.sql !== original
-      formatRef.current.onFormatted({ changed, problems: result.problems })
-      return changed ? [{ range, text: result.sql }] : []
-    }
-    /** Formats whole lines only, and never a piece of a string or comment. */
-    const formatSelection = (
-      model: monaco.editor.ITextModel,
-      selection: monaco.IRange,
-      token: monaco.CancellationToken
-    ): Promise<monaco.languages.TextEdit[]> => {
-      // A selection that ends at the start of a line does not include that line.
-      const lastLine =
-        selection.endColumn === 1 && selection.endLineNumber > selection.startLineNumber
-          ? selection.endLineNumber - 1
-          : selection.endLineNumber
-      const range = new monaco.Range(selection.startLineNumber, 1, lastLine, model.getLineMaxColumn(lastLine))
-      const before = model.getValueInRange(new monaco.Range(1, 1, range.startLineNumber, 1), LF)
-      const selected = model.getValueInRange(range, LF)
-      if (scanSql(before).open || scanSql(before + selected).open) {
-        formatRef.current.onFormatted({
-          changed: false,
-          problems: ['The selection starts or ends inside a string or comment.']
-        })
-        return Promise.resolve([])
-      }
-      return formatRange(model, range, token)
+    const formatter: Formatter = {
+      formatSql: (sql) => formatRef.current.formatSql(sql),
+      onFormatted: (outcome) => formatRef.current.onFormatted(outcome)
     }
     const completion = monaco.languages.registerCompletionItemProvider('sql', {
       triggerCharacters: ['.'],
@@ -277,11 +368,15 @@ export function Editor(props: Props) {
       completion,
       monaco.languages.registerDocumentFormattingEditProvider('sql', {
         displayName: 'DuckDB',
-        provideDocumentFormattingEdits: (model, _options, token) => formatRange(model, model.getFullModelRange(), token)
+        provideDocumentFormattingEdits: (model, _options, token) =>
+          formatPieces(model, [model.getFullModelRange()], false, token, formatter)
       }),
       monaco.languages.registerDocumentRangeFormattingEditProvider('sql', {
         displayName: 'DuckDB',
-        provideDocumentRangeFormattingEdits: (model, range, _options, token) => formatSelection(model, range, token)
+        provideDocumentRangeFormattingEdits: (model, range, _options, token) => formatSelections(model, [range], token, formatter),
+        // All the selections in one request, as a column block has one on each line. Given one at
+        // a time, Monaco would have each line formatted as if it were a statement of its own.
+        provideDocumentRangesFormattingEdits: (model, ranges, _options, token) => formatSelections(model, ranges, token, formatter)
       }),
       // Visual Studio's Format Document chord, next to Shift+Alt+F. Like that one it
       // formats the selection when there is one, which Monaco's Format Document would not.

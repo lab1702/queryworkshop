@@ -3,7 +3,7 @@ import { stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, MessageChannelMain, nativeTheme, shell, utilityProcess } from 'electron'
 import type { IpcMainEvent, UtilityProcess } from 'electron'
-import { closeWarnings, isCloseAnswer, NO_RISKS, readCloseRisks, withEngineRisks } from '../shared/closing'
+import { closeWarnings, isCloseAnswer, NO_RISKS, readCloseRisks, withDatabases, withEngineRisks } from '../shared/closing'
 import type { CloseRisks } from '../shared/closing'
 import { MAX_RECENT_FILES } from '../shared/files'
 import { formatOf } from '../shared/results'
@@ -14,6 +14,7 @@ import {
   enginePartDone,
   enginePartsRemoved,
   expectEnginePart,
+  ExportAbandonedError,
   exportsBusy,
   exportsOpenCount,
   keepUnfinishedList,
@@ -36,7 +37,7 @@ import {
   saveDialogPath
 } from './paths'
 import type { AppCommand, FileStamp, Theme, WriteOutcome } from '../shared/protocol'
-import { confirmSaveDetail, fileStamp, isFileStamp, isTextEncoding, readTextFile, saveTextFile } from './textFiles'
+import { confirmSaveDetail, fileStamp, isFileStamp, isTextEncoding, overwriteQuestion, readTextFile, saveForPage } from './textFiles'
 import { isTheme, readTheme, WINDOW_BACKGROUND, writeTheme } from './theme'
 
 // Lets tests run against a throwaway profile.
@@ -125,6 +126,8 @@ let quitting = false
 const stoppedOnPurpose = new WeakSet<UtilityProcess>()
 /** Set while the engine is shutting down. */
 let engineStopping: Promise<void> | null = null
+/** Takes away the time the stop under way would give an engine that says it is still at work. */
+let hurryEngineStop = (): void => undefined
 
 /** Starts the engine process if it is not running. It owns the DuckDB instance. */
 function ensureEngine(): UtilityProcess {
@@ -149,21 +152,25 @@ function ensureEngine(): UtilityProcess {
 
 /**
  * Has the engine close its databases and end, so that what was committed is in
- * the files themselves. Resolves when the process is gone, which it always is
- * after a few seconds: an engine that does not answer is killed.
+ * the files themselves. Resolves when the process is gone: an engine that does
+ * not answer is killed after a few seconds, and one that goes on saying it is
+ * still writing its databases out is waited for, for some minutes at most.
  */
 function stopEngine(): Promise<void> {
   if (engineStopping) return engineStopping
   const child = engine
   if (!child) return Promise.resolve()
   stoppedOnPurpose.add(child)
-  const stopping = stopProcess(child).then(() => {
+  const stop = stopProcess(child)
+  hurryEngineStop = stop.hurry
+  const stopping = stop.then(() => {
     // One that would not even be killed is given up on, and what it was writing with it.
     if (engine === child) {
       engine = null
       void removeEngineParts(child)
     }
     engineStopping = null
+    hurryEngineStop = () => undefined
   })
   engineStopping = stopping
   return stopping
@@ -295,6 +302,16 @@ async function engineRisks(): Promise<CloseRisks | null> {
 }
 
 /**
+ * Asks the engine how many database files it is opening or closing. Only it knows, and
+ * quitting waits for them, so it is asked every time, also when the page can say the rest.
+ * Answered at once, without asking any query window anything; nothing when it does not answer.
+ */
+async function databasesBusy(): Promise<number> {
+  if (!engine || engineStopping) return 0
+  return readCloseRisks(await askCloseRisks(engine, CLOSE_ANSWER_MS, true)).databases ?? 0
+}
+
+/**
  * Asks the page what closing would lose. Where the page is gone, has not loaded,
  * or cannot answer yet, the engine is asked instead. A page that does not yet know
  * which of its windows are inside a transaction says what else it has, and the
@@ -334,9 +351,12 @@ function closeRisks(window: BrowserWindow): Promise<CloseRisks | null> {
 
 async function askToClose(window: BrowserWindow): Promise<boolean> {
   try {
-    const risks = await closeRisks(window)
+    const [risks, databases] = await Promise.all([closeRisks(window), databasesBusy()])
     // Results the page is writing through this process are known here, not there.
-    const warnings = closeWarnings({ ...(risks ?? NO_RISKS), exporting: (risks?.exporting ?? 0) + exportsOpenCount() })
+    const warnings = closeWarnings({
+      ...withDatabases(risks ?? NO_RISKS, databases),
+      exporting: (risks?.exporting ?? 0) + exportsOpenCount()
+    })
     if (risks === null) warnings.unshift(NO_ANSWER_WARNING)
     else if (risks.transactionsUnknown) warnings.unshift(NO_ENGINE_ANSWER_WARNING)
     if (warnings.length === 0 || window.isDestroyed()) return true
@@ -718,17 +738,16 @@ ipcMain.handle(
     if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error('Not allowed.')
     if (typeof path !== 'string' || typeof text !== 'string' || !isTextEncoding(encoding)) throw new Error('Not allowed.')
     // Without a stamp it is not known how the file should look, and it is written as it always was.
-    return saveTextFile(path, text, encoding, isFileStamp(expected) ? expected : undefined)
+    return saveForPage(event.sender.session, path, text, encoding, isFileStamp(expected) ? expected : undefined)
   }
 )
 
-ipcMain.handle('dialog:confirmOverwrite', async (event, name: unknown): Promise<boolean> => {
+ipcMain.handle('dialog:confirmOverwrite', async (event, name: unknown, unfinished: unknown): Promise<boolean> => {
   const window = mainWindow
   if (!window || event.sender !== window.webContents) return false
   const { response } = await dialog.showMessageBox(window, {
     type: 'warning',
-    message: `${typeof name === 'string' ? name : 'This file'} was changed outside Querywright.`,
-    detail: 'Another program has changed the file since it was opened or last saved here. Saving now replaces those changes with the text in the query window.',
+    ...overwriteQuestion(typeof name === 'string' ? name : 'This file', unfinished === true),
     buttons: ['Overwrite', 'Cancel'],
     defaultId: 1,
     cancelId: 1,
@@ -763,7 +782,13 @@ ipcMain.handle('export:start', async (event, suggestedName: unknown): Promise<{ 
   // The engine writes Parquet; there is nothing to open here. The name it writes under is
   // made here, so the file can be removed if the engine does not live to do it.
   if (formatOf(path) === 'parquet') return { id: null, path, part: expectEnginePart(path, engine) }
-  return { id: await startExport(path), path }
+  try {
+    return { id: await startExport(path), path }
+  } catch (error) {
+    // The page went away while the file was being made, and the file went with the page's other saves.
+    if (error instanceof ExportAbandonedError) return null
+    throw error
+  }
 })
 
 ipcMain.on('export:parquetDone', (event, part: unknown) => {
@@ -791,6 +816,9 @@ function endSessionNow(): void {
   closeAllowed = true
   removeUnfinishedNow()
   void stopEngine()
+  // Windows ends the app soon, whatever it is doing: an engine that is still writing a large
+  // database out of its .wal file is not waited for, and the .wal is taken in at the next open.
+  hurryEngineStop()
   app.quit()
 }
 

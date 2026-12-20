@@ -162,7 +162,7 @@ describe('a save that fails part-way', () => {
 
   it('has main answer the page with what became of the file, and ask before its changes are dropped', () => {
     const write = part(/ipcMain\.handle\(\s*'file:write'[\s\S]*?\n\)/)
-    expect(write).toMatch(/return saveTextFile\(path, text, encoding/)
+    expect(write).toMatch(/return saveForPage\(event\.sender\.session, path, text, encoding/)
     const confirm = part(/ipcMain\.handle\('dialog:confirmSave'[\s\S]*?\n\}\)/)
     expect(confirm).toMatch(/detail: confirmSaveDetail\(incomplete === true\)/)
     expect(preloadSource).toMatch(/confirmSave: \(name, incomplete\) => invoke\('dialog:confirmSave', name, incomplete === true\)/)

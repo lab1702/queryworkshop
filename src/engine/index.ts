@@ -5,7 +5,13 @@
  */
 import type { MessagePortMain } from 'electron'
 import { engineCloseRisks } from '../shared/closing'
-import { ENGINE_CLOSE_RISKS, ENGINE_CLOSE_RISKS_ANSWER, ENGINE_SHUTDOWN, ENGINE_SHUTDOWN_DONE } from '../shared/protocol'
+import {
+  ENGINE_CLOSE_RISKS,
+  ENGINE_CLOSE_RISKS_ANSWER,
+  ENGINE_SHUTDOWN,
+  ENGINE_SHUTDOWN_DONE,
+  ENGINE_SHUTDOWN_PROGRESS
+} from '../shared/protocol'
 import type { EngineEvent, EngineRequest, RunEvent } from '../shared/protocol'
 import { openTransaction, shutDown } from './closing'
 import { EngineSession } from './session'
@@ -150,13 +156,13 @@ async function handle(request: EngineRequest): Promise<void> {
       break
     }
     case 'attach':
-      await reply(request.requestId, () => session.attach(request), session)
+      await openingOrClosing(reply(request.requestId, () => session.attach(request), session))
       break
     case 'detach':
-      await reply(request.requestId, () => session.detach(request.name), session)
+      await openingOrClosing(reply(request.requestId, () => session.detach(request.name), session))
       break
     case 'setReadOnly':
-      await reply(request.requestId, () => session.setReadOnly(request.name, request.readOnly), session)
+      await openingOrClosing(reply(request.requestId, () => session.setReadOnly(request.name, request.readOnly), session))
       break
     case 'useDatabase':
       await reply(request.requestId, () => session.useDatabase(request.tabId, request.database))
@@ -206,6 +212,22 @@ const noteRunning = (tabId: string): (() => void) => noteBusy(runningTabs, tabId
 const noteExporting = (tabId: string): (() => void) => noteBusy(exportingTabs, tabId)
 
 /**
+ * How many database files are being opened or closed, by an attach, a detach or a reopen. DuckDB
+ * cannot be stopped in one, and quitting waits for it, which is asked about first: opening a file
+ * whose .wal file is large takes as long as reading all of it.
+ */
+let databaseWork = 0
+
+async function openingOrClosing(work: Promise<void>): Promise<void> {
+  databaseWork++
+  try {
+    await work
+  } finally {
+    databaseWork--
+  }
+}
+
+/**
  * Answers the main process's question of what closing would lose. Always answered,
  * so that the user is not told the app is not responding when it is only that the
  * database never opened: then there is nothing to lose.
@@ -228,6 +250,22 @@ async function answerCloseRisks(id: unknown): Promise<void> {
   process.parentPort.postMessage({ type: ENGINE_CLOSE_RISKS_ANSWER, id, running, exporting, transactions })
 }
 
+/**
+ * Answers the main process's quick question, which it asks every time the app is to close:
+ * at once, with what is known without asking any query window anything. The database files
+ * being opened or closed are told only here.
+ */
+function answerQuickly(id: unknown): void {
+  process.parentPort.postMessage({
+    type: ENGINE_CLOSE_RISKS_ANSWER,
+    id,
+    running: runningTabs.size,
+    exporting: exportingTabs.size,
+    transactions: 0,
+    databases: databaseWork
+  })
+}
+
 /** Requests that are being worked on. Shutting down waits for them to let go of their connections. */
 const working = new Set<Promise<void>>()
 let shuttingDown = false
@@ -247,8 +285,11 @@ async function shutdown(): Promise<void> {
   // Nothing more is taken from the page, and nothing more is said to it.
   port?.close()
   port = null
+  // Each step it takes, and every second while a database file is being written, opened or closed, gives it
+  // more time before the main process kills it.
+  const progress = (): void => process.parentPort.postMessage({ type: ENGINE_SHUTDOWN_PROGRESS })
   try {
-    await shutDown(await sessionReady, working)
+    await shutDown(await sessionReady, working, progress, () => databaseWork > 0)
   } catch (error) {
     // The database never opened, or would not close. There is nothing more to do about it here.
     console.error('Engine shutdown failed:', error)
@@ -259,14 +300,16 @@ async function shutdown(): Promise<void> {
 }
 
 process.parentPort.on('message', (message) => {
-  const data = message.data as { type?: unknown; id?: unknown } | null
+  const data = message.data as { type?: unknown; id?: unknown; quick?: unknown } | null
   if (data?.type === ENGINE_SHUTDOWN) {
     void shutdown()
     return
   }
   if (data?.type === ENGINE_CLOSE_RISKS) {
     // Not once shutting down: the main process has decided to close by then, and no longer asks.
-    if (!shuttingDown) void answerCloseRisks(data.id)
+    if (shuttingDown) return
+    if (data.quick === true) answerQuickly(data.id)
+    else void answerCloseRisks(data.id)
     return
   }
   const [newPort] = message.ports

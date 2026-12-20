@@ -6,6 +6,7 @@
  * and their aliases, and what kind of thing is expected at the cursor. Half
  * written SQL is the normal case, so nothing here may fail on it.
  */
+import { sameName } from './names'
 import type { CatalogColumn, CatalogDatabase, CatalogObject, Vocabulary } from './protocol'
 import { LINE_BLANKS, dollarTagAt, isBlank, lineCommentEnd, wordAt } from './tokens'
 
@@ -536,7 +537,8 @@ function readStatement(
   return { references, ctes, tableCommas, otherUsings }
 }
 
-const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
+// Catalog names and aliases are told apart as DuckDB tells them: by every letter but A to Z as written.
+const same = sameName
 
 /** The schema objects without a schema name are looked up in. */
 const DEFAULT_SCHEMA = 'main'

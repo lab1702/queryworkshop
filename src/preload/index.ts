@@ -31,7 +31,7 @@ const api: QuerywrightApi = {
   readTextFile: (path) => invoke('file:read', path),
   fileStamp: (path) => invoke('file:stamp', path),
   writeTextFile: (path, text, encoding, expected) => invoke('file:write', path, text, encoding, expected),
-  confirmOverwrite: (name) => invoke('dialog:confirmOverwrite', name),
+  confirmOverwrite: (name, unfinished) => invoke('dialog:confirmOverwrite', name, unfinished === true),
   confirmSave: (name, incomplete) => invoke('dialog:confirmSave', name, incomplete === true),
   confirmClose: (name, warnings) => invoke('dialog:confirmClose', name, warnings),
   setActualPlan: (on) => ipcRenderer.send('menu:actualPlan', on),

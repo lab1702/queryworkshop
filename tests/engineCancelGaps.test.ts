@@ -71,6 +71,11 @@ const THREADS = Number(process.env.UV_THREADPOOL_SIZE) || 4
  * as queries running in other query windows do. Asked for just before another query, they make that one
  * wait for a thread before DuckDB begins it, and a cancel meanwhile comes before it has begun. The tests
  * cancel at once, so that is long enough, and adds little to how long a test may take.
+ *
+ * `start` gives a promise that is never rejected, so that a test can leave it until its end without the
+ * failure of one of these queries being reported as unhandled meanwhile. Once all of them have ended it
+ * holds why the first one that failed did so, or undefined: a test checks it before anything else, so that
+ * a failure of its own queries is not taken for a cancel that went wrong.
  */
 async function crowding(): Promise<{ start: () => Promise<unknown>; close: () => void }> {
   const instance = await DuckDBInstance.create(':memory:')
@@ -79,12 +84,25 @@ async function crowding(): Promise<{ start: () => Promise<unknown>; close: () =>
     connections.map((connection) => connection.prepare('select count(*) from range(30000000) t(i) where i % 7 = 3'))
   )
   return {
-    start: () => Promise.all(statements.map((statement) => runPrepared.call(statement))),
+    start: async () => {
+      // All of them, not just until the first fails: close() must not pull a connection from under one still running.
+      const outcomes = await Promise.allSettled(statements.map((statement) => runPrepared.call(statement)))
+      return outcomes.find((outcome) => outcome.status === 'rejected')?.reason
+    },
+    // The connections are closed here, and so kept until then. A prepared statement does not keep its
+    // connection, and a connection that nothing refers to is closed whenever it is garbage collected,
+    // after which its statement fails to run.
     close: () => {
       for (const statement of statements) statement.destroySync()
+      for (const connection of connections) connection.closeSync()
       instance.closeSync()
     }
   }
+}
+
+/** Fails, saying so, if the crowding queries did not all run, as a `start` of crowding() reports it. */
+function crowdRan(failure: unknown): void {
+  expect(failure, 'the crowding queries failed, which says nothing about the cancel').toBeUndefined()
 }
 
 beforeEach(async () => {
@@ -141,15 +159,18 @@ describe('a cancel that comes just before a save as Parquet runs its query', () 
       session.cancelAll()
       return running
     }
+    let saved: { result: ExportResult; ms: number }
+    let failure: unknown
     try {
-      const { result, ms } = await save()
-      expect(result).toEqual({ rows: 0, cancelled: true })
-      expect(ms).toBeLessThan(PROMPT_MS)
+      saved = await save()
     } finally {
       DuckDBPreparedStatement.prototype.run = original
-      await crowded
+      failure = await crowded
       crowd.close()
     }
+    crowdRan(failure)
+    expect(saved.result).toEqual({ rows: 0, cancelled: true })
+    expect(saved.ms).toBeLessThan(PROMPT_MS)
     await leftNothing()
   })
 })
@@ -170,14 +191,16 @@ describe('a cancel that comes as a statement of a script is asked for', () => {
         return streaming
       }
       let events: RunEvent[]
+      let failure: unknown
       const started = performance.now()
       try {
         events = await run(`${LONG}; create table after_cancel(a int)`, 'tab', `long-${attempt}`)
       } finally {
         DuckDBPreparedStatement.prototype.stream = original
-        await crowded
+        failure = await crowded
         crowd.close()
       }
+      crowdRan(failure)
       expect(performance.now() - started).toBeLessThan(PROMPT_MS)
       expect(end(events)).toMatchObject({ type: 'runEnd', status: 'cancelled' })
       expect(texts(events)).toContain('Query was cancelled by user.')
@@ -203,14 +226,16 @@ describe('a cancel that comes as a statement of a script is asked for', () => {
       return streaming
     }
     let events: RunEvent[]
+    let failure: unknown
     const started = performance.now()
     try {
       events = await run(`insert into counted ${LONG}`, 'tab', 'insert')
     } finally {
       DuckDBPreparedStatement.prototype.stream = original
-      await crowded
+      failure = await crowded
       crowd.close()
     }
+    crowdRan(failure)
     expect(performance.now() - started).toBeLessThan(PROMPT_MS)
     expect(end(events)).toMatchObject({ type: 'runEnd', status: 'cancelled' })
     const counted = await run('select count(*) from counted')

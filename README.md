@@ -16,19 +16,28 @@ query, press F5 and read the grid.
   (Ctrl+Shift+S) write the query window to a `.sql` file. A window on a file is named after it,
   shows `*` while it has unsaved changes, and asks before it closes with them. A file keeps the
   encoding (UTF-8, with or without a mark, or UTF-16) and the line endings it came in; one that
-  mixes line endings is saved with the kind most of its lines have
+  mixes line endings is saved with the kind most of its lines have. Only a plain file is opened
+  as a script: a device, a pipe or a folder, or a link to one, is refused, and so is a file larger
+  than 64 MiB, even one that grows past that while it is being read
 - A file that another program changed is not saved over without asking. On the next launch a
   window with no changes of its own shows the file as it is now; one with unsaved changes keeps them
 - A save that fails part-way, as on a full disk or a network drive that drops, puts back what the
   file held. If even that fails, the status bar says the file may now be incomplete, and the query
-  window keeps its text as unsaved changes, also if you undo them, until a save succeeds. A file
-  over 64 MiB, which only Save As can write over, is not kept while it is written, so a failed save
-  over one leaves it incomplete, and the status bar says so
+  window keeps its text as unsaved changes, also if you undo them, until a save succeeds. If
+  Querywright is stopped while it saves, the query window comes back at the next launch with its
+  text as unsaved changes, rather than showing the file, and the next save asks before it writes
+  over the file, saying that the save that was stopped may be what changed it. Only a save
+  stopped at the very moment it begins may go unnoticed, before the note that it is under way has
+  reached the disk. A file over 64 MiB, which only Save As can write over, is not kept while it is
+  written, so a failed save over one leaves it incomplete, and the status bar says so
 - File > Open Recent lists the last ten scripts and database files you opened or saved; a
   database that was open read-only is opened read-only again from there
 - `.sql` and database files given on the command line, or through "Open with", are opened, also
   when Querywright is already running. A database opened this way, or with a double-click, is
-  opened read-write, even if it was open read-only last time. The installers register
+  opened read-write, even if it was open read-only last time. If it is open read-only already, as
+  it is when it was still open read-only when Querywright last closed, it is reopened read-write,
+  and the status bar says so. This does not happen if you opened it read-only, or made it so,
+  since Querywright started, other than with an ATTACH in a script. The installers register
   Querywright for `.duckdb` and `.ddb` databases: on Windows the installer makes it the default
   app for them, and on macOS and Linux it is offered under "Open with" for them and for `.sql`
   scripts too. On Windows it is not registered for `.sql`, so that it does not take over the app
@@ -36,13 +45,24 @@ query, press F5 and read the grid.
   Linux, `.duckdb` files are offered to it only where the tool that integrates the AppImage
   installs the file type it carries
 - Graphical query plans, as in SSMS: Ctrl+L draws the estimated plan without executing the
-  statements; with Include Actual Execution Plan on (Ctrl+M), each query you execute also shows
-  its plan with the rows and time of every operator. To plan a script, DuckDB still opens the
-  files and contacts the addresses the script names, so an estimated plan is not a safe way to
-  look at a script from someone else
+  statements. It plans nothing while the query window has a transaction open, because a
+  statement that cannot be planned would make DuckDB abort the transaction and lose its changes;
+  commit it or roll it back first. With Include Actual Execution Plan on (Ctrl+M), each query you
+  execute also shows its plan with the rows and time of every operator. Your own DuckDB profiling
+  settings, `profiling_coverage` included, are put back when the run ends, and Querywright's own
+  queries do not take the place of your last query's profile in your profile file. The one
+  exception is a statement that changes the profiling settings themselves: under
+  `profiling_coverage = 'all'` the file then holds Querywright's look at the new settings in place
+  of that statement's profile, until your next query. If DuckDB cannot write the plan of a statement, as
+  when something cleans the temporary folder during the run, the statement is still reported as
+  run, with what it changed kept, and the rest of the script runs without plans. To plan a
+  script, DuckDB still opens the files and contacts the addresses the script names, so an
+  estimated plan is not a safe way to look at a script from someone else
 - Open Database, Open Database Read-Only and New Database, from the File menu or by
   right-clicking in Object Explorer; several files can be open side by side. New Database
-  does not take the name of a file that is already there
+  does not take the name of a file that is already there. A database you open puts the query
+  window you opened it from in it, unless you chose another database for that window while the
+  file was opening, in its dropdown or with a USE, or it is running a query when the file is open
 - A database dropdown per query window, as in SSMS; `USE` in a script moves it too
 - Right-click a database to reopen it read-only or read-write, or to detach it, which releases
   the file so other programs can open it. A database that a script attached with an encryption
@@ -79,7 +99,9 @@ query, press F5 and read the grid.
   transaction, because DuckDB would keep the file locked
 - Query tabs, each with its own connection (temporary tables stay per tab)
 - F5 or Ctrl+E runs the selection, or the whole script when nothing is selected
-- Multi-statement scripts with one grid per result set; `GO` is accepted as a batch separator
+- Multi-statement scripts with one grid per result set; `GO` is accepted as a batch separator.
+  A `COMMIT` of a transaction that has failed is reported as the rollback DuckDB makes of it, and
+  the script stops there
 - Cancel a running query (toolbar, Query menu, or Alt+Break)
 - Results grid that only renders the rows in view, and of a very wide result only the columns
   near it; nested values shown as JSON, with the numbers in them as numbers
@@ -105,7 +127,11 @@ query, press F5 and read the grid.
 - Messages tab with row counts and DuckDB's error text
 - Object Explorer listing databases, tables, views, columns and macros, refreshed after each run
 - Format SQL (Shift+Alt+F, or Ctrl+K Ctrl+D) with DuckDB's own formatter, the one the DuckDB CLI ships
-  with; formats the selection if there is one, keeps `GO` lines, and leaves SQL that does not parse alone
+  with; formats the whole lines the selection is on if there is one, keeps `GO` lines, and leaves SQL
+  that does not parse alone. A column block, or selections on lines next to each other, is formatted
+  as one piece, and selections apart from each other each on their own; the status bar says how all
+  of them went. A blank line in a block that starts at the left edge keeps it one piece, but a line
+  too short to reach the block's left edge is left out of the block, which splits it there
 - Ctrl+R toggles the results pane; Ctrl+N opens a new query; Ctrl+F4 closes it
 - Dark mode: the button at the right-hand end of the toolbar, or View > Dark Mode, switches the
   whole window to dark and back: the editor, grids, plans, the right-click menus and the value
@@ -116,11 +142,17 @@ query, press F5 and read the grid.
   file; a query that was never saved to a file closes without asking about its text. Closing a
   query window that is running a query or saving results, or that has an open transaction, asks
   first, since the query would be cancelled and the transaction rolled back
-- Closing Querywright asks first if a query is running, results are being saved, a query window
-  has an open transaction, or there are changes too large to keep for the next launch, and also
-  when the window is too busy to say; otherwise it closes without a word
+- Closing Querywright asks first if a query is running, results are being saved, a database file
+  is being opened or closed, a query window has an open transaction, or there are changes too
+  large to keep for the next launch, and also when the window is too busy to say; otherwise it
+  closes without a word
 - On the way out every database is closed properly, so what you committed is in the database
-  file itself and not left in a `.wal` file beside it. When Windows shuts down or signs you out,
+  file itself and not left in a `.wal` file beside it. Writing a large database out of its `.wal`
+  file can take a while; the window is hidden meanwhile, and Querywright waits for as long as the
+  work goes on, up to ten minutes. A query that does not stop when it is cancelled is waited for a
+  few seconds only. A database that is still being opened when you quit is
+  finished first, and the databases that were already open are written out before that. When
+  Windows shuts down or signs you out,
   Querywright holds it back while it does this; if Windows ends it anyway, a `.wal` file can be
   left, and DuckDB takes it in the next time the database is opened. A results file that was
   still being saved when the app was ended is removed the next time Querywright starts
@@ -134,7 +166,14 @@ saves all of it. That is refused once the query window is in another time zone
 than when the query ran, which could change the instants, dates and hours. It
 is also refused once temporary tables, views or macros have been made, replaced
 or dropped in the window since the query ran, because DuckDB looks in those
-first. A
+first; once a variable has been set or reset with `SET VARIABLE` in the window,
+which `getvariable()` would read; once a setting that changes what a query
+gives has another value, such as `default_order`, `default_null_order`,
+`default_collation` or `integer_division`, some of which hold for every query
+window; and once a database the query could read has been detached and another
+attached under its name. The message names a changed setting and says how to
+set it back. A database file reopened read-only or read-write is still the same
+database. A
 query that takes numbers from a temporary sequence cannot be saved as Parquet,
 which is only found out by running it: the sequence has moved on by then.
 Temporary tables, views and macros work, but Object Explorer does not list them yet:

@@ -1,5 +1,6 @@
 /** Reading and writing script files, keeping each file in the encoding it came in. */
-import { open, readFile, stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { open, stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import type { FileHandle } from 'node:fs/promises'
 import { sameStamp } from '../shared/protocol'
@@ -82,16 +83,59 @@ export async function fileStamp(path: string): Promise<FileStamp | null> {
   }
 }
 
-export async function readTextFile(path: string): Promise<TextFile> {
-  // Looked at before it is read: a file that changes meanwhile then counts as changed, not as read.
-  const { mtimeMs, size } = await stat(path)
-  if (size > MAX_TEXT_FILE_BYTES) {
-    throw new Error(`The file is ${Math.round(size / (1024 * 1024))} MB, which is too large to open in the editor.`)
+/** Says a file is too large for the editor, given its size in bytes or, unknown, the least it is. */
+function tooLarge(size: number | null): Error {
+  return size === null
+    ? new Error(`The file is more than ${MAX_TEXT_FILE_BYTES / (1024 * 1024)} MB, which is too large to open in the editor.`)
+    : new Error(`The file is ${Math.round(size / (1024 * 1024))} MB, which is too large to open in the editor.`)
+}
+
+const NOT_A_FILE = 'This is not a file that can be opened as a script.'
+
+/**
+ * Reads from where the open file is now to its end, or until there is more
+ * than MAX_TEXT_FILE_BYTES of it. The size the file was found to have is only
+ * where to start: a file that grows while it is read is not let past the
+ * limit, nor is one that says it has no size and has no end, as a pipe may.
+ */
+async function readUpToLimit(file: FileHandle, size: number): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  let total = 0
+  // One byte more than the limit is enough to know a file is over it.
+  for (let room = MAX_TEXT_FILE_BYTES + 1; room > 0; room = MAX_TEXT_FILE_BYTES + 1 - total) {
+    const chunk = Buffer.allocUnsafe(Math.min(room, Math.max(size + 1 - total, 64 * 1024)))
+    // From where the file is, not from an offset: a pipe has none.
+    const { bytesRead } = await file.read(chunk, 0, chunk.length, null)
+    if (bytesRead === 0) break
+    chunks.push(chunk.subarray(0, bytesRead))
+    total += bytesRead
   }
-  const file = { ...decodeText(await readFile(path)), stamp: { mtimeMs, size } }
+  if (total > MAX_TEXT_FILE_BYTES) throw tooLarge(null)
+  return Buffer.concat(chunks, total)
+}
+
+export async function readTextFile(path: string): Promise<TextFile> {
+  // A device or a pipe says it has no size and never ends, and opening a pipe waits for whoever
+  // writes to it, which may be nobody. A name ending in .sql can be a link to either, as in a
+  // folder unpacked from someone else's archive, so only a file that is a file is opened at all.
+  if (!(await stat(path)).isFile()) throw new Error(NOT_A_FILE)
+  // Opened without waiting, where the system can, in case the path has been made a pipe since.
+  const file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
+  let read: TextFile
+  try {
+    // Looked at before it is read, and asked of the open file, so that it is the file that is read
+    // that is described: a file that changes meanwhile then counts as changed, not as read.
+    const info = await file.stat()
+    if (!info.isFile()) throw new Error(NOT_A_FILE)
+    const { mtimeMs, size } = info
+    if (size > MAX_TEXT_FILE_BYTES) throw tooLarge(size)
+    read = { ...decodeText(await readUpToLimit(file, size)), stamp: { mtimeMs, size } }
+  } finally {
+    await file.close()
+  }
   // Whoever reads the file knows it as it is now, whatever a failed write of ours left of it.
   halfWritten.delete(resolve(path))
-  return file
+  return read
 }
 
 /**
@@ -281,4 +325,48 @@ export function confirmSaveDetail(incomplete: boolean): string {
   return incomplete
     ? 'An earlier save failed part-way, and the file may now hold only part of the text. If you do not save, the file stays that way and your changes are lost.'
     : 'Your changes will be lost if you do not save them.'
+}
+
+/**
+ * The question before a save writes over a file that has changed since it was opened or last
+ * saved here. After a save of this app's that did not finish, as when the app was stopped in the
+ * middle of it, that save may be the change: it is said, rather than blaming another program.
+ */
+export function overwriteQuestion(name: string, unfinished: boolean): { message: string; detail: string } {
+  return unfinished
+    ? {
+        message: `${name} has changed since it was last saved here.`,
+        detail:
+          'The last save of this file did not finish, and the file may hold only part of the text. Another program may also have ' +
+          'changed it since. Saving now replaces the file with the text in the query window.'
+      }
+    : {
+        message: `${name} was changed outside Querywright.`,
+        detail:
+          'Another program has changed the file since it was opened or last saved here. Saving now replaces those changes with the text in the query window.'
+      }
+}
+
+/** Where the page keeps what it stores, as an Electron session does. */
+export interface PageStorage {
+  /** Sends what the page has stored to disk now, rather than when the browser gets round to it. */
+  flushStorageData(): void
+}
+
+/**
+ * Saves a file for the page, once what the page has stored has been sent to disk. Before it asks
+ * for the write, the page notes that the save is under way, so that the next launch knows the file
+ * may hold only part of the text if the app is stopped part-way. The browser puts what a page
+ * stores on disk only some seconds later, and later still in a busy session, which is long enough
+ * for a save on a slow drive to be stopped before the note is there.
+ */
+export function saveForPage(
+  storage: PageStorage,
+  path: string,
+  text: string,
+  encoding: TextEncoding,
+  expected?: FileStamp
+): Promise<WriteOutcome> {
+  storage.flushStorageData()
+  return saveTextFile(path, text, encoding, expected)
 }

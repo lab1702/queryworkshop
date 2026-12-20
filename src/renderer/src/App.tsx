@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useId, useReducer, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { fileKind, fileName, previewScript, savedText } from '../../shared/files'
+import { sameName } from '../../shared/names'
 import { sameStamp } from '../../shared/protocol'
 import { trimBlanks } from '../../shared/tokens'
-import type { AppCommand, AttachResult, ExportResult, RunRequest } from '../../shared/protocol'
+import type { AppCommand, AttachResult, ExportResult, FileStamp, RunRequest, WriteOutcome } from '../../shared/protocol'
 import { exportEnd, exportRows, exportStart, formatOf, parquetNotice, savedNotice } from '../../shared/results'
 import { Editor } from './components/Editor'
 import type { EditorHandle } from './components/Editor'
@@ -23,6 +24,7 @@ import {
   combinedNotice,
   dialogsClosed,
   dropRows,
+  endSave,
   forgetSql,
   forgetStraySql,
   incompleteTabFile,
@@ -45,6 +47,7 @@ import {
   saveTabs,
   sqlStorage,
   stageSql,
+  startSave,
   strayTabs,
   tabCloseWarnings
 } from './state'
@@ -201,7 +204,7 @@ export function Splitter({ direction, label, grows, size, min, max, onResize }: 
  * matches it, whatever its case, and shown as the catalog spells it, which is how the box lists it.
  */
 export function databaseChoices(attached: string[], database: string): { names: string[]; value: string } {
-  const listed = attached.find((name) => name.toLowerCase() === database.toLowerCase())
+  const listed = attached.find((name) => sameName(name, database))
   return listed === undefined ? { names: [database, ...attached], value: database } : { names: attached, value: listed }
 }
 
@@ -334,19 +337,117 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
 }
 
 /**
+ * How reopening read-write a database file that was asked to be opened read-write, and was found
+ * open read-only, went: see `reopensReadWrite`.
+ */
+export type ReadWriteReopen = { reopened: true } | { error: string }
+
+/**
  * What to say once a database file is open: that it was opened, or was open already, and if the
  * query window could not be put in it, why. `moved` is null when the window was not to be moved,
- * and says it was closed when it was closed before it could be.
+ * and says it was closed when it was closed before it could be. `reopen` says how reopening it
+ * read-write went, when it was found open read-only and was to be open read-write; `result` is
+ * then how it is open now.
  */
-export function attachNotice(path: string, result: AttachResult, moved: SwitchResult | null): Notice {
-  const opened = result.alreadyAttached
-    ? `"${result.name}" is already open${result.readOnly ? ' (read-only)' : ''}`
-    : `Opened "${result.name}"${result.readOnly ? ' read-only' : ''}`
-  if (!moved || !('error' in moved)) return { text: `${opened}.`, error: false }
+export function attachNotice(
+  path: string,
+  result: AttachResult,
+  moved: SwitchResult | null,
+  reopen: ReadWriteReopen | null = null
+): Notice {
+  const opened =
+    reopen && 'reopened' in reopen
+      ? `"${result.name}" was open read-only, and is now open read-write`
+      : result.alreadyAttached
+        ? `"${result.name}" is already open${result.readOnly ? ' (read-only)' : ''}`
+        : `Opened "${result.name}"${result.readOnly ? ' read-only' : ''}`
+  const notMoved = moved && 'error' in moved ? moved.error : null
+  if (reopen && 'error' in reopen) {
+    // Said first: whatever is written in it now fails, which matters more than where the window is.
+    const text = `${opened}, and could not be reopened read-write: ${reopen.error.split('\n')[0]}`
+    return { text, detail: [path, reopen.error, ...(notMoved === null ? [] : [notMoved])].join('\n'), error: true }
+  }
+  if (notMoved === null) return { text: `${opened}.`, error: false }
   // Not told as a file that could not be opened: it is open, and the Object Explorer shows it. Only
   // the query window stays where it was, as one in a failed transaction that has not been rolled back does.
-  const text = `${opened}, but this query window stays in its current database: ${moved.error.split('\n')[0]}`
-  return { text, detail: `${path}\n${moved.error}`, error: true }
+  const text = `${opened}, but this query window stays in its current database: ${notMoved.split('\n')[0]}`
+  return { text, detail: `${path}\n${notMoved}`, error: true }
+}
+
+/**
+ * Whether a database file asked to be opened is to be reopened read-write, having been found open
+ * read-only already. Only one the app was launched with: on the command line, through "Open with"
+ * or by a double-click, which opens it read-write even if it was open read-only last time. As the
+ * app starts, the databases open last time are opened again first, in the mode they were in, and
+ * the file is found among them. Not one the user has opened read-only, or made so, since the page
+ * started (`chosenReadOnly`, by the paths DuckDB knows them by): that was their own choice.
+ */
+export function reopensReadWrite(
+  launched: boolean,
+  mode: 'open' | 'readOnly' | 'create',
+  result: AttachResult,
+  chosenReadOnly: readonly string[]
+): boolean {
+  if (!launched || mode !== 'open' || !result.alreadyAttached || !result.readOnly) return false
+  return !chosenReadOnly.some((path) => samePath(path, result.path))
+}
+
+/**
+ * What opening a database file says of the user's own choice of its mode, for `reopensReadWrite`:
+ * true when they opened it read-only, false when they opened it read-write, null when it says nothing.
+ * A file found open already was opened in its mode before; but asking for it read-only and finding
+ * it so is a choice of that mode all the same, also when the last session had left it so.
+ */
+export function readOnlyChoice(mode: 'open' | 'readOnly' | 'create', result: AttachResult): boolean | null {
+  if (!result.alreadyAttached) return mode === 'readOnly'
+  return mode === 'readOnly' && result.readOnly ? true : null
+}
+
+/** Where the files the user has opened read-only are kept, so that a reload of the page does not forget them. */
+const CHOSEN_READ_ONLY_KEY = 'querywright.chosenReadOnly'
+
+/**
+ * The database files the user has opened read-only, or made so, since the app started. Kept for
+ * the page's session only: the engine, and with it the databases, outlives a reload of the page,
+ * but not the app.
+ */
+export function loadChosenReadOnly(): string[] {
+  try {
+    const kept: unknown = JSON.parse(sessionStorage.getItem(CHOSEN_READ_ONLY_KEY) ?? '[]')
+    return Array.isArray(kept) ? kept.filter((path): path is string => typeof path === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+export function saveChosenReadOnly(paths: readonly string[]): void {
+  try {
+    sessionStorage.setItem(CHOSEN_READ_ONLY_KEY, JSON.stringify(paths))
+  } catch {
+    // Kept for this page only, then.
+  }
+}
+
+/**
+ * Whether a database file just opened is to put `tab` in it, the query window that was active
+ * when it was asked for. Not a window that is gone, busy, or waiting to run something. Nor one
+ * whose database has been chosen since (`chosenSince`): in its dropdown, by opening another file
+ * for it, or by a USE run in it. The database chosen last is the one the window is to end in, and
+ * what is run in it next runs there. Switches of it chosen before the file was asked for and still
+ * pending do not keep it out: the move is made after them, as the file was asked for after them.
+ */
+export function movesToOpened(tab: QueryTab | undefined, since: { chosenSince: boolean; waiting: boolean }): tab is QueryTab {
+  if (!tab || tab.status === 'running' || tab.exporting) return false
+  return !since.chosenSince && !since.waiting
+}
+
+/**
+ * Whether a run that has ended in `database` has put its query window in another database than it
+ * was in, as a USE does: a choice of the window's database, as one made in its dropdown is (see
+ * `movesToOpened`). A run waits for the window's switches, so the window shows where it began.
+ */
+export function runMovedWindow(tab: QueryTab | undefined, database: string): boolean {
+  return tab !== undefined && !sameName(tab.database, database)
 }
 
 /**
@@ -471,6 +572,10 @@ export function App() {
       const kept = keptConnections(event)
       for (const tabId of strayTabs(stateRef.current.tabs, kept, engine.addressedTabs)) engine.send({ type: 'closeTab', tabId })
       keepRows(stateRef.current.tabs, event)
+      // Told before the window shows it: a file being opened for the window must not then move it.
+      if (event.type === 'runEnd' && runMovedWindow(stateRef.current.tabs.find((t) => t.id === event.tabId), event.database)) {
+        switches.current.mark(event.tabId)
+      }
       dispatch({ type: 'engine', event, now: Date.now() })
     })
     engine.onConnected = restoreDatabases
@@ -496,7 +601,7 @@ export function App() {
   useEffect(() => forgetStraySql(stateRef.current.tabs.map((tab) => tab.id)), [])
 
   const tabsSignature = state.tabs
-    .map((tab) => `${tab.id}\n${tab.title}\n${tab.database}\n${tab.file?.path}\n${tab.file?.encoding}\n${tab.file?.stamp?.mtimeMs}\n${tab.file?.stamp?.size}\n${tab.file?.cr}\n${tab.file?.incomplete}\n${tab.dirty}`)
+    .map((tab) => `${tab.id}\n${tab.title}\n${tab.database}\n${tab.file?.path}\n${tab.file?.encoding}\n${tab.file?.stamp?.mtimeMs}\n${tab.file?.stamp?.size}\n${tab.file?.cr}\n${tab.file?.incomplete}\n${tab.file?.unfinished}\n${tab.dirty}`)
     .join('\n')
   useEffect(() => {
     saveTabs(stateRef.current)
@@ -537,46 +642,66 @@ export function App() {
         const { text: shown, version } = editor.snapshot(tabId)
         // With the line endings the file came in, where the editor could not hold them.
         const text = savedText(shown, file.cr === true)
-        let outcome = await window.querywright.writeTextFile(file.path, text, file.encoding, expected)
-        if (!outcome.written && outcome.incomplete === undefined) {
-          // Another program changed the file. Nothing was written; the user says which text stays.
-          if (!(await window.querywright.confirmOverwrite(fileName(file.path)))) return false
-          outcome = await window.querywright.writeTextFile(file.path, text, file.encoding)
+        // The window's text is kept as it is now, and the save is noted as under way, before the
+        // file is written to: if the app is stopped part-way, the next launch keeps that text and
+        // does not show it the file, which may then hold only part of it.
+        editor.flushSaves()
+        const writing = file
+        const write = (stamp?: FileStamp): Promise<WriteOutcome> => {
+          startSave(stateRef.current, tabId, writing.path)
+          return window.querywright.writeTextFile(writing.path, text, writing.encoding, stamp)
         }
-        if (!outcome.written) {
-          if (outcome.incomplete !== undefined) {
-            // The write failed part-way, and what the file held could not be put back. The window
-            // has the only whole copy of the text now: it stays changed, whatever is undone, until
-            // a save succeeds, and the next save goes to this file as the failed one left it.
-            const left = incompleteTabFile(file, outcome.stamp)
-            const open = stateRef.current.tabs.find((t) => t.id === tabId)
-            if (open) {
-              written.current.set(tabId, { before: open.file, after: left })
-              dispatch({ type: 'tabFile', tabId, file: left })
-              editor.markUnsaved(tabId)
-            }
-            const reason = outcome.incomplete
-            dispatch({
-              type: 'notice',
-              notice: {
-                text: `Could not save "${fileName(file.path)}", and the file on disk may now be incomplete: ${reason.split('\n')[0]}`,
-                detail:
-                  `${file.path}\n${reason}\n\nThe save failed part-way, and what the file held before could not be put back. ` +
-                  'This query window has the only whole copy of the text. Save again, or use Save As to save it to another file.',
-                error: true
-              }
-            })
+        // The window's file as the save left it, for the note that it is under way to be taken off with.
+        let leftFile: TabFile | undefined
+        try {
+          let outcome = await write(expected)
+          if (!outcome.written && outcome.incomplete === undefined) {
+            // Another program changed the file. Nothing was written; the user says which text stays.
+            // Nor is anything being written while the user is asked.
+            endSave(stateRef.current, tabId)
+            // A save of this app's that did not finish may be what changed it: then the question says so.
+            if (!(await window.querywright.confirmOverwrite(fileName(file.path), file.unfinished === true))) return false
+            outcome = await write()
           }
-          return false
-        }
-        file = savedTabFile(file, outcome.stamp)
-        const open = stateRef.current.tabs.find((t) => t.id === tabId)
-        if (open) {
-          written.current.set(tabId, { before: open.file, after: file })
-          dispatch({ type: 'tabFile', tabId, file })
-          editor.markSaved(tabId, version)
-          // A window on a file is only restored if its text was kept, even when that text is empty.
-          saveSql(tabId, editor.snapshot(tabId).text)
+          if (!outcome.written) {
+            if (outcome.incomplete !== undefined) {
+              // The write failed part-way, and what the file held could not be put back. The window
+              // has the only whole copy of the text now: it stays changed, whatever is undone, until
+              // a save succeeds, and the next save goes to this file as the failed one left it.
+              const left = incompleteTabFile(file, outcome.stamp)
+              const open = stateRef.current.tabs.find((t) => t.id === tabId)
+              if (open) {
+                leftFile = left
+                written.current.set(tabId, { before: open.file, after: left })
+                dispatch({ type: 'tabFile', tabId, file: left })
+                editor.markUnsaved(tabId)
+              }
+              const reason = outcome.incomplete
+              dispatch({
+                type: 'notice',
+                notice: {
+                  text: `Could not save "${fileName(file.path)}", and the file on disk may now be incomplete: ${reason.split('\n')[0]}`,
+                  detail:
+                    `${file.path}\n${reason}\n\nThe save failed part-way, and what the file held before could not be put back. ` +
+                    'This query window has the only whole copy of the text. Save again, or use Save As to save it to another file.',
+                  error: true
+                }
+              })
+            }
+            return false
+          }
+          file = savedTabFile(file, outcome.stamp)
+          const open = stateRef.current.tabs.find((t) => t.id === tabId)
+          if (open) {
+            leftFile = file
+            written.current.set(tabId, { before: open.file, after: file })
+            dispatch({ type: 'tabFile', tabId, file })
+            editor.markSaved(tabId, version)
+            // A window on a file is only restored if its text was kept, even when that text is empty.
+            saveSql(tabId, editor.snapshot(tabId).text)
+          }
+        } finally {
+          endSave(stateRef.current, tabId, leftFile)
         }
         noteRecent(file.path, 'sql')
       } catch (error) {
@@ -745,22 +870,61 @@ export function App() {
   )
 
   /**
+   * The database files the user has opened read-only, or made so, since the page started, by the
+   * paths DuckDB knows them by. A file the app is launched with leaves these as they are.
+   */
+  // Read once, and not at every render.
+  const [chosenAtStart] = useState(loadChosenReadOnly)
+  const chosenReadOnly = useRef<string[]>(chosenAtStart)
+  const chooseReadOnly = (path: string, readOnly: boolean): void => {
+    const others = chosenReadOnly.current.filter((other) => !samePath(other, path))
+    chosenReadOnly.current = readOnly ? [...others, path] : others
+    saveChosenReadOnly(chosenReadOnly.current)
+  }
+
+  /**
+   * Reopens an attached database read-only or read-write. Resolves to null once it is, or to why
+   * it is not. One that could be opened neither way stays listed as not available.
+   */
+  const reopenDatabase = useCallback(async (name: string, readOnly: boolean): Promise<string | null> => {
+    // As it was open before: the engine closes the file to reopen it, and if it can open it
+    // neither way, this is what must stay remembered.
+    const before = stateRef.current.catalog.find((entry) => entry.name === name)
+    try {
+      await engine.request({ type: 'setReadOnly', name, readOnly })
+      return null
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error)
+      if (before) dispatch({ type: 'reopenFailed', database: before, error: text })
+      return text
+    }
+  }, [])
+
+  /**
    * Attaches a database file and puts the active query window in it. Reports
    * nothing itself: resolves to what to tell the user, and to the database the
-   * query window is now in, if it moved.
+   * query window is now in, if it moved. `launched` is for a file the app was
+   * launched with, which is opened read-write: see `reopensReadWrite`.
    *
    * The window is the one that was active when this was asked for. A large file
    * takes a while to open, and a window the user has gone to meanwhile must not
-   * find itself in another database.
+   * find itself in another database. Nor must this one, if the user has chosen
+   * another database for it meanwhile: see `movesToOpened`.
    */
   const attachDatabase = useCallback(
-    async (path: string, mode: 'open' | 'readOnly' | 'create'): Promise<{ notice: Notice; database?: string }> => {
+    async (
+      path: string,
+      mode: 'open' | 'readOnly' | 'create',
+      launched = false
+    ): Promise<{ notice: Notice; database?: string }> => {
       const problem = (text: string): Notice => ({
         text: `Could not open "${fileName(path)}": ${text.split('\n')[0]}`,
         detail: `${path}\n${text}`,
         error: true
       })
       const tabId = stateRef.current.activeId
+      // Counted as a choice of the window's database, so of two files opened for it the one asked for last wins.
+      const mark = switches.current.mark(tabId)
       try {
         const result = await engine.request<AttachResult>(() => ({
           type: 'attach',
@@ -775,18 +939,30 @@ export function App() {
           // connection opens are sent first, and their names are reserved by then.
           unavailable: reservedDatabases(stateRef.current.unavailable, [...reopening.current], forgotten.current)
         }))
+        let opened = result
+        let reopen: ReadWriteReopen | null = null
+        if (reopensReadWrite(launched, mode, result, chosenReadOnly.current)) {
+          const why = await reopenDatabase(result.name, false)
+          reopen = why === null ? { reopened: true } : { error: why }
+          if (why === null) opened = { ...result, readOnly: false }
+        } else {
+          const readOnly = readOnlyChoice(mode, result)
+          if (readOnly !== null) chooseReadOnly(result.path, readOnly)
+        }
         const tab = stateRef.current.tabs.find((t) => t.id === tabId)
-        const moved = tab && tab.status !== 'running' && !tab.exporting ? await useTabDatabase(tab.id, result.name) : null
+        const since = { chosenSince: switches.current.chosenSince(tabId, mark), waiting: waitingRuns.current.has(tabId) }
+        // After the window's switches that are still pending, all of them chosen before the file was asked for.
+        const moved = movesToOpened(tab, since) ? await useTabDatabase(tab.id, result.name) : null
         // As it is open now, which is not what was asked for if it was open already. Noted even when
         // the query window could not be put in it: the file is open all the same, and is reopened next time.
-        noteDatabase(path, result.path, result.readOnly)
+        noteDatabase(path, opened.path, opened.readOnly)
         const database = moved && 'name' in moved ? moved.name : undefined
-        return { notice: attachNotice(path, result, moved), database }
+        return { notice: attachNotice(path, opened, moved, reopen), database }
       } catch (error) {
         return { notice: problem(error instanceof Error ? error.message : String(error)) }
       }
     },
-    []
+    [reopenDatabase]
   )
 
   /**
@@ -937,7 +1113,7 @@ export function App() {
         const current = stateRef.current
         const active = moved ?? current.tabs.find((tab) => tab.id === activeId)?.database
         // The preview needs no particular database, so one that is not attached must not stop it.
-        const usable = current.catalog.some((entry) => entry.name.toLowerCase() === active?.toLowerCase())
+        const usable = active !== undefined && current.catalog.some((entry) => sameName(entry.name, active))
         const database = attached ?? (usable ? active : current.engine.database || 'memory')
         // Among the notices of the drop, or the one about a database opened with it would take its place.
         if (!openQueryWindow(sql, database, true)) notices.push(STORAGE_FULL)
@@ -1053,20 +1229,16 @@ export function App() {
       dispatch({ type: 'forgetDatabase', path: database.path })
     },
     setReadOnly: async (name, readOnly) => {
-      // As it was open before: the engine closes the file to reopen it, and if it can open it
-      // neither way, this is what must stay remembered.
-      const before = stateRef.current.catalog.find((entry) => entry.name === name)
-      try {
-        await engine.request({ type: 'setReadOnly', name, readOnly })
-        // Open Recent opens it as it was last open, and this is how it is open now.
-        const path = stateRef.current.catalog.find((entry) => entry.name === name)?.path
-        if (path) noteRecent(path, 'database', readOnly)
-        const text = `"${name}" is now open ${readOnly ? 'read-only' : 'read-write'}.`
-        dispatch({ type: 'notice', notice: { text, error: false } })
-      } catch (error) {
-        failed(`Could not reopen "${name}"`, error)
-        if (before) dispatch({ type: 'reopenFailed', database: before, error: error instanceof Error ? error.message : String(error) })
+      const why = await reopenDatabase(name, readOnly)
+      if (why !== null) return failed(`Could not reopen "${name}"`, why)
+      // Open Recent opens it as it was last open, and this is how it is open now.
+      const path = stateRef.current.catalog.find((entry) => entry.name === name)?.path
+      if (path) {
+        noteRecent(path, 'database', readOnly)
+        chooseReadOnly(path, readOnly)
       }
+      const text = `"${name}" is now open ${readOnly ? 'read-only' : 'read-write'}.`
+      dispatch({ type: 'notice', notice: { text, error: false } })
     }
   }
 
@@ -1396,7 +1568,7 @@ export function App() {
           }
           // Opened as what it was last time, which its name need not say.
           return recentKind(path) === 'database'
-            ? (await attachDatabase(path, recentAttachMode(launched, recentReadOnly(path)))).notice
+            ? (await attachDatabase(path, recentAttachMode(launched, recentReadOnly(path)), launched)).notice
             : await openScript(path)
         })
         // A turn that fails has nothing to say, and must still be counted as over.

@@ -130,21 +130,55 @@ interface OpenExport {
 const exportsOpen = new Map<number, OpenExport>()
 let nextExportId = 1
 
+/**
+ * Files that are being made for a save that has just begun, each with whether it was abandoned
+ * meanwhile, and with the start of the save, which ends once the file is open or is gone again.
+ * Making one can take a while on a network drive, and the page it is for may go meanwhile.
+ */
+const exportsStarting = new Map<{ abandoned: boolean }, Promise<unknown>>()
+
 /** Files being closed, renamed or removed right now. Quitting waits for them. */
 const exportsEnding = new Set<Promise<void>>()
 
-/** How many files are being written right now. */
+/** What startExport throws when the saves were abandoned while its file was being made. */
+export class ExportAbandonedError extends Error {
+  constructor() {
+    super('The save was abandoned before its file was made.')
+    this.name = 'ExportAbandonedError'
+  }
+}
+
+/** How many files are being written right now, or are being made to be written. */
 export function exportsOpenCount(): number {
-  return exportsOpen.size
+  let starting = 0
+  for (const entry of exportsStarting.keys()) if (!entry.abandoned) starting++
+  return exportsOpen.size + starting
 }
 
-/** Whether any file is still being written, or being closed, renamed or removed. */
+/** Whether any file is still being made or written, or being closed, renamed or removed. */
 export function exportsBusy(): boolean {
-  return exportsOpen.size > 0 || exportsEnding.size > 0
+  return exportsOpen.size > 0 || exportsStarting.size > 0 || exportsEnding.size > 0
 }
 
-/** Opens a file that will be called `path` once it is complete. Gives the number it is written and ended by. */
-export async function startExport(path: string): Promise<number> {
+/**
+ * Opens a file that will be called `path` once it is complete. Gives the number it is written and
+ * ended by. Throws ExportAbandonedError if abandonExports was called while the file was being made:
+ * the file is removed again then, as those that were open were, and nothing is left open for a
+ * page that is gone.
+ */
+export function startExport(path: string): Promise<number> {
+  const entry = { abandoned: false }
+  const started = openExport(path, entry)
+  const settled = started.then(
+    () => undefined,
+    () => undefined
+  )
+  exportsStarting.set(entry, settled)
+  void settled.then(() => exportsStarting.delete(entry))
+  return started
+}
+
+async function openExport(path: string, entry: { abandoned: boolean }): Promise<number> {
   const partPath = partName(path)
   // Listed before it is made, so that there is no moment when it is there and not on the list.
   listUnfinished(partPath)
@@ -157,6 +191,13 @@ export async function startExport(path: string): Promise<number> {
   }
   const id = nextExportId++
   exportsOpen.set(id, { path, partPath, file, written: 0 })
+  if (entry.abandoned) {
+    // Its page went while the file was being made, and nothing will write it or end it now.
+    await endExport(id, false).catch(() => undefined)
+    throw new ExportAbandonedError()
+  }
+  // Open now, and counted as such: not also as one being made.
+  exportsStarting.delete(entry)
   return id
 }
 
@@ -204,12 +245,34 @@ async function finishExport(id: number, keep: boolean): Promise<void> {
 }
 
 /**
- * Throws away every file that is still being written, and waits for those
- * that were already being ended. Never rejects.
+ * How long abandoning the saves waits for a file that is still being made. On a network drive
+ * that does not answer that can take very long, and quitting waits for the abandoning: a file
+ * made after this is still removed once it is, or at the next start if the app is gone by then.
+ */
+export const ABANDON_START_WAIT_MS = 1000
+
+/**
+ * Throws away every file that is still being written, and every file being made
+ * for a save that has just begun, once it is made, and waits for those that were
+ * already being ended. A file still being made is waited for only a moment (see
+ * ABANDON_START_WAIT_MS). Saves started after the call are not touched. Never rejects.
  */
 export async function abandonExports(): Promise<void> {
-  await Promise.allSettled([...exportsOpen.keys()].map((id) => endExport(id, false)))
+  const starting = [...exportsStarting]
+  for (const [entry] of starting) entry.abandoned = true
+  const ending = [...exportsOpen.keys()].map((id) => endExport(id, false))
+  await Promise.allSettled([...ending, settledWithin(starting.map(([, settled]) => settled), ABANDON_START_WAIT_MS)])
   await Promise.allSettled([...exportsEnding])
+}
+
+/** Resolves once all of `waits` have settled, or after `ms`, whichever comes first. */
+function settledWithin(waits: Promise<unknown>[], ms: number): Promise<void> {
+  if (waits.length === 0) return Promise.resolve()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms)
+  })
+  return Promise.race([Promise.allSettled(waits).then(() => undefined), late]).finally(() => clearTimeout(timer))
 }
 
 // --- Parquet files: the engine writes them, and they are removed here if it does not live to finish ---

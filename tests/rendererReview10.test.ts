@@ -56,8 +56,8 @@ describe('a query window whose file a failed save left incomplete', () => {
   it('is known by how the file looks now, and is whole again once a save succeeds', () => {
     const left = incompleteTabFile({ ...file, cr: true }, { mtimeMs: 2, size: 5 })
     expect(left).toEqual({ ...file, cr: true, stamp: { mtimeMs: 2, size: 5 }, incomplete: true })
-    // A file that could not be looked at keeps the stamp the window had.
-    expect(incompleteTabFile(file, undefined)).toEqual({ ...file, incomplete: true })
+    // A file that could not be looked at keeps the stamp the window had, from before the failed save.
+    expect(incompleteTabFile(file, undefined)).toEqual({ ...file, incomplete: true, unfinished: true })
     expect(savedTabFile(left, { mtimeMs: 3, size: 16 })).toEqual({ ...file, cr: true, stamp: { mtimeMs: 3, size: 16 } })
   })
 
@@ -203,7 +203,7 @@ describe('a database file the app is given to open', () => {
     expect(recentAttachMode(false, true)).toBe('readOnly')
     expect(recentAttachMode(false, false)).toBe('open')
     expect(appSource).toMatch(/onOpenRecent\(\(path, launched\) => \{/)
-    expect(appSource).toMatch(/attachDatabase\(path, recentAttachMode\(launched, recentReadOnly\(path\)\)\)/)
+    expect(appSource).toMatch(/attachDatabase\(path, recentAttachMode\(launched, recentReadOnly\(path\)\), launched\)/)
   })
 })
 

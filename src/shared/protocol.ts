@@ -189,6 +189,15 @@ export interface ResultSource {
    * sent back to it as it came, this field with it.
    */
   temporary?: string
+  /**
+   * What else the query depended on, which a query window can change without the result
+   * changing with it: the values set with SET VARIABLE in its own window (absent when it had
+   * none), the settings that change what a query gives, and which database each attached name
+   * stood for. Like `temporary`, these are the engine's to fill in and read.
+   */
+  variables?: string
+  settings?: string
+  databases?: string
 }
 
 export interface ExportResult {
@@ -362,8 +371,12 @@ export interface QuerywrightApi {
    * answer says the file is incomplete.
    */
   writeTextFile(path: string, text: string, encoding: TextEncoding, expected?: FileStamp): Promise<WriteOutcome>
-  /** Asks whether to save over a file that another program has changed. True to overwrite. */
-  confirmOverwrite(name: string): Promise<boolean>
+  /**
+   * Asks whether to save over a file that another program has changed. True to overwrite.
+   * `unfinished` says that a save of this app's that did not finish wrote to it since it was
+   * last known, which may be the change, and the question then tells that.
+   */
+  confirmOverwrite(name: string, unfinished?: boolean): Promise<boolean>
   /**
    * Asks whether to save a script's changes before its window closes. `incomplete` says that
    * an earlier save left the file incomplete, which the question then tells.
@@ -429,12 +442,21 @@ export const ENGINE_PORT_MESSAGE = 'querywright:engine-port'
  */
 export const ENGINE_SHUTDOWN = 'shutdown'
 export const ENGINE_SHUTDOWN_DONE = 'shutdownDone'
+/**
+ * What the engine says while it shuts down, before and after each step and every second
+ * while a step goes on: writing a large database out of its .wal file can take minutes,
+ * and an engine that is still at it must not be killed as one that has stopped answering.
+ */
+export const ENGINE_SHUTDOWN_PROGRESS = 'shutdownProgress'
 
 /**
  * What the main process sends the engine process, with an `id`, to ask what closing
  * would lose when the page cannot say, as after it crashed or while it is loading
  * again: the engine keeps the query windows' connections through both. The engine
- * answers with the same `id` and the counts of a `CloseRisks`.
+ * answers with the same `id` and the counts of a `CloseRisks`. Sent with `quick`, it
+ * asks only what the engine can say at once, without asking any query window whether
+ * it is in a transaction: the main process asks that way every time, for the database
+ * files being opened or closed, which only the engine knows of.
  */
 export const ENGINE_CLOSE_RISKS = 'closeRisks'
 export const ENGINE_CLOSE_RISKS_ANSWER = 'closeRisksAnswer'

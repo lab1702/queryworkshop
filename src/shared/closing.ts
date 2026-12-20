@@ -13,6 +13,13 @@ export interface CloseRisks {
   /** Titles of the query windows whose changes could not be kept for the next launch. */
   unsaved: string[]
   /**
+   * Database files being opened or closed, by Open Database, Detach or a switch between
+   * read-only and read-write. DuckDB cannot be stopped in the middle of one, so quitting
+   * waits for it, and opening a database whose .wal file is large can take minutes. Only
+   * the engine knows of them; absent when there are none.
+   */
+  databases?: number
+  /**
    * Set by a page that has not yet heard from the engine which of its query windows are inside
    * a transaction, as just after a reload: its count of them leaves out those the engine kept
    * from the page before it. The rest it can say, and the engine is asked for the transactions.
@@ -36,6 +43,7 @@ export function readCloseRisks(value: unknown): CloseRisks {
   const answer = value as { [key: string]: unknown }
   const count = (field: unknown): number =>
     typeof field === 'number' && Number.isFinite(field) && field > 0 ? Math.floor(field) : 0
+  const databases = count(answer.databases)
   return {
     running: count(answer.running),
     exporting: count(answer.exporting),
@@ -43,8 +51,19 @@ export function readCloseRisks(value: unknown): CloseRisks {
     unsaved: Array.isArray(answer.unsaved)
       ? answer.unsaved.filter((title): title is string => typeof title === 'string')
       : [],
+    ...(databases > 0 ? { databases } : {}),
     ...(answer.transactionsUnknown === true ? { transactionsUnknown: true } : {})
   }
+}
+
+/**
+ * Adds to an answer the database files the engine says are being opened or closed. Only the
+ * engine knows of them, so it is asked every time, also when the page could say the rest; an
+ * engine that did not answer, or is not running, adds nothing.
+ */
+export function withDatabases(risks: CloseRisks, databases: number): CloseRisks {
+  const most = Math.max(risks.databases ?? 0, databases)
+  return most > 0 ? { ...risks, databases: most } : risks
 }
 
 /**
@@ -69,12 +88,15 @@ export function isCloseAnswer(value: unknown): boolean {
  */
 export function withEngineRisks(page: CloseRisks, engine: CloseRisks | null): CloseRisks {
   if (!page.transactionsUnknown || engine === null) return page
-  return {
-    running: Math.max(page.running, engine.running),
-    exporting: Math.max(page.exporting, engine.exporting),
-    transactions: Math.max(page.transactions, engine.transactions),
-    unsaved: page.unsaved
-  }
+  return withDatabases(
+    {
+      running: Math.max(page.running, engine.running),
+      exporting: Math.max(page.exporting, engine.exporting),
+      transactions: Math.max(page.transactions, engine.transactions),
+      unsaved: page.unsaved
+    },
+    Math.max(page.databases ?? 0, engine.databases ?? 0)
+  )
 }
 
 /**
@@ -107,6 +129,13 @@ export function closeWarnings(risks: CloseRisks): string[] {
     lines.push(`${windows(risks.running)} ${risks.running === 1 ? 'is' : 'are'} running a query. It will be cancelled.`)
   }
   if (risks.exporting > 0) lines.push('Results are being saved to a file. The file will not be written.')
+  const databases = risks.databases ?? 0
+  if (databases > 0) {
+    lines.push(
+      `${databases === 1 ? 'A database file is' : `${databases} database files are`} being opened or closed. ` +
+        'Querywright cannot stop that part-way, so it finishes it before it quits, which can take a while.'
+    )
+  }
   if (risks.transactions > 0) {
     lines.push(
       `${windows(risks.transactions)} ${risks.transactions === 1 ? 'has' : 'have'} an open transaction. It will be rolled back.`

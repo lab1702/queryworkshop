@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import type { Stats } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -43,6 +43,7 @@ import {
 import type { DuckDBDataChunk, DuckDBPreparedStatement, DuckDBType, DuckDBValue, DuckDBValueConverter, Json } from '@duckdb/node-api'
 import { joinScript, splitBatches, splitScript } from '../shared/batches'
 import { PREVIEW_ROWS } from '../shared/files'
+import { foldName, sameName } from '../shared/names'
 import { estimateOf, firstWord, leadingWords, planFromExplain, planFromProfile, splitStatements } from '../shared/plans'
 import { sameTokens, trimBlanks, withoutBlanks } from '../shared/tokens'
 import type {
@@ -500,6 +501,16 @@ function mayChangeTemporaryMacros(type: StatementType, text: string | undefined)
 }
 
 /**
+ * Whether a statement may change the profiling settings of its connection: a SET or RESET of one, a
+ * PRAGMA such as enable_profiling, which DuckDB calls a SET, or the same called with CALL. DuckDB will
+ * not prepare any of those, so an EXECUTE cannot be one; and none of them can be set for every connection.
+ */
+function mayChangeProfiling(type: StatementType, text: string | undefined): boolean {
+  const kind = type === StatementType.SET || type === StatementType.PRAGMA || type === StatementType.CALL
+  return kind && (text === undefined || /profil/i.test(text))
+}
+
+/**
  * The column types of a prepared statement. Null where DuckDB does not know
  * them until the statement is run: a PIVOT takes its columns from the data,
  * and a parameter without a value has no type. The library throws for those.
@@ -658,9 +669,60 @@ function literal(text: string): string {
   return `'${text.replaceAll("'", "''")}'`
 }
 
-/** DuckDB compares database names without regard to case. */
-function sameName(a: string, b: string): boolean {
-  return a.toLowerCase() === b.toLowerCase()
+/** A setting's name and its value, null when it has none, as `sharedState` lists them. */
+type SettingValue = [string, string | null]
+
+/**
+ * A setting's value as DuckDB takes it, which is not always as it shows it: a name in any case, and
+ * ASC for the ASCENDING that default_order is shown as until it is first set. Paths are as written.
+ */
+function settingValue(name: string, value: string): string {
+  if (name === 'file_search_path' || name === 'home_directory') return value
+  return value.toUpperCase().replace(/^(ASC|DESC)ENDING$/, '$1')
+}
+
+/**
+ * Throws, saying which and how to put it back, when one of the settings a result was produced
+ * under has another value now. One that is not there now came with an extension and is left be.
+ */
+function refuseChangedSetting(before: SettingValue[], now: SettingValue[]): void {
+  const values = new Map(now)
+  const same = (name: string, a: string | null, b: string | null): boolean =>
+    a === b || (a !== null && b !== null && settingValue(name, a) === settingValue(name, b))
+  const shown = (value: string | null): string => (value === null ? 'nothing' : literal(value))
+  for (const [name, value] of before) {
+    if (!values.has(name) || same(name, value, values.get(name) ?? null)) continue
+    throw new Error(
+      `This result was produced with ${name} set to ${shown(value)}, and it is now ${shown(values.get(name) ?? null)}. ` +
+        `Run ${value === null ? `RESET ${name}` : `SET ${name} = ${literal(value)}`} in this query window, ` +
+        'or run the query again, before saving it as Parquet.'
+    )
+  }
+}
+
+/**
+ * Throws when a name that stood for a database as the result was produced stands for another
+ * one now: one detached and another attached under its name, which the query would read in its
+ * place. One that is not attached now cannot be read, and is left for the query to fail on.
+ */
+function refuseChangedDatabase(before: [string, string][], now: [string, string][]): void {
+  const databases = new Map(now.map(([name, what]) => [foldName(name), what]))
+  for (const [name, what] of before) {
+    const current = databases.get(foldName(name))
+    if (current === undefined || current === what) continue
+    throw new Error(
+      `Since this result was produced, the database ${name} has been detached and another attached under its name, ` +
+        'which the query would read in its place if it reads from it. Run the query again before saving it as Parquet.'
+    )
+  }
+}
+
+/**
+ * The entry of `list` that has the name `name`: the one spelled exactly so if
+ * there is one, else one DuckDB takes for the same name.
+ */
+function byName<T>(list: T[], nameOf: (entry: T) => string, name: string): T | undefined {
+  return list.find((entry) => nameOf(entry) === name) ?? list.find((entry) => sameName(nameOf(entry), name))
 }
 
 /**
@@ -706,6 +768,9 @@ function describeError(error: unknown): string {
 
 /** Words that start a statement that ends a transaction, and does nothing else. */
 const TRANSACTION_ENDS = new Set(['commit', 'rollback', 'abort', 'end'])
+
+/** Words that start a statement that commits a transaction. */
+const TRANSACTION_COMMITS = new Set(['commit', 'end'])
 
 /** Whether a script has statements, and each of them ends a transaction. */
 function endsTransactionOnly(batches: { sql: string }[]): boolean {
@@ -990,6 +1055,30 @@ interface AttachedDatabase {
  */
 const UNLISTED_OPTIONS = /\b(default_table|recovery_mode)\b/gi
 
+/**
+ * The settings, other than the time zone, under which the same query can give other rows, in
+ * another order, under other names, or read another file: a result is saved as Parquet only
+ * while they are as they were when it was produced. Named as DuckDB lists them. Some hold for
+ * every connection of the database, so another query window can change them.
+ */
+const RESULT_SETTINGS = [
+  'Calendar',
+  'binary_as_string',
+  'default_collation',
+  'default_null_order',
+  'default_order',
+  'disable_timestamptz_casts',
+  'enable_geoparquet_conversion',
+  'file_search_path',
+  'home_directory',
+  'ieee_floating_point_ops',
+  'integer_division',
+  'order_by_non_integer_literal',
+  'preserve_identifier_case',
+  'preserve_insertion_order',
+  'scalar_subquery_error_on_multiple_rows'
+]
+
 /** The kinds of database file that attaching by path alone opens as they are: DuckDB tells them by their header. */
 const REOPENABLE_TYPES = new Set(['duckdb', 'sqlite'])
 
@@ -1061,7 +1150,14 @@ export class EngineSession {
   private readonly temporaryMacros = new WeakMap<DuckDBConnection, string[]>()
 
   /** Tabs whose connection is writing profiles for actual plans: the file, and the settings to put back. */
-  private readonly profiling = new Map<string, { path: string; mode: string | null; output: string }>()
+  private readonly profiling = new Map<string, { path: string; mode: string | null; output: string; coverage: string | null }>()
+  /**
+   * The user's profiling switch on each connection, as last read or set: the enable_profiling setting, null
+   * when off. Forgotten when a statement of the user's may change it. Kept because asking for it is a query
+   * like any other, and under profiling_coverage = 'all' DuckDB writes a profile even of that one, in the
+   * place of the profile of the user's query; turning the switch off and on again writes none.
+   */
+  private readonly profilingModes = new WeakMap<DuckDBConnection, string | null>()
   /**
    * The folder those files are written in, made when first needed and deleted on close. A profile holds
    * the text of the query, and DuckDB makes its files readable by everyone; on Linux the temporary
@@ -1148,10 +1244,11 @@ export class EngineSession {
     let nextPlanId = 0
     // The database and schema the script is in: undefined when to be found out, null when it cannot be.
     let context: string | null | undefined
-    // And the time zone it is in, and its temporary objects, found out with it: only another kind of
-    // statement can change any of them.
+    // And the time zone it is in, its temporary objects and its variables, found out with it: only
+    // another kind of statement can change any of them.
     let sourceZone: string | null = null
     let temporary: string | null = null
+    let variables: string | null = null
     // Where DuckDB writes what a query really did, when actual plans are asked for.
     let profile: string | null = null
     try {
@@ -1170,7 +1267,20 @@ export class EngineSession {
         if ((await this.currentDatabase(connection)) === null) throw notAttached(this.databaseOf(tabId))
       }
 
-      if (request.plan === 'estimated') {
+      // A cancel that interrupted the question is left to the loop below, which stops at once.
+      if (request.plan === 'estimated' && (await this.inTransaction(connection)) && !run.cancelled) {
+        // A statement that cannot be planned fails, and inside an open transaction that makes DuckDB abort
+        // it: a COMMIT after that throws its changes away. Planning on another connection would not see what
+        // the transaction has made or dropped, nor the window's temporary objects, and the plan could be of
+        // other tables than the script's. So nothing is planned while one is open.
+        status = 'error'
+        const text = (await this.failedTransaction(connection))
+          ? 'The transaction open in this query window has failed, so nothing was planned. Roll it back, and then estimate the plan.'
+          : 'This query window has an open transaction, so nothing was planned: a statement that could not be planned ' +
+            'would make DuckDB abort the transaction, and its changes would be lost. Commit it or roll it back, ' +
+            'and then estimate the plan.'
+        emit({ ...scope, type: 'message', severity: 'error', text })
+      } else if (request.plan === 'estimated') {
         // No statement is executed. One that cannot be planned is reported, and the rest still are.
         let planned = 0
         estimate: for (const batch of batches) {
@@ -1224,6 +1334,9 @@ export class EngineSession {
             awaited = true
           }
         }
+        // Set once DuckDB could not write a statement's profile, or no new file could be made for one:
+        // the rest of the run goes without actual plans, as it says.
+        let plansLost = false
       batchLoop: for (const batch of batches) {
         batchLine = batch.startLine
         if (run.cancelled) {
@@ -1266,11 +1379,7 @@ export class EngineSession {
             // The profiling settings are the user's to change, and DuckDB refuses a format that does not
             // go with the file Querywright has it write to. So a statement that may be changing them is
             // run with the settings as the user has them, and what it leaves is what is put back in the end.
-            const setting =
-              !explained &&
-              this.profiling.has(tabId) &&
-              (prepared.statementType === StatementType.SET || prepared.statementType === StatementType.PRAGMA) &&
-              (text === undefined || /profil/i.test(text))
+            const setting = !explained && this.profiling.has(tabId) && mayChangeProfiling(prepared.statementType, text)
             if (setting) {
               await this.stopProfiling(tabId, connection)
               profile = null
@@ -1284,13 +1393,19 @@ export class EngineSession {
                 context = await this.context(connection)
                 sourceZone = await this.timeZone(connection)
                 temporary = await this.temporaryObjects(connection)
+                variables = await this.variables(connection)
               }
-              if (context !== null && temporary !== null) {
+              // Asked for every query, since another query window can change these meanwhile.
+              const known = context !== null && temporary !== null && variables !== null
+              const shared = known ? await this.sharedState(connection) : null
+              if (context !== null && temporary !== null && variables !== null && shared !== null) {
                 source = {
                   sql: text,
                   context,
                   ...(sourceZone !== null ? { timeZone: sourceZone } : {}),
-                  ...(temporary !== '' ? { temporary } : {})
+                  ...(temporary !== '' ? { temporary } : {}),
+                  ...(variables !== '' ? { variables } : {}),
+                  ...shared
                 }
               }
             } else context = undefined
@@ -1298,8 +1413,19 @@ export class EngineSession {
             if (profile) {
               discard(profile)
               // One that could not be deleted, held open by another program say, is left where it is,
-              // and this statement's profile is written to a file of its own.
-              if (existsSync(profile)) profile = await this.moveProfile(tabId, connection)
+              // and this statement's profile is written to a file of its own. So it is when something
+              // cleaning the temporary folder took the folder away: DuckDB would fail the statement for want
+              // of a place to write its profile, once it had made its change.
+              if (existsSync(profile) || this.profileFolderGone()) {
+                try {
+                  profile = await this.moveProfile(tabId, connection)
+                } catch (error) {
+                  profile = null
+                  plansLost = true
+                  await this.stopProfiling(tabId, connection)
+                  if (!run.cancelled) info(`Actual plans are not available for the rest of this run: ${errorText(error).split('\n')[0]}`)
+                }
+              }
             }
             // Asked now: once the statement is under way its connection answers nothing else. A script may SET it.
             // Where the columns are not known yet, one of them may be a TIMESTAMPTZ.
@@ -1312,6 +1438,13 @@ export class EngineSession {
                 ? [...new Set([...(text ?? batch.sql).matchAll(UNLISTED_OPTIONS)].map((match) => match[1].toLowerCase()))]
                 : []
             const before = unlisted.length > 0 ? await this.databaseOids(connection) : null
+            // DuckDB answers the COMMIT of a failed transaction as if it had committed, and rolls it back.
+            // Asked before, so that the script stops there and says so, as for a statement that failed.
+            const discarding =
+              prepared.statementType === StatementType.TRANSACTION &&
+              text !== undefined &&
+              TRANSACTION_COMMITS.has(firstWord(text)) &&
+              (await this.failedTransaction(connection))
             // The queries just asked of the connection catch what goes wrong with them, so an interrupt that
             // landed on one of them was swallowed there; and a statement that changes data does its work in
             // stream() itself. So the cancel is honoured here, and not first when its result is read.
@@ -1321,19 +1454,63 @@ export class EngineSession {
             }
             // Forgotten before it runs: one that fails part way may still have made or dropped a macro.
             if (mayChangeTemporaryMacros(prepared.statementType, text)) this.temporaryMacros.delete(connection)
-            const result = await this.stoppable(run, connection, () => prepared.stream())
-            let outcome: ResultOutcome = 'whole'
+            if (mayChangeProfiling(prepared.statementType, text)) this.profilingModes.delete(connection)
+            // DuckDB writes a statement's profile once the statement has run, and fails the statement when it
+            // cannot: when the folder is taken away while it runs, say, or the disk is full. What the statement
+            // does is done by then, committed outside a transaction, so it is not reported as failed.
+            let unwritten: unknown = null
+            let result: DuckDBResult | null = null
             try {
-              outcome = await this.emitResult(result, run, scope, nextResultId, emit, info, { source, zone, changing })
-              if (result.returnType === ResultReturnType.QUERY_RESULT) nextResultId++
-            } finally {
-              // A query that DuckDB began after the cancel came, and so was not interrupted, has given no row yet:
-              // closed as it is, its result has DuckDB run all of the query first, on this thread, where nothing
-              // else can happen meanwhile. Interrupted, it is closed at once. Not a statement that changes data,
-              // whose change closing the result commits.
-              if (run.cancelled && !changing) connection.interrupt()
-              // An unread streaming result blocks its connection until closed.
-              result.closeSync()
+              result = await this.stoppable(run, connection, () => prepared.stream())
+            } catch (error) {
+              if (!this.profileUnwritten(tabId, error)) throw error
+              unwritten = error
+            }
+            let outcome: ResultOutcome = 'whole'
+            // Whether the rows of a result were arriving when DuckDB failed to write the profile.
+            let reading = false
+            if (result !== null) {
+              // Read first: once DuckDB has failed it, a result says it is of no kind at all.
+              const query = result.returnType === ResultReturnType.QUERY_RESULT
+              try {
+                outcome = await this.emitResult(result, run, scope, nextResultId, emit, info, { source, zone, changing })
+              } catch (error) {
+                if (!this.profileUnwritten(tabId, error)) throw error
+                unwritten = error
+                reading = query
+              } finally {
+                // A query that DuckDB began after the cancel came, and so was not interrupted, has given no row yet:
+                // closed as it is, its result has DuckDB run all of the query first, on this thread, where nothing
+                // else can happen meanwhile. Interrupted, it is closed at once. Not a statement that changes data,
+                // whose change closing the result commits.
+                if (run.cancelled && !changing) connection.interrupt()
+                // An unread streaming result blocks its connection until closed.
+                result.closeSync()
+              }
+              if (query) nextResultId++
+            }
+            if (unwritten !== null) {
+              // Said of what is so now, as for a change a cancel could not stop below.
+              const kept =
+                prepared.statementType === StatementType.SELECT
+                  ? null
+                  : (await this.inTransaction(connection))
+                    ? 'it is part of the transaction this query window has open'
+                    : 'it is committed'
+              await this.stopProfiling(tabId, connection)
+              profile = null
+              plansLost = true
+              const done = kept === null ? '' : ` What it changes was changed, and ${kept}.`
+              const rows = reading ? ' The grid has only the rows that had arrived.' : ''
+              info(
+                `This statement ran, but DuckDB could not write its actual plan, and gave that as an error: ` +
+                  `${errorText(unwritten).split('\n')[0]}${done}${rows} Actual plans are off for the rest of this run.`
+              )
+            }
+            if (discarding) {
+              throw new Error(
+                'The transaction had failed, so DuckDB rolled it back instead of committing it: none of its changes were kept.'
+              )
             }
             if (before !== null) {
               for (const oid of (await this.databaseOids(connection)) ?? []) {
@@ -1366,7 +1543,13 @@ export class EngineSession {
               awaited = false
               await this.stopProfiling(tabId, connection)
             }
-            if ((explained || settled || setting) && request.plan === 'actual' && !this.profiling.has(tabId) && !run.cancelled) {
+            if (
+              (explained || settled || setting) &&
+              request.plan === 'actual' &&
+              !plansLost &&
+              !this.profiling.has(tabId) &&
+              !run.cancelled
+            ) {
               try {
                 profile = await this.startProfiling(tabId, connection)
                 // After an EXPLAIN ANALYZE of a statement that changes data, DuckDB writes no profile for
@@ -1462,11 +1645,11 @@ export class EngineSession {
       const reserved = unavailable.filter((entry) => entry !== own).map((entry) => entry.name)
       // DuckDB keeps the first three names for itself.
       const taken = new Set(
-        ['system', 'temp', 'main', ...reserved, ...attached.map((database) => database.name)].map((name) => name.toLowerCase())
+        ['system', 'temp', 'main', ...reserved, ...attached.map((database) => database.name)].map(foldName)
       )
       const base = options.alias || own?.name || basename(path, extname(path)) || 'database'
       let name = base
-      for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base}_${n}`
+      for (let n = 2; taken.has(foldName(name)); n++) name = `${base}_${n}`
 
       await connection.run(`ATTACH ${literal(path)} AS ${ident(name)}${options.readOnly ? ' (READ_ONLY)' : ''}`)
       return { name, path: realPath(path), readOnly: options.readOnly, alreadyAttached: false }
@@ -1499,7 +1682,7 @@ export class EngineSession {
    */
   setReadOnly(name: string, readOnly: boolean): Promise<void> {
     return this.admin(async (connection) => {
-      const database = (await this.attachedDatabases(connection)).find((entry) => sameName(entry.name, name))
+      const database = byName(await this.attachedDatabases(connection), (entry) => entry.name, name)
       if (!database) throw new Error(`Database "${name}" is not attached.`)
       if (database.path === null) throw new Error(`"${name}" is not a database file.`)
       if (database.readOnly === readOnly) return
@@ -1598,117 +1781,134 @@ export class EngineSession {
       await this.adminQueue
       const connection = await this.connectionFor(tabId, request.database)
       run.connection = connection
-      await this.rejoin(tabId, connection)
-      if ((await this.currentDatabase(connection)) === null) throw notAttached(this.databaseOf(tabId))
-      // Run somewhere else, the query could read another table of the same name. This also
-      // refuses a window that a detach under way has moved since the save was asked for.
-      const context = await this.context(connection)
-      // DuckDB's names are the same whatever their case, and current_database() echoes the spelling USE
-      // was given: `USE SALES` and the window's own `USE "sales".main` are the same place.
-      if (context === null || !sameName(context, source.context)) {
-        throw new Error(
-          `This result is from ${source.context}, and the query window is now in ${context ?? 'a failed transaction'}. ` +
-            'Go back there, or run the query again, before saving it as Parquet.'
-        )
-      }
-      // Run in another time zone, the same query can give other instants, dates and hours: a TIMESTAMPTZ
-      // written without an offset, a cast to one, and the date or hour of one all depend on it.
-      const zone = source.timeZone === undefined ? null : await this.timeZone(connection)
-      if (source.timeZone !== undefined && zone !== source.timeZone) {
-        throw new Error(
-          `This result was produced in the time zone ${source.timeZone}, and the query window is now in ${zone ?? 'one it cannot say'}. ` +
-            `Run SET TimeZone = '${source.timeZone.replaceAll("'", "''")}' there, or run the query again, before saving it as Parquet.`
-        )
-      }
-      // DuckDB looks for a name among the window's temporary objects first, so one made since under the name
-      // of a table, view or macro the query read would be read in its place; and one the query read that is
-      // gone now leaves another of its name to be read.
-      if ((await this.temporaryObjects(connection)) !== (source.temporary ?? '')) {
-        throw new Error(
-          'Since this result was produced, temporary tables, views or macros have been made, replaced or dropped in this ' +
-            'query window, and the query could now read other ones than it did. Run the query again before saving it as Parquet.'
-        )
-      }
-      if (await this.inTransaction(connection)) {
-        throw new Error('This query window has an open transaction. Commit it or roll it back before saving results as Parquet.')
-      }
-      // On Windows DuckDB takes either slash; elsewhere a backslash is part of a name.
-      const target = process.platform === 'win32' ? part.replaceAll('\\', '/') : part
-      const unreadable = 'This result cannot be saved as Parquet: its query could not be read as one statement.'
-      // The columns of the result, to know which of them Parquet cannot hold as they are.
-      const asked = await connection.extractStatements(source.sql).catch(() => null)
-      if (asked?.count !== 1) throw new Error(unreadable)
-      const query = await asked.prepare(0)
-      let names: string[]
-      let types: DuckDBType[]
-      try {
-        // Where DuckDB cannot say what they are before the query is run, it is saved as it is.
-        types = columnTypes(query) ?? []
-        names = types.map((_, index) => query.columnName(index))
-      } finally {
-        query.destroySync()
-      }
-      // DuckDB writes a HUGEINT to Parquet as a DOUBLE, and so does every sum of BIGINTs lose digits
-      // without a word. Such a column is written as a DECIMAL instead, which keeps them all. A number
-      // of more than 38 digits does not fit one: DuckDB then refuses the cast, and nothing is saved.
-      // Columns are taken by their place, since two of a result may have the same name.
-      const widened = types.some((type) => typeHas(type, WIDE_INTEGER_TYPES))
-      const columns = types.map((type, index) =>
-        typeHas(type, WIDE_INTEGER_TYPES)
-          ? `CAST(#${index + 1} AS ${parquetType(type)}) AS ${ident(names[index])}`
-          : `#${index + 1} AS ${ident(names[index])}`
-      )
-      // The line break ends a comment the query may close with.
-      const select = widened ? `SELECT ${columns.join(', ')} FROM (${source.sql}\n)` : source.sql
-      const extracted = await connection.extractStatements(`COPY (${select}\n) TO ${literal(target)} (FORMAT parquet)`)
-      if (extracted.count !== 1) throw new Error(unreadable)
-      const prepared = await extracted.prepare(0)
-      let rows: number
-      let retyped: RetypedColumn[] = []
-      try {
-        if (run.cancelled) return { rows: 0, cancelled: true }
-        // Read-only, so that a query that changes something, as nextval() does, fails instead of doing it twice.
-        // That does not hold for a temporary sequence, which DuckDB lets a read-only transaction
-        // take from. It cannot be stopped from that, only caught at it: the file would hold
-        // other numbers than the grid shows, so it is not kept.
-        const sequences = await this.temporarySequences(connection)
-        await connection.run('BEGIN TRANSACTION READ ONLY')
-        try {
-          // A cancel that came while the sequences were read or the transaction begun interrupted one of
-          // those, or nothing at all: it must still stop the save before it starts. The ROLLBACK below ends
-          // the transaction, and the part file is deleted.
-          if (run.cancelled) return { rows: 0, cancelled: true }
-          rows = (await this.stoppable(run, connection, () => prepared.run())).rowsChanged
-        } catch (error) {
-          if (!run.cancelled && /read-only mode/i.test(errorText(error))) {
-            throw new Error('This query changes something when it runs, so it cannot be run again to save as Parquet. Save the result as CSV or JSON.')
-          }
-          if (!run.cancelled && widened && /Could not cast value .* to DECIMAL\(38,0\)/.test(errorText(error))) {
-            throw new Error(
-              'A whole number in this result has more than 38 digits, which is more than a Parquet file can hold without losing some of them. ' +
-                'Nothing was saved. Save the result as CSV or JSON.'
-            )
-          }
-          throw error
-        } finally {
-          // From here a cancel has nothing left to stop, and it must not interrupt the ROLLBACK: the
-          // window would be left inside a read-only transaction it never began.
-          run.connection = undefined
-          await connection.run('ROLLBACK').catch(() => {})
-        }
-        if (!run.cancelled && (await this.temporarySequences(connection)) !== sequences) {
+      // The user's own profiling, if they have turned it on, is off throughout: their file would otherwise hold
+      // the profile of the query run again here, or of a lookup around it, in the place of their own query's.
+      return await this.unprofiled(connection, async (): Promise<ExportResult> => {
+        await this.rejoin(tabId, connection)
+        if ((await this.currentDatabase(connection)) === null) throw notAttached(this.databaseOf(tabId))
+        // Run somewhere else, the query could read another table of the same name. This also
+        // refuses a window that a detach under way has moved since the save was asked for.
+        const context = await this.context(connection)
+        // DuckDB's names are the same whatever their case, and current_database() echoes the spelling USE
+        // was given: `USE SALES` and the window's own `USE "sales".main` are the same place.
+        if (context === null || !sameName(context, source.context)) {
           throw new Error(
-            'This query takes from a temporary sequence each time it runs, so run again it gives other numbers than the grid shows. ' +
-              'Nothing was saved, and the sequence has moved on. Save the result as CSV or JSON.'
+            `This result is from ${source.context}, and the query window is now in ${context ?? 'a failed transaction'}. ` +
+              'Go back there, or run the query again, before saving it as Parquet.'
           )
         }
-        if (!run.cancelled) retyped = await this.retypedColumns(connection, target, names, types)
-      } finally {
-        prepared.destroySync()
-      }
-      if (run.cancelled) return { rows: 0, cancelled: true }
-      renameSync(part, path)
-      return { rows, cancelled: false, ...(retyped.length > 0 ? { retyped } : {}) }
+        // Run in another time zone, the same query can give other instants, dates and hours: a TIMESTAMPTZ
+        // written without an offset, a cast to one, and the date or hour of one all depend on it.
+        const zone = source.timeZone === undefined ? null : await this.timeZone(connection)
+        if (source.timeZone !== undefined && zone !== source.timeZone) {
+          throw new Error(
+            `This result was produced in the time zone ${source.timeZone}, and the query window is now in ${zone ?? 'one it cannot say'}. ` +
+              `Run SET TimeZone = '${source.timeZone.replaceAll("'", "''")}' there, or run the query again, before saving it as Parquet.`
+          )
+        }
+        // DuckDB looks for a name among the window's temporary objects first, so one made since under the name
+        // of a table, view or macro the query read would be read in its place; and one the query read that is
+        // gone now leaves another of its name to be read.
+        if ((await this.temporaryObjects(connection)) !== (source.temporary ?? '')) {
+          throw new Error(
+            'Since this result was produced, temporary tables, views or macros have been made, replaced or dropped in this ' +
+              'query window, and the query could now read other ones than it did. Run the query again before saving it as Parquet.'
+          )
+        }
+        // getvariable() reads what the variable holds now, which a later statement of the same script may have set.
+        if ((await this.variables(connection)) !== (source.variables ?? '')) {
+          throw new Error(
+            'Since this result was produced, variables have been set or reset with SET VARIABLE in this query window, ' +
+              'and the query could now give other rows than it did. Run the query again before saving it as Parquet.'
+          )
+        }
+        if (source.settings !== undefined || source.databases !== undefined) {
+          const now = await this.sharedState(connection)
+          if (now === null) throw new Error('The query window cannot say what its settings are now. Run the query again before saving it as Parquet.')
+          if (source.settings !== undefined) refuseChangedSetting(JSON.parse(source.settings), JSON.parse(now.settings))
+          if (source.databases !== undefined) refuseChangedDatabase(JSON.parse(source.databases), JSON.parse(now.databases))
+        }
+        if (await this.inTransaction(connection)) {
+          throw new Error('This query window has an open transaction. Commit it or roll it back before saving results as Parquet.')
+        }
+        // On Windows DuckDB takes either slash; elsewhere a backslash is part of a name.
+        const target = process.platform === 'win32' ? part.replaceAll('\\', '/') : part
+        const unreadable = 'This result cannot be saved as Parquet: its query could not be read as one statement.'
+        // The columns of the result, to know which of them Parquet cannot hold as they are.
+        const asked = await connection.extractStatements(source.sql).catch(() => null)
+        if (asked?.count !== 1) throw new Error(unreadable)
+        const query = await asked.prepare(0)
+        let names: string[]
+        let types: DuckDBType[]
+        try {
+          // Where DuckDB cannot say what they are before the query is run, it is saved as it is.
+          types = columnTypes(query) ?? []
+          names = types.map((_, index) => query.columnName(index))
+        } finally {
+          query.destroySync()
+        }
+        // DuckDB writes a HUGEINT to Parquet as a DOUBLE, and so does every sum of BIGINTs lose digits
+        // without a word. Such a column is written as a DECIMAL instead, which keeps them all. A number
+        // of more than 38 digits does not fit one: DuckDB then refuses the cast, and nothing is saved.
+        // Columns are taken by their place, since two of a result may have the same name.
+        const widened = types.some((type) => typeHas(type, WIDE_INTEGER_TYPES))
+        const columns = types.map((type, index) =>
+          typeHas(type, WIDE_INTEGER_TYPES)
+            ? `CAST(#${index + 1} AS ${parquetType(type)}) AS ${ident(names[index])}`
+            : `#${index + 1} AS ${ident(names[index])}`
+        )
+        // The line break ends a comment the query may close with.
+        const select = widened ? `SELECT ${columns.join(', ')} FROM (${source.sql}\n)` : source.sql
+        const extracted = await connection.extractStatements(`COPY (${select}\n) TO ${literal(target)} (FORMAT parquet)`)
+        if (extracted.count !== 1) throw new Error(unreadable)
+        const prepared = await extracted.prepare(0)
+        let rows: number
+        let retyped: RetypedColumn[] = []
+        try {
+          if (run.cancelled) return { rows: 0, cancelled: true }
+          // Read-only, so that a query that changes something, as nextval() does, fails instead of doing it twice.
+          // That does not hold for a temporary sequence, which DuckDB lets a read-only transaction
+          // take from. It cannot be stopped from that, only caught at it: the file would hold
+          // other numbers than the grid shows, so it is not kept.
+          const sequences = await this.temporarySequences(connection)
+          await connection.run('BEGIN TRANSACTION READ ONLY')
+          try {
+            // A cancel that came while the sequences were read or the transaction begun interrupted one of
+            // those, or nothing at all: it must still stop the save before it starts. The ROLLBACK below ends
+            // the transaction, and the part file is deleted.
+            if (run.cancelled) return { rows: 0, cancelled: true }
+            rows = (await this.stoppable(run, connection, () => prepared.run())).rowsChanged
+          } catch (error) {
+            if (!run.cancelled && /read-only mode/i.test(errorText(error))) {
+              throw new Error('This query changes something when it runs, so it cannot be run again to save as Parquet. Save the result as CSV or JSON.')
+            }
+            if (!run.cancelled && widened && /Could not cast value .* to DECIMAL\(38,0\)/.test(errorText(error))) {
+              throw new Error(
+                'A whole number in this result has more than 38 digits, which is more than a Parquet file can hold without losing some of them. ' +
+                  'Nothing was saved. Save the result as CSV or JSON.'
+              )
+            }
+            throw error
+          } finally {
+            // From here a cancel has nothing left to stop, and it must not interrupt the ROLLBACK: the
+            // window would be left inside a read-only transaction it never began.
+            run.connection = undefined
+            await connection.run('ROLLBACK').catch(() => {})
+          }
+          if (!run.cancelled && (await this.temporarySequences(connection)) !== sequences) {
+            throw new Error(
+              'This query takes from a temporary sequence each time it runs, so run again it gives other numbers than the grid shows. ' +
+                'Nothing was saved, and the sequence has moved on. Save the result as CSV or JSON.'
+            )
+          }
+          if (!run.cancelled) retyped = await this.retypedColumns(connection, target, names, types)
+        } finally {
+          prepared.destroySync()
+        }
+        if (run.cancelled) return { rows: 0, cancelled: true }
+        renameSync(part, path)
+        return { rows, cancelled: false, ...(retyped.length > 0 ? { retyped } : {}) }
+      })
     } catch (error) {
       if (run.cancelled) return { rows: 0, cancelled: true }
       throw error
@@ -2193,9 +2393,48 @@ export class EngineSession {
     })
   }
 
+  /**
+   * Closes every query window's connection, which rolls back what each had left open. For
+   * shutting down, once nothing is running in them and no attach, detach or USE is under way.
+   */
+  closeTabs(): void {
+    for (const tabId of [...this.connections.keys()]) this.dropConnection(tabId)
+  }
+
+  /**
+   * Writes what was committed in each database file that is open read-write into the file itself,
+   * so that none of it is left only in the file's .wal. One at a time, with `progress` called before
+   * and after each, since a large one can take minutes. On a connection of its own: the utility
+   * connection may be opening another database meanwhile, which DuckDB cannot be stopped in, and
+   * one database does not wait for another to open. One that cannot be written now is left to
+   * closing, which writes each database out as it closes it. Never rejects.
+   */
+  async checkpointAll(progress: () => void = () => undefined): Promise<void> {
+    let connection: DuckDBConnection | undefined
+    try {
+      connection = await this.instance.connect()
+      for (const database of await this.attachedDatabases(connection)) {
+        // Only DuckDB's own files have a .wal; a database it cannot write to has nothing to write.
+        if (database.readOnly || database.path === null || database.type.toLowerCase() !== 'duckdb') continue
+        progress()
+        try {
+          await connection.run(`CHECKPOINT ${ident(database.name)}`)
+        } catch (error) {
+          // Detached meanwhile, or its drive is gone: the rest are still written.
+          console.error(`Could not write "${database.name}" out of its .wal file:`, error)
+        }
+        progress()
+      }
+    } catch (error) {
+      console.error('Could not write the databases out of their .wal files:', error)
+    } finally {
+      connection?.closeSync()
+    }
+  }
+
   close(): void {
     try {
-      for (const tabId of [...this.connections.keys()]) this.dropConnection(tabId)
+      this.closeTabs()
       this.utilityConnection?.closeSync()
       this.utilityConnection = undefined
       this.clock?.connection.closeSync()
@@ -2280,6 +2519,54 @@ export class EngineSession {
         }
         const all = [...objects, ...macros].sort()
         return all.length > 0 ? JSON.stringify(all) : ''
+      })
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * What the connection's variables, set with SET VARIABLE, hold: '' when it has none, null when it
+   * cannot say. A digest, since a variable may hold a long list and this goes with every result.
+   * Unprofiled, for the reason `temporaryObjects` gives.
+   */
+  private async variables(connection: DuckDBConnection): Promise<string | null> {
+    try {
+      // DuckDB's own function, named in full, and sorted here, for the reasons `temporaryObjects` gives.
+      const reader = await this.unprofiled(connection, () =>
+        connection.runAndReadAll('SELECT name, value, type FROM system.main.duckdb_variables()')
+      )
+      const all = (reader.getRowsJson() as Json[][]).map((row) => JSON.stringify(row)).sort()
+      return all.length > 0 ? createHash('sha256').update(JSON.stringify(all)).digest('base64') : ''
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * What a query depends on that another query window can change as well as this one: the settings
+   * of RESULT_SETTINGS, some of which hold for every connection, and what each attached name stands
+   * for, which a window can detach and attach another file under. A database is known by its file,
+   * so that one opened again from the same file, as Reopen does, is still the same; and one in
+   * memory by DuckDB's number for it. Null when the connection cannot say. Unprofiled, for the
+   * reason `temporaryObjects` gives.
+   */
+  private async sharedState(connection: DuckDBConnection): Promise<{ settings: string; databases: string } | null> {
+    try {
+      return await this.unprofiled(connection, async () => {
+        // Picked out here, as the queries name nothing but DuckDB's own functions, for the reason `context` gives.
+        const rows = async (sql: string): Promise<Json[][]> => (await connection.runAndReadAll(sql)).getRowsJson() as Json[][]
+        const settings = (await rows('SELECT name, value FROM system.main.duckdb_settings()')).filter(([name]) =>
+          RESULT_SETTINGS.includes(String(name))
+        ) as SettingValue[]
+        // The system and temporary catalogs cannot be detached, and the temporary one is the connection's own.
+        const databases = (await rows('SELECT database_name, database_oid, path, type FROM system.main.duckdb_databases()'))
+          .filter(([name]) => name !== 'system' && name !== 'temp')
+          .map(([name, oid, path, type]): [string, string] => [
+            String(name),
+            typeof path === 'string' && path !== '' ? `${String(type)} ${path}` : `#${String(oid)}`
+          ])
+        return { settings: JSON.stringify(settings), databases: JSON.stringify(databases) }
       })
     } catch {
       return null
@@ -2417,21 +2704,25 @@ export class EngineSession {
   }
 
   /** The plan DuckDB gives for one statement, as JSON. The statement is not run. */
-  private async explain(connection: DuckDBConnection, sql: string): Promise<string> {
-    // Run as a string, anything after the first statement would be executed. So check there is one only.
-    const extracted = await connection.extractStatements(`EXPLAIN (FORMAT JSON) ${sql}`)
-    if (extracted.count !== 1) throw new Error('This could not be read as one statement.')
-    const prepared = await extracted.prepare(0)
-    try {
-      const rows = (await prepared.runAndReadAll()).getRowsJson() as CellValue[][]
-      // Which plans come back depends on the explain_output setting.
-      const row =
-        rows.find(([key]) => key === 'physical_plan') ?? rows.find(([key]) => key === 'logical_opt') ?? rows[0]
-      if (!row || typeof row[1] !== 'string') throw new Error('DuckDB did not return a plan for this statement.')
-      return row[1]
-    } finally {
-      prepared.destroySync()
-    }
+  private explain(connection: DuckDBConnection, sql: string): Promise<string> {
+    // Unprofiled: under profiling_coverage = 'all' DuckDB writes a profile of an EXPLAIN too, in a file of
+    // the user's. Prepared unprofiled as well, since DuckDB settles at that point whether it is profiled.
+    return this.unprofiled(connection, async () => {
+      // Run as a string, anything after the first statement would be executed. So check there is one only.
+      const extracted = await connection.extractStatements(`EXPLAIN (FORMAT JSON) ${sql}`)
+      if (extracted.count !== 1) throw new Error('This could not be read as one statement.')
+      const prepared = await extracted.prepare(0)
+      try {
+        const rows = (await prepared.runAndReadAll()).getRowsJson() as CellValue[][]
+        // Which plans come back depends on the explain_output setting.
+        const row =
+          rows.find(([key]) => key === 'physical_plan') ?? rows.find(([key]) => key === 'logical_opt') ?? rows[0]
+        if (!row || typeof row[1] !== 'string') throw new Error('DuckDB did not return a plan for this statement.')
+        return row[1]
+      } finally {
+        prepared.destroySync()
+      }
+    })
   }
 
   /**
@@ -2443,38 +2734,74 @@ export class EngineSession {
     // An earlier run may not have been able to put the settings back.
     await this.stopProfiling(tabId, connection)
     if (this.profiling.has(tabId)) throw new Error('the settings of this query window cannot be changed right now.')
-    // As VALUES, for which DuckDB writes no profile: the user's own profiling may be on, and its file is theirs.
-    const reader = await connection.runAndReadAll(
-      "VALUES (system.main.current_setting('enable_profiling'), system.main.current_setting('profiling_output'))"
-    )
-    const [mode, output] = reader.getRowsJson()[0] as CellValue[]
-    const path = this.profilePath()
-    this.profiling.set(tabId, { path, mode: typeof mode === 'string' ? mode : null, output: typeof output === 'string' ? output : '' })
+    // The user's own profiling may be on, and its file is theirs. Their switch is turned off first, which
+    // DuckDB writes no profile of: under profiling_coverage = 'all' it would write one even of the VALUES
+    // that reads the other settings, in the place of the profile of the user's last query.
+    const mode = await this.profilingMode(connection)
+    if (mode !== null) await connection.run('RESET enable_profiling')
+    this.profilingModes.delete(connection)
+    let path: string
+    try {
+      const reader = await connection.runAndReadAll(
+        "VALUES (system.main.current_setting('profiling_output'), system.main.current_setting('profiling_coverage'))"
+      )
+      const [output, coverage] = reader.getRowsJson()[0] as CellValue[]
+      path = this.profilePath()
+      this.profiling.set(tabId, {
+        path,
+        mode,
+        output: typeof output === 'string' ? output : '',
+        coverage: typeof coverage === 'string' ? coverage : null
+      })
+    } catch (error) {
+      // Nothing else has been changed yet.
+      if (mode !== null) await connection.run(`SET enable_profiling = ${literal(mode)}`).catch(() => undefined)
+      throw error
+    }
     // The user's own file may not go with JSON, which DuckDB refuses; so the file is let go of first.
     await connection.run('RESET profiling_output')
+    // Under 'all', the queries Querywright asks between the user's statements, and the SETs here and in
+    // `moveProfile`, would each have a profile written, and that would be shown as a statement's plan.
+    await connection.run("SET profiling_coverage = 'select'")
     await connection.run("SET enable_profiling = 'json'")
     await connection.run(`SET profiling_output = ${literal(path.replaceAll('\\', '/'))}`)
+    this.profilingModes.set(connection, 'json')
     return path
   }
 
   /**
    * Has DuckDB write the profiles of the tab's connection to a new file, and
-   * gives its path; null when the setting cannot be changed. For when the file
-   * it wrote to could not be deleted, which leaves that file behind.
+   * gives its path. For when the file it wrote to could not be deleted, which
+   * leaves that file behind, or its folder has been taken away. Throws when
+   * the file cannot be made or the setting cannot be changed.
    */
-  private async moveProfile(tabId: string, connection: DuckDBConnection): Promise<string | null> {
+  private async moveProfile(tabId: string, connection: DuckDBConnection): Promise<string> {
     const profiling = this.profiling.get(tabId)
-    if (!profiling) return null
-    let path: string
-    try {
-      // Inside the try: a temporary folder that cannot be written to makes this throw.
-      path = this.profilePath()
-      await connection.run(`SET profiling_output = ${literal(path.replaceAll('\\', '/'))}`)
-    } catch {
-      return null
-    }
+    if (!profiling) throw new Error('actual plans are not being taken in this query window.')
+    // A temporary folder that cannot be written to makes this throw.
+    const path = this.profilePath()
+    await connection.run(`SET profiling_output = ${literal(path.replaceAll('\\', '/'))}`)
     profiling.path = path
     return path
+  }
+
+  /**
+   * Whether the folder of profiles is gone, or is not the one made, as after something cleaning the
+   * temporary folder took it away. DuckDB would then fail a statement it had run, for want of a place
+   * to write its profile.
+   */
+  private profileFolderGone(): boolean {
+    return !this.profileFolder || !isOwnFolder(this.profileFolder)
+  }
+
+  /**
+   * Whether DuckDB failed a statement only for want of writing its profile, which it writes once the
+   * statement has run: the statement did what it does, and only its plan is missing. The error names
+   * the file, whose name is the tab's alone.
+   */
+  private profileUnwritten(tabId: string, error: unknown): boolean {
+    const profiling = this.profiling.get(tabId)
+    return profiling !== undefined && errorText(error).includes(basename(profiling.path))
   }
 
   /**
@@ -2492,6 +2819,12 @@ export class EngineSession {
       before.mode !== null
         ? connection.run(`SET enable_profiling = ${literal(before.mode)}`)
         : connection.run('RESET enable_profiling')
+    // Last: a coverage of 'all' put back any sooner would have DuckDB write a profile of the SETs after it.
+    const restoreCoverage = (): Promise<unknown> =>
+      before.coverage !== null
+        ? connection.run(`SET profiling_coverage = ${literal(before.coverage)}`)
+        : connection.run('RESET profiling_coverage')
+    this.profilingModes.delete(connection)
     try {
       // First the file: DuckDB refuses a format that does not go with the file's extension, both
       // when the file is set and when the format is. It takes any file while the format is
@@ -2504,6 +2837,7 @@ export class EngineSession {
         await connection.run(`SET profiling_output = ${literal(before.output)}`)
       }
       await restoreMode()
+      await restoreCoverage()
     } catch {
       try {
         // In a failed transaction nothing can be set, and this fails as well: it is left for the
@@ -2511,10 +2845,13 @@ export class EngineSession {
         // having actual plans ever again; so the switch alone is put back, and the file let go of.
         await connection.run('RESET profiling_output')
         await restoreMode()
+        // Not a reason to keep the tab from having actual plans either.
+        await restoreCoverage().catch(() => undefined)
       } catch {
         return
       }
     }
+    this.profilingModes.set(connection, before.mode)
     this.profiling.delete(tabId)
     discard(before.path)
   }
@@ -2630,29 +2967,50 @@ export class EngineSession {
    * `USE name` alone will not do: DuckDB takes the name for a schema of the
    * current database before it takes it for a database, and the script would
    * then run somewhere other than where its window says.
+   *
+   * A statement that fails inside an open transaction makes DuckDB abort it,
+   * and a COMMIT after that throws its changes away. So what is attached is
+   * read first, with a query that fails only where the transaction has failed
+   * already, and only a USE that will go through is sent.
    */
-  private async switchTo(connection: DuckDBConnection, database: string): Promise<void> {
+  private switchTo(connection: DuckDBConnection, database: string): Promise<void> {
+    // Unprofiled: what is asked here, and the USE, would each have a profile written in a file of the user's
+    // under profiling_coverage = 'all', and a window is moved between runs, from the dropdown.
+    return this.unprofiled(connection, () => this.switchToNow(connection, database))
+  }
+
+  /** What `switchTo` does, with the user's own profiling as it is. */
+  private async switchToNow(connection: DuckDBConnection, database: string): Promise<void> {
     const where = async (): Promise<[string, string]> => {
       const reader = await connection.runAndReadAll('VALUES (system.main.current_database(), system.main.current_schema())')
       const [current, schema] = reader.getRows()[0]
       return [String(current), String(schema)]
     }
-    let before: [string, string] | undefined
-    try {
-      // With the schema named too, the first name can only be a database. Every DuckDB file has a main.
-      await connection.run(`USE ${ident(database)}.main`)
-    } catch {
-      // The name alone must not be tried for a database that is not there: it may be a
-      // schema of the current database, and going there would replace the search path.
-      // A connection that cannot say, as a stranded one, is left to the USE below.
-      // DuckDB's own function, named in full, and the names compared here: see `context`.
-      const attached = await connection.runAndReadAll('SELECT database_name FROM system.main.duckdb_databases()').then(
-        (reader) => reader.getRows().some(([name]) => sameName(String(name), database)),
-        () => undefined
+    // DuckDB's own function, named in full, and the names compared here: see `context`. DuckDB lists
+    // the databases attached now, whatever transaction the connection is in, and a stranded connection
+    // can read them too. One in a failed transaction cannot, and has nothing left to lose.
+    const listed = await connection.runAndReadAll('SELECT database_name, type FROM system.main.duckdb_databases()').then(
+      (reader) => reader.getRows().map(([name, type]) => ({ name: String(name), type: String(type) })),
+      () => undefined
+    )
+    const entry = listed && byName(listed, (attached) => attached.name, database)
+    // The name alone must not be tried for a database that is not there: it may be a
+    // schema of the current database, and going there would replace the search path.
+    if (listed && !entry) throw notAttached(database)
+    // With the schema named too, the first name can only be a database. Every DuckDB file has a main,
+    // which cannot be dropped. A database of another kind, as an attached Postgres one, may have none:
+    // there it is tried only where a USE that fails costs nothing, outside a transaction.
+    const main = !entry || entry.type.toLowerCase() === 'duckdb' || !(await this.inTransaction(connection))
+    let used = false
+    if (main) {
+      used = await connection.run(`USE ${ident(database)}.main`).then(
+        () => true,
+        () => false
       )
-      if (attached === false) throw notAttached(database)
-      // A database of another kind, as an attached Postgres one, may have no main:
-      // then the name alone is all that reaches its default schema.
+    }
+    let before: [string, string] | undefined
+    if (!used) {
+      // The name alone is all that reaches the default schema of a database without a main.
       // Where the connection is now, to go back to; a stranded connection cannot say.
       before = await where().catch(() => undefined)
       await connection.run(`USE ${ident(database)}`)
@@ -2721,7 +3079,7 @@ export class EngineSession {
         const rows = reader.getRows()
         const current = String(rows[0][0])
         // current_database() echoes whatever spelling USE was given; report the attached name instead.
-        const attached = rows.find(([, name]) => sameName(String(name), current))
+        const attached = byName(rows, ([, name]) => String(name), current)
         return attached ? String(attached[1]) : null
       })
     } catch {
@@ -2734,23 +3092,55 @@ export class EngineSession {
    * profiling, if they have turned it on, off meanwhile. DuckDB keeps the
    * profile of the last query only: left on, what is asked of the connection
    * after every run would take the place of the profile of the user's query.
-   * Throws when the connection takes no statements, as in a failed transaction.
+   * Where the switch cannot be turned off, as in a failed transaction, the
+   * query is run all the same, and fails there as it would have.
    *
-   * Needed for a SELECT only. DuckDB writes no profile for a VALUES of
-   * functions, which is why what else is asked of a connection between the
-   * user's queries is written as one.
+   * Under the default profiling_coverage DuckDB writes no profile for a VALUES
+   * of functions, which is why what else is asked of a connection between the
+   * user's queries is written as one; under 'all' it writes one for anything.
    */
   private async unprofiled<T>(connection: DuckDBConnection, task: () => Promise<T>): Promise<T> {
-    const reader = await connection.runAndReadAll(`VALUES (system.main.current_setting('enable_profiling'))`)
-    const mode = reader.getRows()[0][0]
-    if (typeof mode !== 'string') return task()
-    // The switch alone: the file and the other profiling settings stay as the user made them.
-    await connection.run('RESET enable_profiling')
+    let mode: string | null
+    try {
+      mode = await this.profilingMode(connection)
+      // The switch alone: the file and the other profiling settings stay as the user made them. DuckDB
+      // writes no profile of the RESET, nor of the SET that turns the switch on again, whatever the coverage.
+      if (mode !== null) await connection.run('RESET enable_profiling')
+    } catch {
+      return task()
+    }
+    if (mode === null) return task()
+    const on = mode
+    // Off meanwhile: so a lookup made inside this one does not turn the switch on again when it is done.
+    this.profilingModes.set(connection, null)
     try {
       return await task()
     } finally {
-      await connection.run(`SET enable_profiling = ${literal(mode)}`).catch(() => undefined)
+      // Tried twice: a cancel that interrupts the first must not leave the user's profiling off.
+      const restore = (): Promise<unknown> => connection.run(`SET enable_profiling = ${literal(on)}`)
+      await restore()
+        .catch(restore)
+        .then(
+          () => this.profilingModes.set(connection, on),
+          // Then it is asked again next time.
+          () => this.profilingModes.delete(connection)
+        )
     }
+  }
+
+  /**
+   * The connection's enable_profiling setting, null when profiling is off. Asked of the connection only
+   * when not known: a new connection has the default coverage, under which DuckDB writes no profile for a
+   * VALUES, and after a statement of the user's that may have changed it this asks once.
+   */
+  private async profilingMode(connection: DuckDBConnection): Promise<string | null> {
+    const known = this.profilingModes.get(connection)
+    if (known !== undefined) return known
+    const reader = await connection.runAndReadAll(`VALUES (system.main.current_setting('enable_profiling'))`)
+    const value = reader.getRows()[0][0]
+    const mode = typeof value === 'string' ? value : null
+    this.profilingModes.set(connection, mode)
+    return mode
   }
 
   /** Records the connection's current database, if it can be told, and returns the recorded one. */
@@ -2768,13 +3158,30 @@ export class EngineSession {
    */
   private async inTransaction(connection: DuckDBConnection): Promise<boolean> {
     try {
-      // Named in full, so that it is found whatever the search path; and as VALUES, which is not profiled.
+      // Named in full, so that it is found whatever the search path; and as VALUES, which is not profiled
+      // under the default coverage. Unprofiled for 'all': this is asked between runs too.
       const id = async (): Promise<string> =>
         String((await connection.runAndReadAll('VALUES (system.main.txid_current())')).getRows()[0][0])
-      return (await id()) === (await id())
+      return await this.unprofiled(connection, async () => (await id()) === (await id()))
     } catch {
       // A failed transaction refuses everything until it is rolled back.
       return true
+    }
+  }
+
+  /**
+   * Whether the connection is inside a transaction that has failed, which DuckDB
+   * ends with a rollback whether it is told to commit or to roll back. Starts and
+   * ends nothing, and asks nothing that could fail inside a healthy one.
+   */
+  private async failedTransaction(connection: DuckDBConnection): Promise<boolean> {
+    try {
+      // Unprofiled, for the reason `inTransaction` gives.
+      await this.unprofiled(connection, () => connection.runAndReadAll('VALUES (system.main.txid_current())'))
+      return false
+    } catch (error) {
+      // Told by DuckDB's wording, and not by the failure alone: a cancel that interrupts this fails it too.
+      return /Current transaction is aborted/i.test(errorText(error))
     }
   }
 
@@ -2910,7 +3317,8 @@ export class EngineSession {
       if (!connection || searchPath === null || this.stranded.has(tabId)) continue
       try {
         // The path is as DuckDB gave it, with the database in every entry; its first entry is the current schema.
-        await connection.run(`SET search_path = ${literal(searchPath)}`)
+        // Unprofiled, as is everything these tabs are asked, for the reason `switchTo` gives.
+        await this.unprofiled(connection, () => connection.run(`SET search_path = ${literal(searchPath)}`))
       } catch {
         continue
       }
@@ -2936,14 +3344,19 @@ export class EngineSession {
       const kept = entries.filter((entry) => entry.database === undefined || !sameName(entry.database, name))
       if (kept.length === entries.length) continue
       const reset = kept.length > 0 ? `SET search_path = ${literal(kept.map((entry) => entry.text).join(','))}` : 'RESET search_path'
-      await connection.run(reset).catch(() => undefined)
+      await this.unprofiled(connection, () => connection.run(reset)).catch(() => undefined)
     }
   }
 
-  /** The connection's search path as DuckDB writes it, which is empty for one that was never set; null when it cannot say. */
+  /**
+   * The connection's search path as DuckDB writes it, which is empty for one that was never set; null when it
+   * cannot say. Unprofiled: it is asked of every window as a database is detached, between the user's runs.
+   */
   private async searchPath(connection: DuckDBConnection): Promise<string | null> {
     try {
-      const reader = await connection.runAndReadAll(`VALUES (system.main.current_setting('search_path'))`)
+      const reader = await this.unprofiled(connection, () =>
+        connection.runAndReadAll(`VALUES (system.main.current_setting('search_path'))`)
+      )
       const path = reader.getRows()[0][0]
       return typeof path === 'string' ? path : null
     } catch {
