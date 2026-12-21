@@ -1,7 +1,8 @@
 # Builds the installers. Pushing a tag such as v0.1.0 builds all three and
 # attaches them, with their SHA-256 checksums, to a draft release, to be looked
 # over and published by hand. The tag must be the version in package.json and
-# its commit must be on main. Run by hand (Actions > Release > Run workflow) it
+# its commit must be on main. A version with a hyphen, such as 0.1.0-beta.1, is
+# marked as a pre-release. Run by hand (Actions > Release > Run workflow) it
 # only builds them, and keeps them as artifacts of the run.
 #
 # The actions are named by commit, not by a tag that can be moved; the tag each
@@ -113,6 +114,9 @@ jobs:
               exit 1
             fi
           else
-            gh release create "$GITHUB_REF_NAME" --draft --title "Query Workshop ${GITHUB_REF_NAME#v}" --generate-notes
+            flags=(--draft)
+            # A beta must not be shown as the latest release.
+            case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+            gh release create "$GITHUB_REF_NAME" "${flags[@]}" --title "Query Workshop ${GITHUB_REF_NAME#v}" --generate-notes
           fi
           gh release upload "$GITHUB_REF_NAME" installers/* --clobber

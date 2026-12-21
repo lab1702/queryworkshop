@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu } from 'electron'
+import { app, BrowserWindow, Menu, shell } from 'electron'
 import type { MenuItemConstructorOptions } from 'electron'
 import type { AppCommand } from '../shared/protocol'
 
@@ -17,6 +17,16 @@ const CLOSE_QUERY_KEY = process.platform === 'darwin' ? 'Cmd+W' : 'Ctrl+F4'
  */
 const CANCEL_LABEL =
   process.platform === 'darwin' ? '&Cancel Executing Query' : '&Cancel Executing Query (Alt+Break)'
+
+/** The project's page. Its releases are all listed under /releases; /releases/latest leaves out the betas. */
+const PROJECT_URL = 'https://github.com/lab1702/queryworkshop'
+
+/** A Help item that opens a page in the browser. */
+const webLink = (label: string, url: string): MenuItemConstructorOptions => ({
+  label,
+  // Without a browser to open it in there is nothing more to do.
+  click: () => void shell.openExternal(url).catch(() => {})
+})
 
 /** What the Edit menu of a Mac program has below Select All. */
 const MAC_EDIT_ITEMS: MenuItemConstructorOptions[] = [
@@ -166,7 +176,12 @@ export function installMenu(
     ...(process.platform === 'darwin' ? [{ role: 'windowMenu' } as MenuItemConstructorOptions] : []),
     {
       role: 'help',
-      submenu: [{ label: `Query Workshop ${app.getVersion()}`, enabled: false }]
+      submenu: [
+        webLink('&Report a Problem', `${PROJECT_URL}/issues`),
+        webLink('&Downloads and Release Notes', `${PROJECT_URL}/releases`),
+        { type: 'separator' },
+        { label: `Query Workshop ${app.getVersion()}`, enabled: false }
+      ]
     }
   ]
 

@@ -6,8 +6,40 @@ A SQL IDE for DuckDB, for people who are used to SQL Server Management Studio: O
 Explorer on the left, tabbed query windows, F5 to execute, Results and Messages
 underneath, and a status bar that tells you what happened.
 
-Status: early. You can open the app, open or create database files, type a
-query, press F5 and read the grid.
+Status: beta. It is ready to be tried on real work, but keep a copy of any database
+or script you cannot afford to lose.
+
+## Download
+
+The installers are on the [Releases page](https://github.com/lab1702/queryworkshop/releases):
+
+| Platform | File | Notes |
+|---|---|---|
+| Windows (x64) | `QueryWorkshop-<version>-win-x64.exe` | Installs for the current user by default, without administrator rights; it also offers an all-users install, which asks for them |
+| macOS (Apple Silicon) | `QueryWorkshop-<version>-mac-arm64.dmg` | |
+| Linux (x64) | `QueryWorkshop-<version>-linux-x86_64.AppImage` | Make it executable and run it; needs FUSE 2 (`libfuse2`; on Ubuntu 24.04 and later `sudo apt install libfuse2t64`) |
+
+The installers are not signed with a certificate, so the operating system asks
+before running them. On Windows, SmartScreen shows "Windows protected your PC":
+choose More info, then Run anyway. On macOS, try to open the app once (it is
+blocked), then choose Open Anyway under System Settings > Privacy & Security.
+
+## Reporting problems
+
+Please report anything that goes wrong, or that is not what you expected, under
+[Issues](https://github.com/lab1702/queryworkshop/issues); Help > Report a Problem in the app
+goes there too. Say which version you have (it is at the bottom of the Help menu), which
+operating system, and what you did, with the SQL if you can share it. Issues are public, so
+leave out anything private, such as passwords or real data.
+
+## Known limits
+
+- Query Workshop does not update itself or say when there is a new version. Help > Downloads and
+  Release Notes opens the page to look on
+- There are no installers for Intel Macs, or for Windows and Linux on ARM
+- The grid holds at most 200,000 rows of a result; Save Results As Parquet saves all of them
+- Object Explorer does not list temporary tables, views and macros
+- Format SQL upper-cases unquoted names that are also keywords, such as `first` or `key`
 
 ## What works today
 
@@ -271,19 +303,9 @@ push to main that changes `src/`, and committed when it came out different.
 
 `npm run dist` builds the installer for the platform it runs on, into `dist/`.
 DuckDB's library is the one `npm install` fetched for the machine, so each
-installer is built on the kind of machine in its row; the build stops if the
-library for that platform and processor is not in the app.
-
-| Platform | File | Notes |
-|---|---|---|
-| Windows (x64) | `QueryWorkshop-<version>-win-x64.exe` | Installs for the current user by default, without administrator rights; it also offers an all-users install, which asks for them |
-| macOS (Apple Silicon) | `QueryWorkshop-<version>-mac-arm64.dmg` | |
-| Linux (x64) | `QueryWorkshop-<version>-linux-x86_64.AppImage` | Make it executable and run it; needs FUSE 2 (`libfuse2`; on Ubuntu 24.04 and later `sudo apt install libfuse2t64`) |
-
-The installers are not signed with a certificate, so the operating system asks
-before running them. On Windows, SmartScreen shows "Windows protected your PC":
-choose More info, then Run anyway. On macOS, try to open the app once (it is
-blocked), then choose Open Anyway under System Settings > Privacy & Security.
+installer is built on the kind of machine it is for, as listed under
+[Download](#download); the build stops if the library for that platform and
+processor is not in the app.
 
 In the installed app, a relative path in SQL, as in `COPY t TO 'out.csv'`, is
 relative to your home folder. Starting the app a second time brings the window
@@ -295,10 +317,11 @@ that it starts and runs a query; unlike the installers, that build lets the test
 drive it through the Node.js inspector (`--inspect`). `npm run icon` redraws
 `build/icon.png` from `build/icon.svg`.
 
-Pushing a tag such as `v0.1.0` has GitHub Actions build all three and attach
+Pushing a tag such as `v0.1.0-beta.1` has GitHub Actions build all three and attach
 them to a draft release (`.github/workflows/release.yml`), together with
 `SHA256SUMS.txt`, which holds the SHA-256 checksum of each. The tag must be the
-version in `package.json`, on a commit that is on main. To check a download
+version in `package.json`, on a commit that is on main. A version with a hyphen in
+it is marked as a pre-release. To check a download
 against the list, run `sha256sum -c --ignore-missing SHA256SUMS.txt` (on macOS
 `shasum -a 256 --ignore-missing -c SHA256SUMS.txt`) in the folder that holds
 both, or compare what `Get-FileHash` prints in PowerShell. The list names all

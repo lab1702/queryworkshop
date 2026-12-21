@@ -1,7 +1,7 @@
 {
   "name": "queryworkshop",
   "productName": "Query Workshop",
-  "version": "0.1.0",
+  "version": "0.1.0-beta.1",
   "description": "A SQL IDE for DuckDB that feels like SQL Server Management Studio",
   "license": "MIT",
   "author": "Lars Bernhardsson",
