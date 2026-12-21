@@ -1,0 +1,279 @@
+/** What makes writing and running queries smooth, in the real app: going to an error, the Edit menu, grids and tabs. */
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import type { ElectronApplication, Page } from 'playwright-core'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { closeAndRemove, launchApp } from './app'
+
+const root = resolve(__dirname, '../..')
+
+let app: ElectronApplication
+let page: Page
+let userData: string
+let dir: string
+
+const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+/** The lines of the script from the top, which is not the order the editor has them in the page in. */
+const editorText = async (): Promise<string> => {
+  const lines = await page
+    .locator('.monaco-editor .view-lines .view-line')
+    .evaluateAll((all) => all.map((line) => ({ top: line.getBoundingClientRect().top, text: line.textContent ?? '' })))
+  return lines
+    .sort((a, b) => a.top - b.top)
+    .map(({ text }) => text.replaceAll('\u00a0', ' '))
+    .join('\n')
+}
+const messages = () => page.getByTestId('messages')
+
+async function type(sql: string): Promise<void> {
+  await page.locator('.monaco-editor').first().click()
+  await page.keyboard.press('ControlOrMeta+A')
+  await page.keyboard.press('Delete')
+  await page.keyboard.insertText(sql)
+}
+
+async function run(sql: string, outcome = 'Query executed successfully.'): Promise<void> {
+  await type(sql)
+  await page.keyboard.press('F5')
+  await status(outcome)
+}
+
+/** Picks an item of the Edit menu, as the user's click does. */
+async function editMenu(label: string): Promise<void> {
+  await app.evaluate(({ Menu, BrowserWindow }, wanted) => {
+    const edit = Menu.getApplicationMenu()!.items.find((item) => item.role?.toLowerCase() === 'editmenu')!
+    edit.submenu!.items.find((item) => item.label.replace('&', '') === wanted)!.click(undefined, BrowserWindow.getAllWindows()[0], undefined)
+  }, label)
+}
+
+/** The tabs whose names are cut short, among those that start with `start`. */
+async function cutShort(start: string): Promise<string[]> {
+  const all = await page.locator('.doc-tab-name').evaluateAll((elements) =>
+    elements.map((element) => ({ name: element.textContent ?? '', cut: element.scrollWidth > element.clientWidth }))
+  )
+  return all.filter(({ name, cut }) => cut && name.startsWith(start)).map(({ name }) => name)
+}
+
+beforeAll(async () => {
+  userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-everyday-'))
+  app = await launchApp({
+    args: [root],
+    cwd: root,
+    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
+  })
+  page = await app.firstWindow()
+  await page.locator('.monaco-editor').first().waitFor()
+  await status('DuckDB v')
+})
+
+afterAll(() => closeAndRemove(app, userData, dir))
+
+describe('an error', () => {
+  const failed = 'Query completed with errors.'
+
+  it("is gone to from its line, which is the script's own though only a part was run", async () => {
+    await type('-- one\n-- two\nselect *\nfrom nosuch')
+    await page.keyboard.press('Shift+ArrowUp')
+    await page.keyboard.press('Shift+Home')
+    await page.keyboard.press('F5')
+    await status(failed)
+    expect(await messages().innerText()).toContain('LINE 4: from nosuch')
+    // The script has changed since: the line it goes to is still the one that is wrong.
+    await page.locator('.monaco-editor').first().click()
+    await page.keyboard.press('ControlOrMeta+Home')
+    await page.keyboard.insertText('-- zero\n')
+    await messages().getByRole('link', { name: 'LINE 4' }).click()
+    await page.keyboard.insertText('really_')
+    await expect.poll(editorText).toBe('-- zero\n-- one\n-- two\nselect *\nfrom really_nosuch')
+  })
+
+  it('is gone to with the keyboard and by a double click too, with nothing selected there', async () => {
+    await run('select 1;\nselect nope', failed)
+    await messages().getByRole('link').focus()
+    await page.keyboard.press('Enter')
+    await page.keyboard.insertText('a.')
+    await expect.poll(editorText).toBe('select 1;\nselect a.nope')
+    await run('select 1;\nselect nope', failed)
+    await messages().getByText('Binder Error').dblclick({ position: { x: 20, y: 5 } })
+    await page.keyboard.insertText('b.')
+    await expect.poll(editorText).toBe('select 1;\nselect b.nope')
+  })
+
+  it('is brought into view after a long script, and left alone once the user has scrolled', async () => {
+    await run(`create or replace table many(i integer);\n${'insert into many values (1);\n'.repeat(120)}insert into nosuch values (1)`, failed)
+    const body = messages()
+    const inView = (): Promise<boolean> =>
+      body.evaluate((element) => {
+        const box = element.getBoundingClientRect()
+        const error = element.querySelector('.message.is-error')!.getBoundingClientRect()
+        return error.top >= box.top - 1 && error.bottom <= box.bottom + 1
+      })
+    await expect.poll(inView).toBe(true)
+    expect(await body.evaluate((element) => element.scrollTop)).toBeGreaterThan(500)
+
+    await body.evaluate((element) => void (element.scrollTop = 0))
+    await expect.poll(() => body.evaluate((element) => element.scrollTop)).toBe(0)
+    await page.getByRole('tab', { name: 'Results' }).click()
+    await page.getByRole('tab', { name: 'Messages' }).click()
+    expect(await body.evaluate((element) => element.scrollTop)).toBe(0)
+  })
+})
+
+describe('the Edit menu', () => {
+  it('undoes, redoes and deletes in the editor', async () => {
+    await type('select 1')
+    await page.keyboard.insertText(' as gone')
+    await expect.poll(editorText).toBe('select 1 as gone')
+    // Delete takes away what is selected, and nothing where nothing is.
+    await editMenu('Delete')
+    for (let key = 0; key < 8; key++) await page.keyboard.press('Shift+ArrowLeft')
+    await editMenu('Delete')
+    await expect.poll(editorText).toBe('select 1')
+    await editMenu('Undo')
+    await expect.poll(editorText).toBe('select 1 as gone')
+    await editMenu('Redo')
+    await expect.poll(editorText).toBe('select 1')
+  })
+
+  it('shows where it has deleted a selection that began out of view', async () => {
+    await type(Array.from({ length: 200 }, (_, i) => `select ${i + 1};`).join('\n'))
+    await page.keyboard.press('ControlOrMeta+Home')
+    for (let line = 0; line < 60; line++) await page.keyboard.press('Shift+ArrowDown')
+    await editMenu('Delete')
+    await expect.poll(async () => (await editorText()).split('\n')[0]).toBe('select 61;')
+  })
+
+  it('does so in the box of Find for what is typed there, and not for the script', async () => {
+    await type('select 1')
+    await page.keyboard.press('ControlOrMeta+F')
+    const box = page.locator('.find-widget textarea').first()
+    await box.waitFor()
+    await box.fill('')
+    await page.keyboard.type('sel')
+    await expect.poll(() => box.inputValue()).toBe('sel')
+    await editMenu('Undo')
+    await expect.poll(() => box.inputValue()).not.toBe('sel')
+    await editMenu('Redo')
+    await expect.poll(() => box.inputValue()).toBe('sel')
+    await editMenu('Delete')
+    await page.keyboard.press('ControlOrMeta+A')
+    expect(await box.inputValue()).toBe('sel')
+    await editMenu('Delete')
+    await expect.poll(() => box.inputValue()).toBe('')
+    await page.keyboard.press('Escape')
+    await expect.poll(editorText).toBe('select 1')
+  })
+})
+
+describe('several results', () => {
+  const slots = (): Promise<number[]> =>
+    page.locator('.result-slot').evaluateAll((all) => all.map((slot) => Math.round(slot.getBoundingClientRect().height)))
+  const body = (): Promise<{ shown: number; whole: number }> =>
+    page.locator('.results-body').evaluate((element) => ({ shown: element.clientHeight, whole: element.scrollHeight }))
+  const resize = async (key: 'Home' | 'End'): Promise<void> => {
+    await page.getByRole('separator', { name: 'Results height' }).focus()
+    await page.keyboard.press(key)
+  }
+
+  it('share the room of the pane, a small one taking no more than it needs', async () => {
+    // As much room as the window has, which on a small screen is not a lot.
+    await resize('End')
+    await run('select * from range(1000); select * from range(2)')
+    await expect.poll(() => page.locator('.result-slot').count()).toBe(2)
+    const [large, small] = await slots()
+    expect(small).toBeLessThan(120)
+    expect(Math.abs(large - Math.max(260, (await body()).shown - small))).toBeLessThanOrEqual(1)
+
+    await run('select * from range(1000); select * from range(1000)')
+    await expect.poll(async () => (await slots())[1]).toBeGreaterThan(small)
+    const [first, second] = await slots()
+    expect(Math.abs(first - second)).toBeLessThanOrEqual(1)
+    expect(Math.abs(first - Math.max(260, (await body()).shown / 2))).toBeLessThanOrEqual(1)
+  })
+
+  it('scroll in a pane without room, each with 260 pixels', async () => {
+    await resize('Home')
+    await expect.poll(async () => (await slots())[0]).toBe(260)
+    expect(await slots()).toEqual([260, 260])
+    const { shown, whole } = await body()
+    expect(whole).toBeGreaterThan(shown)
+    for (let step = 0; step < 25; step++) await page.keyboard.press('ArrowUp')
+  })
+})
+
+describe('query tabs', () => {
+  it('show a long name whole while there is room for it', async () => {
+    const path = join(dir, 'quarterly-revenue-by-region-and-product-line-2026.sql')
+    writeFileSync(path, 'select 1')
+    await app.evaluate(({ BrowserWindow }, file) => BrowserWindow.getAllWindows()[0].webContents.send('app:openRecent', file, false), path)
+    await expect.poll(() => page.locator('.doc-tab.is-active .doc-tab-name').innerText()).toContain('2026.sql')
+    await page.keyboard.insertText('-- ')
+    await page.locator('.doc-tab.is-active .is-changed').waitFor()
+    expect(await cutShort('quarterly')).toEqual([])
+    await page.keyboard.press('ControlOrMeta+S')
+    await page.locator('.doc-tab.is-active .is-changed').waitFor({ state: 'detached' })
+    await page.locator('.doc-tab.is-active .doc-tab-close').click()
+    await expect.poll(() => page.locator('.doc-tab').count()).toBe(1)
+  })
+})
+
+describe('many query tabs', () => {
+  it('keep names that can be told apart, and their marks', async () => {
+    const path = join(dir, 'a report with quite a long name for a tab, on quarterly revenue in the north.sql')
+    writeFileSync(path, 'select 1')
+    for (let i = 0; i < 12; i++) await page.keyboard.press('ControlOrMeta+N')
+    await expect.poll(() => page.locator('.doc-tab').count()).toBe(13)
+    expect(await cutShort('SQLQuery')).toEqual([])
+    // The strip scrolls to the one that is showing.
+    const strip = page.locator('.doc-tabs')
+    expect(await strip.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0)
+
+    await app.evaluate(({ BrowserWindow }, file) => BrowserWindow.getAllWindows()[0].webContents.send('app:openRecent', file, false), path)
+    const tab = page.locator('.doc-tab.is-active [role="tab"]')
+    await expect.poll(() => tab.innerText()).toMatch(/^a report with/)
+    await page.keyboard.insertText('-- ')
+    await expect.poll(() => tab.innerText()).toMatch(/\*$/)
+    // The name is cut short where there is no room for it, and the star after it is not.
+    const { name, end } = await tab.evaluate((element) => {
+      const range = document.createRange()
+      range.selectNodeContents(element.lastChild!)
+      const name = element.querySelector('.doc-tab-name')!
+      return { name: name.scrollWidth - name.clientWidth, end: element.getBoundingClientRect().right - range.getBoundingClientRect().right }
+    })
+    expect(name).toBeGreaterThan(0)
+    expect(end).toBeGreaterThanOrEqual(0)
+    expect(await tab.getAttribute('title')).toBe(`${path}\nUnsaved changes`)
+  })
+
+  it('do not scroll by themselves when a query ends', async () => {
+    const strip = page.locator('.doc-tabs')
+    await type('select sum(hash(range)) from range(300000000)')
+    await page.keyboard.press('F5')
+    await strip.evaluate((element) => void (element.scrollLeft = 0))
+    await status('Query executed successfully.')
+    expect(await strip.evaluate((element) => element.scrollLeft)).toBe(0)
+  })
+
+  it('are all in the list beside the strip, from the mouse and the keyboard', async () => {
+    const list = page.getByRole('button', { name: 'Open queries' })
+    await list.click()
+    const items = page.getByRole('menuitem')
+    expect(await items.count()).toBe(14)
+    expect(await items.last().innerText()).toMatch(/^a report with.*\*$/)
+    expect(await items.last().getAttribute('title')).toMatch(/in the north\.sql$/)
+    // It opens at the one that is showing, and a second click closes it.
+    expect(await items.last().evaluate((element) => element === document.activeElement)).toBe(true)
+    await list.click()
+    await expect.poll(() => page.getByRole('menu').count()).toBe(0)
+    await list.click()
+    await page.keyboard.press('Home')
+    await page.keyboard.press('Enter')
+    await expect.poll(() => page.locator('.doc-tab.is-active').innerText()).toContain('SQLQuery1.sql')
+    // The strip has scrolled to it, and the editor has the keyboard.
+    expect(await page.locator('.doc-tab.is-active').evaluate((element) => element.getBoundingClientRect().left)).toBeGreaterThan(200)
+    await type('select 7')
+    await expect.poll(editorText).toBe('select 7')
+  })
+})

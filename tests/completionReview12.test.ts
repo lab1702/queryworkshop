@@ -288,8 +288,8 @@ describe('a join in brackets', () => {
   })
 
   it('still takes a query in brackets for a subquery', () => {
-    expect(labels('select * from (select 1 as a from orders) x where x.|', 'column')).toEqual([])
-    expect(labels('select * from (values (1)) x where x.|', 'column')).toEqual([])
+    expect(labels('select * from (select 1 as a from orders) x where x.|', 'column')).toEqual(['a'])
+    expect(labels('select * from (values (1)) x where x.|', 'column')).toEqual(['col0'])
     expect(labels('select * from ((select 1 as a) x join customers c on true) where c.|', 'column')).toEqual([
       'id',
       'name'

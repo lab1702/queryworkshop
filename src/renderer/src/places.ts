@@ -1,0 +1,46 @@
+import type { ScriptPlace } from '../../shared/protocol'
+
+const lines = (text: string): string[] => text.split(/\r\n|\r|\n/)
+
+/**
+ * Where a place in the script `before` is in `now`, what the script has become since: an error stays where it was
+ * made, whatever is written above it and below. A line that was itself changed gives the line of the change that
+ * stands where it stood, or the last of them.
+ */
+export function placeNow(place: ScriptPlace, before: string, now: string): ScriptPlace {
+  if (before === now) return place
+  const old = lines(before)
+  const current = lines(now)
+  const index = place.line - 1
+  const most = Math.min(old.length, current.length)
+  let same = 0
+  while (same < most && old[same] === current[same]) same++
+  if (index < same) return place
+  // From the end, over what is not already the same from the start.
+  let sameAtEnd = 0
+  while (sameAtEnd < most - same && old[old.length - 1 - sameAtEnd] === current[current.length - 1 - sameAtEnd]) sameAtEnd++
+  if (index >= old.length - sameAtEnd) return { ...place, line: place.line + current.length - old.length }
+  // Changed on both sides of it, the line can still be there, or what it has become between the same two others.
+  // The one with most of its neighbours is taken, and of several the nearest.
+  let found = -1
+  let foundScore = -1
+  for (let i = same; i < current.length - sameAtEnd; i++) {
+    const neighbours = Number(current[i - 1] === old[index - 1]) + Number(current[i + 1] === old[index + 1])
+    const unchanged = current[i] === old[index]
+    if (!unchanged && neighbours < 2) continue
+    const score = 2 * neighbours + Number(unchanged)
+    if (score > foundScore || (score === foundScore && Math.abs(i - index) < Math.abs(found - index))) {
+      found = i
+      foundScore = score
+    }
+  }
+  if (found !== -1) return { ...place, line: found + 1 }
+  return { line: Math.max(1, Math.min(place.line, current.length - sameAtEnd)), column: place.column }
+}
+
+/** What a message says before, in and after the "LINE 3" that names the line of its place, which is the last one in it. */
+export function aroundLine(text: string, { line }: ScriptPlace): [string, string, string] {
+  const name = `LINE ${line}`
+  const at = text.lastIndexOf(`\n${name}: `) + 1
+  return at === 0 ? [text, '', ''] : [text.slice(0, at), name, text.slice(at + name.length)]
+}

@@ -59,7 +59,7 @@ describe('named windows', () => {
 
   it('still reads every name of a WITH list', () => {
     expect(labels('with a as (select 1), b as (select 2) select * from |', 'alias')).toEqual(['a', 'b'])
-    expect(labels('with w2 as (select 1 x), c as (select 2) select | from w2', 'column')).toEqual([])
+    expect(labels('with w2 as (select 1 x), c as (select 2) select | from w2', 'column')).toEqual(['x'])
   })
 
   it('still reads a WITH list in brackets and after a recursive CTE with USING KEY', () => {

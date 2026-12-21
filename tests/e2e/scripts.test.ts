@@ -410,7 +410,7 @@ describe('a part of a script', () => {
     await selectPart()
     await page.keyboard.press('F5')
     await status('Query completed with errors.')
-    expect(await page.getByTestId('messages').innerText()).toContain('Batch starting at line 5:')
+    expect(await page.getByTestId('messages').innerText()).toContain('LINE 5: select from from')
     await page.locator('.monaco-editor').first().click()
     await selectPart()
     await page.keyboard.press('Shift+Alt+F')

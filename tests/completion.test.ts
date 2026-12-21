@@ -217,7 +217,7 @@ describe('in an expression', () => {
   it('reads tables after the cursor, in WHERE, and through subqueries and table functions', () => {
     expect(labels('select * from orders where |', 'column')).toContain('total')
     expect(labels("select | from read_csv('x.csv') r join customers c on true", 'column')).toEqual(['id', 'name', 'select'])
-    expect(labels('select | from (select 1 as n) sub, customers', 'column')).toEqual(['id', 'name', 'select'])
+    expect(labels('select | from (select 1 as n) sub, customers', 'column')).toEqual(['n', 'id', 'name', 'select'])
     expect(labels('select | from (select 1 as n) sub, customers', 'alias')).toEqual(['sub'])
   })
 
@@ -300,7 +300,7 @@ describe('in an expression', () => {
     expect(labels('with c(a, b) as (select 1, 2) select * from |', 'alias')).toEqual(['c'])
     expect(labels('with r as (select 1), c (a, b) as materialized (select 1, 2) select * from |', 'alias')).toEqual(['r', 'c'])
     // It hides a table of the same name, but not inside its own definition.
-    expect(labels('with orders(a, b) as (select 1, 2) select | from orders', 'column')).toEqual([])
+    expect(labels('with orders(a, b) as (select 1, 2) select | from orders', 'column')).toEqual(['a', 'b'])
     expect(labels('with orders(a, b) as (select | from orders) select 1', 'column')).toContain('total')
     // A call in a select list is no such name.
     expect(labels('select 1, max(id) as m from orders where |', 'alias')).toEqual([])
@@ -338,9 +338,9 @@ describe('in an expression', () => {
   })
 
   it('does not suggest the columns of a table that a WITH name hides', () => {
-    expect(labels('with orders as (select 1 as x) select | from orders', 'column')).toEqual([])
-    expect(labels('with orders as (select 1 as x) select orders.| from orders')).toEqual([])
-    expect(labels('with orders as (select 1 as x) select o.| from orders o')).toEqual([])
+    expect(labels('with orders as (select 1 as x) select | from orders', 'column')).toEqual(['x'])
+    expect(labels('with orders as (select 1 as x) select orders.| from orders')).toEqual(['x'])
+    expect(labels('with orders as (select 1 as x) select o.| from orders o')).toEqual(['x'])
     // Inside its own definition the name still means the real table.
     expect(labels('with orders as (select * from orders where |) select 1', 'column')).toContain('total')
     expect(labels('with recent as (select 1) select | from orders', 'column')).toContain('total')

@@ -402,7 +402,7 @@ it("lists databases, tables and columns, and scripts them, the same whatever ano
   expect(await everything()).toEqual(before)
 })
 
-describe('the line a batch starts at, where only what was selected is run or formatted', () => {
+describe('the line of an error, where only what was selected is run or formatted', () => {
   // Lines 5 to 7 of the script, and after them lines 20 to 22.
   const sql = 'select 1\nGO\nselect from from\nGO\nselect 2\nGO\nselect from from'
   const pieces = [
@@ -410,16 +410,22 @@ describe('the line a batch starts at, where only what was selected is run or for
     { line: 5, script: 20 }
   ]
 
-  it("is the script's line in the error of a run", async () => {
-    expect(messages(await run(sql, 'tab', { pieces }), 'error')).toEqual([expect.stringMatching(/^Batch starting at line 7:\n/)])
+  it("is the script's in the error of a run", async () => {
+    expect(messages(await run(sql, 'tab', { pieces }), 'error')).toEqual([expect.stringMatching(/\nLINE 7: select from from\n/)])
     const second = sql.replace('select from from', 'select 3')
-    expect(messages(await run(second, 'tab', { pieces }), 'error')).toEqual([expect.stringMatching(/^Batch starting at line 22:\n/)])
-    expect(messages(await run(sql), 'error')).toEqual([expect.stringMatching(/^Batch starting at line 3:\n/)])
+    expect(messages(await run(second, 'tab', { pieces }), 'error')).toEqual([expect.stringMatching(/\nLINE 22: select from from\n/)])
+    expect(messages(await run(sql), 'error')).toEqual([expect.stringMatching(/\nLINE 3: select from from\n/)])
+  })
+
+  it('is that of its batch where the error names no line', async () => {
+    const failing = sql.replace('select from from', "select error('no')")
+    expect(messages(await run(failing, 'tab', { pieces }), 'error')).toEqual([expect.stringMatching(/^Batch starting at line 7:\n/)])
   })
 
   it("is the script's line in what could not be formatted", async () => {
     const { problems } = await session.format(sql, pieces)
     expect(problems).toEqual([expect.stringMatching(/^Batch starting at line 7: /), expect.stringMatching(/^Batch starting at line 22: /)])
+    expect(problems[1]).toContain('\nLINE 22: select from from\n')
     expect((await session.format(sql)).problems[0]).toMatch(/^Batch starting at line 3: /)
   })
 })

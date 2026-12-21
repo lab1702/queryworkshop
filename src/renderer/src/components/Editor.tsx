@@ -6,9 +6,11 @@ import 'monaco-editor/languages/definitions/sql/register.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
 import { complete } from '../../../shared/completion'
 import type { CompletionKind } from '../../../shared/completion'
-import type { CatalogDatabase, FormatResult, PieceLine, Vocabulary } from '../../../shared/protocol'
+import type { CatalogDatabase, FormatResult, PieceLine, ScriptPlace, Vocabulary } from '../../../shared/protocol'
 import { scanSql } from '../../../shared/tokens'
-import { SELECT_ALL_EVENT } from '../keys'
+import { EDIT_EVENT, SELECT_ALL_EVENT } from '../keys'
+import type { EditCommand } from '../keys'
+import { placeNow } from '../places'
 import { keepUnkeptSql, loadSql, saveSql, stageSql, unstageSql } from '../state'
 import { currentTheme, editorTheme, onForcedColorsChange, onThemeChange } from '../theme'
 
@@ -20,6 +22,8 @@ self.MonacoEnvironment = {
 export interface RunText {
   sql: string
   pieces?: PieceLine[]
+  /** The whole script it is from. */
+  script?: string
 }
 
 export interface EditorHandle {
@@ -34,6 +38,11 @@ export interface EditorHandle {
    */
   format(): void
   focus(): void
+  /**
+   * Puts the cursor at a place in the script, for the user to go on from. `script` is the text the place
+   * was in, where that is known: the text may have changed since.
+   */
+  goTo(place: ScriptPlace, script: string | undefined): void
   /** A tab's text as it is now, and a mark for `markSaved` to say that this is what was saved. */
   snapshot(tabId: string): { text: string; version: number | null }
   /** Says the text `snapshot` returned is now what the tab's file holds. */
@@ -122,7 +131,7 @@ export function selectedText(
   if (ranges.length === 0) return { sql: model.getValue() }
   let line = 1
   const pieces = ranges.map((range) => {
-    const piece = { line, script: range.startLineNumber }
+    const piece = { line, script: range.startLineNumber, ...(range.startColumn > 1 ? { column: range.startColumn } : {}) }
     line += range.endLineNumber - range.startLineNumber + 1
     return piece
   })
@@ -287,11 +296,22 @@ export function Editor(props: Props) {
     getRunText() {
       const editor = editorRef.current
       const model = editor?.getModel()
-      return editor && model ? selectedText(model, editor.getSelections() ?? []) : { sql: '' }
+      return editor && model ? { ...selectedText(model, editor.getSelections() ?? []), script: model.getValue() } : { sql: '' }
     },
     format,
     focus() {
       editorRef.current?.focus()
+    },
+    goTo(place, script) {
+      const editor = editorRef.current
+      const model = editor?.getModel()
+      if (!editor || !model) return
+      const { line, column } = script === undefined ? place : placeNow(place, script, model.getValue())
+      const position = model.validatePosition({ lineNumber: line, column })
+      // Nothing is selected: F5 would then run the one word the error is at.
+      editor.setPosition(position)
+      editor.revealPositionInCenterIfOutsideViewport(position)
+      editor.focus()
     },
     snapshot(tabId) {
       const model = monaco.editor.getModel(modelUri(tabId))
@@ -386,7 +406,7 @@ export function Editor(props: Props) {
             insertTextRules: item.snippet ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
             detail: item.detail,
             filterText: lower ? item.label.toLowerCase() : item.label.toUpperCase(),
-            // Columns of the tables in the query first, keywords last.
+            // What fits the place best first: see `RANK`.
             sortText: `${item.rank}${item.label.toLowerCase()}`,
             range
           }))
@@ -439,8 +459,26 @@ export function Editor(props: Props) {
       event.preventDefault()
       editor.setSelection(model.getFullModelRange())
     }
+    // Edit > Undo, Redo and Delete, for the same text: Monaco hears of these only by their keys.
+    const onEdit = (event: Event): void => {
+      if (!editor.getModel() || !(event.target as Element).matches(TEXT_INPUT)) return
+      event.preventDefault()
+      const command = (event as CustomEvent<EditCommand>).detail
+      if (command !== 'delete') {
+        editor.trigger('menu', command, null)
+        return
+      }
+      const selected = (editor.getSelections() ?? []).filter((selection) => !selection.isEmpty())
+      if (selected.length === 0) return
+      editor.pushUndoStop()
+      editor.executeEdits('menu', selected.map((range) => ({ range, text: '' })))
+      editor.pushUndoStop()
+      // As the Delete key does: where a long selection began may be out of view.
+      editor.revealPosition(editor.getPosition()!)
+    }
     const host = hostRef.current!
     host.addEventListener(SELECT_ALL_EVENT, onSelectAll)
+    host.addEventListener(EDIT_EVENT, onEdit)
 
     window.addEventListener('beforeunload', flushSaves)
     // Monaco has one theme for all its editors, so it is set as a whole when the window's changes,
@@ -452,6 +490,7 @@ export function Editor(props: Props) {
       stopTheme()
       stopForced()
       host.removeEventListener(SELECT_ALL_EVENT, onSelectAll)
+      host.removeEventListener(EDIT_EVENT, onEdit)
       window.removeEventListener('beforeunload', flushSaves)
       flushSaves()
       for (const formatter of formatters) formatter.dispose()

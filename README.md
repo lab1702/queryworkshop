@@ -119,8 +119,10 @@ leave out anything private, such as passwords or real data.
   the query (and after `alias.`), of the table that `ALTER TABLE`, `CREATE INDEX` or `COPY` names,
   and after `excluded.` in `ON CONFLICT DO UPDATE`, schemas and databases after a dot, DuckDB's functions and
   keywords, and your own macros, written with their schema when they are not in the main schema
-  of the window's database, and with their database too when they are in another database. Tab
-  takes a suggestion; Enter always starts a new line
+  of the window's database, and with their database too when they are in another database. It also
+  knows the columns of a query in `WITH` or in a subquery, from its select list. What fits where the
+  cursor is comes first: `fr` and Tab after `SELECT *` gives `FROM`. Tab takes a suggestion; Enter
+  always starts a new line
 - Right-click a table or view in Object Explorer: Select Top 1000 Rows and Summarize run in a
   new query window; Script as CREATE, SELECT or DROP, and for a table Script as INSERT, writes
   the statement there for you to read first. Summarize is written out as the query DuckDB's
@@ -150,16 +152,20 @@ leave out anything private, such as passwords or real data.
 - A file cannot be detached or reopened while a query is running or a query window has an open
   transaction, because DuckDB would keep the file locked
 - Query tabs, each with its own connection (temporary tables stay per tab). Long queries in several
-  windows do not keep another window, or Object Explorer, waiting to begin
+  windows do not keep another window, or Object Explorer, waiting to begin. A `*` after a tab's name
+  marks changes that are not saved in its file, and a green triangle before it a query that is running.
+  When there are more tabs than fit, the row scrolls, and the arrow at its end lists all of them
 - If the database engine stops, the query window you are in, those that were running and those that had
   a transaction open say so in Messages, and that the open transaction was rolled back, or, in one that
   was running, that it was unless the run had committed it already
 - F5 or Ctrl+E runs the selection, or the whole script when nothing is selected. Running or cancelling
   from the toolbar leaves the keyboard in the editor
-- Multi-statement scripts with one grid per result set; `GO` is accepted as a batch separator,
-  and an error in a batch names the line of the script the batch starts at, also when only a
-  selection is run. The `LINE` of an error is counted from the start of its batch, or of the selection, whichever
-  statement it is in. A query that also changes data, in its `WITH`, shows its rows as any other does.
+- Multi-statement scripts with one grid per result set, which share the height of the pane; `GO` is
+  accepted as a batch separator. The `LINE` of an error is the line of the script, whichever batch or
+  statement it is in and also when only a selection is run. Click it, or double-click the error, to put
+  the cursor at the place, which is still found when you have edited lines above it. An error DuckDB
+  gives no line for names the line its batch starts at, in a script of several batches.
+  A query that also changes data, in its `WITH`, shows its rows as any other does.
   A `COMMIT` of a transaction that has failed is reported as the rollback DuckDB makes of it, and
   the script stops there. The results, the messages and the plans come back scrolled as they were left
   when you have looked at another tab of the pane or at another query window
@@ -194,7 +200,8 @@ leave out anything private, such as passwords or real data.
   and a TIME WITH TIME ZONE as the same time in UTC. Saving over a file that is there keeps who may read
   and change it, and where the name is a link, the file it leads to is written. A file that is read-only,
   or that another program has open and does not share, as Excel does, is refused before any work is done
-- Messages tab with row counts and DuckDB's error text
+- Messages tab with row counts and DuckDB's error text. It follows a running script, and shows the first
+  error when it fails, unless you have scrolled it yourself
 - Object Explorer listing databases, tables, views, columns and macros, refreshed after each run
 - Format SQL (Shift+Alt+F, or Ctrl+K Ctrl+D) with DuckDB's own formatter, the one the DuckDB CLI ships
   with; formats the whole lines the selection is on if there is one, keeps `GO` lines, and leaves SQL

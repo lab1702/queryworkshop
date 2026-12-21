@@ -63,8 +63,8 @@ describe('a source in brackets after the USING of MERGE and DELETE', () => {
   })
 
   it('does not take that alias for a table of the same name', () => {
-    expect(at('merge into orders t using (select sid from staging) as src on t.oid = src.|')).toEqual([])
-    expect(at('delete from orders using (select sid from staging) as src where oid = src.|')).toEqual([])
+    expect(columns('merge into orders t using (select sid from staging) as src on t.oid = src.|')).toEqual(['sid'])
+    expect(columns('delete from orders using (select sid from staging) as src where oid = src.|')).toEqual(['sid'])
   })
 
   it('knows the tables of a join', () => {

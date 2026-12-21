@@ -79,14 +79,18 @@ export function installMenu(
   })
 
   /**
-   * The system's own Select All reaches neither a grid nor the editor, so the page is asked, which
-   * knows what has the keyboard. On macOS an open or save dialog takes this item's key too, and
-   * no window of the app has the keyboard then: the name in the dialog is what is to be selected.
+   * The system's own Select All reaches neither a grid nor the editor, and its Undo, Redo and Delete not the
+   * editor, so the page is asked, which knows what has the keyboard. On macOS an open or save dialog takes
+   * these items' keys too, and no window of the app has the keyboard then: they are for the name in the
+   * dialog, which `action` reaches.
    */
-  const selectAll: MenuItemConstructorOptions['click'] = (_item, window) => {
-    if (process.platform === 'darwin' && !(window ?? BrowserWindow.getFocusedWindow())) Menu.sendActionToFirstResponder('selectAll:')
-    else send('app:command', 'selectAll')
-  }
+  const edit = (label: string, id: AppCommand, action: string, accelerator?: string): MenuItemConstructorOptions => ({
+    ...command(label, id, accelerator),
+    click: (_item, window) => {
+      if (process.platform === 'darwin' && !(window ?? BrowserWindow.getFocusedWindow())) Menu.sendActionToFirstResponder(action)
+      else send('app:command', id)
+    }
+  })
 
   const recentItems: MenuItemConstructorOptions[] = recent.map((path, index) => ({
     // An & in a label marks the next letter as its shortcut; doubled, it is just an &.
@@ -126,19 +130,19 @@ export function installMenu(
       ]
     },
     {
-      // The items the role gives by itself, but for Select All.
+      // The items the role gives by itself, but for those the page does.
       role: 'editMenu',
       submenu: [
-        { role: 'undo' },
-        { role: 'redo' },
+        edit('Undo', 'undo', 'undo:', 'CmdOrCtrl+Z'),
+        edit('Redo', 'redo', 'redo:', process.platform === 'win32' ? 'Ctrl+Y' : 'CmdOrCtrl+Shift+Z'),
         { type: 'separator' },
         { role: 'cut' },
         { role: 'copy' },
         { role: 'paste' },
         ...(process.platform === 'darwin' ? [{ role: 'pasteAndMatchStyle' } as MenuItemConstructorOptions] : []),
-        { role: 'delete' },
+        edit('Delete', 'delete', 'delete:'),
         ...(process.platform === 'darwin' ? [] : [{ type: 'separator' } as MenuItemConstructorOptions]),
-        { ...command('Select All', 'selectAll', 'CmdOrCtrl+A'), click: selectAll },
+        edit('Select All', 'selectAll', 'selectAll:', 'CmdOrCtrl+A'),
         ...(process.platform === 'darwin' ? MAC_EDIT_ITEMS : [])
       ]
     },

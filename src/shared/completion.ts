@@ -6,6 +6,8 @@
  * and their aliases, and what kind of thing is expected at the cursor. Half
  * written SQL is the normal case, so nothing here may fail on it.
  */
+import { RANK, constrains, definesNext, finishes, functionRank, keywordRank } from './completionRanks'
+import type { Place, Position } from './completionRanks'
 import { foldName, sameName } from './names'
 import type { CatalogColumn, CatalogDatabase, CatalogMacro, CatalogObject, Vocabulary } from './protocol'
 import { LINE_BLANKS, dollarTagAt, isBlank, lineCommentEnd, wordAt } from './tokens'
@@ -322,6 +324,8 @@ const CLAUSE_WORDS = new Set(
 /** A name defined in WITH, and the tokens of the brackets holding its query. */
 interface CommonTable {
   name: string
+  /** The names given to the first columns, as in WITH x(a, b) AS; empty when none are. */
+  columnAliases: string[]
   open: number
   /** The closing bracket, or the end of the statement while it is not typed yet. */
   close: number
@@ -344,6 +348,8 @@ interface TableReference {
   alias: string | null
   /** The names given to the first columns, as in FROM t AS x(a, b); empty when none are. */
   columnAliases: string[]
+  /** For a query or a join in brackets, the index of the open bracket. */
+  bracket?: number
   /**
    * The index of its first token, for telling which query it belongs to; for
    * a table in a join in brackets, the index of the outermost of those brackets,
@@ -480,7 +486,10 @@ function readStatement(
 
   /** Reads one table reference starting at `i`, after the word `introducer`, and returns the index after it. */
   const readReference = (i: number, introducer: string): number => {
+    // JOIN LATERAL (SELECT ...) x: a subquery like any other.
+    if (tokens[i]?.word === 'lateral' && isPunct(tokens[i + 1], '(')) i++
     const at = i
+    const bracket = isPunct(tokens[i], '(') ? { bracket: i } : {}
     let parts: string[] | null = null
     // COPY (SELECT ...) TO: a query, whose own FROM names its tables.
     if (NAMES_ONLY.has(introducer) && !isName(tokens[i])) return i
@@ -542,7 +551,7 @@ function readStatement(
         i = after === -1 ? skipBrackets(tokens, i, end) : after
       }
     }
-    references.push({ parts, alias, columnAliases, at })
+    references.push({ parts, alias, columnAliases, ...bracket, at })
     return i
   }
 
@@ -584,7 +593,8 @@ function readStatement(
       }
       continue
     }
-    if (token.kind !== 'word') continue
+    // A name in quotes is no word of a clause, but it can be one that WITH defines.
+    if (token.kind !== 'word' && token.kind !== 'quoted') continue
     // In "SELECT [1, 2 FROM t, u" the list was never closed: its commas end where the FROM starts.
     // Not so for a column named by a reserved word, as in [x.from, x.order], nor for the FROM of
     // [a IS DISTINCT FROM b], which DuckDB takes in a list.
@@ -671,7 +681,11 @@ function readStatement(
       if (!introduced) continue
       let j = i + 1
       // The names the query's columns go by.
-      if (isPunct(tokens[j], '(')) j = skipNames(tokens, j, end)
+      const columnAliases: string[] = []
+      if (isPunct(tokens[j], '(')) {
+        j = skipNames(tokens, j, end)
+        for (let k = i + 2; k < j - 1; k++) if (isName(tokens[k])) columnAliases.push(tokens[k].value)
+      }
       // The key columns of a recursive query: USING KEY (a).
       if (j !== -1 && tokens[j]?.word === 'using' && tokens[j + 1]?.word === 'key' && isPunct(tokens[j + 2], '(')) {
         j = skipBrackets(tokens, j + 2, end)
@@ -684,6 +698,7 @@ function readStatement(
         const close = closingBracket(tokens, j, end)
         ctes.push({
           name: token.value,
+          columnAliases,
           open: j,
           close,
           scopeEnd: inside[i] === -1 ? end : closingBracket(tokens, inside[i], end),
@@ -778,13 +793,16 @@ class Suggestions {
     return undefined
   }
 
+  /** Those without a name, as `count(*)` of a subquery is, are left out. */
   columns(columns: CatalogColumn[], owner: string, rank: number): void {
     for (const column of columns) {
+      if (column.name === '') continue
       this.add({
         label: column.name,
         kind: 'column',
         insertText: this.quote(column.name),
-        detail: `${column.type} · ${owner}`,
+        // The type of what a query works out is not known here.
+        detail: column.type === '' ? owner : `${column.type} · ${owner}`,
         rank
       })
     }
@@ -870,9 +888,9 @@ class Suggestions {
    * the window's database. DuckDB also looks among the temporary macros and in the
    * schema made current by USE, but which schema that is is not known here. So a
    * macro anywhere else is written with its schema, and one in another database
-   * with its database and schema too.
+   * with its database and schema too. `rank` is for the macros, and `rankOf` gives that of a function of DuckDB's.
    */
-  functions(asTable: boolean, called: boolean, rank: number): void {
+  functions(asTable: boolean, called: boolean, rank: number, rankOf: (name: string) => number): void {
     for (const database of this.context.catalog) {
       for (const macro of database.macros) {
         if (macro.table !== asTable) continue
@@ -889,16 +907,17 @@ class Suggestions {
     for (const fn of this.context.vocabulary.functions) {
       if (!(asTable ? fn.table : fn.value)) continue
       const detail = `${asTable ? 'table' : fn.kind === 'table' ? 'scalar' : fn.kind} function`
-      this.function(fn.name, fn.name, called, detail, rank)
+      this.function(fn.name, fn.name, called, detail, rankOf(fn.name))
     }
   }
 
-  keywords(rank: number): void {
+  /** `rankOf` gives the rank of a keyword, which it is told in lower case. */
+  keywords(rankOf: (word: string) => number): void {
     // Follow the case the user is typing in; upper case when there is nothing to go by.
     const lower = this.prefix !== '' && this.prefix === this.prefix.toLowerCase()
     for (const keyword of this.context.vocabulary.keywords) {
       const text = lower ? keyword.name.toLowerCase() : keyword.name.toUpperCase()
-      this.add({ label: text, kind: 'keyword', insertText: text, rank })
+      this.add({ label: text, kind: 'keyword', insertText: text, rank: rankOf(keyword.name.toLowerCase()) })
     }
   }
 }
@@ -908,9 +927,16 @@ function macroDetail(macro: CatalogMacro, database: CatalogDatabase): string {
   return `${macro.table ? 'table macro' : 'macro'} in ${database.name}.${macro.schema}`
 }
 
-/** The columns of a table under an alias that names its first columns: FROM t AS x(a, b). */
+/** A column of which no more than the name is known. */
+const named = (name: string): CatalogColumn => ({ name, type: '', nullable: true })
+
+/**
+ * The columns of a table under an alias that names its first columns: FROM t AS x(a, b). Those it
+ * names are there also when the table's own are not known, as for one read by a function.
+ */
 function renamed(columns: CatalogColumn[], names: string[]): CatalogColumn[] {
-  return names.length === 0 ? columns : columns.map((column, k) => (k < names.length ? { ...column, name: names[k] } : column))
+  if (names.length === 0) return columns
+  return [...names.map((name, k) => (k < columns.length ? { ...columns[k], name } : named(name))), ...columns.slice(names.length)]
 }
 
 /**
@@ -928,63 +954,542 @@ function startsCreateBody(tokens: Token[], inside: Int32Array, start: number, in
 /** Words that join two queries into one at the same bracket level. */
 const SET_OPERATORS = new Set(['union', 'intersect', 'except'])
 
+/** Whether the token at `index` joins the query before it to the one after it. */
+function joinsQueries(tokens: Token[], index: number): boolean {
+  // DuckDB's SELECT * EXCEPT (a) leaves out columns and starts no new query.
+  return SET_OPERATORS.has(tokens[index]?.word ?? '') && !isPunct(tokens[index - 1], '*')
+}
+
+/** Words that start what comes after the last query of a UNION, and is of all of them. */
+const AFTER_QUERIES = new Set(['order', 'limit', 'offset', 'returning'])
+/** The branch of a token that is of all the queries of a UNION. */
+const EVERY_BRANCH = -1
+
+/** The open bracket a cursor after token `before` is directly inside, or -1 when it is inside none. */
+function cursorBracket(tokens: Token[], inside: Int32Array, start: number, before: number): number {
+  if (before < start) return -1
+  return isPunct(tokens[before], '(') ? before : inside[before]
+}
+
+/** What the query at the cursor sees of the tables a statement names. */
+interface Scope {
+  /**
+   * Picks, from the references a name could mean, the one the query at the
+   * cursor sees. The same alias can be given in several queries of one
+   * statement: in two WITH queries, in the branches of a UNION, or in a
+   * subquery that shadows the alias of the query around it. The nearest
+   * wins: one in the innermost bracket around the cursor and in the same
+   * UNION branch, then the brackets further out, as a correlated subquery
+   * sees the tables of the query it is in. One the cursor cannot see, in a
+   * sibling bracket or another branch, is only taken when nothing else is.
+   */
+  nearest(candidates: TableReference[]): TableReference | undefined
+  /**
+   * Whether the query at the cursor can use the columns of a table: one of its own, or of a query
+   * around it. A query of a WITH list sees nothing around it.
+   */
+  sees(ref: TableReference): boolean
+}
+
 /**
- * Picks, from the references a name could mean, the one the query at token
- * `cursor` sees. The same alias can be given in several queries of one
- * statement: in two WITH queries, in the branches of a UNION, or in a
- * subquery that shadows the alias of the query around it. The nearest
- * wins: one in the innermost bracket around the cursor and in the same
- * UNION branch, then the brackets further out, as a correlated subquery
- * sees the tables of the query it is in. One the cursor cannot see, in a
- * sibling bracket or another branch, is only taken when nothing else is.
+ * The scope of a cursor that comes after token `before`, in the statement that starts at `start`.
+ * `commonTables` are the open brackets of the queries defined in WITH.
  */
-function closestInScope(
+function scopeAt(
   tokens: Token[],
   inside: Int32Array,
   start: number,
-  cursor: number
-): (candidates: TableReference[]) => TableReference | undefined {
+  before: number,
+  commonTables: ReadonlySet<number>
+): Scope {
   // The query branch of each token: how many UNION, INTERSECT or EXCEPT came before it in
-  // its bracket. Bracket numbers are the indexes of their open brackets, so never shared.
+  // its bracket, or EVERY_BRANCH. Bracket numbers are the indexes of their open brackets, so never shared.
   let branches: Int32Array | undefined
   const branch = (index: number): number => {
     if (!branches) {
       branches = new Int32Array(tokens.length)
       const counts = new Map<number, number>()
+      // The brackets whose last query of several is over.
+      const over = new Set<number>()
       for (let i = start; i < tokens.length && !isPunct(tokens[i], ';'); i++) {
-        branches[i] = counts.get(inside[i]) ?? 0
-        // DuckDB's SELECT * EXCEPT (a) leaves out columns and starts no new query.
-        if (SET_OPERATORS.has(tokens[i].word) && !isPunct(tokens[i - 1], '*')) {
-          counts.set(inside[i], branches[i] + 1)
-        }
+        const count = counts.get(inside[i]) ?? 0
+        if (joinsQueries(tokens, i)) {
+          counts.set(inside[i], count + 1)
+          over.delete(inside[i])
+        } else if (count > 0 && AFTER_QUERIES.has(tokens[i].word) && !isPunct(tokens[i - 1], '.')) over.add(inside[i])
+        branches[i] = over.has(inside[i]) ? EVERY_BRANCH : count
       }
     }
     return branches[index]
   }
-  // From the cursor outward: each bracket around it, and the token standing for the cursor
-  // in it, which is the cursor itself or the open bracket of the next one in.
-  const levels: { bracket: number; position: number }[] = []
-  for (let position = cursor; ; position = inside[position]) {
-    levels.push({ bracket: inside[position], position })
-    if (inside[position] === -1) break
+  // From the cursor outward: each bracket around it, and the token standing for the cursor in it, which
+  // is the one before the cursor or the open bracket of the next one in. -1 when nothing is in it yet.
+  const levels = new Map<number, { distance: number; position: number }>()
+  // How far out the query at the cursor sees.
+  let horizon = Infinity
+  const innermost = cursorBracket(tokens, inside, start, before)
+  let position = before < start || before === innermost ? -1 : before
+  for (let bracket = innermost; ; position = bracket, bracket = inside[bracket]) {
+    if (horizon === Infinity && commonTables.has(bracket)) horizon = levels.size
+    levels.set(bracket, { distance: levels.size, position })
+    if (bracket === -1) break
   }
-  const distance = (ref: TableReference): number => {
-    const level = levels.findIndex((entry) => entry.bracket === inside[ref.at])
-    if (level === -1) return 2 * levels.length
-    return branch(levels[level].position) === branch(ref.at) ? level : levels.length + level
+  const sameBranch = (ref: TableReference, at: number): boolean => {
+    if (at === -1) return branch(ref.at) === 0
+    if (branch(at) === EVERY_BRANCH) return true
+    // Right after a UNION the cursor is in the query that comes next, not in that of the word before it.
+    return branch(ref.at) === branch(at) + (at === before && joinsQueries(tokens, at) ? 1 : 0)
   }
-  return (candidates) => {
-    let best: TableReference | undefined
-    let bestDistance = Infinity
-    for (const ref of candidates) {
-      const d = distance(ref)
-      if (d < bestDistance) {
-        best = ref
-        bestDistance = d
+  return {
+    nearest(candidates) {
+      let best: TableReference | undefined
+      let bestDistance = Infinity
+      for (const ref of candidates) {
+        const level = levels.get(inside[ref.at])
+        let distance = 2 * levels.size
+        if (level) distance = sameBranch(ref, level.position) ? level.distance : levels.size + level.distance
+        if (distance < bestDistance) {
+          best = ref
+          bestDistance = distance
+        }
+      }
+      return best
+    },
+    sees(ref) {
+      const level = levels.get(inside[ref.at])
+      return level !== undefined && level.distance <= horizon && sameBranch(ref, level.position)
+    }
+  }
+}
+
+/**
+ * Whether a name defined in WITH means its query at token `index`. It does so after its definition, up to the
+ * end of the brackets the WITH list is in. Inside its own definition it does not, nor in the queries before it
+ * in the list: "WITH orders AS (SELECT ... FROM orders)" reads the real table. In WITH RECURSIVE it does after
+ * the UNION that makes the query recursive, where the name is the query itself.
+ */
+function hides(cte: CommonTable, index: number): boolean {
+  return (
+    (index >= cte.close && index < cte.scopeEnd) ||
+    (cte.recursiveFrom !== -1 && index >= cte.recursiveFrom && index < cte.close)
+  )
+}
+
+/** Words that end the select list they stand in. */
+const LIST_ENDS = new Set(
+  'from where group order having limit offset union intersect except qualify window using into'.split(' ')
+)
+
+/** Words that are a value, or the end of one, and never the name of a column. */
+const VALUE_WORDS = new Set(['null', 'true', 'false', 'end'])
+
+/** Statements that change data, which give rows by their RETURNING. */
+const CHANGES = new Set(['insert', 'update', 'delete', 'merge'])
+
+/** The unit of an INTERVAL. */
+const UNIT = /^(year|month|week|day|hour|minute|second|millisecond|microsecond|quarter|decade|century|centurie|millennium)s?$/
+
+/** The most columns read of one query. Queries that each select everything of the last one twice would double them without end. */
+const MAX_COLUMNS = 2000
+/** How deep queries in queries are read. A long run of brackets would take that past the end of the stack. */
+const MAX_DEPTH = 60
+
+/** What is known of the columns of a table or a query. */
+interface KnownColumns {
+  columns: CatalogColumn[]
+  /** False when there may be more columns than these, as when a table is not in the catalog, or is read by a function. */
+  complete: boolean
+  /** The table or the name in WITH they are of; null for a subquery. */
+  owner: string | null
+}
+
+const UNKNOWN: KnownColumns = { columns: [], complete: false, owner: null }
+
+/**
+ * The columns of the tables a statement names, of the names it defines in WITH and of its subqueries. A query
+ * has those its select list names: by an alias, as a plain column, or with a `*`. What has no name one would
+ * write, as `count(*)` without an alias, is a column with an empty name. `resolve` finds a table in the catalog.
+ */
+class QueryColumns {
+  private readonly outputs = new Map<number, KnownColumns>()
+  private readonly commonTables = new Map<string, CommonTable[]>()
+  /** The references directly in each bracket, by the index of the open bracket. */
+  private byBracket: Map<number, TableReference[]> | undefined
+  /** The bracket that closes each open one. */
+  private closers: Map<number, number> | undefined
+  private depth = 0
+
+  constructor(
+    private readonly tokens: Token[],
+    private readonly inside: Int32Array,
+    private readonly start: number,
+    private readonly end: number,
+    private readonly references: TableReference[],
+    ctes: CommonTable[],
+    private readonly resolve: (parts: string[]) => CatalogObject | undefined
+  ) {
+    for (const cte of ctes) {
+      const key = foldName(cte.name)
+      const list = this.commonTables.get(key)
+      if (list) list.push(cte)
+      else this.commonTables.set(key, [cte])
+    }
+  }
+
+  of(ref: TableReference): KnownColumns {
+    const known = this.source(ref)
+    return ref.columnAliases.length === 0 ? known : { ...known, columns: renamed(known.columns, ref.columnAliases) }
+  }
+
+  private source({ parts, bracket, at }: TableReference): KnownColumns {
+    if (bracket !== undefined) return this.output(bracket)
+    if (parts === null) return UNKNOWN
+    const cte = parts.length === 1 ? this.defined(parts[0], at) : undefined
+    if (cte) return cte
+    const object = this.resolve(parts)
+    return object ? { columns: object.columns, complete: true, owner: object.name } : UNKNOWN
+  }
+
+  /** The columns of what a name defined in WITH means at token `index`; undefined when it means none of those there. */
+  defined(name: string, index: number): KnownColumns | undefined {
+    // Of those that mean something here, the last is the innermost.
+    const cte = this.commonTables.get(foldName(name))?.findLast((each) => hides(each, index))
+    if (!cte) return undefined
+    const { columns, complete } = this.output(cte.open)
+    return { columns: renamed(columns, cte.columnAliases), complete, owner: cte.name }
+  }
+
+  /** The same of each name that means something at token `index`. */
+  allDefined(index: number): KnownColumns[] {
+    return [...this.commonTables.keys()].flatMap((name) => this.defined(name, index) ?? [])
+  }
+
+  /** The index of the bracket that closes the one at `open`; the end of the statement if it is never closed. */
+  private closeOf(open: number): number {
+    if (!this.closers) {
+      this.closers = new Map()
+      const stack: number[] = []
+      for (let i = this.start; i < this.end; i++) {
+        if (isPunct(this.tokens[i], '(')) stack.push(i)
+        else if (isPunct(this.tokens[i], ')') && stack.length > 0) this.closers.set(stack.pop()!, i)
       }
     }
-    return best
+    return this.closers.get(open) ?? this.end
   }
+
+  /** The tables named directly in a bracket, from token `from` up to `to`. */
+  private sources(bracket: number, from: number, to: number): TableReference[] {
+    if (!this.byBracket) {
+      this.byBracket = new Map()
+      for (const ref of this.references) {
+        const list = this.byBracket.get(this.inside[ref.at])
+        if (list) list.push(ref)
+        else this.byBracket.set(this.inside[ref.at], [ref])
+      }
+    }
+    return (this.byBracket.get(bracket) ?? []).filter((ref) => ref.at >= from && ref.at < to)
+  }
+
+  /** The columns of the query in the brackets that open at `open`. */
+  private output(open: number): KnownColumns {
+    const found = this.outputs.get(open)
+    if (found) return found
+    if (this.depth >= MAX_DEPTH) return UNKNOWN
+    // To itself, a query that reads itself is not known.
+    this.outputs.set(open, UNKNOWN)
+    this.depth++
+    const { columns, complete } = this.read(open)
+    this.depth--
+    const output = { columns: columns.slice(0, MAX_COLUMNS), complete: complete && columns.length <= MAX_COLUMNS, owner: null }
+    this.outputs.set(open, output)
+    return output
+  }
+
+  /** The tokens directly in a bracket, from `from` up to `to`; of each bracket among them only its two ends. */
+  private *level(from: number, to: number): Generator<number> {
+    for (let i = from; i < to; i++) {
+      yield i
+      if (isPunct(this.tokens[i], '(')) i = this.closeOf(i) - 1
+    }
+  }
+
+  private read(open: number): Omit<KnownColumns, 'owner'> {
+    const { tokens } = this
+    const close = this.closeOf(open)
+    const joints = [...this.level(open + 1, close)].filter((i) => joinsQueries(tokens, i))
+    // The first query of a UNION names the columns.
+    const first = this.branch(open, open + 1, joints[0] ?? close)
+    const columns = [...first.columns]
+    let { complete } = first
+    joints.forEach((joint, k) => {
+      // UNION ALL BY NAME: also those that only the later query has.
+      const by = ['all', 'distinct'].includes(tokens[joint + 1]?.word ?? '') ? joint + 2 : joint + 1
+      if (tokens[by]?.word !== 'by' || tokens[by + 1]?.word !== 'name' || columns.length > MAX_COLUMNS) return
+      const next = this.branch(open, by + 2, joints[k + 1] ?? close)
+      const names = new Set(columns.map((column) => foldName(column.name)))
+      columns.push(...next.columns.filter((column) => !names.has(foldName(column.name))))
+      if (!next.complete) complete = false
+    })
+    return { columns, complete }
+  }
+
+  /** The columns of one query, directly in the bracket that opens at `open`, from token `from` up to `to`. */
+  private branch(open: number, from: number, to: number): Omit<KnownColumns, 'owner'> {
+    const { tokens } = this
+    if (isPunct(tokens[from], '(')) {
+      // ((SELECT ...)) and (SELECT ...) UNION ...: the query in those brackets. Not ((SELECT ...) x JOIN ...).
+      const after = this.closeOf(from) + 1
+      if (after >= to || ['order', 'limit'].includes(tokens[after].word)) return this.output(from)
+    }
+    let select = -1
+    let kind = ''
+    for (const i of this.level(from, to)) {
+      const { word } = tokens[i]
+      if (isPunct(tokens[i - 1], '.')) continue
+      // Not the words of the WITH list that can come first, which are names.
+      if (kind === '' && (QUERY_STARTS.has(word) || CHANGES.has(word)) && word !== 'with') kind = word
+      // INSERT INTO t ... RETURNING a, b: of the table that is changed, which is named first.
+      if (CHANGES.has(kind)) {
+        if (word !== 'returning') continue
+        const named = this.sources(open, from, i).sort((a, b) => a.at - b.at)
+        const given = this.selectList(i + 1, to, named.slice(0, 1))
+        // The rows of the others may have more, by a `*`.
+        return kind === 'insert' || (kind !== 'merge' && named.length === 1) ? given : { ...given, complete: false }
+      }
+      // Also the SELECT that comes after its FROM.
+      if (word === 'select' && select === -1) select = i
+      if (word === 'values' && kind === 'values') return this.values(i + 1)
+    }
+    const sources = this.sources(open, from, to)
+    if (select !== -1) return this.selectList(select + 1, to, sources)
+    // FROM t without a SELECT, and a join in brackets.
+    return kind === 'from' || kind === '' ? this.everything(sources) : UNKNOWN
+  }
+
+  /** VALUES (1, 2) gives col0 and col1. */
+  private values(open: number): Omit<KnownColumns, 'owner'> {
+    if (!isPunct(this.tokens[open], '(')) return UNKNOWN
+    return { columns: this.items(open + 1, this.closeOf(open)).map((_, k) => named(`col${k}`)), complete: true }
+  }
+
+  private everything(sources: TableReference[]): Omit<KnownColumns, 'owner'> {
+    const columns: CatalogColumn[] = []
+    let complete = sources.length > 0
+    for (const ref of sources) {
+      // A SEMI or ANTI JOIN only chooses rows: the table it names gives no columns.
+      if (this.tokens[ref.at - 1]?.word === 'join' && ['semi', 'anti'].includes(this.tokens[ref.at - 2]?.word ?? '')) continue
+      const known = this.of(ref)
+      if (!known.complete) complete = false
+      if (columns.length <= MAX_COLUMNS) columns.push(...known.columns)
+    }
+    return { columns, complete }
+  }
+
+  /** The items of a list from `from` up to `to`, or to the word that ends a select list, each as the tokens directly in it. */
+  private items(from: number, to: number): number[][] {
+    const { tokens } = this
+    const items: number[][] = []
+    let item: number[] = []
+    // Lists and structs, whose commas are between values.
+    let literals = 0
+    for (const i of this.level(from, to)) {
+      const token = tokens[i]
+      if (isPunct(token, '[') || isPunct(token, '{')) literals++
+      else if ((isPunct(token, ']') || isPunct(token, '}')) && literals > 0) literals--
+      if (literals === 0 && isPunct(token, ',')) {
+        items.push(item)
+        item = []
+        continue
+      }
+      const ends = LIST_ENDS.has(token.word) && !isPunct(tokens[i - 1], '.') && (token.word !== 'except' || joinsQueries(tokens, i))
+      if (ends && (token.word !== 'from' || introducesTable(tokens, this.inside, this.start, i))) break
+      item.push(i)
+    }
+    if (item.length > 0) items.push(item)
+    return items
+  }
+
+  private selectList(from: number, to: number, sources: TableReference[]): Omit<KnownColumns, 'owner'> {
+    const { tokens } = this
+    if (tokens[from]?.word === 'distinct' || tokens[from]?.word === 'all') from++
+    if (tokens[from]?.word === 'on' && isPunct(tokens[from + 1], '(')) from = this.closeOf(from + 1) + 1
+    const columns: CatalogColumn[] = []
+    let complete = true
+    for (const item of this.items(from, to)) {
+      if (columns.length > MAX_COLUMNS) break
+      const star = this.star(item, sources)
+      if (star) {
+        columns.push(...star.columns)
+        if (!star.complete) complete = false
+        continue
+      }
+      const column = this.itemColumn(item, sources)
+      // COLUMNS(...) gives any number of them, and so does the UNNEST of a struct.
+      const calls = (name: string): boolean => item.some((i) => tokens[i].word === name && isPunct(tokens[i + 1], '('))
+      if (calls('columns') || (!column && calls('unnest'))) complete = false
+      // One without a name keeps its place, as names given to the query from outside go by that.
+      columns.push(column ?? named(''))
+    }
+    return { columns, complete }
+  }
+
+  /** What `*` or `t.*` gives, without what EXCLUDE leaves out and as RENAME names it. Null for an item that is neither. */
+  private star(item: number[], sources: TableReference[]): Omit<KnownColumns, 'owner'> | null {
+    const { tokens } = this
+    // A star comes first, or after names with a dot after each: "a * b" multiplies.
+    const at = item.findIndex((i) => isPunct(tokens[i], '*'))
+    const path = item.slice(0, Math.max(at, 0))
+    if (at === -1 || at % 2 !== 0 || !path.every((i, k) => (k % 2 === 0 ? isName(tokens[i]) : isPunct(tokens[i], '.')))) return null
+    const known = this.everything(at === 0 ? sources : this.owners(tokens[item[at - 2]].value, sources))
+    const left = new Set<string>()
+    const names = new Map<string, string>()
+    for (let k = at + 1; k + 1 < item.length; k++) {
+      const { word } = tokens[item[k]]
+      if (word !== 'exclude' && word !== 'except' && word !== 'rename') continue
+      const next = item[k + 1]
+      const bracketed = isPunct(tokens[next], '(')
+      const to = bracketed ? this.closeOf(next) : next + (word === 'rename' ? 3 : 1)
+      for (let i = bracketed ? next + 1 : next; i < Math.min(to, this.end); i++) {
+        if (!isName(tokens[i])) continue
+        if (word !== 'rename') left.add(foldName(tokens[i].value))
+        else if (tokens[i + 1]?.word === 'as' && isName(tokens[i + 2])) {
+          names.set(foldName(tokens[i].value), tokens[i + 2].value)
+          i += 2
+        }
+      }
+    }
+    const columns = known.columns
+      .filter((column) => !left.has(foldName(column.name)))
+      .map((column) => ({ ...column, name: names.get(foldName(column.name)) ?? column.name }))
+    return { columns, complete: known.complete }
+  }
+
+  /** The tables a name in front of a dot can mean. */
+  private owners(name: string, sources: TableReference[]): TableReference[] {
+    return sources.filter((ref) => {
+      const own = ref.alias ?? ref.parts?.at(-1)
+      return own !== undefined && same(own, name)
+    })
+  }
+
+  /** The column an item of a select list gives, by the name it has there; undefined when it has none one would write. */
+  private itemColumn(item: number[], sources: TableReference[]): CatalogColumn | undefined {
+    const t = item.map((i) => this.tokens[i])
+    // DuckDB's "name: expression", and not the "name::type" of a cast.
+    if (['word', 'quoted', 'string'].includes(t[0]?.kind) && isPunct(t[1], ':') && !isPunct(t[2], ':')) return named(t[0].value)
+    const last = t.at(-1)
+    const previous = t.at(-2)
+    if (!last) return undefined
+    if (previous?.word === 'as' && last.kind !== 'number' && last.kind !== 'punct') return named(last.value)
+    if (!isName(last) || VALUE_WORDS.has(last.word)) return undefined
+    // A plain column, with what it is of in front of it or not.
+    if (t.length % 2 === 1 && t.every((token, k) => (k % 2 === 0 ? isName(token) : isPunct(token, '.')))) {
+      for (const ref of t.length === 1 ? sources : this.owners(t[t.length - 3].value, sources)) {
+        const column = this.of(ref).columns.find((each) => same(each.name, last.value))
+        if (column) return column
+      }
+      return named(last.value)
+    }
+    if (!previous) return undefined
+    // An alias without AS comes after something finished, and is no unit, as in INTERVAL 3 days or INTERVAL (n) days,
+    // nor the zone of AT TIME ZONE zone.
+    if (UNIT.test(last.word) && t.at(isPunct(previous, ')') ? -4 : -3)?.word === 'interval') return undefined
+    if (previous.word === 'zone' && t.at(-3)?.word === 'time') return undefined
+    const finished =
+      previous.kind === 'punct' ? [')', ']', '}'].includes(previous.value) : previous.kind !== 'word' || finishes(previous.word)
+    return finished && (last.kind === 'quoted' || finishes(last.word)) ? named(last.value) : undefined
+  }
+}
+
+/** Words after which an open bracket holds a query rather than an expression. */
+const BRACKETED_QUERY = new Set(['in', 'exists', 'any', 'some', 'all', 'materialized', 'from', 'join', 'lateral', 'copy'])
+
+/**
+ * What the words before a cursor that comes after token `before` say can come there. `queries` are the open
+ * brackets known to hold a query: those of WITH, and of the tables.
+ */
+function positionAt(tokens: Token[], inside: Int32Array, start: number, before: number, queries: ReadonlySet<number>): Position {
+  let first = tokens[start]?.word ?? ''
+  if (first === 'with') {
+    for (let i = start; i <= before && first === 'with'; i++) {
+      if (inside[i] === inside[start] && (tokens[i].word === 'select' || CHANGES.has(tokens[i].word))) first = tokens[i].word
+    }
+  }
+  const previous = before < start ? '' : tokens[before].word
+  const bracket = cursorBracket(tokens, inside, start, before)
+  // The WHEN ... THEN of a MERGE has no END.
+  let cases = first === 'merge' ? 1 : 0
+  for (let i = start; i <= before; i++) {
+    if (inside[i] !== bracket || isPunct(tokens[i - 1], '.')) continue
+    if (tokens[i].word === 'case') cases++
+    else if (tokens[i].word === 'end' && cases > 0) cases--
+  }
+  return { place: placeAt(tokens, inside, start, before, queries), previous, first, inCase: cases > 0 }
+}
+
+function placeAt(tokens: Token[], inside: Int32Array, start: number, before: number, queries: ReadonlySet<number>): Place {
+  if (before < start) return 'statement'
+  const { word } = tokens[before]
+  const opener = before > start ? tokens[before - 1].word : ''
+  if (word === 'explain' || (word === 'analyze' && opener === 'explain')) return 'statement'
+  const defined = columnPlace(tokens, inside, start, before)
+  if (defined) return defined
+  if (joinsQueries(tokens, before) || (word === 'all' && joinsQueries(tokens, before - 1))) return 'query'
+  if (word === 'as' && startsCreateBody(tokens, inside, start, before)) return 'query'
+  if (isPunct(tokens[before], '(')) {
+    if (BRACKETED_QUERY.has(opener) || queries.has(before)) return 'query'
+    if (opener === 'as' && startsCreateBody(tokens, inside, start, before - 1)) return 'query'
+    // OVER (...) and WINDOW w AS (...), but not CAST(x AS decimal(...)), whose bracket comes after the type.
+    if (opener === 'over' || opener === 'as') return 'window'
+  }
+  if (['create', 'drop', 'alter'].includes(tokens[start].word)) {
+    let i = start + 1
+    while (i <= before && definesNext(tokens[i].word)) i++
+    // After IF EXISTS only the name of what is there can come.
+    if (i > before && word !== 'exists') return 'definition'
+  }
+  return finishedAt(tokens, start, before) ? 'follows' : 'expression'
+}
+
+/** What comes after token `before` where that is in a cast with `::`, or defines a column; null anywhere else. */
+function columnPlace(tokens: Token[], inside: Int32Array, start: number, before: number): Place | null {
+  if (isPunct(tokens[before], ':') && isPunct(tokens[before - 1], ':')) return 'type'
+  const first = tokens[start].word
+  const { word } = tokens[before]
+  if (first === 'alter' && tokens[start + 1]?.word === 'table') {
+    if (word === 'type') return 'type'
+    // ADD x, ADD COLUMN x and ADD COLUMN IF NOT EXISTS x, before its type.
+    let i = before - 1
+    if (tokens[i].word === 'exists') i -= 3
+    if (tokens[i]?.word === 'column') i--
+    const names = !['column', 'if', 'not', 'exists'].includes(word) && !constrains(word)
+    return tokens[i]?.word === 'add' && names ? 'type' : null
+  }
+  // CREATE TABLE t (a integer, b ...): the first bracket of the statement, and no query in it or before it.
+  const open = inside[before]
+  if (first !== 'create' || open === -1 || inside[open] !== -1 || before <= open) return null
+  const words = tokens.slice(start, open).map((token) => token.word)
+  if (!words.includes('table') || words.includes('as') || tokens.slice(start, open).some((token) => isPunct(token, '('))) return null
+  if (isPunct(tokens[before], ',')) return null
+  const begins = before - 1 === open || (isPunct(tokens[before - 1], ',') && inside[before - 1] === open)
+  if (begins) return constrains(word) ? 'column' : 'type'
+  return finishedAt(tokens, start, before) ? 'column' : null
+}
+
+/** Whether the token at `index` ends an expression, a table or an alias, so that a clause can come after it. */
+function finishedAt(tokens: Token[], start: number, index: number): boolean {
+  if (index < start) return false
+  const token = tokens[index]
+  if (token.kind === 'punct') {
+    // The star of "SELECT *", "t.*" and "count(*", and not the one that multiplies.
+    if (token.value === '*') return isPunct(tokens[index - 1], '.') || !finishedAt(tokens, start, index - 1)
+    return [')', ']', '}'].includes(token.value)
+  }
+  if (token.kind !== 'word') return true
+  // A name after a dot is one whatever it reads, and the word a statement starts with is none.
+  if (isPunct(tokens[index - 1], '.')) return true
+  // GROUP BY ALL, and not the ALL of UNION ALL or SELECT ALL.
+  return index > start && (finishes(token.word) || (token.word === 'all' && tokens[index - 1].word === 'by'))
 }
 
 const NOTHING = (offset: number): Completion => ({ from: offset, to: offset, items: [] })
@@ -1052,40 +1557,34 @@ export function complete(sql: string, offset: number, context: CompletionContext
   // Retyping the name of a call that is already written: "av|(total)".
   const called = isPunct(tokens.find((token) => token.start >= to), '(')
   const cteNames = ctes.map((cte) => cte.name)
-  /**
-   * A name defined in WITH hides a table of the same name, whose columns are
-   * then not the ones to suggest. It does so after its definition, up to the
-   * end of the brackets the WITH list is in. Inside its own definition it does
-   * not, nor in the queries before it in the list: "WITH orders AS (SELECT ...
-   * FROM orders)" reads the real table. In WITH RECURSIVE it does after the
-   * UNION that makes the query recursive, where the name is the query itself.
-   */
-  const hides = (cte: CommonTable): boolean =>
-    (before >= cte.close && before < cte.scopeEnd) ||
-    (cte.recursiveFrom !== -1 && before >= cte.recursiveFrom && before < cte.close)
-  const hidden = (parts: string[]): boolean =>
-    parts.length === 1 && ctes.some((cte) => same(cte.name, parts[0]) && hides(cte))
-  const lookUp = (parts: string[] | null): CatalogObject | undefined =>
-    parts === null || hidden(parts) ? undefined : suggestions.resolve(parts)
+  const scope = scopeAt(tokens, inside, start, before, new Set(ctes.map((cte) => cte.open)))
+  const queries = new QueryColumns(tokens, inside, start, end, references, ctes, (parts) => suggestions.resolve(parts))
 
   if (wantsType) {
     // The type names DuckDB knows as keywords: integer, varchar, decimal and the like.
-    suggestions.keywords(0)
+    suggestions.keywords(() => 0)
   } else if (qualifiers.length > 0) {
     if (!wantsTable && !wantsDatabase) {
       // alias.column or table.column
       // An alias and an unaliased table's name compete by scope; at the same distance the
       // alias wins, as the nearest picks the first of equals and aliases come first.
-      const nearest = closestInScope(tokens, inside, start, before + 1)
       const aliased = (ref: TableReference): boolean => ref.alias !== null && same(ref.alias, qualifiers[0])
-      const named = (ref: TableReference): boolean =>
+      const unaliased = (ref: TableReference): boolean =>
         ref.alias === null && ref.parts !== null && same(ref.parts.at(-1)!, qualifiers[0])
       const reference =
         qualifiers.length === 1
-          ? nearest([...references.filter(aliased), ...references.filter(named)])
+          ? scope.nearest([...references.filter(aliased), ...references.filter(unaliased)])
           : undefined
-      const object = lookUp(reference ? reference.parts : qualifiers)
-      if (object) suggestions.columns(renamed(object.columns, reference?.columnAliases ?? []), object.name, 0)
+      if (reference) {
+        const { columns, owner } = queries.of(reference)
+        suggestions.columns(columns, owner ?? qualifiers[0], 0)
+      } else {
+        // Its FROM may still be to come. A name defined in WITH hides a table of the same name.
+        const defined = qualifiers.length === 1 ? queries.defined(qualifiers[0], before) : undefined
+        const object = defined ? undefined : suggestions.resolve(qualifiers)
+        if (defined) suggestions.columns(defined.columns, qualifiers[0], 0)
+        else if (object) suggestions.columns(object.columns, object.name, 0)
+      }
     }
     // database.schema, database.table, schema.table, database.schema.table
     // and the macros found the same way: schema.macro, database.macro, database.schema.macro
@@ -1118,22 +1617,46 @@ export function complete(sql: string, offset: number, context: CompletionContext
     const current = suggestions.database(context.database)
     if (current) suggestions.schemas(current, 2)
     suggestions.databases(3)
-    suggestions.functions(true, called, 4)
+    suggestions.functions(true, called, 4, () => 4)
   } else {
-    for (const reference of references) {
-      const object = lookUp(reference.parts)
-      if (object) suggestions.columns(renamed(object.columns, reference.columnAliases), reference.alias ?? object.name, 0)
+    const offer = (from: TableReference[], rank: number): boolean => {
+      const known = from.map((reference) => ({ alias: reference.alias, ...queries.of(reference) }))
+      for (const { alias, owner, columns } of known) suggestions.columns(columns, alias ?? owner ?? 'subquery', rank)
+      return known.length > 0 && known.every(({ complete }) => complete)
     }
-    suggestions.names(
-      references.flatMap((reference) => (reference.alias === null ? [] : [reference.alias])),
-      'alias',
-      1
-    )
-    suggestions.names(cteNames, 'defined in WITH', 1)
-    suggestions.currentObjects(2)
-    suggestions.functions(false, called, 3)
-    suggestions.keywords(4)
-    suggestions.databases(5)
+    const aliases = (from: TableReference[], rank: number): void =>
+      suggestions.names(from.flatMap(({ alias }) => (alias === null ? [] : [alias])), 'alias', rank)
+    // The brackets around the cursor, and of them the one that holds the query it is in. A subquery that
+    // the cursor is in is no table to it: what it has is what is being typed.
+    const around = new Set<number>()
+    let query = -1
+    for (let open = cursorBracket(tokens, inside, start, before); open !== -1; open = inside[open]) {
+      around.add(open)
+      if (query === -1 && QUERY_STARTS.has(tokens[open + 1]?.word ?? '')) query = open
+    }
+    const usable = references.filter(({ bracket }) => bracket === undefined || !around.has(bracket))
+    // The columns the query at the cursor can use. Those of the statement's other queries are only offered while
+    // it is not known what all of these are, as before its FROM is written: then one of them may be the one meant.
+    const seen = usable.filter((reference) => scope.sees(reference))
+    const others = usable.filter((reference) => !scope.sees(reference))
+    const selects = tokens.findLastIndex((token, i) => i <= before && token.word === 'select' && inside[i] === query)
+    // The table that INSERT INTO t SELECT ... fills is not one its query reads.
+    const reads = seen.some(({ at }) => inside[at] === query && !(tokens[at - 1]?.word === 'into' && at < selects))
+    const complete = offer(seen, RANK.column)
+    // Those of what WITH defines come first while no table is named, as that is there to be read.
+    if (!reads) {
+      for (const { owner, columns } of queries.allDefined(before)) suggestions.columns(columns, owner ?? 'subquery', RANK.column)
+    }
+    if (!reads || !complete) offer(others, RANK.alias)
+    aliases(seen, RANK.alias)
+    aliases(others, RANK.clause)
+    suggestions.names(cteNames, 'defined in WITH', RANK.alias)
+    suggestions.currentObjects(RANK.object)
+    const known = [...ctes.map((cte) => cte.open), ...references.flatMap(({ bracket }) => bracket ?? [])]
+    const position = positionAt(tokens, inside, start, before, new Set(known))
+    suggestions.functions(false, called, RANK.common, functionRank)
+    suggestions.keywords((word) => keywordRank(word, position))
+    suggestions.databases(RANK.database)
   }
 
   return { from, to, items: suggestions.items }

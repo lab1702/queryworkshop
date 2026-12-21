@@ -42,7 +42,8 @@ import {
 } from '@duckdb/node-api'
 import type { DuckDBDataChunk, DuckDBExtractedStatements, DuckDBPreparedStatement, DuckDBType, DuckDBValue, DuckDBValueConverter, Json } from '@duckdb/node-api'
 import { checkReplaceable, finishFile } from '../main/finishFile'
-import { joinScript, scriptLine, splitBatches, splitScript } from '../shared/batches'
+import type { Batch } from '../shared/batches'
+import { joinScript, scriptLine, scriptPlace, splitBatches, splitScript } from '../shared/batches'
 import { PREVIEW_ROWS } from '../shared/files'
 import { foldName, quotedName as ident, sameName } from '../shared/names'
 import { estimateOf, firstWord, leadingWords, planFromExplain, planFromProfile, splitStatements, statementPieces } from '../shared/plans'
@@ -66,6 +67,7 @@ import type {
   MacroScriptAction,
   PieceLine,
   ScriptAction,
+  ScriptPlace,
   Vocabulary
 } from '../shared/protocol'
 
@@ -867,24 +869,88 @@ const lineEnds = (text: string): number => text.match(/\r\n|\r|\n/g)?.length ?? 
 /** A line as an error shows it, and as the script has it, made alike: DuckDB shortens a long one at either end. */
 const lineShown = (line: string): string => line.replace(/^\.\.\.|\.\.\.$/g, '').replace(/[\s\uFFFD]+/g, ' ').trim()
 
+/** The place of an error, on line `now` where DuckDB said `line`. The mark stays under what it is under when that takes another digit. */
+function placeText(now: number, line: string, shown: string, mark: string): string {
+  const wider = String(now).length - line.length
+  return `\n\nLINE ${now}: ${shown}\n${wider < 0 ? mark.slice(-wider) : ' '.repeat(wider) + mark}`
+}
+
+/** An error with a place in a batch, of a text that DuckDB read from character `start` of the batch on. */
+class PlacedError extends Error {
+  constructor(
+    message: string,
+    readonly start: number
+  ) {
+    super(message)
+  }
+}
+
 /**
- * An error of `text`, which has `linesBefore` lines in front of it in its batch, with the line DuckDB
- * names counted from the start of the batch. An error that shows another line than `text` has there loses its place:
+ * An error of `text`, which has `linesBefore` lines in front of it in its batch and begins at its character `start`,
+ * with the line DuckDB names counted from the start of the batch. An error that shows another line than `text` has there loses its place:
  * it is in a text of DuckDB's own, as it makes of a PIVOT or a PRAGMA. So does every one when `text` is null,
  * for a statement that was read with its whole batch: DuckDB counts from the start of the statement but looks in
  * the batch, and names a line the error is not on. No place is better than a wrong one.
  */
-function placed(error: unknown, text: string | null, linesBefore: number): unknown {
+function placed(error: unknown, text: string | null, linesBefore: number, start: number): unknown {
   if (!(error instanceof Error)) return error
   const message = error.message.replace(ERROR_PLACE, (_, line: string, shown: string, mark: string) => {
     const now = Number(line) + linesBefore
     const found = text?.split(/\r\n|\r|\n/)[Number(line) - 1]
     if (now < 1 || found === undefined || !lineShown(found).includes(lineShown(shown))) return ''
-    // The mark stays under what it is under when the number takes another digit.
-    const wider = String(now).length - line.length
-    return `\n\nLINE ${now}: ${shown}\n${wider < 0 ? mark.slice(-wider) : ' '.repeat(wider) + mark}`
+    return placeText(now, line, shown, mark)
   })
-  return message === error.message ? error : new Error(message)
+  return message === error.message && start === 0 ? error : new PlacedError(message, start)
+}
+
+/**
+ * What starts with one of these DuckDB counts as two columns wide when it puts its mark under it: East Asian
+ * scripts and emoji, but not a flag.
+ */
+const WIDE = /^(?![\u{1F1E6}-\u{1F1FF}])(?:[\u1100-\u115F\u2E80-\u303E\u3041-\uA4CF\uA960-\uA97C\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE6F\uFF00-\uFF60\uFFE0-\uFFE6]|\p{Emoji_Presentation}|[\u{20000}-\u{3FFFD}])/u
+/** What starts with one of these it counts as none: tabs, and marks with no letter before them, but not a soft hyphen. */
+const NO_WIDTH = /^(?!\u00AD)[\p{Cc}\p{Cf}\p{Mn}\p{Me}]/u
+/** The characters as they are seen, a letter with its marks or an emoji of several as one, which is how DuckDB counts. */
+const SEEN = new Intl.Segmenter('en', { granularity: 'grapheme' })
+
+/** The character of `text` that is `width` columns from its start, as an index into it. */
+function indexAtWidth(text: string, width: number): number {
+  let index = 0
+  for (const { segment } of SEEN.segment(text)) {
+    const none = NO_WIDTH.test(segment)
+    if (width <= 0 && !none) break
+    width -= none ? 0 : WIDE.test(segment) ? 2 : 1
+    index += segment.length
+  }
+  return index
+}
+
+/**
+ * The text of an error of a batch that starts at line `startLine` of what was run, as the user is shown it, and
+ * where in the script the error is. DuckDB counts the lines from the start of the batch: they are given as the
+ * script's own, also when only a selection was run. `where` says which batch it is, and is only
+ * put in front of an error that names no line of it.
+ */
+function errorInScript(
+  error: unknown,
+  { sql, startLine }: { sql: string; startLine: number },
+  pieces: PieceLine[] | undefined,
+  where: string
+): { text: string; place?: ScriptPlace } {
+  const text = errorText(error)
+  const found = ERROR_PLACE.exec(text)
+  // Of the line it was read from the middle of, DuckDB knows only what it read.
+  const before = error instanceof PlacedError ? sql.slice(0, error.start).split(/\r\n|\r|\n/) : ['']
+  const missing = Number(found?.[1]) === before.length ? before.at(-1)!.length : 0
+  const line = found && sql.split(/\r\n|\r|\n/)[Number(found[1]) - 1]?.slice(missing)
+  // A line the batch does not have is one of a text of DuckDB's own: see `placed`.
+  if (!found || !line || !lineShown(line).includes(lineShown(found[2]))) return { text: where + text }
+  const [, number, shown, mark] = found
+  // Of a long line DuckDB shows only the part around the error.
+  const cut = shown.startsWith('...') && !line.startsWith('...') ? line.indexOf(shown.replace(/^\.\.\.|\.\.\.$/g, '')) - 3 : 0
+  const index = cut < -3 ? 0 : cut + indexAtWidth(shown, mark.indexOf('^') - `LINE ${number}: `.length)
+  const place = scriptPlace({ line: startLine + Number(number) - 1, column: missing + Math.max(index, 0) + 1 }, pieces)
+  return { text: text.replace(ERROR_PLACE, () => placeText(place.line, number, shown, mark)), place }
 }
 
 function describeError(error: unknown): string {
@@ -1506,7 +1572,7 @@ export class EngineSession {
     }
 
     const batches = splitBatches(sql)
-    let batchLine = 1
+    let current: Batch = { sql: '', startLine: 1 }
     let nextPlanId = 0
     // The database and schema the script is in: undefined when to be found out, null when it cannot be.
     let context: string | null | undefined
@@ -1587,11 +1653,11 @@ export class EngineSession {
               status = 'error'
               // Counted from the start of the batch, as when the script is run. What is planned ends where the
               // statement does, and is planned with a line of its own in front of it: see `explain`.
-              const before = lineEnds(batch.sql.slice(0, start + statement.length - estimate.sql.length))
-              const problem = placed(error, `\n${estimate.sql}`, before - 1)
+              const from = start + statement.length - estimate.sql.length
+              const problem = placed(error, `\n${estimate.sql}`, lineEnds(batch.sql.slice(0, from)) - 1, from)
               const where = batches.length > 1 ? `Batch starting at line ${scriptLine(batch.startLine, request.pieces)}:\n` : ''
-              const text = `No plan for: ${shown}\n${where}${errorText(problem)}`
-              emit({ ...scope, type: 'message', severity: 'error', text })
+              const { text, place } = errorInScript(problem, batch, request.pieces, where)
+              emit({ ...scope, type: 'message', severity: 'error', text: `No plan for: ${shown}\n${text}`, place })
             }
           }
         }
@@ -1616,7 +1682,7 @@ export class EngineSession {
         // the rest of the run goes without actual plans, as it says.
         let plansLost = false
       batchLoop: for (const batch of batches) {
-        batchLine = batch.startLine
+        current = batch
         if (run.cancelled) {
           run.stopped = true
           break
@@ -1636,9 +1702,10 @@ export class EngineSession {
             break batchLoop
           }
           const wellPlaced = (error: unknown): unknown => {
-            if (alone) return placed(error, pieces[index].text, lineEnds(batch.sql.slice(0, pieces[index].start)))
+            const { text, start } = pieces[index] ?? { text: '', start: 0 }
+            if (alone) return placed(error, text, lineEnds(batch.sql.slice(0, start)), start)
             // The first statement of a batch starts where the batch does, but for what is in front of it.
-            return index === 0 ? error : placed(error, null, 0)
+            return index === 0 ? error : placed(error, null, 0, 0)
           }
           let prepared: DuckDBPreparedStatement
           try {
@@ -1924,8 +1991,8 @@ export class EngineSession {
         run.stopped = true
       } else {
         status = 'error'
-        const where = batches.length > 1 ? `Batch starting at line ${scriptLine(batchLine, request.pieces)}:\n` : ''
-        emit({ ...scope, type: 'message', severity: 'error', text: where + errorText(error) })
+        const where = batches.length > 1 ? `Batch starting at line ${scriptLine(current.startLine, request.pieces)}:\n` : ''
+        emit({ ...scope, type: 'message', severity: 'error', ...errorInScript(error, current, request.pieces, where) })
       }
     } finally {
       // The script may have changed database with USE. What it chose was recorded as it chose it: what is
@@ -2796,7 +2863,8 @@ export class EngineSession {
           if (part.sql.endsWith('\n') && !formatted.endsWith('\n')) formatted += '\n'
           part.sql = formatted
         } catch (error) {
-          problems.push(where + errorText(error))
+          // The batch is said also with a line: the status bar has room for the first line of this only.
+          problems.push(where + errorInScript(error, part, pieces, '').text)
         }
       }
       return { sql: joinScript(parts), problems }

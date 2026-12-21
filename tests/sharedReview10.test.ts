@@ -56,14 +56,14 @@ describe('a name defined in WITH RECURSIVE, inside its own brackets', () => {
   const anchor = 'with recursive tree as (select 1 as depth union all '
 
   it('is the query itself after the UNION, and hides the table of that name there', () => {
-    expect(labels(`${anchor}select depth + 1 from tree where tree.| < 5) select * from tree`)).toEqual([])
-    expect(labels(`${anchor}select | from tree) select * from tree`, 'column')).toEqual([])
+    expect(labels(`${anchor}select depth + 1 from tree where tree.| < 5) select * from tree`)).toEqual(['depth'])
+    expect(labels(`${anchor}select | from tree) select * from tree`, 'column')).toEqual(['depth'])
     // In a subquery of that part, and with USING KEY, it is still the query.
-    expect(labels(`${anchor}select depth + 1 from tree where depth < (select max(t.|) from tree t)) select 1`)).toEqual([])
+    expect(labels(`${anchor}select depth + 1 from tree where depth < (select max(t.|) from tree t)) select 1`)).toEqual(['depth'])
     const keyed = 'with recursive tree(depth) using key (depth) as (select 1 union select depth + 1 from tree where tree.| < 3) select 1'
-    expect(labels(keyed)).toEqual([])
+    expect(labels(keyed)).toEqual(['depth'])
     // An INTERSECT binds tighter than the UNION, so it is part of what follows it.
-    expect(labels(`${anchor}select depth + 1 from tree where tree.| > 0 intersect select 2) select 1`)).toEqual([])
+    expect(labels(`${anchor}select depth + 1 from tree where tree.| > 0 intersect select 2) select 1`)).toEqual(['depth'])
   })
 
   it('is the table before the UNION, as DuckDB reads it', () => {
@@ -99,8 +99,8 @@ describe('a name defined in WITH RECURSIVE, inside its own brackets', () => {
 describe('where a name defined in WITH hides a table', () => {
   it('does in the queries after it in the list and in the query the list is for', () => {
     const recursive = 'with recursive tree as (select 1 as depth union all select depth + 1 from tree where depth < 3)'
-    expect(labels(`${recursive}, b as (select tree.| from tree) select 1`)).toEqual([])
-    expect(labels(`${recursive} select tree.| from tree`)).toEqual([])
+    expect(labels(`${recursive}, b as (select tree.| from tree) select 1`)).toEqual(['depth'])
+    expect(labels(`${recursive} select tree.| from tree`)).toEqual(['depth'])
   })
 
   it('does not in the queries before it in the list, which read the table', () => {
@@ -115,7 +115,7 @@ describe('where a name defined in WITH hides a table', () => {
   it('does not outside the brackets its WITH list is in', () => {
     const sql = 'select * from (with tree as (select 1 as depth) select * from tree) s, tree t where t.|'
     expect(labels(sql)).toEqual(['id', 'parent_id'])
-    expect(labels('select * from (with tree as (select 1 as depth) select tree.| from tree) s')).toEqual([])
+    expect(labels('select * from (with tree as (select 1 as depth) select tree.| from tree) s')).toEqual(['depth'])
   })
 })
 

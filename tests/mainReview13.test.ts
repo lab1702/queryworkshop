@@ -618,16 +618,26 @@ describe('the Edit menu', () => {
     const roles = items.flatMap((item) => (item.role ? [item.role] : []))
     expect(roles).toEqual(
       on === 'darwin'
-        ? ['undo', 'redo', 'cut', 'copy', 'paste', 'pasteAndMatchStyle', 'delete']
-        : ['undo', 'redo', 'cut', 'copy', 'paste', 'delete']
+        ? ['cut', 'copy', 'paste', 'pasteAndMatchStyle']
+        : ['cut', 'copy', 'paste']
     )
   })
 
-  it('leaves Cmd+A in a macOS dialog to the dialog', async () => {
+  it.each(['win32', 'linux', 'darwin'])('asks the page to undo, redo and delete, which the system cannot do in the editor (%s)', async (on) => {
+    focused = {}
+    const { items, sent } = await editMenu(on)
+    const item = (label: string): Item | undefined => items.find((each) => each.label === label)
+    expect(item('Undo')).toMatchObject({ accelerator: 'CmdOrCtrl+Z', registerAccelerator: false })
+    expect(item('Redo')).toMatchObject({ accelerator: on === 'win32' ? 'Ctrl+Y' : 'CmdOrCtrl+Shift+Z', registerAccelerator: false })
+    for (const label of ['Undo', 'Redo', 'Delete']) item(label)?.click?.()
+    expect(sent).toEqual(['undo', 'redo', 'delete'])
+  })
+
+  it('leaves Cmd+A and Cmd+Z in a macOS dialog to the dialog', async () => {
     focused = null
     const { items, sent } = await editMenu('darwin')
-    items.find((item) => item.label === 'Select All')?.click?.()
-    expect(sentToFirst).toHaveBeenCalledWith('selectAll:')
+    for (const label of ['Select All', 'Undo', 'Redo', 'Delete']) items.find((item) => item.label === label)?.click?.()
+    expect(sentToFirst.mock.calls).toEqual([['selectAll:'], ['undo:'], ['redo:'], ['delete:']])
     expect(sent).toEqual([])
   })
 })

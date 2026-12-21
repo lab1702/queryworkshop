@@ -574,7 +574,7 @@ describe('EngineSession.run', () => {
     const target = await open()
     const events = await run(target, 'create table t(a int)\nGO\nselec 1\nGO\ncreate table u(a int)')
     expect(end(events).status).toBe('error')
-    expect(messages(events)[0]).toMatch(/^Batch starting at line 3:/)
+    expect(messages(events)[0]).toContain('\nLINE 3: selec 1\n')
     expect((await target.catalog())[0].objects.map((object) => object.name)).toEqual(['t'])
   })
 

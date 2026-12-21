@@ -10,6 +10,7 @@ import type {
   FileStamp,
   QueryPlan,
   ResultSource,
+  ScriptPlace,
   TextEncoding,
   TextFile,
   Vocabulary
@@ -35,6 +36,8 @@ export interface ResultSet {
 export interface LogMessage {
   severity: 'info' | 'error'
   text: string
+  /** Where in the script an error is, which the text then names after a "LINE". */
+  place?: ScriptPlace
 }
 
 /** Which of the tabs under the editor is showing. */
@@ -182,6 +185,8 @@ export interface QueryTab {
   /** The plans of the last run, when it was asked for them. */
   plans: (QueryPlan & { id: number })[]
   messages: LogMessage[]
+  /** The whole script as it was when the last run began, which the places in `messages` are in. */
+  script?: string
   startedAt: number | null
   elapsedMs: number | null
   pane: ResultPane
@@ -252,7 +257,8 @@ export type Action =
    */
   | { type: 'closeTab'; id: string; replacementId: string; database?: string; notice?: Notice }
   | { type: 'activate'; id: string }
-  | { type: 'runStarted'; tabId: string; runId: string; now: number; planOnly?: boolean }
+  /** `script` is as in `QueryTab`, also when only a part of it is run. */
+  | { type: 'runStarted'; tabId: string; runId: string; now: number; planOnly?: boolean; script?: string }
   | { type: 'setPane'; tabId: string; pane: ResultPane }
   | { type: 'toggleResults' }
   | { type: 'notice'; notice: Notice | null }
@@ -920,7 +926,10 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
           )
         }
       case 'message':
-        return { ...tab, messages: [...tab.messages, { severity: event.severity, text: event.text }] }
+        return {
+          ...tab,
+          messages: [...tab.messages, { severity: event.severity, text: event.text, ...(event.place ? { place: event.place } : {}) }]
+        }
       case 'plan':
         return { ...tab, plans: [...tab.plans, { ...event.plan, id: event.planId }] }
       case 'runEnd':
@@ -1047,6 +1056,7 @@ export function reducer(state: AppState, action: Action): AppState {
           planOnly: action.planOnly === true,
           plans: [],
           messages: [],
+          script: action.script,
           startedAt: action.now,
           elapsedMs: null
         })),

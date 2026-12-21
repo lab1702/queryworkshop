@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 
-export type MenuItem = { label: string; run(): void } | 'separator'
+/**
+ * `title` says more of it when the pointer is on it. `current` marks the one of several that is chosen now, in a
+ * menu that chooses among them.
+ */
+export type MenuItem = { label: string; title?: string; current?: boolean; run(): void } | 'separator'
 
 export interface MenuState {
   x: number
   y: number
+  /** Whether it stays below `y`, and scrolls if it is long, rather than cover the button there that opened it. */
+  below?: boolean
   items: MenuItem[]
 }
 
@@ -77,7 +83,8 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): voi
       left: Math.max(0, Math.min(menu.x, window.innerWidth - element.offsetWidth - 4)),
       top: Math.max(0, Math.min(menu.y, window.innerHeight - element.offsetHeight - 4))
     })
-    element.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
+    const first = element.querySelector<HTMLElement>('[role="menuitem"][aria-current]') ?? element.querySelector<HTMLElement>('[role="menuitem"]')
+    first?.focus()
   }, [menu])
 
   // Those who open the menu pass a new `onClose` on each render. Kept here, so the listeners below
@@ -154,7 +161,7 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): voi
       className="context-menu"
       role="menu"
       ref={ref}
-      style={position}
+      style={menu.below ? { left: position.left, top: menu.y, maxHeight: `calc(100vh - ${menu.y + 4}px)` } : position}
       onKeyDown={onKeyDown}
       // A shortcut can take the keyboard to the editor while the menu is open. Left open, it
       // would stay in front with no key to close it: Escape goes to where the keyboard is.
@@ -173,6 +180,8 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): voi
           <button
             className="context-menu-item"
             role="menuitem"
+            aria-current={item.current || undefined}
+            title={item.title}
             key={index}
             onClick={() => {
               close()

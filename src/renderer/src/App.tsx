@@ -20,12 +20,14 @@ import { closedQueries } from './closedQueries'
 import type { ClosedQuery } from './closedQueries'
 import { Editor } from './components/Editor'
 import type { EditorHandle, RunText } from './components/Editor'
+import { ContextMenu } from './components/ContextMenu'
+import type { MenuState } from './components/ContextMenu'
 import { ObjectExplorer } from './components/ObjectExplorer'
 import type { DatabaseActions } from './components/ObjectExplorer'
 import { ResultsPane, tabTarget } from './components/ResultsPane'
 import { StatusBar } from './components/StatusBar'
 import { engine, refusedUntouched } from './engineClient'
-import { SELECT_ALL_EVENT, letterOf } from './keys'
+import { EDIT_EVENT, SELECT_ALL_EVENT, editTextBox, letterOf, undoKey } from './keys'
 import { clearRecent, forgetRecent, noteDatabase, noteRecent, noteScript, publishRecent, recentKind, recentReadOnly } from './recent'
 import { databaseSwitches } from './switches'
 import type { SwitchResult } from './switches'
@@ -255,12 +257,16 @@ export function queryTabKey(
   return next === -1 ? null : { activate: next }
 }
 
+/** Whether a query's file does not have its text as it is now. One without a file is not marked: it never has. */
+const changed = (tab: QueryTab): boolean => tab.file !== null && tab.dirty
+
 /**
  * The query tabs above the editor, which is their panel, `panelId`. Tab stops at the tab that is
  * showing, and the arrow keys, Home and End go between the tabs as in the results pane; Delete
  * (or Backspace on a Mac) closes the tab the keyboard is on. The close buttons are for the mouse,
  * so they are left out of the Tab order and out of the tab list a screen reader is told of: Delete
- * and Ctrl+F4 do what they do.
+ * and Ctrl+F4 do what they do. The tabs keep their width, and a strip too narrow for them all
+ * scrolls: the button after it lists every query.
  * `byKeys` says that a tab was gone to or closed with the keys, and not with the mouse.
  */
 export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClose }: {
@@ -273,12 +279,29 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
   onClose(id: string, byKeys: boolean): void
 }) {
   const stripRef = useRef<HTMLDivElement>(null)
+  const [list, setList] = useState<MenuState | null>(null)
+  // The press that is to close the list closes it before the button hears of it, and must not open it again.
+  const listClosed = useRef(false)
+  const closeList = (): void => {
+    setList(null)
+    listClosed.current = true
+    setTimeout(() => (listClosed.current = false))
+  }
+  const leaveClosed = useRef(false)
 
   // A tab the keyboard moved to, a new one, or one gone to with Ctrl+Tab may be scrolled out of
-  // a strip too narrow for all of them: it is brought into view.
+  // a strip too narrow for all of them: it is brought into view. So is one that a mark makes wider, but not
+  // one that loses a mark: a query that ends must not take the strip from under the pointer.
+  const active = tabs.find((tab) => tab.id === activeId)
+  const place = `${activeId}\n${tabs.length}\n${active?.title}`
+  const marks = active ? Number(changed(active)) + Number(active.status === 'running') : 0
+  const last = useRef({ place: '', marks: 0 })
   useEffect(() => {
-    stripRef.current?.querySelector('[role="tab"][aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-  }, [activeId, tabs.length])
+    const was = last.current
+    last.current = { place, marks }
+    if (was.place === place && marks <= was.marks) return
+    stripRef.current?.querySelector('.doc-tab.is-active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [place, marks])
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
@@ -296,7 +319,7 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
     event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')[action.activate]?.focus()
   }
 
-  return (
+  const strip = (
     <div
       className="doc-tabs"
       role="tablist"
@@ -311,6 +334,7 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
     >
       {tabs.map((tab) => {
         const active = tab.id === activeId
+        const running = tab.status === 'running'
         return (
           <div
             key={tab.id}
@@ -326,14 +350,14 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
               aria-keyshortcuts={isMac ? 'Delete Backspace' : 'Delete'}
               data-tab-id={tab.id}
               tabIndex={active ? 0 : -1}
-              className="doc-tab-title"
-              // A tab cut short in a crowded strip still says its whole name.
-              title={tab.file?.path ?? tab.title}
+              className={'doc-tab-title' + (running ? ' is-running' : '') + (changed(tab) ? ' is-changed' : '')}
+              // Says the whole of a long name that is cut short, and what the marks beside it are.
+              title={[tab.file?.path ?? tab.title, ...(changed(tab) ? ['Unsaved changes'] : []), ...(running ? ['Executing'] : [])].join('\n')}
               onClick={() => onActivate(tab.id, false)}
             >
-              {tab.title}
-              {tab.file && tab.dirty ? '*' : ''}
-              {tab.status === 'running' ? ' (executing)' : ''}
+              {running && <span className="doc-tab-running" role="img" aria-label="Executing" />}
+              <span className="doc-tab-name">{tab.title}</span>
+              {changed(tab) && <span className="doc-tab-changed">*</span>}
             </button>
             <button
               className="doc-tab-close"
@@ -349,6 +373,38 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
           </div>
         )
       })}
+    </div>
+  )
+
+  return (
+    <div className="doc-tab-bar">
+      {strip}
+      {tabs.length > 1 && (
+        <button
+          className="doc-tab-list"
+          aria-haspopup="menu"
+          aria-expanded={list !== null}
+          aria-label="Open queries"
+          title="Open queries"
+          // As on a tab's close button: chosen or not, the keyboard goes back to where it was.
+          onMouseDown={(e) => e.preventDefault()}
+          onPointerDown={() => (leaveClosed.current = listClosed.current)}
+          onClick={(e) => {
+            const leave = leaveClosed.current
+            leaveClosed.current = false
+            if (leave) return
+            const { left, bottom } = e.currentTarget.getBoundingClientRect()
+            const items = tabs.map((tab) => ({
+              label: `${tab.title}${changed(tab) ? '*' : ''}${tab.status === 'running' ? ' (executing)' : ''}`,
+              title: tab.file?.path,
+              current: tab.id === activeId,
+              run: () => onActivate(tab.id, false)
+            }))
+            setList({ x: left, y: bottom, below: true, items })
+          }}
+        />
+      )}
+      {list && <ContextMenu menu={list} onClose={closeList} />}
     </div>
   )
 }
@@ -1152,7 +1208,7 @@ export function App() {
     if (run) {
       const runId = crypto.randomUUID()
       if (ended) awaited.current.set(runId, ended)
-      dispatch({ type: 'runStarted', tabId: id, runId, now: Date.now() })
+      dispatch({ type: 'runStarted', tabId: id, runId, now: Date.now(), script: sql })
       const file = database === undefined ? undefined : databaseFileOf(stateRef.current.catalog, database)
       engine.send({ type: 'run', tabId: id, runId, sql, database, file })
     }
@@ -1636,10 +1692,10 @@ export function App() {
   )
 
   /** Runs a script, or the pieces of one that are selected, in a query window, in `database`, which is where the window is. */
-  const startRun = (tab: QueryTab, { sql, pieces }: RunText, plan: RunRequest['plan'], database: string): void => {
+  const startRun = (tab: QueryTab, { sql, pieces, script }: RunText, plan: RunRequest['plan'], database: string): void => {
     const runId = crypto.randomUUID()
     dropRows(tab)
-    dispatch({ type: 'runStarted', tabId: tab.id, runId, now: Date.now(), planOnly: plan === 'estimated' })
+    dispatch({ type: 'runStarted', tabId: tab.id, runId, now: Date.now(), planOnly: plan === 'estimated', script })
     // Not known where the window has just been switched: it has a connection then, which knows.
     const file = sameName(database, tab.database) ? tab.databaseFile : undefined
     engine.send({ type: 'run', tabId: tab.id, runId, sql, database, file, pieces, plan })
@@ -1674,6 +1730,11 @@ export function App() {
       if (command === 'selectAll') {
         const asked = new CustomEvent(SELECT_ALL_EVENT, { bubbles: true, cancelable: true })
         if ((document.activeElement ?? document.body).dispatchEvent(asked)) document.execCommand('selectAll')
+        return
+      }
+      if (command === 'undo' || command === 'redo' || command === 'delete') {
+        const asked = new CustomEvent(EDIT_EVENT, { bubbles: true, cancelable: true, detail: command })
+        if ((document.activeElement ?? document.body).dispatchEvent(asked)) editTextBox(command)
         return
       }
       if (document.querySelector('dialog[open]')) return
@@ -1789,6 +1850,11 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
+      // Undone and redone by the editor itself: the menu, where the key reaches it too, must not do so again.
+      const undone = undoKey(event)
+      if (undone && (event.target as Element | null)?.closest?.('.monaco-editor')) {
+        lastShortcut.current = { command: undone, source: 'key', at: performance.now() }
+      }
       const command = commandForKey(event)
       if (!command) return
       // A dialog is in front: the shortcuts are for what is behind it.
@@ -2104,6 +2170,7 @@ export function App() {
                   onPane={(pane) => dispatch({ type: 'setPane', tabId: activeTab.id, pane })}
                   onSave={saveResults}
                   onProblem={(text) => dispatch({ type: 'notice', notice: { text, error: true } })}
+                  onPlace={(place) => editorRef.current?.goTo(place, activeTab.script)}
                 />
               </div>
             </div>

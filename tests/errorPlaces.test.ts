@@ -115,10 +115,9 @@ describe('an error in a later statement of a script', () => {
     }
   })
 
-  it('counts from its batch, whose line is named, where there are several', async () => {
+  it("has the script's own line where there are several batches", async () => {
     const [error] = errorsOf(await run('select 1\nGO\nselect 2;\nselect * from nosuch'))
-    expect(error).toMatch(/^Batch starting at line 3:\n/)
-    expect(error).toMatch(/\nLINE 2: select \* from nosuch\n/)
+    expect(error).toMatch(/^Catalog Error: [^]*\nLINE 4: select \* from nosuch\n/)
   })
 
   it('stops the script as before, with what ran before it done', async () => {

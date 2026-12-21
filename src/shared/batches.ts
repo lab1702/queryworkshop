@@ -1,5 +1,5 @@
 import { LINE_BLANKS, dollarTagAt, isBlank, isWordChar } from './tokens'
-import type { PieceLine } from './protocol'
+import type { PieceLine, ScriptPlace } from './protocol'
 
 export interface Batch {
   sql: string
@@ -160,8 +160,15 @@ export function joinScript(parts: ScriptPart[]): string {
   return parts.map((part) => (part.kind === 'batch' ? part.sql : part.text) + part.end).join('')
 }
 
-/** The line of the script that a line of the text run or formatted is, given where its pieces begin: see `PieceLine`. */
-export function scriptLine(line: number, pieces: PieceLine[] | undefined): number {
+/** The place in the script of one in the text run or formatted, given where its pieces begin: see `PieceLine`. */
+export function scriptPlace({ line, column }: ScriptPlace, pieces: PieceLine[] | undefined): ScriptPlace {
   const piece = pieces?.findLast((candidate) => candidate.line <= line)
-  return piece ? piece.script + line - piece.line : line
+  if (!piece) return { line, column }
+  // Only the first line of a piece can lack its beginning.
+  return { line: piece.script + line - piece.line, column: line === piece.line ? column + (piece.column ?? 1) - 1 : column }
+}
+
+/** The line of the script that a line of the text run or formatted is. */
+export function scriptLine(line: number, pieces: PieceLine[] | undefined): number {
+  return scriptPlace({ line, column: 1 }, pieces).line
 }

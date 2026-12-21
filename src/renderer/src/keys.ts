@@ -28,3 +28,31 @@ export function asksForMenu(event: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ctr
  * and where nothing has, the browser's own Select All is used.
  */
 export const SELECT_ALL_EVENT = 'queryworkshop:select-all'
+
+/** What the Edit menu does to a text that Chromium's own commands, as Edit > Cut is, do not reach in the editor. */
+export type EditCommand = 'undo' | 'redo' | 'delete'
+
+/** Whether a key press is one the Edit menu shows for Undo or Redo. */
+export function undoKey(event: KeyboardEvent): 'undo' | 'redo' | null {
+  if (event.altKey || event.ctrlKey === event.metaKey) return null
+  const letter = letterOf(event)
+  if (letter === 'z') return event.shiftKey ? 'redo' : 'undo'
+  return letter === 'y' && !event.shiftKey ? 'redo' : null
+}
+
+/**
+ * The event that asks what has the keyboard to undo, redo or delete, for the Edit menu; `detail` is the
+ * `EditCommand`. Sent as `SELECT_ALL_EVENT` is. The editor does it, and for a plain text box the page does.
+ */
+export const EDIT_EVENT = 'queryworkshop:edit'
+
+/**
+ * What the Edit menu does to a plain text box, by the browser's own commands. Its Delete takes away what is
+ * selected and nothing else, where the browser's would take the character before the cursor.
+ */
+export function editTextBox(command: EditCommand): void {
+  const box = document.activeElement
+  if (!(box instanceof HTMLInputElement || box instanceof HTMLTextAreaElement)) return
+  if (command === 'delete' && box.selectionStart === box.selectionEnd) return
+  document.execCommand(command)
+}

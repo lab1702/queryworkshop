@@ -114,10 +114,11 @@ describe('the query tabs', () => {
   const never = (): void => {
     throw new Error('not expected')
   }
-  const html = (): string =>
+  const three = [tab('a', 'SQLQuery1.sql'), tab('b', 'SQLQuery2.sql'), tab('c', 'SQLQuery3.sql')]
+  const html = (tabs: QueryTab[] = three): string =>
     renderToStaticMarkup(
       createElement(app.QueryTabs, {
-        tabs: [tab('a', 'SQLQuery1.sql'), tab('b', 'SQLQuery2.sql'), tab('c', 'SQLQuery3.sql')],
+        tabs,
         activeId: 'b',
         panelId: 'editor-panel',
         tabIdOf: (id: string) => `query-tab-${id}`,
@@ -144,8 +145,10 @@ describe('the query tabs', () => {
     const holders = tagsWith(markup, '<div').filter((each) => /class="doc-tab( is-active)?"/.test(each))
     expect(holders).toHaveLength(3)
     for (const holder of holders) expect(holder).toContain('role="presentation"')
-    // The strip holds those and nothing else.
-    expect(tagsWith(markup, '<div')).toHaveLength(4)
+    // The strip holds those and nothing else. The button that lists the queries is beside it.
+    const strip = markup.slice(markup.indexOf('role="tablist"'), markup.indexOf('doc-tab-list'))
+    expect(tagsWith(strip, '<div')).toHaveLength(3)
+    expect(tagsWith(markup, 'doc-tab-list')[0]).toContain('aria-haspopup="menu"')
     // The close buttons are for the mouse: out of the Tab order and out of the list.
     const closers = tagsWith(markup, 'doc-tab-close')
     expect(closers).toHaveLength(3)
@@ -155,8 +158,18 @@ describe('the query tabs', () => {
     }
   })
 
-  it('say a whole name that a crowded strip cuts short', () => {
+  it('say a whole name that is cut short', () => {
     expect(tagsWith(html(), 'role="tab"')[0]).toContain('title="SQLQuery1.sql"')
+  })
+
+  it('mark what is running and what is not saved outside the name, which alone is cut short', () => {
+    const on = { path: 'C:\\work\\report.sql', encoding: 'utf8' as const }
+    const busy = { ...tab('a', 'report.sql'), file: on, dirty: true, status: 'running' as const }
+    const markup = html([busy, { ...tab('b', 'SQLQuery2.sql'), dirty: true }])
+    expect(markup).toMatch(/aria-label="Executing"[^>]*><\/span><span class="doc-tab-name">report\.sql<\/span><span class="doc-tab-changed">\*<\/span><\/button>/)
+    expect(tagsWith(markup, 'role="tab"')[0]).toContain('report.sql\nUnsaved changes\nExecuting"')
+    // A query without a file has nothing to differ from.
+    expect(markup).toContain('<span class="doc-tab-name">SQLQuery2.sql</span></button>')
   })
 })
 

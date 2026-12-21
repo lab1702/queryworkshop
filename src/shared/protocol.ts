@@ -86,10 +86,20 @@ export interface CatalogDatabase {
 
 export type RunStatus = 'ok' | 'error' | 'cancelled'
 
-/** Where a piece of a text begins: at line `line` of the text, which is line `script` of the script it was taken from. */
+/**
+ * Where a piece of a text begins: at line `line` of the text, which is line `script` of the script it was taken
+ * from, or at `column` of it when the piece starts further on in the line.
+ */
 export interface PieceLine {
   line: number
   script: number
+  column?: number
+}
+
+/** A place in a script, both counted from 1. A column counts UTF-16 units, as the editor does. */
+export interface ScriptPlace {
+  line: number
+  column: number
 }
 
 export interface RunRequest {
@@ -276,7 +286,8 @@ export type RunEvent =
    * row for another reason, which is that the run was cancelled or failed while rows were arriving.
    */
   | (RunScoped & { type: 'resultEnd'; resultId: number; rowCount: number; truncated: boolean; partial?: boolean })
-  | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string })
+  /** `place` is where in the script an error is. Its `text` then names that line, after a "LINE" of its own. */
+  | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string; place?: ScriptPlace })
   | (RunScoped & { type: 'plan'; planId: number; plan: QueryPlan })
   /**
    * `database` is the tab's current database once the run is over; a script may have changed it.
@@ -382,6 +393,9 @@ export type AppCommand =
   | 'estimatedPlan'
   | 'toggleActualPlan'
   | 'selectAll'
+  | 'undo'
+  | 'redo'
+  | 'delete'
 
 /** The window's colours. The page reads which is on from `prefers-color-scheme`. */
 export type Theme = 'light' | 'dark'

@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, UIEvent as ReactUIEvent } from 'react'
 import { SELECT_ALL_EVENT, letterOf } from '../keys'
-import type { GridCell, QueryTab, ResultPane, ResultSet } from '../state'
+import type { ScriptPlace } from '../../../shared/protocol'
+import type { GridCell, LogMessage, QueryTab, ResultPane, ResultSet } from '../state'
 import { gridViews, rowStore } from '../state'
+import { aroundLine } from '../places'
 import { Grid, naturalGridHeight } from './Grid'
 import { PlanView } from './PlanView'
 import { ValueViewer } from './ValueViewer'
 import type { ViewedValue } from './ValueViewer'
 
-const STACKED_GRID_MAX_HEIGHT = 260
+/** What each of several grids has at the least, if it has rows for it. Room there is besides is shared among them. */
+const STACKED_GRID_HEIGHT = 260
 const NO_ROWS: never[] = []
 
 interface Props {
@@ -18,6 +21,8 @@ interface Props {
   onSave(result: ResultSet): void
   /** Something asked of a grid could not be done; `text` says what, for the status bar. */
   onProblem?(text: string): void
+  /** An error's line was chosen, to go to its place in the script. */
+  onPlace?(place: ScriptPlace): void
 }
 
 /**
@@ -62,12 +67,29 @@ export function regainedFocus(
  */
 const paneScroll = new WeakMap<object, number>()
 
+/**
+ * The runs, by their first message, whose messages the user has scrolled away from the end of, to read them: from then
+ * on they are left where they are.
+ */
+const readBack = new WeakSet<object>()
+/** The runs whose first error has been brought into view, which is done once. */
+const errorShown = new WeakSet<object>()
+
 /** What the scroll position of `pane` is kept by, if it shows anything. */
 export function scrollOwner(tab: Pick<QueryTab, 'results' | 'messages' | 'plans'>, pane: ResultPane): object | undefined {
   if (pane === 'messages') return tab.messages[0]
   if (pane === 'plan') return tab.plans[0]
   // A result is a new object for each batch of its rows; how its grid was left is not.
   return tab.results.length > 0 ? gridViews.get(tab.results[0].key) : undefined
+}
+
+/**
+ * The size of one of several grids in the pane: what its rows need, or if that is a lot, no less than
+ * `STACKED_GRID_HEIGHT` and an equal share of the room the pane has besides.
+ */
+export function stackedSize(rowCount: number): { flex: string; maxHeight: number } {
+  const natural = naturalGridHeight(rowCount)
+  return { flex: `1 0 ${Math.min(STACKED_GRID_HEIGHT, natural)}px`, maxHeight: natural }
 }
 
 /**
@@ -80,8 +102,39 @@ export function cutOffNote(result: Pick<ResultSet, 'rowCount' | 'source'>): stri
   return result.source && !result.source.changes ? `${rows} To save all of them, use Save Results As with a name that ends in .parquet, which runs the query again.` : rows
 }
 
+/** One message. An error whose place is known goes there from its "LINE 3", or by a double click as in SSMS. */
+function Message({ message, onPlace }: { message: LogMessage; onPlace?(place: ScriptPlace): void }) {
+  const { text, place } = message
+  const className = 'message' + (message.severity === 'error' ? ' is-error' : '')
+  if (!place || !onPlace) return <pre className={className}>{text}</pre>
+  const [before, line, after] = aroundLine(text, place)
+  return (
+    <pre className={className} onDoubleClick={() => onPlace(place)}>
+      {before}
+      {line !== '' && (
+        // No button: its text could not be selected with the rest.
+        <span
+          className="message-place"
+          role="link"
+          tabIndex={0}
+          title="Go to this place in the query"
+          onClick={() => onPlace(place)}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter') return
+            event.preventDefault()
+            onPlace(place)
+          }}
+        >
+          {line}
+        </span>
+      )}
+      {after}
+    </pre>
+  )
+}
+
 /** The Results / Messages / Execution Plan tabs under the editor. */
-export function ResultsPane({ tab, onPane, onSave, onProblem }: Props) {
+export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace }: Props) {
   const single = tab.results.length === 1
   // The plan tab is only there when the last run made plans.
   const hasPlans = tab.plans.length > 0
@@ -116,7 +169,13 @@ export function ResultsPane({ tab, onPane, onSave, onProblem }: Props) {
     'aria-labelledby': tabId,
     onScroll: (event: ReactUIEvent<HTMLDivElement>): void => {
       const owner = scrollOwner(tab, pane)
-      if (owner) paneScroll.set(owner, event.currentTarget.scrollTop)
+      if (!owner) return
+      const { scrollTop, scrollHeight, clientHeight } = event.currentTarget
+      paneScroll.set(owner, scrollTop)
+      if (pane !== 'messages') return
+      // A few pixels are lost to rounding where the page is zoomed.
+      if (scrollTop + clientHeight < scrollHeight - 4) readBack.add(owner)
+      else readBack.delete(owner)
     }
   }
 
@@ -138,6 +197,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem }: Props) {
   }, [])
 
   const rootRef = useRef<HTMLDivElement>(null)
+  const messagesRef = useRef<HTMLDivElement>(null)
 
   // Only the pane that is showing is in the DOM, and each is made anew at its top, having a key of its own.
   useLayoutEffect(() => {
@@ -147,9 +207,21 @@ export function ResultsPane({ tab, onPane, onSave, onProblem }: Props) {
     if (body && top !== undefined) body.scrollTop = top
   }, [pane])
 
+  // The messages of a run are followed as they come, as in SSMS. When it has failed, its first error is what
+  // is brought into view, which after a long script is far from where the messages start.
+  useLayoutEffect(() => {
+    const owner = pane === 'messages' ? scrollOwner(tab, pane) : undefined
+    const body = messagesRef.current
+    if (!owner || !body || readBack.has(owner)) return
+    if (tab.status === 'running') body.scrollTop = body.scrollHeight
+    else if (tab.status === 'error' && !errorShown.has(owner)) {
+      errorShown.add(owner)
+      body.querySelector('.message.is-error')?.scrollIntoView?.({ block: 'nearest' })
+    }
+  }, [pane, tab.status, tab.messages])
+
   // The browser's own Select All starts from the whole page, most of which cannot be selected, and
   // ends up with none of the messages. So they are selected here, for the key and for Edit > Select All.
-  const messagesRef = useRef<HTMLDivElement>(null)
   const selectMessages = (event: { preventDefault(): void }): void => {
     event.preventDefault()
     if (messagesRef.current) window.getSelection()?.selectAllChildren(messagesRef.current)
@@ -217,11 +289,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem }: Props) {
             </div>
           )}
           {tab.results.map((result) => (
-            <div
-              className="result-slot"
-              key={result.key}
-              style={single ? undefined : { height: Math.min(STACKED_GRID_MAX_HEIGHT, naturalGridHeight(result.rowCount)) }}
-            >
+            <div className="result-slot" key={result.key} style={single ? undefined : stackedSize(result.rowCount)}>
               <Grid
                 viewKey={result.key}
                 columns={result.columns}
@@ -250,9 +318,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem }: Props) {
           {...panel}
         >
           {tab.messages.map((message, index) => (
-            <pre className={'message' + (message.severity === 'error' ? ' is-error' : '')} key={index}>
-              {message.text}
-            </pre>
+            <Message message={message} onPlace={onPlace} key={index} />
           ))}
         </div>
       )}
