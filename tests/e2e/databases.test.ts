@@ -550,7 +550,8 @@ describe('database files', () => {
     await chooseFromMenu('not available', 'Forget')
     await expect.poll(treeText).not.toContain('shop')
     await page.getByLabel('Current database').selectOption('memory')
-    await expect.poll(currentDatabase).toBe('memory')
+    // Not by the box, which shows the choice at once: only a switch the engine has made is kept.
+    await expect.poll(windowDatabase).toBe('memory')
     await closeForRelaunch(app)
     await launch()
     // A database that was not forgotten is listed only once the app has tried to open it again and
