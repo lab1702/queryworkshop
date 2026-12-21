@@ -17,6 +17,13 @@ type LaunchOptions = NonNullable<Parameters<typeof electron.launch>[0]>
 /** How long an app gets to close, and then to die, in milliseconds. */
 export const CLOSE_MS = 15_000
 
+/**
+ * The keys that take the editor's cursor to the start and the end of the script: Ctrl+Home and
+ * Ctrl+End, which on macOS are Cmd+Up and Cmd+Down. There Cmd+Home and Cmd+End do nothing.
+ */
+export const START_OF_SCRIPT = process.platform === 'darwin' ? 'Meta+ArrowUp' : 'Control+Home'
+export const END_OF_SCRIPT = process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End'
+
 // Kept from the launch on: an app that has closed can no longer be asked for its process.
 const processes = new WeakMap<ElectronApplication, ChildProcess>()
 

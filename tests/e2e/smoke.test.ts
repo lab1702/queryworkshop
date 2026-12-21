@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp } from './app'
+import { closeAndRemove, launchApp, START_OF_SCRIPT } from './app'
 
 const root = resolve(__dirname, '../..')
 const screenshots = join(root, 'test-results')
@@ -73,7 +73,7 @@ describe('Querywright', () => {
 
   it('runs only the selection when there is one', async () => {
     await replaceScript('select 1 as first_only\nselect broken from')
-    await page.keyboard.press('ControlOrMeta+Home')
+    await page.keyboard.press(START_OF_SCRIPT)
     await page.keyboard.press('Shift+End')
     await page.keyboard.press('ControlOrMeta+E')
     await page.locator('.status-bar', { hasText: 'Query executed successfully.' }).waitFor()
@@ -149,7 +149,7 @@ describe('Querywright', () => {
 
   it('formats only the selection when there is one', async () => {
     await replaceScript('select 1 as a\nselect 2 as b')
-    await page.keyboard.press('ControlOrMeta+Home')
+    await page.keyboard.press(START_OF_SCRIPT)
     await page.keyboard.press('Shift+End')
     await page.keyboard.press('Shift+Alt+F')
     await expectScript('SELECT 1 AS a\nselect 2 as b')
@@ -157,7 +157,7 @@ describe('Querywright', () => {
 
   it('formats whole lines, and never part of a comment', async () => {
     await replaceScript('-- old: select a,b from t\nselect 2 as b')
-    await page.keyboard.press('ControlOrMeta+Home')
+    await page.keyboard.press(START_OF_SCRIPT)
     await page.keyboard.press('Shift+End')
     await page.keyboard.press('Shift+Alt+F')
     await page.locator('.status-bar', { hasText: 'Already formatted.' }).waitFor()

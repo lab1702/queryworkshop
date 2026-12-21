@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, closeForRelaunch, launchApp } from './app'
+import { closeAndRemove, closeForRelaunch, END_OF_SCRIPT, launchApp } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -55,7 +55,7 @@ const asked = (): Promise<number> => app.evaluate(() => (globalThis as { asked?:
 
 async function type(text: string): Promise<void> {
   await page.locator('.monaco-editor').first().click()
-  await page.keyboard.press('ControlOrMeta+End')
+  await page.keyboard.press(END_OF_SCRIPT)
   await page.keyboard.insertText(text)
 }
 
@@ -145,7 +145,7 @@ describe('script files', () => {
     await pick(file('big.sql'))
     await page.keyboard.press('ControlOrMeta+O')
     await expect.poll(activeTitle).toBe('big.sql')
-    await page.keyboard.press('ControlOrMeta+End')
+    await page.keyboard.press(END_OF_SCRIPT)
     await expect.poll(editorText).toContain('select 7 as seven;')
     await page.keyboard.press('ControlOrMeta+F4')
     await expect.poll(tabTitles).toEqual(['SQLQuery1.sql', 'copy.sql'])

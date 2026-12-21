@@ -219,7 +219,7 @@ Requires Node.js 22.12 or later (22, 24, or 26 and up; the odd-numbered 23 and
 25 are not supported by the test runner).
 
 Every push to main and every pull request runs the type check and unit tests
-on Windows, macOS and Linux, and the end-to-end suite on Windows and Linux.
+and the end-to-end suite on Windows, macOS and Linux.
 
 ```sh
 npm install

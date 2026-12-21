@@ -7,6 +7,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { closeAndRemove, launchApp } from './app'
 
 const root = resolve(__dirname, '../..')
+/** Include Actual Execution Plan's key. On macOS Cmd+M minimizes the window, so it is Cmd+Shift+M there. */
+const ACTUAL_PLAN_KEY = process.platform === 'darwin' ? 'Meta+Shift+M' : 'Control+M'
 
 let app: ElectronApplication
 let page: Page
@@ -96,7 +98,7 @@ describe('Execution plans', () => {
 
   it('adds actual plans to an execution once Include Actual Execution Plan is on', async () => {
     expect(await menuTicked()).toBe(false)
-    await page.keyboard.press('ControlOrMeta+M')
+    await page.keyboard.press(ACTUAL_PLAN_KEY)
     await expect.poll(menuTicked).toBe(true)
     expect(await page.getByRole('button', { name: 'Actual Plan' }).getAttribute('aria-pressed')).toBe('true')
 

@@ -1,6 +1,6 @@
 # Checks every push to main and every pull request: the types and the unit
 # tests on all three platforms, and the end-to-end suite, which builds the app
-# and drives it, on Windows and Linux.
+# and drives it, on all three too.
 #
 # The actions are named by commit, not by a tag that can be moved; the tag each
 # commit is, is beside it.
@@ -45,7 +45,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:

@@ -126,7 +126,9 @@ describe('right-click scripting', () => {
     await page.locator('.tree-row', { hasText: 'add_tax(x, rate)' }).waitFor()
   })
 
-  it('opens the menu from the keyboard as well', async () => {
+  // Shift+F10 opens a menu by way of Chromium, which does that on Windows and Linux only:
+  // macOS has no key for a right-click menu, and the tree does not listen for one itself.
+  it.skipIf(process.platform === 'darwin')('opens the menu from the keyboard as well', async () => {
     await page.locator('.tree-row', { hasText: 'main.people' }).first().focus()
     await page.keyboard.press('Shift+F10')
     await page.getByRole('menuitem', { name: 'Select Top 1000 Rows', exact: true }).waitFor()

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { CDPSession, ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp } from './app'
+import { closeAndRemove, END_OF_SCRIPT, launchApp } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -149,7 +149,7 @@ describe('dropping files', () => {
     await expect.poll(editorText).toContain('select 1 as one;')
     // It is the file that is open, not a copy of its text: Ctrl+S writes back to it.
     await page.locator('.monaco-editor').first().click()
-    await page.keyboard.press('ControlOrMeta+End')
+    await page.keyboard.press(END_OF_SCRIPT)
     await page.keyboard.insertText('select 2 as two;')
     await expect.poll(activeTitle).toBe('report.sql*')
     await page.keyboard.press('ControlOrMeta+S')
