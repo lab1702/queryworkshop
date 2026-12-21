@@ -1,6 +1,6 @@
 {
-  "name": "querywright",
-  "productName": "Querywright",
+  "name": "queryworkshop",
+  "productName": "Query Workshop",
   "version": "0.1.0",
   "description": "A SQL IDE for DuckDB that feels like SQL Server Management Studio",
   "license": "MIT",

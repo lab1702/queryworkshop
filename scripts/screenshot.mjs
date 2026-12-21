@@ -26,11 +26,11 @@ join customers c on c.id = o.customer_id
 where o.status = 'shipped'
 and o.amount > 100;`
 
-const userData = mkdtempSync(join(tmpdir(), 'querywright-screenshot-'))
+const userData = mkdtempSync(join(tmpdir(), 'queryworkshop-screenshot-'))
 const app = await electron.launch({
   args: [root],
   cwd: root,
-  env: { ...process.env, QUERYWRIGHT_USER_DATA: userData }
+  env: { ...process.env, QUERY_WORKSHOP_USER_DATA: userData }
 })
 
 try {

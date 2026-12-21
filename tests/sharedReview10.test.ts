@@ -26,7 +26,7 @@ const texts = (events: RunEvent[]): string[] => events.flatMap((event) => (event
 const end = (events: RunEvent[]): RunEnd => events.at(-1) as RunEnd
 
 beforeAll(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'querywright-review10-'))
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-review10-'))
   session = await EngineSession.open(':memory:')
   await run('create table tree(id integer, parent_id integer); create table orders(id integer, total integer)', 'setup')
   context = {

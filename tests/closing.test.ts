@@ -64,7 +64,7 @@ describe('openTransaction', () => {
   })
 
   it('does not put a query window that was refused its database into another one', async () => {
-    dir = mkdtempSync(join(tmpdir(), 'querywright-closing-'))
+    dir = mkdtempSync(join(tmpdir(), 'queryworkshop-closing-'))
     session = await EngineSession.open()
     const inGone = async (sql: string): Promise<RunEvent[]> => {
       const events: RunEvent[] = []
@@ -260,7 +260,7 @@ describe('a page that connects to the engine', () => {
 
 describe('shutDown', () => {
   it('leaves everything that was committed in the database file itself', async () => {
-    dir = mkdtempSync(join(tmpdir(), 'querywright-closing-'))
+    dir = mkdtempSync(join(tmpdir(), 'queryworkshop-closing-'))
     const path = join(dir, 'w.duckdb')
     session = await EngineSession.open()
     await session.attach({ path, readOnly: false, create: true })

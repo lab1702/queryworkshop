@@ -7,7 +7,7 @@ import type { Action, AppState, Notice } from '../src/renderer/src/state'
 beforeEach(() => {
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} })
   vi.stubGlobal('crypto', { randomUUID: () => 'first' })
-  vi.stubGlobal('window', { querywright: { platform: 'win32' } })
+  vi.stubGlobal('window', { queryWorkshop: { platform: 'win32' } })
 })
 afterEach(() => void vi.unstubAllGlobals())
 

@@ -19,7 +19,7 @@ type App = typeof import('../src/renderer/src/App')
 const loadApp = async (platform: string): Promise<App> => {
   vi.resetModules()
   vi.stubGlobal('window', {
-    querywright: { platform, onEngineExited: () => undefined },
+    queryWorkshop: { platform, onEngineExited: () => undefined },
     addEventListener: () => undefined
   })
   return import('../src/renderer/src/App')

@@ -27,7 +27,7 @@ const columns = (events: RunEvent[]): ColumnInfo[] => {
 const quoted = (path: string): string => path.replaceAll("'", "''")
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'querywright-review7-'))
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-review7-'))
   session = await EngineSession.open(':memory:')
 })
 

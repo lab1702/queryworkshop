@@ -297,7 +297,7 @@ function rangeOf(selection: GridSelection, rowCount: number): CellRange {
 
 /** Whether a mouse button pressed asks for the menu. On a Mac, Ctrl+click is the other way to right-click. */
 function isSecondary(event: ReactMouseEvent): boolean {
-  return event.button === 2 || (event.ctrlKey && window.querywright.platform === 'darwin')
+  return event.button === 2 || (event.ctrlKey && window.queryWorkshop.platform === 'darwin')
 }
 
 /** What a mouse event landed on, read from the data attributes the grid writes. */
@@ -529,8 +529,8 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     // Read from the stored selection: a menu item may run before the next render.
     const current = viewOf(viewKey).selection
     const range = current && rows.length > 0 ? rangeOf(current, rows.length) : null
-    const eol = window.querywright.platform === 'win32' ? '\r\n' : '\n'
-    const problem = copyCells(columns, rows, range, headers, eol, window.querywright.copyText)
+    const eol = window.queryWorkshop.platform === 'win32' ? '\r\n' : '\n'
+    const problem = copyCells(columns, rows, range, headers, eol, window.queryWorkshop.copyText)
     if (problem !== null) {
       if (onProblem) onProblem(problem)
       else console.error(problem)

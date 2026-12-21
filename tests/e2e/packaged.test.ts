@@ -1,6 +1,6 @@
 /**
  * The packaged app, as an installer puts it on disk. Runs only when
- * QUERYWRIGHT_PACKAGED names its executable: `npm run test:dist` does that
+ * QUERY_WORKSHOP_PACKAGED names its executable: `npm run test:dist` does that
  * after building it.
  */
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
@@ -10,7 +10,7 @@ import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { closeAndRemove, launchApp } from './app'
 
-const executablePath = process.env.QUERYWRIGHT_PACKAGED
+const executablePath = process.env.QUERY_WORKSHOP_PACKAGED
 
 describe.skipIf(!executablePath)('the packaged app', () => {
   let app: ElectronApplication
@@ -27,10 +27,10 @@ describe.skipIf(!executablePath)('the packaged app', () => {
   }
 
   beforeAll(async () => {
-    userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
+    userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
     app = await launchApp({
       executablePath,
-      env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
+      env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
     })
     page = await app.firstWindow()
   })
@@ -38,7 +38,7 @@ describe.skipIf(!executablePath)('the packaged app', () => {
   afterAll(() => closeAndRemove(app, userData))
 
   it('is packaged, under its own name', async () => {
-    expect(await app.evaluate(({ app }) => [app.isPackaged, app.name])).toEqual([true, 'Querywright'])
+    expect(await app.evaluate(({ app }) => [app.isPackaged, app.name])).toEqual([true, 'Query Workshop'])
   })
 
   it('comes with its licences', async () => {
@@ -57,7 +57,7 @@ describe.skipIf(!executablePath)('the packaged app', () => {
   })
 
   it('resolves relative paths in SQL against the home folder, not the folder the app is in', async () => {
-    const name = `querywright-test-${process.pid}-${Date.now()}.csv`
+    const name = `queryworkshop-test-${process.pid}-${Date.now()}.csv`
     try {
       await page.locator('.status-bar', { hasText: 'DuckDB v' }).waitFor()
       await run(`copy (select 1 as a) to '${name}'`)

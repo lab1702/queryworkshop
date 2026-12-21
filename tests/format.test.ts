@@ -139,7 +139,7 @@ describe('parity with the DuckDB CLI', () => {
     const cli = matchingCli()
     if (!cli) return context.skip()
 
-    const dir = mkdtempSync(join(tmpdir(), 'querywright-format-'))
+    const dir = mkdtempSync(join(tmpdir(), 'queryworkshop-format-'))
     try {
       for (const [index, sample] of SAMPLES.entries()) {
         const file = join(dir, `sample${index}.sql`).replaceAll('\\', '/')

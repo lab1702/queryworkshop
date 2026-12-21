@@ -37,7 +37,7 @@ beforeEach(() => {
     removeItem: (key: string) => void stored.delete(key)
   })
   vi.stubGlobal('crypto', { randomUUID: () => 'first' })
-  vi.stubGlobal('window', { querywright: { platform: 'win32' } })
+  vi.stubGlobal('window', { queryWorkshop: { platform: 'win32' } })
 })
 afterEach(() => {
   sqlStorage.onFull = null
@@ -52,13 +52,13 @@ describe('storage that is full', () => {
     sqlStorage.onFull = told
     const state = reducer(initialState(), { type: 'newTab', id: 'second' })
     saveTabs(initialState())
-    const before = stored.get('querywright.tabs')
+    const before = stored.get('queryworkshop.tabs')
 
-    full = (key) => key === 'querywright.tabs'
+    full = (key) => key === 'queryworkshop.tabs'
     expect(() => saveTabs(state)).not.toThrow()
     expect(told).toHaveBeenCalledTimes(1)
     // The list that did fit is still there.
-    expect(stored.get('querywright.tabs')).toBe(before)
+    expect(stored.get('queryworkshop.tabs')).toBe(before)
 
     full = () => false
     saveTabs(state)
@@ -72,7 +72,7 @@ describe('storage that is full', () => {
     saveTabs(state)
     expect(closeRisks(tabs).unsaved).toEqual([])
 
-    full = (key) => key === 'querywright.tabs'
+    full = (key) => key === 'queryworkshop.tabs'
     saveTabs(state)
     // The window on a file loses nothing: its file is as it shows it. The other has only its place on the list.
     expect(closeRisks(tabs).unsaved).toEqual([tabs[0].title])
@@ -88,7 +88,7 @@ describe('storage that is full', () => {
     sqlStorage.onFull = told
     saveDatabases([database('sales', 'C:\\data\\sales.duckdb')], [])
 
-    full = (key) => key === 'querywright.databases'
+    full = (key) => key === 'queryworkshop.databases'
     expect(() => saveDatabases([database('sales', 'C:\\data\\sales.duckdb'), database('other', 'C:\\data\\other.duckdb')], [])).not.toThrow()
     expect(() => forgetSavedDatabase('C:\\data\\sales.duckdb')).not.toThrow()
     expect(told).toHaveBeenCalledTimes(2)
@@ -100,24 +100,24 @@ describe('query text left behind', () => {
   it('is removed when its query window is not among those the app started with', () => {
     saveSql('open', 'select 1;')
     saveSql('lost', 'select 2;')
-    stored.set('querywright.tabs', '{"tabs":[]}')
-    stored.set('querywright.databases', '[]')
+    stored.set('queryworkshop.tabs', '{"tabs":[]}')
+    stored.set('queryworkshop.databases', '[]')
     forgetStraySql(['open'])
-    expect([...stored.keys()].sort()).toEqual(['querywright.databases', 'querywright.sql.open', 'querywright.tabs'])
+    expect([...stored.keys()].sort()).toEqual(['queryworkshop.databases', 'queryworkshop.sql.open', 'queryworkshop.tabs'])
   })
 
   it('is all removed when the list of query windows could not be read', () => {
     saveSql('one', 'select 1;')
     saveSql('two', 'select 2;')
-    stored.set('querywright.tabs', '{not json')
+    stored.set('queryworkshop.tabs', '{not json')
     forgetStraySql(initialState().tabs.map((tab) => tab.id))
-    expect([...stored.keys()]).toEqual(['querywright.tabs'])
+    expect([...stored.keys()]).toEqual(['queryworkshop.tabs'])
   })
 
   it('is kept for a query window that is being opened', () => {
     stageSql('opening', 'select 3;')
     forgetStraySql([])
-    expect(stored.get('querywright.sql.opening')).toBe('select 3;')
+    expect(stored.get('queryworkshop.sql.opening')).toBe('select 3;')
   })
 })
 

@@ -6,7 +6,7 @@ import { relaunchArgs, requestedPaths } from '../src/main/paths'
 
 type ExportFiles = typeof import('../src/main/exportFiles')
 
-const dir = mkdtempSync(join(tmpdir(), 'querywright-review7-'))
+const dir = mkdtempSync(join(tmpdir(), 'queryworkshop-review7-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 /** A folder of its own for each test, so what is left in it is that test's doing. */
@@ -43,10 +43,10 @@ describe('starting the app while it is quitting', () => {
   it('starts the new instance with its own switches and, in development, the app folder first', () => {
     const own = ['--inspect=9229', '/home/me/open-at-start.sql', '--', '--lang=de']
     expect(relaunchArgs(own, null, ['/a.sql'])).toEqual(['--inspect=9229', '--lang=de', '/a.sql'])
-    expect(relaunchArgs(own, '/dev/querywright', ['/a.sql', '/b.duckdb'])).toEqual([
+    expect(relaunchArgs(own, '/dev/queryworkshop', ['/a.sql', '/b.duckdb'])).toEqual([
       '--inspect=9229',
       '--lang=de',
-      '/dev/querywright',
+      '/dev/queryworkshop',
       '/a.sql',
       '/b.duckdb'
     ])

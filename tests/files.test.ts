@@ -63,7 +63,7 @@ describe('preview queries against real files', () => {
   let session: EngineSession
 
   beforeAll(async () => {
-    dir = mkdtempSync(join(tmpdir(), "querywright it's files-"))
+    dir = mkdtempSync(join(tmpdir(), "queryworkshop it's files-"))
     session = await EngineSession.open(':memory:')
   })
 

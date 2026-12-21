@@ -32,11 +32,11 @@ async function choose(rowText: string, item: string): Promise<void> {
 }
 
 beforeAll(async () => {
-  userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
+  userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
   app = await launchApp({
     args: [root],
     cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
+    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
   })
   page = await app.firstWindow()
   await page.locator('.monaco-editor').first().waitFor()

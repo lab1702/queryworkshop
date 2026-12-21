@@ -43,7 +43,7 @@ async function launch(...buttons: number[]): Promise<void> {
   app = await launchApp({
     args: [root],
     cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
+    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
   })
   launched = app
   const child = app.process()
@@ -104,8 +104,8 @@ const releaseAnswers = (): Promise<void> => app.evaluate(() => (globalThis as As
 const windowCount = (): Promise<number> => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)
 
 beforeAll(() => {
-  userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
-  dataDir = mkdtempSync(join(tmpdir(), 'querywright-e2e-data-'))
+  userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
+  dataDir = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-data-'))
   databaseFile = join(dataDir, 'ledger.duckdb')
 })
 
@@ -152,7 +152,7 @@ describe('closing the app', () => {
     await closeWindow()
     await expect.poll(async () => (await asked()).length).toBe(1)
     const [question] = await asked()
-    expect(question.message).toBe('Close Querywright?')
+    expect(question.message).toBe('Close Query Workshop?')
     expect(question.detail).toBe('1 query window has an open transaction. It will be rolled back.')
     expect(await windowCount()).toBe(1)
 
@@ -179,7 +179,7 @@ describe('closing the app', () => {
     await typeScript('select count(*) from range(10000000000) t(i) where i % 7 = 3')
     await page.keyboard.press('F5')
     await page.locator('.status-bar', { hasText: 'Executing query…' }).waitFor()
-    const question = { message: 'Close Querywright?', detail: '1 query window is running a query. It will be cancelled.' }
+    const question = { message: 'Close Query Workshop?', detail: '1 query window is running a query. It will be cancelled.' }
     await closeWindow()
     await expect.poll(async () => (await asked()).length).toBe(1)
     expect(await asked()).toEqual([question])
@@ -229,7 +229,7 @@ describe('closing the app', () => {
     quit()
     await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible())).toBe(false)
     await expect
-      .poll(() => app.evaluate(({ app }) => app.getAppMetrics().some((metric) => metric.name === 'Querywright Engine')))
+      .poll(() => app.evaluate(({ app }) => app.getAppMetrics().some((metric) => metric.name === 'Query Workshop Engine')))
       .toBe(false)
     void app.evaluate(() => (globalThis as { answer?: () => void }).answer?.()).catch(() => undefined)
     await exited

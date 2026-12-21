@@ -185,7 +185,7 @@ async function start({ stored = {}, room = Infinity, main = {} }: Options = {}) 
     innerWidth: 1200,
     addEventListener: (type: string, listener: (event: unknown) => void) => void (listeners[type] ??= []).push(listener),
     removeEventListener: () => undefined,
-    querywright: {
+    queryWorkshop: {
       platform: 'win32',
       onEngineExited: (call: () => void) => void (told.exited = call),
       connectEngine: (): void => {
@@ -510,7 +510,7 @@ describe('query text that did not fit', () => {
     await app.goTo(first)
     await app.command('closeQuery')
     expect(app.told.close!()).toMatchObject({ unsaved: [] })
-    expect(app.kept.get(`querywright.sql.${second}`)).toBe(text)
+    expect(app.kept.get(`queryworkshop.sql.${second}`)).toBe(text)
   })
 
   it('is not told of again each time it is tried and still does not fit', async () => {
@@ -615,7 +615,7 @@ describe("the file of a query window's database", () => {
     ] as const) {
       await run(app)
       await app.end({ database: 'shop', file })
-      expect(JSON.parse(app.kept.get('querywright.tabs')!).tabs[0].databaseFile).toBe(keeps)
+      expect(JSON.parse(app.kept.get('queryworkshop.tabs')!).tabs[0].databaseFile).toBe(keeps)
     }
   })
 
@@ -631,7 +631,7 @@ describe("the file of a query window's database", () => {
       [saved(), remembered(pathOf('shop'), other), undefined],
       [saved(), remembered(), undefined]
     ] as const) {
-      const app = await start({ stored: { 'querywright.tabs': tabs, 'querywright.databases': databases } })
+      const app = await start({ stored: { 'queryworkshop.tabs': tabs, 'queryworkshop.databases': databases } })
       expect(await run(app)).toMatchObject({ database: 'shop', file })
     }
   })

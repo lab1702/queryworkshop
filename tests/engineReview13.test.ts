@@ -49,7 +49,7 @@ async function open(rowLimit?: number): Promise<void> {
 }
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'querywright-review13-'))
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-review13-'))
   await open()
 })
 

@@ -33,7 +33,7 @@ describe('closing while the engine saves results as Parquet and the page cannot 
   let folder: string
   beforeEach(async () => {
     session = await EngineSession.open(':memory:')
-    folder = mkdtempSync(join(tmpdir(), 'querywright-review9-'))
+    folder = mkdtempSync(join(tmpdir(), 'queryworkshop-review9-'))
   })
   afterEach(() => {
     session.close()

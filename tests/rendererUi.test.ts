@@ -15,7 +15,7 @@ let app: App
 beforeAll(async () => {
   // The page module looks at the platform, and the engine client listens for its port, as they load.
   vi.stubGlobal('window', {
-    querywright: { platform: 'win32', onEngineExited: () => undefined },
+    queryWorkshop: { platform: 'win32', onEngineExited: () => undefined },
     addEventListener: () => undefined
   })
   app = await import('../src/renderer/src/App')

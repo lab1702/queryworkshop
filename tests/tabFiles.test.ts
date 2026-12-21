@@ -13,7 +13,7 @@ beforeEach(() => {
     removeItem: (key: string) => void stored.delete(key)
   })
   vi.stubGlobal('crypto', { randomUUID: () => 'first' })
-  vi.stubGlobal('window', { querywright: { platform: 'win32' } })
+  vi.stubGlobal('window', { queryWorkshop: { platform: 'win32' } })
 })
 afterEach(() => void vi.unstubAllGlobals())
 
@@ -41,9 +41,9 @@ describe('a query window on a file', () => {
     opened()
     expect(initialState().tabs.find((entry) => entry.id === 'report')?.file).toEqual({ path: 'C:\\work\\report.sql', encoding: 'utf8' })
 
-    const saved = JSON.parse(stored.get('querywright.tabs')!) as { tabs: { file: unknown }[] }
+    const saved = JSON.parse(stored.get('queryworkshop.tabs')!) as { tabs: { file: unknown }[] }
     saved.tabs[1].file = { path: 'C:\\work\\report.sql', encoding: 'utf8', stamp: { mtimeMs: 'yesterday' } }
-    stored.set('querywright.tabs', JSON.stringify(saved))
+    stored.set('queryworkshop.tabs', JSON.stringify(saved))
     expect(initialState().tabs.find((entry) => entry.id === 'report')?.file).toEqual({ path: 'C:\\work\\report.sql', encoding: 'utf8' })
   })
 })
@@ -71,9 +71,9 @@ describe('a query window on a file whose lines end in CR', () => {
     expect(initialState().tabs.find((entry) => entry.id === 'mac')?.file).toEqual(file)
 
     // Only when it was kept as that: anything else is a file like any other.
-    const saved = JSON.parse(stored.get('querywright.tabs')!) as { tabs: { file: { cr?: unknown } }[] }
+    const saved = JSON.parse(stored.get('queryworkshop.tabs')!) as { tabs: { file: { cr?: unknown } }[] }
     saved.tabs[1].file.cr = 'yes'
-    stored.set('querywright.tabs', JSON.stringify(saved))
+    stored.set('queryworkshop.tabs', JSON.stringify(saved))
     expect(initialState().tabs.find((entry) => entry.id === 'mac')?.file).toEqual({ ...file, cr: undefined })
   })
 })

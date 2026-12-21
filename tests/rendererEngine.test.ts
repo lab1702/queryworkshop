@@ -47,7 +47,7 @@ beforeEach(async () => {
   vi.stubGlobal('crypto', { randomUUID: () => `request-${++ids}` })
   vi.stubGlobal('window', {
     addEventListener: (_type: 'message', listener: (event: unknown) => void) => (onMessage = listener),
-    querywright: {
+    queryWorkshop: {
       connectEngine: () => void connects++,
       onEngineExited: (callback: () => void) => (engineExited = callback)
     }

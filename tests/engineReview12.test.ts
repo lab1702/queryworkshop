@@ -32,7 +32,7 @@ const columnsOf = (events: RunEvent[]): ColumnInfo[] =>
 const quoted = (path: string): string => `'${path.replaceAll('\\', '/').replaceAll("'", "''")}'`
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'querywright-review12-'))
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-review12-'))
   session = await EngineSession.open(':memory:')
 })
 

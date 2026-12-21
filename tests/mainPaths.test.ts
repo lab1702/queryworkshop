@@ -8,7 +8,7 @@ import { formatOf } from '../src/shared/results'
 
 // launchFiles answers with real paths, and the temp folder can have another
 // spelling (a short name on Windows, /var for /private/var on macOS).
-const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'querywright-paths-')))
+const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-paths-')))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 for (const name of ['report.sql', 'shop.duckdb', 'data.csv', 'notes.txt', 'my query.sql']) writeFileSync(join(dir, name), '')

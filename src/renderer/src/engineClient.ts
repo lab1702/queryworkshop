@@ -73,7 +73,7 @@ class EngineClient {
       for (const request of this.queue.splice(0)) port.postMessage(typeof request === 'function' ? request() : request)
     })
 
-    window.querywright.onEngineExited(() => {
+    window.queryWorkshop.onEngineExited(() => {
       this.port?.close()
       this.port = null
       // A connection that was asked for is left to come: the main process answers it with a port
@@ -91,7 +91,7 @@ class EngineClient {
     this.stopped = false
     if (this.port || this.connecting) return
     this.connecting = true
-    window.querywright.connectEngine()
+    window.queryWorkshop.connectEngine()
   }
 
   /** The query windows this page has asked the engine anything about, as above. */

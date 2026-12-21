@@ -24,7 +24,7 @@ async function launch(): Promise<void> {
   app = await launchApp({
     args: [root],
     cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
+    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
   })
   page = await app.firstWindow()
   await page.locator('.monaco-editor').first().waitFor()
@@ -65,14 +65,14 @@ async function type(text: string): Promise<void> {
  */
 async function expectKept(text: string): Promise<void> {
   await page.waitForFunction((wanted) => {
-    const saved = JSON.parse(localStorage.getItem('querywright.tabs') ?? '{}') as { activeId?: string }
-    return localStorage.getItem(`querywright.sql.${saved.activeId}`)?.includes(wanted) === true
+    const saved = JSON.parse(localStorage.getItem('queryworkshop.tabs') ?? '{}') as { activeId?: string }
+    return localStorage.getItem(`queryworkshop.sql.${saved.activeId}`)?.includes(wanted) === true
   }, text)
 }
 
 beforeAll(async () => {
-  userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
-  dir = mkdtempSync(join(tmpdir(), 'querywright-scripts-'))
+  userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-scripts-'))
   writeFileSync(file('report.sql'), 'select 1 as one;\n')
   await launch()
 })
@@ -428,7 +428,7 @@ describe('the engine stopping', () => {
     await page.keyboard.press('ControlOrMeta+N')
     await expect.poll(activeTitle).not.toBe(title)
     await app.evaluate(({ app }) => {
-      process.kill(app.getAppMetrics().find((metric) => metric.name === 'Querywright Engine')!.pid)
+      process.kill(app.getAppMetrics().find((metric) => metric.name === 'Query Workshop Engine')!.pid)
     })
     await page.getByTestId('messages').filter({ hasText: 'The database engine stopped unexpectedly.' }).waitFor()
     expect(await page.getByTestId('messages').innerText()).not.toContain('transaction')

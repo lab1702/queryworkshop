@@ -28,7 +28,7 @@ const sql = (path: string): string => path.replaceAll('\\', '/').replaceAll("'",
 const profiled = (path: string): string => (JSON.parse(readFileSync(path, 'utf8')) as { query: { sql: string } }).query.sql
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'querywright-review10-'))
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-review10-'))
   session = await EngineSession.open(':memory:')
 })
 

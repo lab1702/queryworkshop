@@ -376,8 +376,8 @@ export type AppCommand =
 /** The window's colours. The page reads which is on from `prefers-color-scheme`. */
 export type Theme = 'light' | 'dark'
 
-/** Exposed on `window.querywright` by the preload script. */
-export interface QuerywrightApi {
+/** Exposed on `window.queryWorkshop` by the preload script. */
+export interface QueryWorkshopApi {
   platform: string
   /** Where a file dropped on the window is on disk, or '' if it is not a file on disk. */
   pathForFile(file: File): string
@@ -460,7 +460,7 @@ export interface QuerywrightApi {
 }
 
 /** `window.postMessage` marker the preload uses to hand the engine port to the page. */
-export const ENGINE_PORT_MESSAGE = 'querywright:engine-port'
+export const ENGINE_PORT_MESSAGE = 'queryworkshop:engine-port'
 
 /**
  * What the main process sends the engine process to ask it to close its

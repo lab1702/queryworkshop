@@ -43,7 +43,7 @@ function holdAdmin(): () => void {
 }
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'querywright-review7-'))
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-review7-'))
   session = await EngineSession.open(':memory:')
 })
 

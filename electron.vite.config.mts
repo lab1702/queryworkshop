@@ -21,7 +21,7 @@ const CSP_PLACE = '<!-- csp -->'
  */
 function cspPlugin(): Plugin {
   return {
-    name: 'querywright-csp',
+    name: 'queryworkshop-csp',
     transformIndexHtml(html, ctx) {
       if (ctx.server) return html
       // Without the place for it the page would be built without a policy, and nothing would show it.

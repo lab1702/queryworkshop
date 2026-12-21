@@ -133,7 +133,7 @@ export function closeWarnings(risks: CloseRisks): string[] {
   if (databases > 0) {
     lines.push(
       `${databases === 1 ? 'A database file is' : `${databases} database files are`} being opened or closed. ` +
-        'Querywright cannot stop that part-way, so it finishes it before it quits, which can take a while.'
+        'Query Workshop cannot stop that part-way, so it finishes it before it quits, which can take a while.'
     )
   }
   if (risks.transactions > 0) {

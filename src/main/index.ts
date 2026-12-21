@@ -55,7 +55,7 @@ import {
 import { isTheme, readTheme, WINDOW_BACKGROUND, writeTheme } from './theme'
 
 // Lets tests run against a throwaway profile.
-if (process.env.QUERYWRIGHT_USER_DATA) app.setPath('userData', process.env.QUERYWRIGHT_USER_DATA)
+if (process.env.QUERY_WORKSHOP_USER_DATA) app.setPath('userData', process.env.QUERY_WORKSHOP_USER_DATA)
 
 // One instance to a profile: two would overwrite each other's saved query windows.
 const firstInstance = app.requestSingleInstanceLock()
@@ -147,7 +147,7 @@ let hurryEngineStop = (): void => undefined
 function ensureEngine(): UtilityProcess {
   if (engine) return engine
   const child = utilityProcess.fork(join(__dirname, 'engine.js'), [], {
-    serviceName: 'Querywright Engine',
+    serviceName: 'Query Workshop Engine',
     stdio: 'inherit',
     env: engineEnv(process.env),
     // Relative paths in SQL are relative to this. Installed, the app starts in its own folder
@@ -294,7 +294,7 @@ let closeCheck: Promise<boolean> | null = null
  * moment answers late, and may still be running a query or have a transaction open.
  */
 const NO_ANSWER_WARNING =
-  'Querywright is not responding, so it cannot say what closing would lose. A query that is running will be cancelled, and an open transaction rolled back.'
+  'Query Workshop is not responding, so it cannot say what closing would lose. A query that is running will be cancelled, and an open transaction rolled back.'
 
 /**
  * What is said when the page answered but could not count the transactions, as just after a
@@ -378,7 +378,7 @@ async function askToClose(window: BrowserWindow): Promise<boolean> {
     if (window.isMinimized()) window.restore()
     const { response } = await dialog.showMessageBox(window, {
       type: 'warning',
-      message: 'Close Querywright?',
+      message: 'Close Query Workshop?',
       detail: warnings.join('\n'),
       buttons: ['Cancel', 'Close Anyway'],
       defaultId: 0,
@@ -423,7 +423,7 @@ async function recoverPage(window: BrowserWindow): Promise<void> {
   try {
     const answer = await dialog.showMessageBox(window, {
       type: 'error',
-      message: 'The Querywright window stopped working.',
+      message: 'The Query Workshop window stopped working.',
       detail:
         'Reload brings it back with the query text that was kept. Results are lost, and a query that was running is cancelled. Close asks first if a query window has an open transaction.',
       buttons: ['Reload', 'Close'],
@@ -451,7 +451,7 @@ function createWindow(): void {
     minWidth: 720,
     minHeight: 400,
     show: false,
-    title: 'Querywright',
+    title: 'Query Workshop',
     backgroundColor: WINDOW_BACKGROUND[menuState.dark ? 'dark' : 'light'],
     // Elsewhere the icon comes with the executable.
     ...(process.platform === 'linux'

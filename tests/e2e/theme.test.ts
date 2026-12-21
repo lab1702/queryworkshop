@@ -16,7 +16,7 @@ async function launch(): Promise<void> {
   app = await launchApp({
     args: [root],
     cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
+    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
   })
   page = await app.firstWindow()
   await page.locator('.monaco-editor').first().waitFor()

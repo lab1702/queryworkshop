@@ -21,7 +21,7 @@ import {
 } from '../src/main/exportFiles'
 import { fileKind } from '../src/shared/files'
 
-const dir = mkdtempSync(join(tmpdir(), 'querywright-exports-'))
+const dir = mkdtempSync(join(tmpdir(), 'queryworkshop-exports-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 /** A folder of its own for each test, so what is left in it is that test's doing. */
@@ -229,7 +229,7 @@ describe('a Parquet file the engine is writing', () => {
 })
 
 describe('the Open dialog', () => {
-  it('shows by default every kind of file Querywright opens', () => {
+  it('shows by default every kind of file Query Workshop opens', () => {
     const source = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8')
     const list = /const OPEN_EXTENSIONS = \[([^\]]*)\]/.exec(source)?.[1] ?? ''
     const shown = new Set([...list.matchAll(/'([^']+)'/g)].map((match) => match[1]))

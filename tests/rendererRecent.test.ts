@@ -14,7 +14,7 @@ beforeEach(() => {
     setItem: (key: string, value: string) => void stored.set(key, value),
     removeItem: (key: string) => void stored.delete(key)
   })
-  vi.stubGlobal('window', { querywright: { platform: 'win32', setRecentFiles } })
+  vi.stubGlobal('window', { queryWorkshop: { platform: 'win32', setRecentFiles } })
 })
 afterEach(() => void vi.unstubAllGlobals())
 
@@ -46,7 +46,7 @@ describe('a database on the recent list', () => {
     noteRecent(real, 'database', false)
     expect(recentFiles().map((entry) => recentReadOnly(entry.path))).toEqual([false, false])
     // An entry by the short name, as an earlier version kept one, goes when the file is opened from it.
-    stored.set('querywright.recent', JSON.stringify([{ path: short, kind: 'database', readOnly: true }, { path: real, kind: 'database' }]))
+    stored.set('queryworkshop.recent', JSON.stringify([{ path: short, kind: 'database', readOnly: true }, { path: real, kind: 'database' }]))
     noteDatabase(short, real, false)
     expect(recentFiles()).toEqual([{ path: real, kind: 'database' }])
     noteDatabase(real, real, true)
@@ -54,7 +54,7 @@ describe('a database on the recent list', () => {
   })
 
   it('is not read-only on a list kept by a version that did not note it, or when it is not listed', () => {
-    stored.set('querywright.recent', JSON.stringify([{ path: 'C:\\data\\old.duckdb', kind: 'database' }]))
+    stored.set('queryworkshop.recent', JSON.stringify([{ path: 'C:\\data\\old.duckdb', kind: 'database' }]))
     expect(recentReadOnly('C:\\data\\old.duckdb')).toBe(false)
     expect(recentReadOnly('C:\\data\\never.duckdb')).toBe(false)
   })
@@ -62,7 +62,7 @@ describe('a database on the recent list', () => {
 
 describe('a script on the recent list', () => {
   it('is never read-only, whatever was kept', () => {
-    stored.set('querywright.recent', JSON.stringify([{ path: 'C:\\work\\a.sql', kind: 'sql', readOnly: true }]))
+    stored.set('queryworkshop.recent', JSON.stringify([{ path: 'C:\\work\\a.sql', kind: 'sql', readOnly: true }]))
     expect(recentFiles()).toEqual([{ path: 'C:\\work\\a.sql', kind: 'sql' }])
     noteRecent('C:\\work\\b.sql', 'sql', true)
     expect(recentReadOnly('C:\\work\\b.sql')).toBe(false)

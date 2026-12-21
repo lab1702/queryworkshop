@@ -16,7 +16,7 @@ import {
 } from '../src/main/textFiles'
 import type { FileStamp, TextEncoding } from '../src/shared/protocol'
 
-const dir = mkdtempSync(join(tmpdir(), 'querywright-text-'))
+const dir = mkdtempSync(join(tmpdir(), 'queryworkshop-text-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 const text = 'select \'åäö €\' as name;\r\n-- 鴨\n'

@@ -26,7 +26,7 @@ const sourcesOf = (events: RunEvent[]): (ResultSource | undefined)[] =>
 
 beforeEach(async () => {
   closed = false
-  dir = mkdtempSync(join(tmpdir(), 'querywright-review9-'))
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-review9-'))
   session = await EngineSession.open(':memory:')
 })
 

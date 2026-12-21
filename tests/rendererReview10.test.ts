@@ -45,7 +45,7 @@ beforeEach(() => {
     removeItem: (key: string) => void stored.delete(key)
   })
   vi.stubGlobal('crypto', { randomUUID: () => 'first' })
-  vi.stubGlobal('window', { querywright: { platform: 'win32', onEngineExited: () => undefined }, addEventListener: () => undefined })
+  vi.stubGlobal('window', { queryWorkshop: { platform: 'win32', onEngineExited: () => undefined }, addEventListener: () => undefined })
 })
 afterEach(() => void vi.unstubAllGlobals())
 
@@ -74,7 +74,7 @@ describe('a query window whose file a failed save left incomplete', () => {
     state = reducer(state, { type: 'tabFile', tabId: 'q', file: incompleteTabFile(file, { mtimeMs: 2, size: 5 }) })
     state = reducer(state, { type: 'tabDirty', tabId: 'q', dirty: true })
     saveTabs(state)
-    stored.set('querywright.sql.q', 'select 2;')
+    stored.set('queryworkshop.sql.q', 'select 2;')
     const again = initialState().tabs.find((tab) => tab.id === 'q')!
     expect(again).toMatchObject({ dirty: true, file: { incomplete: true, stamp: { mtimeMs: 2, size: 5 } } })
     expect(refreshableFile(again)).toBeNull()

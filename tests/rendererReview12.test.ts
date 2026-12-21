@@ -24,7 +24,7 @@ vi.mock('monaco-editor/editor/editor.worker.js?worker', () => ({ default: class 
 /** What the engine client listens to the page for: the port to the engine comes as a message. */
 const listeners: ((event: unknown) => void)[] = []
 const page = {
-  querywright: { platform: 'win32', onEngineExited: () => undefined, connectEngine: () => undefined },
+  queryWorkshop: { platform: 'win32', onEngineExited: () => undefined, connectEngine: () => undefined },
   addEventListener: (type: string, listener: (event: unknown) => void) => {
     if (type === 'message') listeners.push(listener)
   }

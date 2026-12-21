@@ -30,18 +30,18 @@ async function replaceScript(sql: string): Promise<void> {
  */
 async function expectScript(expected: string): Promise<void> {
   await page.waitForFunction((text) => {
-    const saved = JSON.parse(localStorage.getItem('querywright.tabs') ?? '{}') as { activeId?: string }
-    return localStorage.getItem(`querywright.sql.${saved.activeId}`)?.replace(/\r\n/g, '\n') === text
+    const saved = JSON.parse(localStorage.getItem('queryworkshop.tabs') ?? '{}') as { activeId?: string }
+    return localStorage.getItem(`queryworkshop.sql.${saved.activeId}`)?.replace(/\r\n/g, '\n') === text
   }, expected)
 }
 
 beforeAll(async () => {
   mkdirSync(screenshots, { recursive: true })
-  userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
+  userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
   app = await launchApp({
     args: [root],
     cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
+    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
   })
   page = await app.firstWindow()
   page.on('console', (message) => {
@@ -54,7 +54,7 @@ beforeAll(async () => {
 
 afterAll(() => closeAndRemove(app, userData))
 
-describe('Querywright', () => {
+describe('Query Workshop', () => {
   it('connects to an in-memory database on launch', async () => {
     await page.locator('.status-bar', { hasText: 'memory' }).waitFor()
     await expect.poll(() => page.getByLabel('Current database').inputValue()).toBe('memory')

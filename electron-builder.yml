@@ -1,6 +1,6 @@
 # Installers: `npm run dist` builds the one for the platform it runs on, into dist/.
-appId: org.querywright.app
-productName: Querywright
+appId: org.queryworkshop.app
+productName: Query Workshop
 copyright: Copyright © Lars Bernhardsson
 directories:
   output: dist
@@ -59,9 +59,11 @@ electronFuses:
   onlyLoadAppFromAsar: true
   enableEmbeddedAsarIntegrityValidation: true
 publish: null
-artifactName: ${productName}-${version}-${os}-${arch}.${ext}
+# No space in the file names: GitHub turns one into a dot when a file is attached to a release,
+# and SHA256SUMS.txt would then name files that are not there.
+artifactName: QueryWorkshop-${version}-${os}-${arch}.${ext}
 
-# So Querywright is offered under "Open with" for scripts and DuckDB databases. Not .db:
+# So Query Workshop is offered under "Open with" for scripts and DuckDB databases. Not .db:
 # many programs keep files of their own under that name (SQLite, Thumbs.db), and the
 # app would be offered, or on Windows even made the default, for every one of them.
 # Such a file can still be opened from File > Open or by dropping it on the window.
@@ -79,14 +81,14 @@ win:
   fileAssociations:
     - &duckdb
       ext: duckdb
-      name: Querywright.duckdb
+      name: QueryWorkshop.duckdb
       description: DuckDB Database
       mimeType: application/x-duckdb
       role: Editor
       rank: Default
     - &ddb
       ext: ddb
-      name: Querywright.ddb
+      name: QueryWorkshop.ddb
       description: DuckDB Database
       mimeType: application/x-duckdb
       role: Editor
@@ -106,11 +108,11 @@ mac:
   identity: '-'
   fileAssociations:
     - ext: sql
-      name: Querywright.sql
+      name: QueryWorkshop.sql
       description: SQL Script
       mimeType: application/sql
       role: Editor
-      # A script is everyone's: Querywright is one of the apps offered, not its owner.
+      # A script is everyone's: Query Workshop is one of the apps offered, not its owner.
       rank: Alternate
     - *duckdb
     - *ddb
@@ -120,7 +122,7 @@ linux:
   # application/sql is a type the desktop already knows, so .sql files are offered to the
   # app once the AppImage is integrated. It is named only here, in the desktop file's list
   # of types, and not as a file association: the AppImage writes a definition of every
-  # association's type into the AppImage, labelled "Querywright document" whatever its
+  # association's type into the AppImage, labelled "Query Workshop document" whatever its
   # description says, and where that is installed every .sql file would be shown as one.
   mimeTypes:
     - application/sql
@@ -131,7 +133,7 @@ linux:
   # entry wrongly, as their definition names a single extension; only the AppImage is built.)
   fileAssociations:
     - ext: [duckdb, ddb]
-      name: Querywright.duckdb
+      name: QueryWorkshop.duckdb
       description: DuckDB Database
       mimeType: application/x-duckdb
       role: Editor

@@ -14,7 +14,7 @@ const source = readFileSync(join(root, 'src/main/index.ts'), 'utf8')
 const preloadSource = readFileSync(join(root, 'src/preload/index.ts'), 'utf8')
 const part = (pattern: RegExp, text = source): string => pattern.exec(text)?.[0] ?? ''
 
-const dir = mkdtempSync(join(tmpdir(), 'querywright-review10-'))
+const dir = mkdtempSync(join(tmpdir(), 'queryworkshop-review10-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 type Write = (...args: unknown[]) => Promise<{ bytesWritten: number }>

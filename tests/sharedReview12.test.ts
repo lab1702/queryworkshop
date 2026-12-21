@@ -42,7 +42,7 @@ beforeAll(async () => {
 afterAll(() => session.close())
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'querywright-review12-'))
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-review12-'))
 })
 
 afterEach(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))

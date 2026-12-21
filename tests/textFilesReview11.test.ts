@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { MAX_TEXT_FILE_BYTES, overwriteQuestion, readTextFile, saveForPage } from '../src/main/textFiles'
 
-const dir = mkdtempSync(join(tmpdir(), 'querywright-review11-'))
+const dir = mkdtempSync(join(tmpdir(), 'queryworkshop-review11-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 afterEach(() => void vi.restoreAllMocks())
 
@@ -52,7 +52,7 @@ describe('a script that is not a file', () => {
 
   // Asked by its name, Windows says a named pipe is a file of no size. Asked of the open pipe, it does not.
   it.skipIf(!windows)('refuses a named pipe that never ends, though its name says it is a file', async () => {
-    const path = `\\\\.\\pipe\\querywright-review11-${process.pid}.sql`
+    const path = `\\\\.\\pipe\\queryworkshop-review11-${process.pid}.sql`
     const sockets = new Set<Socket>()
     const chunk = Buffer.alloc(1024 * 1024, 'select 1;\n')
     const server = createServer((socket) => {
@@ -111,7 +111,7 @@ describe('the question before a save writes over a changed file', () => {
     expect(after.detail).toMatch(/last save of this file did not finish/)
     expect(after.detail).not.toMatch(/^Another program has changed/)
     expect(overwriteQuestion('big.sql', false)).toEqual({
-      message: 'big.sql was changed outside Querywright.',
+      message: 'big.sql was changed outside Query Workshop.',
       detail:
         'Another program has changed the file since it was opened or last saved here. Saving now replaces those changes with the text in the query window.'
     })

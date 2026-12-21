@@ -18,9 +18,9 @@ function unpackedFolder(platform, arch) {
 
 /** Where the app's executable is in that folder. */
 function executableIn(folder, platform) {
-  if (platform === 'win32') return join(folder, 'Querywright.exe')
-  if (platform === 'darwin') return join(folder, 'Querywright.app/Contents/MacOS/Querywright')
-  return join(folder, 'querywright')
+  if (platform === 'win32') return join(folder, 'Query Workshop.exe')
+  if (platform === 'darwin') return join(folder, 'Query Workshop.app/Contents/MacOS/Query Workshop')
+  return join(folder, 'queryworkshop')
 }
 
 /**
@@ -46,7 +46,7 @@ async function main() {
   const dist = join(__dirname, '../dist')
   const executable = executableIn(join(dist, unpackedFolder(process.platform, process.arch)), process.platform)
   if (!existsSync(executable)) throw new Error(`No packaged app found at ${executable}`)
-  run('npx vitest run --config vitest.e2e.config.mts tests/e2e/packaged.test.ts', { QUERYWRIGHT_PACKAGED: executable })
+  run('npx vitest run --config vitest.e2e.config.mts tests/e2e/packaged.test.ts', { QUERY_WORKSHOP_PACKAGED: executable })
 }
 
 if (require.main === module) {

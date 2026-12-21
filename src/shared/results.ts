@@ -205,7 +205,7 @@ export function clipboardText(
 export function formatOf(path: string): ExportFormat {
   const extension = /\.([^.\\/]+)$/.exec(path)?.[1].toLowerCase()
   if (extension === 'gz' || extension === 'zst') {
-    throw new Error('Querywright does not write compressed files. Save the results under a name without .gz or .zst.')
+    throw new Error('Query Workshop does not write compressed files. Save the results under a name without .gz or .zst.')
   }
   if (extension === 'json') return 'json'
   // Dropped on the window, these are read as JSON; written as CSV they could not be read back.

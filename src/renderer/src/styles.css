@@ -1,5 +1,5 @@
 /*
- * Querywright shell: the light, blue-grey look of SSMS, and its dark one.
+ * Query Workshop shell: the light, blue-grey look of SSMS, and its dark one.
  *
  * The main process picks the theme and hands it to Chromium, so it arrives here
  * as `prefers-color-scheme`; light unless the user has picked dark, whatever the

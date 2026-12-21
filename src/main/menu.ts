@@ -166,7 +166,7 @@ export function installMenu(
     ...(process.platform === 'darwin' ? [{ role: 'windowMenu' } as MenuItemConstructorOptions] : []),
     {
       role: 'help',
-      submenu: [{ label: `Querywright ${app.getVersion()}`, enabled: false }]
+      submenu: [{ label: `Query Workshop ${app.getVersion()}`, enabled: false }]
     }
   ]
 

@@ -89,7 +89,7 @@ const SAVE_DELAY_MS = 400
 const TEXT_INPUT = '.native-edit-context, .ime-text-area, .inputarea'
 
 /** Format SQL as a command of the editor's, for a key chord to be bound to. */
-const FORMAT_COMMAND = 'querywright.format'
+const FORMAT_COMMAND = 'queryworkshop.format'
 
 function modelUri(tabId: string): monaco.Uri {
   return monaco.Uri.parse(`inmemory://query/${tabId}.sql`)
@@ -422,7 +422,7 @@ export function Editor(props: Props) {
     // Monaco's key for letting Tab leave the editor is Ctrl+M on Windows and Linux, which
     // here is Include Actual Execution Plan. It gets the key Monaco gives it on macOS,
     // Ctrl+Shift+M, so the keyboard alone can still reach the rest of the window.
-    if (window.querywright.platform !== 'darwin') {
+    if (window.queryWorkshop.platform !== 'darwin') {
       formatters.push(
         monaco.editor.addKeybindingRule({
           keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyM,

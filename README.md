@@ -1,6 +1,6 @@
-# Querywright
+# Query Workshop
 
-![Querywright with a query in the editor and its estimated plan underneath](docs/screenshot.png)
+![Query Workshop with a query in the editor and its estimated plan underneath](docs/screenshot.png)
 
 A SQL IDE for DuckDB, for people who are used to SQL Server Management Studio: Object
 Explorer on the left, tabbed query windows, F5 to execute, Results and Messages
@@ -25,7 +25,7 @@ query, press F5 and read the grid.
   file held, and removes a file the save was making anew (one that had been deleted, or a new name
   given to Save As). If even that fails, the status bar says the file may now be incomplete, and the query
   window keeps its text as unsaved changes, also if you undo them, until a save succeeds. If
-  Querywright is stopped while it saves, the query window comes back at the next launch with its
+  Query Workshop is stopped while it saves, the query window comes back at the next launch with its
   text as unsaved changes, rather than showing the file, and the next save asks before it writes
   over the file, saying that the save that was stopped may be what changed it. Only a save
   stopped at the very moment it begins may go unnoticed, before the note that it is under way has
@@ -37,12 +37,12 @@ query, press F5 and read the grid.
 - File > Open Recent lists the last ten scripts and database files you opened or saved; a
   database that was open read-only is opened read-only again from there
 - `.sql` and database files given on the command line, or through "Open with", are opened, also
-  when Querywright is already running. A database opened this way, or with a double-click, is
+  when Query Workshop is already running. A database opened this way, or with a double-click, is
   opened read-write, even if it was open read-only last time. If it is open read-only already, as
-  it is when it was still open read-only when Querywright last closed, it is reopened read-write,
+  it is when it was still open read-only when Query Workshop last closed, it is reopened read-write,
   and the status bar says so. This does not happen if you opened it read-only, or made it so,
-  since Querywright started, other than with an ATTACH in a script. The installers register
-  Querywright for `.duckdb` and `.ddb` databases: on Windows the installer makes it the default
+  since Query Workshop started, other than with an ATTACH in a script. The installers register
+  Query Workshop for `.duckdb` and `.ddb` databases: on Windows the installer makes it the default
   app for them, and on macOS and Linux it is offered under "Open with" for them and for `.sql`
   scripts too. On Windows it is not registered for `.sql`, so that it does not take over the app
   those scripts open in. It is not registered for `.db`, which many other programs use. On
@@ -53,10 +53,10 @@ query, press F5 and read the grid.
   statement that cannot be planned would make DuckDB abort the transaction and lose its changes;
   commit it or roll it back first. With Include Actual Execution Plan on (Ctrl+M), each query you
   execute also shows its plan with the rows and time of every operator. Your own DuckDB profiling
-  settings, `profiling_coverage` included, are put back when the run ends, and Querywright's own
+  settings, `profiling_coverage` included, are put back when the run ends, and Query Workshop's own
   queries do not take the place of your last query's profile in your profile file. The one
   exception is a statement that changes the profiling settings themselves: under
-  `profiling_coverage = 'all'` the file then holds Querywright's look at the new settings in place
+  `profiling_coverage = 'all'` the file then holds Query Workshop's look at the new settings in place
   of that statement's profile, until your next query. If DuckDB cannot write the plan of a statement, as
   when something cleans the temporary folder during the run, the statement is still reported as
   run, with what it changed kept, and the rest of the script runs without plans. To plan a
@@ -175,24 +175,24 @@ query, press F5 and read the grid.
   file; a query that was never saved to a file closes without asking about its text. Closing a
   query window that is running a query or saving results, or that has an open transaction, asks
   first, since the query would be cancelled and the transaction rolled back
-- Closing Querywright asks first if a query is running, results are being saved, a database file
+- Closing Query Workshop asks first if a query is running, results are being saved, a database file
   is being opened or closed, a query window has an open transaction, or there are changes too
   large to keep for the next launch, and also when the window is too busy to say; otherwise it
   closes without a word
 - On the way out every database is closed properly, so what you committed is in the database
   file itself and not left in a `.wal` file beside it. Writing a large database out of its `.wal`
-  file can take a while; the window is hidden meanwhile, and Querywright waits for as long as the
+  file can take a while; the window is hidden meanwhile, and Query Workshop waits for as long as the
   work goes on, up to ten minutes. A query that does not stop when it is cancelled is waited for a
   few seconds only. A script that is still being saved is finished first, for up to half a minute,
   and no other save is started once you have chosen to quit, so the file is not left with only
   part of its new text. A database that is still being opened when you quit is
   finished first, and the databases that were already open are written out before that. When
   Windows shuts down or signs you out,
-  Querywright holds it back while it does this; if Windows ends it anyway, a `.wal` file can be
+  Query Workshop holds it back while it does this; if Windows ends it anyway, a `.wal` file can be
   left, and DuckDB takes it in the next time the database is opened. A results file that was
   still being saved is thrown away; on a drive that has stopped answering that is waited for half a
   minute at most. What could not be removed, or was left when the app was ended, is removed the next
-  time Querywright starts or, if its drive is away then, at a later start within 90 days. On Windows,
+  time Query Workshop starts or, if its drive is away then, at a later start within 90 days. On Windows,
   complete results that were just being copied over an existing file are kept: that file may have only
   part of them, and all of them are next to it, as `sales (complete).csv`
 
@@ -276,9 +276,9 @@ library for that platform and processor is not in the app.
 
 | Platform | File | Notes |
 |---|---|---|
-| Windows (x64) | `Querywright-<version>-win-x64.exe` | Installs for the current user by default, without administrator rights; it also offers an all-users install, which asks for them |
-| macOS (Apple Silicon) | `Querywright-<version>-mac-arm64.dmg` | |
-| Linux (x64) | `Querywright-<version>-linux-x86_64.AppImage` | Make it executable and run it; needs FUSE 2 (`libfuse2`; on Ubuntu 24.04 and later `sudo apt install libfuse2t64`) |
+| Windows (x64) | `QueryWorkshop-<version>-win-x64.exe` | Installs for the current user by default, without administrator rights; it also offers an all-users install, which asks for them |
+| macOS (Apple Silicon) | `QueryWorkshop-<version>-mac-arm64.dmg` | |
+| Linux (x64) | `QueryWorkshop-<version>-linux-x86_64.AppImage` | Make it executable and run it; needs FUSE 2 (`libfuse2`; on Ubuntu 24.04 and later `sudo apt install libfuse2t64`) |
 
 The installers are not signed with a certificate, so the operating system asks
 before running them. On Windows, SmartScreen shows "Windows protected your PC":
@@ -287,7 +287,7 @@ blocked), then choose Open Anyway under System Settings > Privacy & Security.
 
 In the installed app, a relative path in SQL, as in `COPY t TO 'out.csv'`, is
 relative to your home folder. Starting the app a second time brings the window
-that is already open to the front, and opens there the files it was started with. Started while Querywright is
+that is already open to the front, and opens there the files it was started with. Started while Query Workshop is
 closing, it opens again with those files once it has closed.
 
 `npm run test:dist` builds the app as an installer would lay it out and checks
@@ -323,7 +323,7 @@ do not pass through the main process, and a long query never blocks the window.
 
 ## Names
 
-Querywright is an independent project. It is not affiliated with or endorsed by
+Query Workshop is an independent project. It is not affiliated with or endorsed by
 the DuckDB Foundation or by Microsoft. DuckDB is a trademark of the DuckDB
 Foundation; SQL Server is a trademark of Microsoft.
 

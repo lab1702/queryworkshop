@@ -66,7 +66,7 @@ const root = resolve(__dirname, '..')
 const source = readFileSync(join(root, 'src/main/index.ts'), 'utf8')
 const excerpt = (pattern: RegExp): string => pattern.exec(source)?.[0] ?? ''
 
-const dir = mkdtempSync(join(tmpdir(), 'querywright-review13-main-'))
+const dir = mkdtempSync(join(tmpdir(), 'queryworkshop-review13-main-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 afterEach(() => {
   drive.stuck = null
@@ -640,7 +640,7 @@ describe('the Content-Security-Policy of the page', () => {
     const { default: config } = (await import(/* @vite-ignore */ file)) as {
       default: { renderer: { plugins: { name?: string; transformIndexHtml?: Transform }[] } }
     }
-    return config.renderer.plugins.flat().find((plugin) => plugin.name === 'querywright-csp')!.transformIndexHtml!
+    return config.renderer.plugins.flat().find((plugin) => plugin.name === 'queryworkshop-csp')!.transformIndexHtml!
   }
   const page = readFileSync(join(root, 'src/renderer/index.html'), 'utf8')
 

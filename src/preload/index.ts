@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { ENGINE_PORT_MESSAGE } from '../shared/protocol'
 import type { CloseRisks } from '../shared/closing'
-import type { AppCommand, QuerywrightApi } from '../shared/protocol'
+import type { AppCommand, QueryWorkshopApi } from '../shared/protocol'
 
 /**
  * Asks the main process for something. A failure comes back with only what
@@ -22,7 +22,7 @@ async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
  */
 let reportCloseRisks: (() => CloseRisks) | null = null
 
-const api: QuerywrightApi = {
+const api: QueryWorkshopApi = {
   platform: process.platform,
   pathForFile: (file) => webUtils.getPathForFile(file),
   chooseDatabase: (mode) => invoke('dialog:database', mode),
@@ -78,7 +78,7 @@ ipcRenderer.on('app:closing', (_event, question: unknown) => {
   ipcRenderer.send('app:closeRisks', question, risks)
 })
 
-contextBridge.exposeInMainWorld('querywright', api)
+contextBridge.exposeInMainWorld('queryWorkshop', api)
 
 // Message ports cannot cross the context bridge, so the engine port is passed
 // on to the page with window.postMessage.

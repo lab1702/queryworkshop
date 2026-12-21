@@ -10,7 +10,7 @@ export interface RecentFile {
   readOnly?: boolean
 }
 
-const RECENT_KEY = 'querywright.recent'
+const RECENT_KEY = 'queryworkshop.recent'
 
 export function recentFiles(): RecentFile[] {
   try {
@@ -34,12 +34,12 @@ function store(list: RecentFile[]): void {
   } catch {
     // Not kept for the next launch; the menu is still right for this one.
   }
-  window.querywright.setRecentFiles(list.map((entry) => entry.path))
+  window.queryWorkshop.setRecentFiles(list.map((entry) => entry.path))
 }
 
 /** Shows the saved list in the menu. For when the app starts. */
 export function publishRecent(): void {
-  window.querywright.setRecentFiles(recentFiles().map((entry) => entry.path))
+  window.queryWorkshop.setRecentFiles(recentFiles().map((entry) => entry.path))
 }
 
 /** Puts a file that was just opened or saved at the top of the list. `readOnly` is for a database: how it is open. */

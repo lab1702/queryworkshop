@@ -54,7 +54,7 @@ describe('asking before one query window is closed', () => {
   it('asks the main process, which shows the system dialog, with the window and what would be lost', async () => {
     // Not the page's own confirm box, which looks like no other question the app asks.
     await import('../src/preload/index')
-    const api = electron.exposed.querywright as { confirmClose(name: string, warnings: string[]): Promise<boolean> }
+    const api = electron.exposed.queryWorkshop as { confirmClose(name: string, warnings: string[]): Promise<boolean> }
     const warnings = ['1 query window is running a query. It will be cancelled.']
     await expect(api.confirmClose('SQLQuery1.sql', warnings)).resolves.toBe(true)
     expect(electron.invoke).toHaveBeenCalledWith('dialog:confirmClose', 'SQLQuery1.sql', warnings)
@@ -62,7 +62,7 @@ describe('asking before one query window is closed', () => {
 })
 
 describe('names kept while databases are reopened', () => {
-  beforeEach(() => void vi.stubGlobal('window', { querywright: { platform: 'win32' } }))
+  beforeEach(() => void vi.stubGlobal('window', { queryWorkshop: { platform: 'win32' } }))
   afterEach(() => void vi.unstubAllGlobals())
 
   const sales: SavedDatabase = { name: 'sales', path: 'D:\\work\\sales.duckdb', readOnly: false }
@@ -106,7 +106,7 @@ describe('requests once the engine has stopped', () => {
     vi.stubGlobal('crypto', { randomUUID: () => 'request' })
     vi.stubGlobal('window', {
       addEventListener: (_type: 'message', listener: (event: unknown) => void) => (onMessage = listener),
-      querywright: {
+      queryWorkshop: {
         connectEngine: () => void connects++,
         onEngineExited: (callback: () => void) => (engineExited = callback)
       }

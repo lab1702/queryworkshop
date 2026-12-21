@@ -13,7 +13,7 @@ const root = resolve(__dirname, '..')
 let dir: string
 
 beforeAll(() => {
-  dir = mkdtempSync(join(tmpdir(), 'querywright-build-'))
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-build-'))
 })
 
 afterAll(() => {
@@ -137,9 +137,9 @@ describe('the AppImage file types', () => {
       copyMimeTypes(stageDir: string, options: { fileAssociations: Association[]; productName: string; executableName: string }): Promise<string | null>
     }
     const stage = join(dir, 'appimage')
-    const written = await copyMimeTypes(stage, { fileAssociations: associations, productName: 'Querywright', executableName: 'querywright' })
+    const written = await copyMimeTypes(stage, { fileAssociations: associations, productName: 'Query Workshop', executableName: 'queryworkshop' })
     const xml = readFileSync(join(stage, written!), 'utf8')
-    // electron-builder labels every type it defines "Querywright document"; .sql files must keep the desktop's own label.
+    // electron-builder labels every type it defines "Query Workshop document"; .sql files must keep the desktop's own label.
     expect(xml).not.toContain('application/sql')
     expect(xml.match(/<mime-type /g)).toHaveLength(1)
     expect(xml).toContain('<mime-type type="application/x-duckdb">')
@@ -181,8 +181,8 @@ describe('the packaged-app test', () => {
   })
 
   it('finds the executable in it', () => {
-    expect(executableIn('d', 'win32')).toBe(join('d', 'Querywright.exe'))
-    expect(executableIn('d', 'darwin')).toBe(join('d', 'Querywright.app/Contents/MacOS/Querywright'))
-    expect(executableIn('d', 'linux')).toBe(join('d', 'querywright'))
+    expect(executableIn('d', 'win32')).toBe(join('d', 'Query Workshop.exe'))
+    expect(executableIn('d', 'darwin')).toBe(join('d', 'Query Workshop.app/Contents/MacOS/Query Workshop'))
+    expect(executableIn('d', 'linux')).toBe(join('d', 'queryworkshop'))
   })
 })

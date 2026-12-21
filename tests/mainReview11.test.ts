@@ -23,7 +23,7 @@ import {
   ENGINE_SHUTDOWN_PROGRESS
 } from '../src/shared/protocol'
 
-const dir = mkdtempSync(join(tmpdir(), 'querywright-review11-main-'))
+const dir = mkdtempSync(join(tmpdir(), 'queryworkshop-review11-main-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 let folders = 0
@@ -177,7 +177,7 @@ describe('the database files being opened or closed, as closing asks about them'
     expect(risks).toEqual({ ...NO_RISKS, running: 1, databases: 1 })
     expect(closeWarnings(risks)).toEqual([
       '1 query window is running a query. It will be cancelled.',
-      'A database file is being opened or closed. Querywright cannot stop that part-way, so it finishes it before it quits, which can take a while.'
+      'A database file is being opened or closed. Query Workshop cannot stop that part-way, so it finishes it before it quits, which can take a while.'
     ])
     expect(closeWarnings(withDatabases(NO_RISKS, 2))[0]).toMatch(/^2 database files are being opened or closed\./)
     // None being opened or closed adds nothing, and the page's answer stays as it was.

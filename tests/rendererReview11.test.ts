@@ -23,7 +23,7 @@ vi.mock('monaco-editor/features/register.all.js', () => ({}))
 vi.mock('monaco-editor/languages/definitions/sql/register.js', () => ({}))
 vi.mock('monaco-editor/editor/editor.worker.js?worker', () => ({ default: class {} }))
 
-const page = { querywright: { platform: 'win32', onEngineExited: () => undefined }, addEventListener: () => undefined }
+const page = { queryWorkshop: { platform: 'win32', onEngineExited: () => undefined }, addEventListener: () => undefined }
 
 type App = typeof import('../src/renderer/src/App')
 let app: App

@@ -35,7 +35,7 @@ const planCount = (events: RunEvent[]): number => events.filter((event) => event
 const count = async (table: string, tabId = 'other'): Promise<number> => Number(rowsOf(await run(`select count(*) from ${table}`, tabId))[0][0])
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'querywright-review11-'))
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-review11-'))
   session = await EngineSession.open(':memory:')
 })
 
@@ -343,7 +343,7 @@ describe('actual plans when the profile cannot be written', () => {
   /** Takes away the folders the profiles of actual plans are written in, as something cleaning the temporary folder would. */
   const removeProfileFolders = (): void => {
     for (const name of readdirSync(tmpdir())) {
-      if (name.startsWith(`querywright-profiles-${process.pid}-`)) rmSync(join(tmpdir(), name), { recursive: true, force: true })
+      if (name.startsWith(`queryworkshop-profiles-${process.pid}-`)) rmSync(join(tmpdir(), name), { recursive: true, force: true })
     }
   }
   const runWith = async (sql: string, onEvent: (event: RunEvent) => void, tabId = 'tab'): Promise<RunEvent[]> => {
@@ -419,7 +419,7 @@ describe("profiling_coverage = 'all'", () => {
   const profiled = (path: string): string => (JSON.parse(readFileSync(path, 'utf8')) as { query: { sql: string } }).query.sql
   const plansOf = (events: RunEvent[]): string[] => events.flatMap((event) => (event.type === 'plan' ? [event.plan.sql] : []))
 
-  it("shows no lookup of Querywright's own as a statement's actual plan, and leaves the user's coverage as it was", async () => {
+  it("shows no lookup of Query Workshop's own as a statement's actual plan, and leaves the user's coverage as it was", async () => {
     expect(end(await run("set profiling_coverage = 'all'")).status).toBe('ok')
     const events = await run("create table w(i int); attach ':memory:' as d9 (recovery_mode 'no_wal_writes'); select 7 as seven", 'tab', {
       plan: 'actual'
@@ -441,7 +441,7 @@ describe("profiling_coverage = 'all'", () => {
     expect(end(set).status).toBe('ok')
     expect(end(await run('select 42 as marker')).status).toBe('ok')
     expect(profiled(mine)).toBe('select 42 as marker')
-    // Actual plans are written to a file of Querywright's, and the user's settings are put back after.
+    // Actual plans are written to a file of Query Workshop's, and the user's settings are put back after.
     const actual = await run('select 43 as marker', 'tab', { plan: 'actual' })
     expect(plansOf(actual)).toEqual(['select 43 as marker'])
     expect(profiled(mine)).toBe('select 42 as marker')

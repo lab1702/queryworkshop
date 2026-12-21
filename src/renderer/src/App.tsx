@@ -65,7 +65,7 @@ import {
 import type { Notice, QueryTab, ResultSet } from './state'
 import type { Action, AppState, SavedDatabase, TabFile } from './state'
 
-const isMac = window.querywright.platform === 'darwin'
+const isMac = window.queryWorkshop.platform === 'darwin'
 
 type CommandSource = 'key' | 'menu' | 'button'
 
@@ -87,9 +87,9 @@ const TRANSACTIONS_WAIT_MS = 2000
 
 /** What is said when a query window's text did not fit in the space kept between sessions. */
 const STORAGE_FULL: Notice = {
-  text: 'There is too much query text to keep between sessions. Save your queries to files before closing Querywright.',
+  text: 'There is too much query text to keep between sessions. Save your queries to files before closing Query Workshop.',
   detail:
-    'Querywright keeps the text of every query window so that it is there again the next time you start it. ' +
+    'Query Workshop keeps the text of every query window so that it is there again the next time you start it. ' +
     'The space for that is used up, so a window whose text did not fit will not come back with its unsaved changes.',
   error: true
 }
@@ -415,7 +415,7 @@ export function readOnlyChoice(mode: 'open' | 'readOnly' | 'create', result: Att
 }
 
 /** Where the files the user has opened read-only are kept, so that a reload of the page does not forget them. */
-const CHOSEN_READ_ONLY_KEY = 'querywright.chosenReadOnly'
+const CHOSEN_READ_ONLY_KEY = 'queryworkshop.chosenReadOnly'
 
 /**
  * The database files the user has opened read-only, or made so, since the app started. Kept for
@@ -724,7 +724,7 @@ export function App() {
       try {
         if (!file || as) {
           // With the file's own path, so that the dialog opens in the folder the file is in.
-          const path = await window.querywright.chooseSavePath(current?.path ?? tab.title)
+          const path = await window.queryWorkshop.chooseSavePath(current?.path ?? tab.title)
           if (path === null) return false
           // Two windows on one file would overwrite each other's work without a word.
           // Nor onto a file another window is still being saved to, which it is not on yet.
@@ -751,7 +751,7 @@ export function App() {
         const writing = file
         const write = (stamp?: FileStamp): Promise<WriteOutcome> => {
           startSave(stateRef.current, tabId, writing.path)
-          return window.querywright.writeTextFile(writing.path, text, writing.encoding, stamp)
+          return window.queryWorkshop.writeTextFile(writing.path, text, writing.encoding, stamp)
         }
         // The window's file as the save left it, for the note that it is under way to be taken off with.
         let leftFile: TabFile | undefined
@@ -762,7 +762,7 @@ export function App() {
             // Nor is anything being written while the user is asked.
             endSave(stateRef.current, tabId)
             // A save of this app's that did not finish may be what changed it: then the question says so.
-            if (!(await window.querywright.confirmOverwrite(fileName(file.path), file.unfinished === true))) return false
+            if (!(await window.queryWorkshop.confirmOverwrite(fileName(file.path), file.unfinished === true))) return false
             outcome = await write()
           }
           if (!outcome.written) {
@@ -923,8 +923,8 @@ export function App() {
         // Not heard in time, the user is told that it may have a transaction, rather than kept
         // waiting or told nothing. Asked about until nothing new has come up while it was saved.
         const close = await askToCloseTab(() => stateRef.current.tabs.find((t) => t.id === tabId), heard, {
-          confirmClose: (name, warnings) => window.querywright.confirmClose(name, warnings),
-          confirmSave: (name, incomplete) => window.querywright.confirmSave(name, incomplete),
+          confirmClose: (name, warnings) => window.queryWorkshop.confirmClose(name, warnings),
+          confirmSave: (name, incomplete) => window.queryWorkshop.confirmSave(name, incomplete),
           save: () => saveTab(tabId, false)
         })
         if (!close) return
@@ -1138,14 +1138,14 @@ export function App() {
       }
       return open !== undefined
     }
-    const keyOf = (path: string): string => (window.querywright.platform === 'linux' ? path : path.toLowerCase())
+    const keyOf = (path: string): string => (window.queryWorkshop.platform === 'linux' ? path : path.toLowerCase())
     if (openIn(given)) return null
     const key = keyOf(given)
     if (opening.current.has(key)) return null
     opening.current.add(key)
     const keys = [key]
     try {
-      const file = await window.querywright.readTextFile(given)
+      const file = await window.queryWorkshop.readTextFile(given)
       // Known from here on by its real name, which a dropped file or a link to it need not be given by.
       // Under that name it may be open already, or being opened by another way of spelling it.
       const path = file.path ?? given
@@ -1166,7 +1166,7 @@ export function App() {
       if (!kept) {
         // Said again here, because opening the window cleared what the status bar said.
         return {
-          text: `"${fileName(path)}" is open, but there is too much query text to keep between sessions. Save your changes to it before closing Querywright.`,
+          text: `"${fileName(path)}" is open, but there is too much query text to keep between sessions. Save your changes to it before closing Query Workshop.`,
           detail: path,
           error: true
         }
@@ -1196,10 +1196,10 @@ export function App() {
       const found = (): TabFile | null => refreshableFile(stateRef.current.tabs.find((t) => t.id === tabId))
       const kept = found()
       if (!kept) return
-      const onDisk = await window.querywright.fileStamp(kept.path)
+      const onDisk = await window.queryWorkshop.fileStamp(kept.path)
       // A file that is gone or out of reach leaves the window as it is.
       if (!onDisk || (kept.stamp && sameStamp(kept.stamp, onDisk))) return
-      const file = await window.querywright.readTextFile(kept.path)
+      const file = await window.queryWorkshop.readTextFile(kept.path)
       // By its real name from now on: one kept from an earlier session may have been opened by another.
       const opened = openedFile(file.path ?? kept.path, file)
       // Meanwhile the window may have been typed in, closed or saved elsewhere.
@@ -1219,7 +1219,7 @@ export function App() {
   const openDatabase = useCallback(
     async (mode: 'open' | 'readOnly' | 'create') => {
       const tabId = stateRef.current.activeId
-      const path = await window.querywright.chooseDatabase(mode === 'create' ? 'create' : 'open')
+      const path = await window.queryWorkshop.chooseDatabase(mode === 'create' ? 'create' : 'open')
       if (path === null) return
       const request = openFor(tabId)
       const { notice } = await attachDatabase(path, mode, request)
@@ -1277,7 +1277,7 @@ export function App() {
       const unknown = paths.filter((path) => fileKind(path) === null)
       if (unknown.length > 0) {
         const names = unknown.map(fileName)
-        const kinds = 'Querywright opens SQL, CSV, TSV, JSON, Parquet and DuckDB database files.'
+        const kinds = 'Query Workshop opens SQL, CSV, TSV, JSON, Parquet and DuckDB database files.'
         const text =
           names.length === 1 ? `Cannot open "${names[0]}": ${kinds}` : `Cannot open ${names.length} of the files: ${kinds}`
         notices.push({ text, detail: unknown.join('\n'), error: true })
@@ -1317,7 +1317,7 @@ export function App() {
       event.stopPropagation()
       setDropping(false)
       const files = Array.from(event.dataTransfer?.files ?? [])
-      const paths = files.map((file) => window.querywright.pathForFile(file)).filter((path) => path !== '')
+      const paths = files.map((file) => window.queryWorkshop.pathForFile(file)).filter((path) => path !== '')
       if (paths.length > 0) void openFiles(paths, stateRef.current.activeId)
       else dispatch({ type: 'notice', notice: { text: 'Only files on this computer can be dropped here.', error: true } })
     }
@@ -1472,7 +1472,7 @@ export function App() {
       const rows = rowStore.get(result.key) ?? []
       let target: { id: number | null; path: string; part?: string } | null
       try {
-        target = await window.querywright.startExport('results.csv')
+        target = await window.queryWorkshop.startExport('results.csv')
       } catch (error) {
         failed('Could not save the results', error)
         return
@@ -1485,20 +1485,20 @@ export function App() {
         try {
           await saveParquet(result, target.path, part)
         } finally {
-          window.querywright.parquetDone(part)
+          window.queryWorkshop.parquetDone(part)
         }
         return
       }
       try {
-        await window.querywright.writeExport(id, exportStart(format, result.columns))
+        await window.queryWorkshop.writeExport(id, exportStart(format, result.columns))
         for (let from = 0; from < rows.length; from += EXPORT_CHUNK_ROWS) {
           const to = Math.min(rows.length, from + EXPORT_CHUNK_ROWS)
-          await window.querywright.writeExport(id, exportRows(format, result.columns, rows, from, to))
+          await window.queryWorkshop.writeExport(id, exportRows(format, result.columns, rows, from, to))
         }
-        await window.querywright.writeExport(id, exportEnd(format))
-        await window.querywright.endExport(id, true)
+        await window.queryWorkshop.writeExport(id, exportEnd(format))
+        await window.queryWorkshop.endExport(id, true)
       } catch (error) {
-        await window.querywright.endExport(id, false).catch(() => {})
+        await window.queryWorkshop.endExport(id, false).catch(() => {})
         failed(`Could not save the results to ${target.path}`, error)
         return
       }
@@ -1538,7 +1538,7 @@ export function App() {
         const on = !actualPlanRef.current
         actualPlanRef.current = on
         setActualPlan(on)
-        window.querywright.setActualPlan(on)
+        window.queryWorkshop.setActualPlan(on)
         return
       }
       // Nor is this: it needs no query window, and main counts it done once it is sent.
@@ -1617,7 +1617,7 @@ export function App() {
           void closeTab(tab.id)
           break
         case 'openFile':
-          void window.querywright.chooseFiles().then(
+          void window.queryWorkshop.chooseFiles().then(
             (paths) => (paths.length > 0 ? openFiles(paths, tab.id) : undefined),
             (error: unknown) => failed('Could not open', error)
           )
@@ -1702,7 +1702,7 @@ export function App() {
 
   // Before the window closes, the main process asks what would be lost.
   useEffect(() => {
-    window.querywright.onCloseRequested(() => {
+    window.queryWorkshop.onCloseRequested(() => {
       // What was typed a moment ago is kept first, or is known not to fit.
       editorRef.current?.flushSaves()
       // So is the list of query windows, for which there may be room again as well.
@@ -1720,12 +1720,12 @@ export function App() {
     return () => clearTimeout(timer)
   }, [state.notice])
 
-  useEffect(() => window.querywright.onCommand((command) => runCommand(command, 'menu')), [runCommand])
+  useEffect(() => window.queryWorkshop.onCommand((command) => runCommand(command, 'menu')), [runCommand])
 
   // File > Open Recent.
   useEffect(() => publishRecent(), [])
   // The menu outlives the page; a new page starts with actual plans off.
-  useEffect(() => window.querywright.setActualPlan(actualPlanRef.current), [])
+  useEffect(() => window.queryWorkshop.setActualPlan(actualPlanRef.current), [])
   // One at a time, in the order asked for. Files given together when the app is started
   // arrive back to back: a script opened while a database was still being attached would
   // get a window in the database the attach was about to move the window before it out of.
@@ -1734,7 +1734,7 @@ export function App() {
   const openNotices = useRef(noticesInTurns((notice) => dispatch({ type: 'notice', notice })))
   useEffect(
     () =>
-      window.querywright.onOpenRecent((path, launched) => {
+      window.queryWorkshop.onOpenRecent((path, launched) => {
         const notices = openNotices.current
         notices.begin()
         // Opened as what it was last time, which its name need not say.
@@ -1747,7 +1747,7 @@ export function App() {
           await dialogsClosed(() => document.querySelector('dialog[open]') !== null)
           // A script that is open in a window is gone to, whatever has become of its file.
           const shown = tabOnFile(stateRef.current.tabs, path) !== undefined
-          if (!shown && (await window.querywright.fileIsGone(path).catch(() => false))) {
+          if (!shown && (await window.queryWorkshop.fileIsGone(path).catch(() => false))) {
             forgetRecent(path)
             const text = `"${fileName(path)}" is no longer there. It has been taken off the recent list.`
             return { text, detail: path, error: true }
@@ -1899,7 +1899,7 @@ export function App() {
           className={'tool-button' + (theme === 'dark' ? ' is-on' : '')}
           aria-pressed={theme === 'dark'}
           aria-label="Dark Mode"
-          onClick={() => window.querywright.setTheme(theme === 'dark' ? 'light' : 'dark')}
+          onClick={() => window.queryWorkshop.setTheme(theme === 'dark' ? 'light' : 'dark')}
           title={theme === 'dark' ? 'Dark Mode is on. Switch to the light theme.' : 'Dark Mode. Switch to the dark theme.'}
         >
           <span className="tool-glyph glyph-theme" aria-hidden="true" />

@@ -40,7 +40,7 @@ const context = (resourcesDir: string, electronPlatformName: string, arch: numbe
 })
 
 beforeAll(() => {
-  dir = mkdtempSync(join(tmpdir(), 'querywright-binding-'))
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-binding-'))
 })
 
 afterAll(() => {

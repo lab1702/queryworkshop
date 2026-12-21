@@ -27,4 +27,4 @@ export function asksForMenu(event: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ctr
  * Sent to the focused element, it bubbles; the grid or editor that does so prevents its default,
  * and where nothing has, the browser's own Select All is used.
  */
-export const SELECT_ALL_EVENT = 'querywright:select-all'
+export const SELECT_ALL_EVENT = 'queryworkshop:select-all'

@@ -94,7 +94,7 @@ describe('JSON that goes beyond strict JSON', () => {
   })
 
   it('saves what DuckDB reads back as the same JSON', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'querywright-review9-'))
+    const dir = mkdtempSync(join(tmpdir(), 'queryworkshop-review9-'))
     try {
       const path = join(dir, 'saved.jsonl')
       writeFileSync(path, await saved(`select 1 id, json_object('k', 'nan'::double) j union all select 2, '{"k":0.5}'`))

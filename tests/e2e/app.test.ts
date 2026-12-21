@@ -20,11 +20,11 @@ let userData: string | undefined
 const hasEnded = (child: ChildProcess): boolean => child.exitCode !== null || child.signalCode !== null
 
 async function launch(): Promise<{ page: Page; child: ChildProcess }> {
-  userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
+  userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
   app = await launchApp({
     args: [root],
     cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
+    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
   })
   const child = app.process()
   const page = await app.firstWindow()

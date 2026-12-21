@@ -34,7 +34,7 @@ async function run(sql: string, plan?: 'actual', emit?: (event: RunEvent) => voi
 const end = (events: RunEvent[]): RunEnd => events.at(-1) as RunEnd
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'querywright-cleanup-'))
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-cleanup-'))
   session = await EngineSession.open(':memory:')
 })
 

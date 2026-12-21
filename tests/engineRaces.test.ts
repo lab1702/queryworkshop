@@ -43,7 +43,7 @@ const count = async (table: string): Promise<number> =>
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'querywright-races-'))
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-races-'))
   session = await EngineSession.open(':memory:')
 })
 

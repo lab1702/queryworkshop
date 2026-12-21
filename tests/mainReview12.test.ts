@@ -52,7 +52,7 @@ const root = resolve(__dirname, '..')
 const source = readFileSync(join(root, 'src/main/index.ts'), 'utf8')
 const part = (pattern: RegExp, text = source): string => pattern.exec(text)?.[0] ?? ''
 
-const dir = mkdtempSync(join(tmpdir(), 'querywright-review12-main-'))
+const dir = mkdtempSync(join(tmpdir(), 'queryworkshop-review12-main-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 afterEach(() => {
   files.held = null
@@ -281,7 +281,7 @@ describe('quitting while a script is being saved', () => {
     // used to start then with nothing waiting for it, and the app ended part-way through it.
     expect(ended).toBe(true)
     expect(second).toBeDefined()
-    await expect(second).rejects.toThrow('Querywright is closing.')
+    await expect(second).rejects.toThrow('Query Workshop is closing.')
     expect(savesBusy()).toBe(false)
     // The page's note that the save is under way is still on disk for the next launch.
     expect(flushed).toEqual(['flushed'])
@@ -294,7 +294,7 @@ describe('quitting while a script is being saved', () => {
     const path = join(dir, 'late.sql')
     writeFileSync(path, 'select 1;')
     await savesEnded(60_000)
-    await expect(saveForPage(storage, path, 'select 2;', 'utf8')).rejects.toThrow('Querywright is closing.')
+    await expect(saveForPage(storage, path, 'select 2;', 'utf8')).rejects.toThrow('Query Workshop is closing.')
     expect(savesBusy()).toBe(false)
     expect(readFileSync(path, 'utf8')).toBe('select 1;')
   })

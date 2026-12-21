@@ -300,7 +300,7 @@ describe('closing a query window while its database switches are pending', () =>
 
   it('says nothing of a database file opened meanwhile but that it is open', async () => {
     vi.stubGlobal('window', {
-      querywright: { platform: 'win32', onEngineExited: () => undefined },
+      queryWorkshop: { platform: 'win32', onEngineExited: () => undefined },
       addEventListener: () => undefined
     })
     const { attachNotice } = await import('../src/renderer/src/App')

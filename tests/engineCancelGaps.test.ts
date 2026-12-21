@@ -106,7 +106,7 @@ function crowdRan(failure: unknown): void {
 }
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'querywright-gaps-'))
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-gaps-'))
   session = await EngineSession.open(':memory:')
   // The query window has a connection, as one whose result is saved always has.
   expect(end(await run('select 1')).status).toBe('ok')

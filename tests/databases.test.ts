@@ -38,7 +38,7 @@ async function startSlowQuery(tabId: string): Promise<{ done: Promise<void> }> {
 }
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'querywright-db-'))
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-db-'))
   session = await EngineSession.open(':memory:')
 })
 
@@ -555,7 +555,7 @@ describe('setReadOnly', () => {
   })
 })
 
-describe('a database with macros named like the functions Querywright asks with', () => {
+describe('a database with macros named like the functions Query Workshop asks with', () => {
   const saved = (name: string): Parameters<EngineSession['exportParquet']>[0] => ({
     tabId: 'tab',
     runId: `export-${++runCounter}`,

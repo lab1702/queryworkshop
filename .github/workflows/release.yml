@@ -113,6 +113,6 @@ jobs:
               exit 1
             fi
           else
-            gh release create "$GITHUB_REF_NAME" --draft --title "Querywright ${GITHUB_REF_NAME#v}" --generate-notes
+            gh release create "$GITHUB_REF_NAME" --draft --title "Query Workshop ${GITHUB_REF_NAME#v}" --generate-notes
           fi
           gh release upload "$GITHUB_REF_NAME" installers/* --clobber

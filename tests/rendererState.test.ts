@@ -41,7 +41,7 @@ beforeEach(() => {
     removeItem: (key: string) => void stored.delete(key)
   })
   vi.stubGlobal('crypto', { randomUUID: () => 'first' })
-  vi.stubGlobal('window', { querywright: { platform: 'win32' } })
+  vi.stubGlobal('window', { queryWorkshop: { platform: 'win32' } })
 })
 afterEach(() => {
   sqlStorage.onFull = null
@@ -318,7 +318,7 @@ describe('query windows kept from the last session', () => {
 
   it('leave out a window on a file whose text did not fit in storage', () => {
     saveSql('report', 'select 1;')
-    full = (key) => key === 'querywright.sql.report'
+    full = (key) => key === 'queryworkshop.sql.report'
     expect(saveSql('report', 'x'.repeat(100))).toBe(false)
     session()
     expect(ids()).toEqual(['first', 'scratch'])
@@ -334,19 +334,19 @@ describe('query windows kept from the last session', () => {
     const fresh = { tabs: [{ id: 'first', title: 'SQLQuery1.sql', file: null, dirty: false }], activeId: 'first', nextNumber: 2 }
     expect(initialState()).toMatchObject(fresh)
     for (const kept of ['{not json', 'null', '7', '{"tabs":7}', '{"tabs":[]}', '{"tabs":[null,{"id":7,"title":"a"},{"id":"a"}]}']) {
-      stored.set('querywright.tabs', kept)
+      stored.set('queryworkshop.tabs', kept)
       expect(initialState(), kept).toMatchObject(fresh)
     }
   })
 
   it('start with one new query when the only window kept was on a file without its text', () => {
-    stored.set('querywright.tabs', JSON.stringify({ tabs: [{ id: 'report', title: 'report.sql', file }], activeId: 'report' }))
+    stored.set('queryworkshop.tabs', JSON.stringify({ tabs: [{ id: 'report', title: 'report.sql', file }], activeId: 'report' }))
     expect(initialState()).toMatchObject({ tabs: [{ id: 'first', file: null }], activeId: 'first', nextNumber: 2 })
   })
 
   it('make do with what is right in a list that is partly wrong', () => {
     stored.set(
-      'querywright.tabs',
+      'queryworkshop.tabs',
       JSON.stringify({
         tabs: [
           { id: 'a', title: 'SQLQuery4.sql', database: 7, dirty: 'yes', file: { path: 'C:\\work\\a.sql', encoding: 'latin1' } },
@@ -375,10 +375,10 @@ describe('a query window\'s text', () => {
     expect(saveSql('a', 'select 1;')).toBe(true)
     expect(told).not.toHaveBeenCalled()
 
-    full = (key) => key === 'querywright.sql.a'
+    full = (key) => key === 'queryworkshop.sql.a'
     expect(saveSql('a', 'select 2;')).toBe(false)
     expect(told).toHaveBeenCalledTimes(1)
-    expect(stored.has('querywright.sql.a')).toBe(false)
+    expect(stored.has('queryworkshop.sql.a')).toBe(false)
     expect(loadSql('a')).toBe('')
 
     full = () => false
@@ -433,11 +433,11 @@ describe('the database files to open again', () => {
   it('are none when the list cannot be read, and only the entries that are whole', () => {
     expect(loadDatabases()).toEqual([])
     for (const kept of ['{not json', '{"name":"sales"}', 'null']) {
-      stored.set('querywright.databases', kept)
+      stored.set('queryworkshop.databases', kept)
       expect(loadDatabases(), kept).toEqual([])
     }
     const whole = { name: 'sales', path: 'C:\\data\\sales.duckdb', readOnly: false }
-    stored.set('querywright.databases', JSON.stringify([null, 'sales', { name: 'a', path: 7, readOnly: false }, { name: 'b', path: 'b.duckdb' }, whole]))
+    stored.set('queryworkshop.databases', JSON.stringify([null, 'sales', { name: 'a', path: 7, readOnly: false }, { name: 'b', path: 'b.duckdb' }, whole]))
     expect(loadDatabases()).toEqual([whole])
   })
 

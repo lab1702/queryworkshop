@@ -1309,7 +1309,7 @@ const RESULT_SETTINGS = [
 const REOPENABLE_TYPES = new Set(['duckdb', 'sqlite'])
 
 /**
- * What a database was attached with that Querywright cannot repeat when it attaches the file
+ * What a database was attached with that Query Workshop cannot repeat when it attaches the file
  * again, as a phrase for a message, or null when there is nothing. DuckDB does not give a key back,
  * and the options are known only by name.
  */
@@ -1617,7 +1617,7 @@ export class EngineSession {
             }
             const text = sources?.[index]
             // The profiling settings are the user's to change, and DuckDB refuses a format that does not
-            // go with the file Querywright has it write to. So a statement that may be changing them is
+            // go with the file Query Workshop has it write to. So a statement that may be changing them is
             // run with the settings as the user has them, and what it leaves is what is put back in the end.
             const setting = !explained && this.profiling.has(tabId) && mayChangeProfiling(prepared.statementType, text)
             if (setting) {
@@ -1976,7 +1976,7 @@ export class EngineSession {
       const how = unrepeatable(database)
       if (how !== null) {
         throw untouched(
-          `"${database.name}" was attached with ${how}, which Querywright cannot repeat, so it was left as it is. ` +
+          `"${database.name}" was attached with ${how}, which Query Workshop cannot repeat, so it was left as it is. ` +
             `To reopen it, run DETACH and then ATTACH in a query window, with the same ${database.encrypted ? 'key' : 'options'}${readOnly ? ' and READ_ONLY' : ''}.`
         )
       }
@@ -2646,7 +2646,7 @@ export class EngineSession {
     overloads: MacroParameter[][]
   ): Promise<MacroSignature[] | null> {
     const taken = new Set(overloads.flat().map((parameter) => parameter.name.toLowerCase()))
-    let unknown = 'querywright_no_such_parameter'
+    let unknown = 'queryworkshop_no_such_parameter'
     while (taken.has(unknown)) unknown += '_'
     const call = `${target}(${ident(unknown)} := NULL)`
     try {
@@ -2786,7 +2786,7 @@ export class EngineSession {
     // there is not enough: on Linux another user who saw the name may have made a folder of their own
     // under it since, open to them, and would read the profiles written there and could change them.
     if (!this.profileFolder || !isOwnFolder(this.profileFolder)) {
-      const path = mkdtempSync(join(tmpdir(), `querywright-profiles-${process.pid}-`))
+      const path = mkdtempSync(join(tmpdir(), `queryworkshop-profiles-${process.pid}-`))
       this.profileFolder = { path, made: lstatSync(path) }
     }
     return join(this.profileFolder.path, `${randomUUID()}.json`)
@@ -3104,7 +3104,7 @@ export class EngineSession {
     }
     // The user's own file may not go with JSON, which DuckDB refuses; so the file is let go of first.
     await connection.run('RESET profiling_output')
-    // Under 'all', the queries Querywright asks between the user's statements, and the SETs here and in
+    // Under 'all', the queries Query Workshop asks between the user's statements, and the SETs here and in
     // `moveProfile`, would each have a profile written, and that would be shown as a statement's plan.
     await connection.run("SET profiling_coverage = 'select'")
     await connection.run("SET enable_profiling = 'json'")
@@ -3541,7 +3541,7 @@ export class EngineSession {
   }
 
   /**
-   * Runs a query of Querywright's own on a tab's connection with the user's
+   * Runs a query of Query Workshop's own on a tab's connection with the user's
    * profiling, if they have turned it on, off meanwhile. DuckDB keeps the
    * profile of the last query only: left on, what is asked of the connection
    * after every run would take the place of the profile of the user's query.

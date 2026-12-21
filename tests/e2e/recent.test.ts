@@ -22,7 +22,7 @@ async function launch(): Promise<void> {
   app = await launchApp({
     args: [root],
     cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
+    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
   })
   page = await app.firstWindow()
   await page.locator('.monaco-editor').first().waitFor()
@@ -81,9 +81,9 @@ async function open(...paths: string[]): Promise<void> {
 }
 
 beforeAll(async () => {
-  userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
+  userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
   // As a file dialog would give it. A database is listed by its real path, whatever link or short name it was opened by.
-  dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'querywright-recent-')))
+  dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-recent-')))
   writeFileSync(file('one.sql'), 'select 1;')
   writeFileSync(file('two & more.sql'), 'select 2;')
   writeFileSync(file('data.csv'), 'a\n1\n')

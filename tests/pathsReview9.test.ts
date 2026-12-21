@@ -8,7 +8,7 @@ import { launchFiles, realPath } from '../src/main/paths'
 import { noteRecent, noteScript, recentFiles } from '../src/renderer/src/recent'
 
 // The temporary folder may itself be reached through a short name or a link, as on macOS and on CI.
-const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'querywright-real-')))
+const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-real-')))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 const real = join(dir, 'real')
@@ -98,7 +98,7 @@ describe('a script on the recent list', () => {
       setItem: (key: string, value: string) => void stored.set(key, value),
       removeItem: (key: string) => void stored.delete(key)
     })
-    vi.stubGlobal('window', { querywright: { platform: 'win32', setRecentFiles: () => undefined } })
+    vi.stubGlobal('window', { queryWorkshop: { platform: 'win32', setRecentFiles: () => undefined } })
   })
   afterEach(() => void vi.unstubAllGlobals())
 

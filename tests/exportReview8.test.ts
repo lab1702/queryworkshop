@@ -6,7 +6,7 @@ import { wholeName } from '../src/main/finishFile'
 
 type ExportFiles = typeof import('../src/main/exportFiles')
 
-const dir = mkdtempSync(join(tmpdir(), 'querywright-review8-'))
+const dir = mkdtempSync(join(tmpdir(), 'queryworkshop-review8-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 /** A folder of its own for each test, so what is left in it is that test's doing. */

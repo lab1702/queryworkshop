@@ -21,7 +21,7 @@ async function launch(): Promise<void> {
   app = await launchApp({
     args: [root],
     cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData }
+    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
   })
   // Whatever dialog the app opens, the user "picks" the test's database file.
   await app.evaluate(({ dialog }, path) => {
@@ -152,9 +152,9 @@ async function stopHolding(): Promise<void> {
 }
 
 beforeAll(async () => {
-  userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
+  userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
   // As a file dialog would give it: the temporary folder is often reached through a link or a short name.
-  dataDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'querywright-e2e-data-')))
+  dataDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-data-')))
   databaseFile = join(dataDir, 'shop.duckdb')
   await launch()
 })

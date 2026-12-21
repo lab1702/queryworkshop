@@ -462,7 +462,7 @@ describe('EngineSession.run', () => {
     const cast = await run(target, `select z::varchar, f::varchar, l[1]::varchar from (${sql})`)
     expect(rowsOf(cast, 0)).toEqual([['-0.0', '-0.0', '-0.0']])
     // And DuckDB reads the saved files back as negative zero.
-    const dir = mkdtempSync(join(tmpdir(), 'querywright-zero-'))
+    const dir = mkdtempSync(join(tmpdir(), 'queryworkshop-zero-'))
     try {
       const csv = join(dir, 'zero.csv').replaceAll('\\', '/')
       const json = join(dir, 'zero.json').replaceAll('\\', '/')
@@ -859,7 +859,7 @@ describe('EngineSession plans', () => {
 
   it('puts back a file of the user\'s that goes with a format no longer in force', async () => {
     const target = await open()
-    const dir = mkdtempSync(join(tmpdir(), 'querywright-profile-test-'))
+    const dir = mkdtempSync(join(tmpdir(), 'queryworkshop-profile-test-'))
     const setting = async (): Promise<CellValue[][]> =>
       rowsOf(await run(target, "select current_setting('enable_profiling') as p, current_setting('profiling_output') as o"), 0)
     try {
@@ -898,7 +898,7 @@ describe('EngineSession plans', () => {
 
   it("leaves the profile of the user's own query in the file they named for it", async () => {
     const target = await open()
-    const dir = mkdtempSync(join(tmpdir(), 'querywright-profile-test-'))
+    const dir = mkdtempSync(join(tmpdir(), 'queryworkshop-profile-test-'))
     try {
       const mine = join(dir, 'mine.json').replaceAll('\\', '/')
       await run(target, `set enable_profiling = 'json'; set profiling_output = '${mine}'`)
@@ -922,7 +922,7 @@ describe('EngineSession plans', () => {
 
   it('puts back profiling settings the user had made', async () => {
     const target = await open()
-    const dir = mkdtempSync(join(tmpdir(), 'querywright-profile-test-'))
+    const dir = mkdtempSync(join(tmpdir(), 'queryworkshop-profile-test-'))
     try {
       const mine = join(dir, 'mine.txt').replaceAll('\\', '/')
       await run(target, `set enable_profiling = 'query_tree'; set profiling_output = '${mine}'`)
@@ -954,7 +954,7 @@ describe('EngineSession plans', () => {
       expect(await setting(tabId)).toEqual([[null, '']])
     }
     // What the script set last is what the query window is left with, as when no plans are asked for.
-    const dir = mkdtempSync(join(tmpdir(), 'querywright-profile-test-'))
+    const dir = mkdtempSync(join(tmpdir(), 'queryworkshop-profile-test-'))
     try {
       const mine = join(dir, 'mine.txt').replaceAll('\\', '/')
       const script = `reset profiling_output; set enable_profiling = 'no_output'; select 42; set profiling_output = '${mine}'; select 43`
@@ -975,7 +975,7 @@ describe('EngineSession plans', () => {
     const target = await open()
     const setting = async (tabId: string): Promise<CellValue[][]> =>
       rowsOf(await run(target, "select current_setting('enable_profiling') as p, current_setting('profiling_output') as o", tabId), 0)
-    const dir = mkdtempSync(join(tmpdir(), 'querywright-profile-test-'))
+    const dir = mkdtempSync(join(tmpdir(), 'queryworkshop-profile-test-'))
     try {
       const mine = join(dir, 'mine.txt').replaceAll('\\', '/')
       const script = `set profiling_output = '${mine}'; set enable_profiling = 'query_tree'; select 42; select 43`
@@ -1030,7 +1030,7 @@ describe('EngineSession.exportParquet', () => {
   const quoted = (name: string): string => `'${out(name).replaceAll('\\', '/')}'`
 
   beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), 'querywright-parquet-test-'))
+    dir = mkdtempSync(join(tmpdir(), 'queryworkshop-parquet-test-'))
   })
   afterEach(() => {
     session?.close()

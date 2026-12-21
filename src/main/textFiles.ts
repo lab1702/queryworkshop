@@ -390,7 +390,7 @@ export function overwriteQuestion(name: string, unfinished: boolean): { message:
           'changed it since. Saving now replaces the file with the text in the query window.'
       }
     : {
-        message: `${name} was changed outside Querywright.`,
+        message: `${name} was changed outside Query Workshop.`,
         detail:
           'Another program has changed the file since it was opened or last saved here. Saving now replaces those changes with the text in the query window.'
       }
@@ -427,7 +427,7 @@ export function saveForPage(
   // on while the next one writes. Once the quit waits, a save is refused, and the file is left as
   // the save before wrote it, whole. The window's text was kept before the page asked, and the
   // note that the save is under way has just been sent to disk, so the next launch keeps that text.
-  if (savesClosed) return Promise.reject(new Error('Querywright is closing.'))
+  if (savesClosed) return Promise.reject(new Error('Query Workshop is closing.'))
   const saving = saveTextFile(path, text, encoding, expected)
   // A file is written in place, so a save the app ends in the middle of leaves the start of the
   // new text and the rest of the old. Quitting waits for it (see savesEnded).

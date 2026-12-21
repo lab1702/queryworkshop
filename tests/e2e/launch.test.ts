@@ -22,7 +22,7 @@ let dir: string
 let second: ChildProcess | undefined
 
 const file = (name: string): string => join(dir, name)
-const env = (): Record<string, string> => ({ ...(process.env as Record<string, string>), QUERYWRIGHT_USER_DATA: userData })
+const env = (): Record<string, string> => ({ ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData })
 const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
 const activeTitle = (): Promise<string> => page.locator('.doc-tabs [role="tab"][aria-selected="true"]').innerText()
 const tabTitles = (): Promise<string[]> => page.locator('.doc-tabs [role="tab"]').allInnerTexts()
@@ -41,9 +41,9 @@ const recent = (): Promise<string[]> =>
   })
 
 beforeAll(async () => {
-  userData = mkdtempSync(join(tmpdir(), 'querywright-e2e-'))
+  userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
   // As the app itself resolves them: the temporary folder is often reached through a link or a short name.
-  dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'querywright-launch-')))
+  dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-launch-')))
   writeFileSync(file('report.sql'), 'select count(*) as n from items;\n')
     writeFileSync(file('third.sql'), 'select 3 as third;\n')
   writeFileSync(file('data.csv'), 'a\n1\n')

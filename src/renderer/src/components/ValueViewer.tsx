@@ -220,7 +220,7 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
   // A JSON column is copied as its own text, not as the tree read from it. A nested value
   // is copied with the numbers in it as numbers, as the grid copies it.
   const copy = (): void =>
-    window.querywright.copyText(pasteText(isNested(value) ? indentedJson(value, column.numbers) : cellText(value, column.numbers)))
+    window.queryWorkshop.copyText(pasteText(isNested(value) ? indentedJson(value, column.numbers) : cellText(value, column.numbers)))
 
   return (
     <dialog

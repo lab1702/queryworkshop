@@ -7,7 +7,7 @@ import type { MacroScriptAction, RunEvent } from '../src/shared/protocol'
 
 let session: EngineSession
 // A file a macro reads: DuckDB looks at it when the macro is made, and it is gone by the time the macro is scripted.
-const folder = mkdtempSync(join(tmpdir(), 'querywright-macros-'))
+const folder = mkdtempSync(join(tmpdir(), 'queryworkshop-macros-'))
 const file = join(folder, 'gone.csv')
 
 async function run(sql: string, tabId = 'tab'): Promise<RunEvent[]> {

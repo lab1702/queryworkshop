@@ -39,7 +39,7 @@ function holdAdmin(): () => void {
 }
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'querywright-review4-'))
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-review4-'))
   session = await EngineSession.open(':memory:')
 })
 
@@ -50,7 +50,7 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
 })
 
-describe('a cancel that lands on a query of Querywright’s own', () => {
+describe('a cancel that lands on a query of Query Workshop’s own', () => {
   it('still stops a statement that changes data before it runs', async () => {
     await run('create table log(t timestamptz)', 'setup')
     // The time zone is asked just before a statement whose result has a TIMESTAMPTZ. A cancel that arrives

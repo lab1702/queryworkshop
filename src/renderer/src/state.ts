@@ -384,8 +384,8 @@ export function noticesInTurns(show: (notice: Notice) => void): { begin(): void;
 
 // --- persistence: tab list in one key, each tab's SQL in its own key ---
 
-const TABS_KEY = 'querywright.tabs'
-const SQL_PREFIX = 'querywright.sql.'
+const TABS_KEY = 'queryworkshop.tabs'
+const SQL_PREFIX = 'queryworkshop.sql.'
 const sqlKey = (tabId: string): string => `${SQL_PREFIX}${tabId}`
 
 /**
@@ -562,7 +562,7 @@ export interface UnavailableDatabase extends SavedDatabase {
 
 export function samePath(a: string, b: string): boolean {
   // Windows and, as it is usually set up, macOS do not tell upper and lower case apart in file names.
-  return window.querywright.platform === 'linux' ? a === b : a.toLowerCase() === b.toLowerCase()
+  return window.queryWorkshop.platform === 'linux' ? a === b : a.toLowerCase() === b.toLowerCase()
 }
 
 function notAttached(databases: UnavailableDatabase[], catalog: CatalogDatabase[]): UnavailableDatabase[] {
@@ -589,7 +589,7 @@ export function reservedDatabases(
   return reserved
 }
 
-const DATABASES_KEY = 'querywright.databases'
+const DATABASES_KEY = 'queryworkshop.databases'
 
 /**
  * The query windows the engine holds a connection for that this page has no window for.
