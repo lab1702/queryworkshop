@@ -9,3 +9,15 @@ export function letterOf(event: KeyboardEvent): string {
   if (key === '' || key.charCodeAt(0) > 127) return event.code.startsWith('Key') ? event.code.slice(3).toLowerCase() : ''
   return ''
 }
+
+/**
+ * Whether a key press asks for the right-click menu of what has the keyboard: Shift+F10 or the
+ * ContextMenu key, with nothing else held. Chromium makes a right-click of both, but not on macOS,
+ * so what has a menu opens it on the key itself, and prevents the key's default so that Shift+F10
+ * is not a right-click as well. On Windows the ContextMenu key still is one, as it is let go: by
+ * then the keyboard is in the menu, where a right-click opens nothing.
+ */
+export function asksForMenu(event: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ctrlKey' | 'altKey' | 'metaKey'>): boolean {
+  if (event.ctrlKey || event.altKey || event.metaKey) return false
+  return event.shiftKey ? event.key === 'F10' : event.key === 'ContextMenu'
+}

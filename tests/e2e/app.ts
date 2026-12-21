@@ -10,7 +10,8 @@ import { spawnSync } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { rmSync } from 'node:fs'
 import { _electron as electron } from 'playwright-core'
-import type { ElectronApplication } from 'playwright-core'
+import type { ElectronApplication, Locator, Page } from 'playwright-core'
+import { expect } from 'vitest'
 
 type LaunchOptions = NonNullable<Parameters<typeof electron.launch>[0]>
 
@@ -23,6 +24,32 @@ export const CLOSE_MS = 15_000
  */
 export const START_OF_SCRIPT = process.platform === 'darwin' ? 'Meta+ArrowUp' : 'Control+Home'
 export const END_OF_SCRIPT = process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End'
+
+/** The keys that open the right-click menu of what has the keyboard. */
+export const MENU_KEYS = ['Shift+F10', 'ContextMenu']
+
+/**
+ * Checks that the one menu open is at the bottom of `target`, `inset` in from its left, or as near
+ * as the window has room for. A right-click made of the same key would have moved it: Chromium
+ * makes those in the middle of what has the keyboard.
+ */
+export async function expectMenuUnder(page: Page, target: Locator, inset: number): Promise<void> {
+  const menu = page.getByRole('menu')
+  await menu.waitFor()
+  expect(await menu.count()).toBe(1)
+  const under = await target.evaluate((element) => {
+    const { left, bottom } = element.getBoundingClientRect()
+    return { left, bottom }
+  })
+  const at = await menu.evaluate((element) => {
+    const { left, top } = element.getBoundingClientRect()
+    const { offsetWidth, offsetHeight } = element as HTMLElement
+    return { left, top, mostLeft: innerWidth - offsetWidth - 4, mostTop: innerHeight - offsetHeight - 4 }
+  })
+  expect(at.left).toBeCloseTo(Math.min(under.left + inset, at.mostLeft), 0)
+  // The line under a cell is its row's, so the row ends a pixel below the cell.
+  expect(Math.abs(at.top - Math.min(under.bottom, at.mostTop))).toBeLessThanOrEqual(1.5)
+}
 
 // Kept from the launch on: an app that has closed can no longer be asked for its process.
 const processes = new WeakMap<ElectronApplication, ChildProcess>()

@@ -196,7 +196,8 @@ and End move to another tab, and Delete closes the one that has the keyboard. Th
 splitters beside Object Explorer and above the results take the keyboard too: the
 arrow keys move them, and Home and End make the pane as small or as large as it
 goes. In a grid, Alt+Right and Alt+Left widen and narrow the column of the active
-cell.
+cell. Shift+F10 or the Menu key opens the right-click menu of the row the keyboard
+is on in Object Explorer, or of the active cell in a grid, on macOS too.
 
 On macOS the shortcuts above are pressed with Cmd where they say Ctrl (Cmd+O,
 Cmd+L, Cmd+K Cmd+D and so on), with these exceptions: Ctrl+Tab and

@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import type { CatalogDatabase, CatalogMacro, CatalogObject, MacroScriptAction, ScriptAction } from '../../../shared/protocol'
+import { asksForMenu } from '../keys'
 import type { EngineInfo, UnavailableDatabase } from '../state'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem, MenuState } from './ContextMenu'
@@ -43,7 +44,7 @@ interface NodeProps {
   /** Nodes start open unless this is set. */
   startsClosed?: boolean
   onToggle(id: string): void
-  /** Items for the node's right-click menu. */
+  /** Items for the node's menu, opened with a right-click or from the keyboard. */
   menu?: () => MenuItem[]
   onMenu(menu: MenuState): void
   tabStop: TabStop
@@ -142,6 +143,12 @@ function TreeNode(props: NodeProps) {
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     if (event.target !== event.currentTarget) return
+    if (menu && asksForMenu(event)) {
+      event.preventDefault()
+      const box = event.currentTarget.getBoundingClientRect()
+      onMenu({ x: box.left + 24, y: box.bottom, items: menu() })
+      return
+    }
     switch (event.key) {
       case 'ArrowDown':
       case 'ArrowUp':
@@ -173,14 +180,7 @@ function TreeNode(props: NodeProps) {
     if (!menu) return
     event.preventDefault()
     event.currentTarget.focus()
-    // Opened from the keyboard, the event has no pointer position: use the row's.
-    const fromKeyboard = event.clientX === 0 && event.clientY === 0
-    const box = event.currentTarget.getBoundingClientRect()
-    onMenu({
-      x: fromKeyboard ? box.left + 24 : event.clientX,
-      y: fromKeyboard ? box.bottom : event.clientY,
-      items: menu()
-    })
+    onMenu({ x: event.clientX, y: event.clientY, items: menu() })
   }
 
   return (

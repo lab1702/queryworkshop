@@ -8,7 +8,7 @@ import type {
 import type { CellValue, ColumnInfo, NumberShape } from '../../../shared/protocol'
 import { cellText, clipboardText } from '../../../shared/results'
 import type { CellRange } from '../../../shared/results'
-import { letterOf } from '../keys'
+import { asksForMenu, letterOf } from '../keys'
 import { activeGrid, gridViews } from '../state'
 import type { GridCell, GridSelection, GridView } from '../state'
 import { ContextMenu } from './ContextMenu'
@@ -77,6 +77,22 @@ export function rowsInView(
   // A grid scrolled all the way out of view still has a line of it to point at.
   if (band.bottom <= band.top) band.bottom = band.top + 1
   return band
+}
+
+/**
+ * Where the menu goes when it is opened from the keyboard: at the bottom left corner of the active
+ * cell, or at the top left of the rows when there is none. `view` is the part of the rows that can be
+ * seen, and a cell scrolled out of it has the menu at the edge it is past: the grid stays where it is.
+ */
+export function menuPlace(
+  cell: { left: number; bottom: number } | null,
+  view: { left: number; right: number; top: number; bottom: number }
+): { x: number; y: number } {
+  if (!cell) return { x: view.left, y: view.top }
+  return {
+    x: Math.max(view.left, Math.min(view.right, cell.left)),
+    y: Math.max(view.top, Math.min(view.bottom, cell.bottom))
+  }
 }
 
 /** The elements around `element` that scroll up and down, innermost first. */
@@ -622,11 +638,8 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     select(columnSelection(anchorColumn, column, lastRow))
   }
 
-  const onContextMenu = (event: ReactMouseEvent<HTMLDivElement>): void => {
-    event.preventDefault()
-    // View Value is for the cell under the pointer, which need not be where the selection ends.
-    const target = targetOf(event)
-    const cell = target && target.column !== null ? { row: target.row, column: target.column } : null
+  /** Opens the menu at a place on the page. `cell` is the one View Value is for, if there is one. */
+  const openMenu = (cell: GridCell | null, x: number, y: number): void => {
     const items: MenuItem[] = []
     if (rowCount > 0) items.push({ label: 'Copy', run: () => copy(false) })
     items.push({ label: 'Copy with Headers', run: () => copy(true) })
@@ -635,7 +648,33 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
       if (cell) items.push('separator', { label: 'View Value', run: () => onView(viewKey, cell) })
     }
     items.push('separator', { label: 'Save Results As…', run: () => onSave(viewKey) })
-    setMenu({ x: event.clientX, y: event.clientY, items })
+    setMenu({ x, y, items })
+  }
+
+  const onContextMenu = (event: ReactMouseEvent<HTMLDivElement>): void => {
+    event.preventDefault()
+    // View Value is for the cell under the pointer, which need not be where the selection ends.
+    const target = targetOf(event)
+    const cell = target && target.column !== null ? { row: target.row, column: target.column } : null
+    openMenu(cell, event.clientX, event.clientY)
+  }
+
+  /** Opens the menu for the cell the keyboard is on, which is the one View Value is for. */
+  const openMenuFromKeyboard = (scroller: HTMLElement): void => {
+    const cell = selection && range ? activeCell(selection) : null
+    const box = viewOfScroller(scroller)
+    const left = scroller.getBoundingClientRect().left
+    const rowsTop = box.top + HEADER_HEIGHT
+    const rowsLeft = left + ROW_NUMBER_WIDTH
+    const band = rowsInView({ top: rowsTop, bottom: box.bottom }, scrollingAncestors(scroller).map(viewOfScroller))
+    const { x, y } = menuPlace(
+      cell && {
+        left: rowsLeft + offsets[cell.column] - scroller.scrollLeft,
+        bottom: rowsTop + (cell.row + 1) * ROW_HEIGHT - scroller.scrollTop
+      },
+      { left: rowsLeft, right: left + scroller.clientWidth, top: band.top, bottom: band.bottom }
+    )
+    openMenu(cell, x, y)
   }
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
@@ -644,7 +683,8 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     const key = event.key
     // By the letter the key stands for, so the shortcuts work on layouts without Latin letters too.
     const letter = mod && !event.altKey ? letterOf(event.nativeEvent) : ''
-    if (letter === 'c') copy(event.shiftKey)
+    if (asksForMenu(event)) openMenuFromKeyboard(event.currentTarget)
+    else if (letter === 'c') copy(event.shiftKey)
     else if (letter === 'a' && !event.shiftKey) selectAll()
     else if (key === 'Enter' && !mod && !event.altKey && selection && range) {
       // A key held down opens the viewer once.

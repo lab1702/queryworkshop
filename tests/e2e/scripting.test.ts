@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp } from './app'
+import { closeAndRemove, expectMenuUnder, launchApp, MENU_KEYS } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -126,12 +126,12 @@ describe('right-click scripting', () => {
     await page.locator('.tree-row', { hasText: 'add_tax(x, rate)' }).waitFor()
   })
 
-  // Shift+F10 opens a menu by way of Chromium, which does that on Windows and Linux only:
-  // macOS has no key for a right-click menu, and the tree does not listen for one itself.
-  it.skipIf(process.platform === 'darwin')('opens the menu from the keyboard as well', async () => {
-    await page.locator('.tree-row', { hasText: 'main.people' }).first().focus()
-    await page.keyboard.press('Shift+F10')
+  it.each(MENU_KEYS)('opens the menu from the keyboard as well, with %s', async (key) => {
+    const row = page.locator('.tree-row', { hasText: 'main.people' }).first()
+    await row.focus()
+    await page.keyboard.press(key)
     await page.getByRole('menuitem', { name: 'Select Top 1000 Rows', exact: true }).waitFor()
+    await expectMenuUnder(page, row, 24)
     await page.keyboard.press('Escape')
     await expect.poll(() => page.getByRole('menu').count()).toBe(0)
   })

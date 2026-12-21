@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp } from './app'
+import { closeAndRemove, expectMenuUnder, launchApp, MENU_KEYS } from './app'
 
 const root = resolve(__dirname, '../..')
 const eol = process.platform === 'win32' ? '\r\n' : '\n'
@@ -271,6 +271,27 @@ describe('copying from the grid', () => {
     // A right-click outside the selection moves it to that cell.
     await menu(cell(2, 2), 'Copy')
     await expectCopied('y')
+  })
+
+  it.each(MENU_KEYS)('opens the menu at the active cell with %s, for the selection there is', async (key) => {
+    await cell(0, 0).click()
+    await cell(1, 1).click({ modifiers: ['Shift'] })
+    await page.keyboard.press(key)
+    await expectMenuUnder(page, cell(1, 1), 0)
+    // The menu has the keyboard, on its first item, and View Value is there for the active cell.
+    expect(await page.getByRole('menuitem').allInnerTexts()).toEqual([
+      'Copy',
+      'Copy with Headers',
+      'Select All',
+      'View Value',
+      'Save Results As…'
+    ])
+    await page.keyboard.press('Enter')
+    await expectCopied(`1\tann${eol}2\tbob`)
+    // The grid has the keyboard again.
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied('cy')
   })
 
   it('copies through Edit > Copy as well', async () => {
