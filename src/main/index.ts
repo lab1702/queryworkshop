@@ -1,12 +1,13 @@
 import { existsSync, rmSync, writeFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, MessageChannelMain, nativeTheme, shell, utilityProcess } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, MessageChannelMain, nativeTheme, session, shell, utilityProcess } from 'electron'
 import type { IpcMainEvent, UtilityProcess } from 'electron'
 import { closeWarnings, isCloseAnswer, NO_RISKS, readCloseRisks, withDatabases, withEngineRisks } from '../shared/closing'
 import type { CloseRisks } from '../shared/closing'
 import { MAX_RECENT_FILES } from '../shared/files'
 import { formatOf } from '../shared/results'
+import { engineEnv } from './engineEnv'
 import { askCloseRisks, stopProcess } from './engineStop'
 import {
   abandonExports,
@@ -15,6 +16,7 @@ import {
   enginePartsRemoved,
   expectEnginePart,
   ExportAbandonedError,
+  exportsAbandoned,
   exportsBusy,
   exportsOpenCount,
   keepUnfinishedList,
@@ -24,9 +26,11 @@ import {
   startExport,
   writeExport
 } from './exportFiles'
+import { checkReplaceable } from './finishFile'
 import { installMenu } from './menu'
 import type { MenuState } from './menu'
 import {
+  followLinks,
   gatherPaths,
   isWebAddress,
   launchFiles,
@@ -145,6 +149,7 @@ function ensureEngine(): UtilityProcess {
   const child = utilityProcess.fork(join(__dirname, 'engine.js'), [], {
     serviceName: 'Querywright Engine',
     stdio: 'inherit',
+    env: engineEnv(process.env),
     // Relative paths in SQL are relative to this. Installed, the app starts in its own folder
     // (or in / on macOS), where a file would be lost at the next update or could not be made.
     ...(app.isPackaged ? { cwd: app.getPath('home') } : {})
@@ -783,17 +788,22 @@ ipcMain.handle('export:start', async (event, suggestedName: unknown): Promise<{ 
     filters: RESULT_FILTERS
   })
   if (result.canceled || !result.filePath) return null
-  // The page that asked crashed or was loaded again while the dialog was open, and its exports were
-  // ended then. One started now would never be written or ended, and closing would warn of it.
+  // Refused before the query is run again or any text is sent, rather than once the work is done.
+  await checkReplaceable(result.filePath)
+  // The page that asked crashed or was loaded again since, and its exports were ended
+  // then. One started now would never be written or ended, and closing would warn of it.
   if (generation !== pageGeneration || mainWindow !== window || event.sender.isDestroyed() || event.sender.isCrashed()) {
     return null
   }
   const path = result.filePath
+  // Where the name is a link, the file it leads to is what is written, and is made next to. The page
+  // keeps the name that was chosen, which is the one that says the format.
+  const target = followLinks(path)
   // The engine writes Parquet; there is nothing to open here. The name it writes under is
   // made here, so the file can be removed if the engine does not live to do it.
-  if (formatOf(path) === 'parquet') return { id: null, path, part: expectEnginePart(path, engine) }
+  if (formatOf(path) === 'parquet') return { id: null, path, part: expectEnginePart(target, engine) }
   try {
-    return { id: await startExport(path), path }
+    return { id: await startExport(target), path }
   } catch (error) {
     // The page went away while the file was being made, and the file went with the page's other saves.
     if (error instanceof ExportAbandonedError) return null
@@ -802,7 +812,7 @@ ipcMain.handle('export:start', async (event, suggestedName: unknown): Promise<{ 
 })
 
 ipcMain.on('export:parquetDone', (event, part: unknown) => {
-  if (mainWindow && event.sender === mainWindow.webContents && typeof part === 'string') enginePartDone(part)
+  if (mainWindow && event.sender === mainWindow.webContents && typeof part === 'string') void enginePartDone(part)
 })
 
 ipcMain.handle('export:write', async (event, id: unknown, text: unknown): Promise<void> => {
@@ -818,17 +828,18 @@ ipcMain.handle('export:end', async (event, id: unknown, keep: unknown): Promise<
 
 /**
  * For a Windows session that is ending: no question can be asked and nothing can be
- * waited for. Half-written files are removed at once, the engine is asked to close its
- * databases, and the orderly quit is started for as long as the app is given.
+ * waited for. The engine is asked to close its databases, half-written files are removed
+ * at once, and the orderly quit is started for as long as the app is given.
  */
 function endSessionNow(): void {
   quitDecided = true
   closeAllowed = true
-  removeUnfinishedNow()
   void stopEngine()
   // Windows ends the app soon, whatever it is doing: an engine that is still writing a large
   // database out of its .wal file is not waited for, and the .wal is taken in at the next open.
   hurryEngineStop()
+  // After the engine has been asked: on a drive that has stopped answering, this does not return.
+  removeUnfinishedNow()
   app.quit()
 }
 
@@ -839,22 +850,27 @@ let quitDecided = false
 
 /**
  * Everything that must happen before the app ends, in order. Resolves to false
- * if the user chose not to close after all. Every step ends by itself, so
- * quitting cannot hang.
+ * if the user chose not to close after all. Every step ends by itself or is given
+ * up on after a while, so quitting cannot hang, whatever a drive does.
  */
 async function prepareToQuit(): Promise<boolean> {
   const window = mainWindow
   if (window && !(await mayClose(window))) return false
   quitDecided = true
-  // Half-written files are removed first; that takes a moment, so the quit waits for it.
-  await abandonExports()
+  // Half-written files are removed while the engine stops. Neither waits for the other: on a network
+  // drive that has stopped answering, a file that is being written can neither be closed nor removed.
+  const abandoned = exportsAbandoned()
   // A script being saved is written in place, and ended part-way it would hold the start of the
   // new text and the rest of the old. It is waited for while the engine stops, for a while only.
   const saved = savesEnded()
   // From here the page has no engine, and it is not told: it must not be used meanwhile.
+  // What the page has kept for the next launch is written now, as the app may have to end itself below.
+  session.defaultSession.flushStorageData()
   if (window && !window.isDestroyed()) window.hide()
   await stopEngine()
   await saved
+  // For a while only, too: a file that is still there is on the list, and the next start removes it.
+  await abandoned
   // A Parquet file the engine was writing is removed once the engine is gone and has let go of it.
   await enginePartsRemoved()
   return true
@@ -878,6 +894,13 @@ app.on('before-quit', (event) => {
   }
   // Whatever goes wrong on the way, the app still quits.
   quitPending = prepareToQuit().then(proceed, () => proceed(true))
+})
+
+// On Linux and macOS a process that ends waits for the threads its file system calls are on, and one
+// on a drive that has stopped answering keeps it there, unseen, for as long as the drive does. All
+// that is worth waiting for has been waited for by now.
+app.on('quit', () => {
+  if (process.platform !== 'win32' && process.getActiveResourcesInfo().some((name) => name.startsWith('FSReq'))) process.kill(process.pid, 'SIGKILL')
 })
 
 app.on('window-all-closed', () => {

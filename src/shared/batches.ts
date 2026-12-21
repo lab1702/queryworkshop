@@ -1,4 +1,5 @@
 import { LINE_BLANKS, dollarTagAt, isBlank, isWordChar } from './tokens'
+import type { PieceLine } from './protocol'
 
 export interface Batch {
   sql: string
@@ -157,4 +158,10 @@ export function splitScript(script: string): ScriptPart[] {
 /** Puts the parts back together, each followed by the line ending it had. */
 export function joinScript(parts: ScriptPart[]): string {
   return parts.map((part) => (part.kind === 'batch' ? part.sql : part.text) + part.end).join('')
+}
+
+/** The line of the script that a line of the text run or formatted is, given where its pieces begin: see `PieceLine`. */
+export function scriptLine(line: number, pieces: PieceLine[] | undefined): number {
+  const piece = pieces?.findLast((candidate) => candidate.line <= line)
+  return piece ? piece.script + line - piece.line : line
 }

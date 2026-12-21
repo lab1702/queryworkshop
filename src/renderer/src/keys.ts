@@ -21,3 +21,10 @@ export function asksForMenu(event: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ctr
   if (event.ctrlKey || event.altKey || event.metaKey) return false
   return event.shiftKey ? event.key === 'F10' : event.key === 'ContextMenu'
 }
+
+/**
+ * The event that asks what has the keyboard to select everything in it, for Edit > Select All.
+ * Sent to the focused element, it bubbles; the grid or editor that does so prevents its default,
+ * and where nothing has, the browser's own Select All is used.
+ */
+export const SELECT_ALL_EVENT = 'querywright:select-all'

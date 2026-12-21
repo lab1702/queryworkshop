@@ -2,9 +2,9 @@
  * Paths that reach the main process from outside: the command line, the names
  * the page suggests for a save, and the links it asks to have opened.
  */
-import { realpathSync } from 'node:fs'
+import { readlinkSync, realpathSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fileKind } from '../shared/files'
 
@@ -50,7 +50,8 @@ export async function launchFiles(args: readonly string[], workingDirectory: str
  * DuckDB reports it under.
  *
  * A file that is not there yet, as one a Save As dialog names, gets the real
- * name of its folder with its own name. A path that cannot be looked into is
+ * name of its folder with its own name; where the name is a link to such a file,
+ * it is the file the link leads to that does. A path that cannot be looked into is
  * left as it was given. So is a link whose file has a name of another kind,
  * such as `report.sql` for `report.txt`: the page goes by the name to tell a
  * script from a database.
@@ -62,12 +63,51 @@ export function realPath(path: string): string {
     real = realpathSync.native(full)
   } catch {
     try {
-      real = join(realpathSync.native(dirname(full)), basename(full))
+      const target = followLinks(full)
+      real = join(realpathSync.native(dirname(target)), basename(target))
     } catch {
       return path
     }
   }
   return fileKind(real) === fileKind(full) ? real : path
+}
+
+/**
+ * The path with its folder as the system finds it: a '..' after a folder that is a link leads out of the folder
+ * the link goes to, not back to the one it is in. Where the folder is not there, as the text has it.
+ */
+function throughFolders(path: string): string {
+  try {
+    return join(realpathSync.native(dirname(path)), basename(path))
+  } catch {
+    return resolve(path)
+  }
+}
+
+/** How many links are followed from one to the next before they are taken to lead round in a circle. */
+const MAX_LINKS = 40
+
+/**
+ * Where a file written at the path would be: at the end of the link, if the name is one, also when
+ * there is no file there yet. What the system resolves is only what is there. The folders in the
+ * path are left as they were given.
+ */
+export function followLinks(path: string): string {
+  let at = path
+  for (let links = 0; links < MAX_LINKS; links++) {
+    try {
+      const link = readlinkSync(at)
+      // A relative link starts from the folder it is really in.
+      const from = (): string => realpathSync.native(dirname(at))
+      // On Windows one that begins with a single slash leads from the top of the drive it is itself on.
+      if (process.platform === 'win32' && /^[\\/](?![\\/])/.test(link)) at = resolve(from(), link)
+      else at = throughFolders(isAbsolute(link) ? link : `${from()}${sep}${link}`)
+    } catch {
+      // Not a link, or nothing at all.
+      return at
+    }
+  }
+  return path
 }
 
 /**

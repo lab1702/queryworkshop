@@ -7,18 +7,12 @@
  * and what is on it is removed at the next start.
  */
 import { randomBytes } from 'node:crypto'
-import { rmSync, writeFileSync } from 'node:fs'
-import { open, readFile, rename, rm } from 'node:fs/promises'
+import { existsSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { open, readFile, stat } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
-import { basename, isAbsolute } from 'node:path'
-import { writeAll } from './textFiles'
-
-/**
- * The longest a file's own name may be. Most file systems allow 255: NTFS counts
- * UTF-16 units and the others mostly count bytes, and a name of at most 255
- * UTF-8 bytes is within both.
- */
-const NAME_LIMIT = 255
+import { basename, dirname, isAbsolute } from 'node:path'
+import { endWhole, finishFile, wholeName, withinLimit } from './finishFile'
+import { removeFile, SAVE_WAIT_LIMIT_MS, writeAll } from './textFiles'
 
 /**
  * A name of its own, so it cannot be a file that is already there or one another save is writing.
@@ -30,15 +24,7 @@ export function partName(path: string): string {
   const folder = path.slice(0, path.length - name.length)
   // A chosen name that is close to the limit would be past it with the suffix, and the file
   // could not be made, so it is cut short. The random part keeps the name its own all the same.
-  let kept = ''
-  let room = NAME_LIMIT - Buffer.byteLength(suffix)
-  for (const char of name) {
-    // By whole characters, so that a character is never cut in half.
-    room -= Buffer.byteLength(char)
-    if (room < 0) break
-    kept += char
-  }
-  return `${folder}${kept}${suffix}`
+  return `${folder}${withinLimit(name, suffix)}${suffix}`
 }
 
 /** A name partName made: the only kind of file the list on disk can have removed. */
@@ -46,8 +32,17 @@ const PART_NAME = /\.[0-9a-f]{12}\.part$/
 
 // --- The list on disk of files that are not finished ---
 
-/** Every unfinished file this process has made, or has had the engine make, and not yet seen the end of. */
-const unfinished = new Set<string>()
+/**
+ * Every unfinished file this process has made, or has had the engine make, and not yet seen the end
+ * of. With those an earlier run left and that could not be removed yet, each with the time of the
+ * first start that tried; null for a file of this run. `target` is the file it is to become.
+ */
+const unfinished = new Map<string, { since: number | null; target?: string }>()
+/**
+ * For how long each start tries to remove a file that an earlier run left. One on a drive that is
+ * away is waited for, but the drive may never come back.
+ */
+export const GIVE_UP_AFTER_MS = 90 * 24 * 60 * 60_000
 /**
  * Where the list is kept. Null until keepUnfinishedList has removed what the
  * last run left; until then the list is kept in memory only, and written then.
@@ -62,14 +57,14 @@ function saveList(): void {
   if (listPath === null) return
   try {
     if (unfinished.size === 0) rmSync(listPath, { force: true })
-    else writeFileSync(listPath, JSON.stringify([...unfinished]))
+    else writeFileSync(listPath, JSON.stringify([...unfinished].map(([part, { since, target }]) => [part, since, target])))
   } catch {
     // The list only helps the next start tidy up; saving goes on without it.
   }
 }
 
-function listUnfinished(part: string): void {
-  unfinished.add(part)
+function listUnfinished(part: string, target: string): void {
+  unfinished.set(part, { since: null, target })
   saveList()
 }
 
@@ -77,10 +72,29 @@ function unlistUnfinished(part: string): void {
   if (unfinished.delete(part)) saveList()
 }
 
+/** The parts being ended right now: both the end of an engine and the page's word that it is done can ask for one. */
+const partsEnding = new Map<string, Promise<void>>()
+
+/**
+ * Removes a part that whoever wrote it did not see the end of, or keeps it if it is whole: see `endWhole`. Takes it
+ * off the list then. Rejects, with it still listed, if that cannot be done yet.
+ */
+function endPart(part: string, target = unfinished.get(part)?.target): Promise<void> {
+  const under = partsEnding.get(part)
+  if (under) return under
+  const ending = endWhole(part, target)
+    .then((whole) => (whole ? undefined : removePart(part)))
+    .then(() => unlistUnfinished(part))
+    .finally(() => partsEnding.delete(part))
+  partsEnding.set(part, ending)
+  return ending
+}
+
 /**
  * Removes the unfinished files a run of the app that was ended without warning
  * left on the list at `path`, and keeps the list there from now on. One that
- * cannot be removed yet stays on the list for the start after. Never rejects.
+ * cannot be removed yet, as on a drive that is away, stays on the list for the
+ * starts after, for some months at most. Never rejects.
  */
 export async function keepUnfinishedList(path: string): Promise<void> {
   let listed: unknown = []
@@ -89,12 +103,21 @@ export async function keepUnfinishedList(path: string): Promise<void> {
   } catch {
     // No list, which is the usual case, or one that cannot be read: there is nothing to remove.
   }
-  const left = Array.isArray(listed)
-    ? listed.filter((part): part is string => typeof part === 'string' && isAbsolute(part) && PART_NAME.test(part))
-    : []
-  await Promise.all(left.map((part) => removePart(part).catch(() => void unfinished.add(part))))
+  const now = Date.now()
+  const left: { part: string; target?: string }[] = []
+  for (const entry of Array.isArray(listed) ? listed : []) {
+    const [part, listedSince, target] = Array.isArray(entry) ? entry : [entry]
+    const since = typeof listedSince === 'number' ? listedSince : now
+    if (typeof part !== 'string' || !isAbsolute(part) || !PART_NAME.test(part)) continue
+    const file = { part, ...(typeof target === 'string' && isAbsolute(target) ? { target } : {}) }
+    left.push(file)
+    // On the list from the start: a drive that does not answer can keep a removal waiting for ever,
+    // and the list must be kept for the files of this run meanwhile.
+    if (now - since < GIVE_UP_AFTER_MS) unfinished.set(part, { since, target: file.target })
+  }
   listPath = path
   saveList()
+  await Promise.all(left.map(({ part, target }) => endPart(part, target).catch(() => {})))
 }
 
 /**
@@ -105,12 +128,18 @@ export async function keepUnfinishedList(path: string): Promise<void> {
  * stays on the list and is removed at the next start.
  */
 export function removeUnfinishedNow(): void {
-  for (const part of [...unfinished]) {
+  for (const part of [...unfinished.keys()]) {
+    // The only whole copy of results that are being put in place: the next start sees to it.
+    if (existsSync(wholeName(part))) continue
     try {
-      rmSync(part, { force: true })
+      unlinkSync(part)
       unfinished.delete(part)
-    } catch {
-      // Still held; the list has it.
+    } catch (error) {
+      // One that was never made is done with, if its folder is there to tell. Else it is
+      // still held, or on a drive that is away; the list has it.
+      const gone = (error as NodeJS.ErrnoException).code === 'ENOENT' && existsSync(dirname(part))
+      // Nor is it gone if it has only just got the other name.
+      if (gone && !existsSync(wholeName(part))) unfinished.delete(part)
     }
   }
   saveList()
@@ -181,10 +210,16 @@ export function startExport(path: string): Promise<number> {
 async function openExport(path: string, entry: { abandoned: boolean }): Promise<number> {
   const partPath = partName(path)
   // Listed before it is made, so that there is no moment when it is there and not on the list.
-  listUnfinished(partPath)
+  listUnfinished(partPath, path)
   let file: FileHandle
   try {
-    file = await open(partPath, 'wx')
+    // Where it replaces a file, the rows are its owner's alone to read until it gets that file's
+    // permissions, once it is complete: that file may be one that not everybody may read.
+    const replaces = await stat(path).then(
+      () => true,
+      () => false
+    )
+    file = await open(partPath, 'wx', replaces ? 0o600 : 0o666)
   } catch (error) {
     unlistUnfinished(partPath)
     throw error
@@ -232,16 +267,13 @@ async function finishExport(id: number, keep: boolean): Promise<void> {
   exportsOpen.delete(id)
   try {
     await open.file.close()
-    if (keep) await rename(open.partPath, open.path)
+    if (keep) await finishFile(open.partPath, open.path)
   } catch (error) {
-    await rm(open.partPath, { force: true }).then(
-      () => unlistUnfinished(open.partPath),
-      () => {}
-    )
+    await endPart(open.partPath).catch(() => {})
     throw error
   }
-  if (!keep) await rm(open.partPath, { force: true })
-  unlistUnfinished(open.partPath)
+  // Finished, it is gone already, or something held it too long for that and is given a moment more.
+  await endPart(open.partPath).catch(() => {})
 }
 
 /**
@@ -265,6 +297,15 @@ export async function abandonExports(): Promise<void> {
   await Promise.allSettled([...exportsEnding])
 }
 
+/**
+ * For quitting: abandons the saves as abandonExports does, but waits no longer than `limitMs`,
+ * as savesEnded does for scripts. On a network drive that has stopped answering, closing or
+ * removing a file can take for ever. What is not removed by then is on the list for the next start.
+ */
+export function exportsAbandoned(limitMs = SAVE_WAIT_LIMIT_MS): Promise<void> {
+  return settledWithin([abandonExports()], limitMs)
+}
+
 /** Resolves once all of `waits` have settled, or after `ms`, whichever comes first. */
 function settledWithin(waits: Promise<unknown>[], ms: number): Promise<void> {
   if (waits.length === 0) return Promise.resolve()
@@ -283,10 +324,11 @@ export const REMOVE_RETRY_MS = 250
 /**
  * Removes an unfinished file. On Windows a file whose writer has only just
  * ended can still be held for a moment, so one that is busy is tried a second time.
+ * Rejects if the file may still be there, as on a drive that is away: it is to stay on the list then.
  */
 export async function removePart(
   part: string,
-  remove: (path: string) => Promise<void> = (path) => rm(path, { force: true }),
+  remove: (path: string) => Promise<void> = removeFile,
   retryMs = REMOVE_RETRY_MS
 ): Promise<void> {
   try {
@@ -317,14 +359,24 @@ let removals = 0
 export function expectEnginePart(path: string, owner: object | null = null): string {
   const part = partName(path)
   engineParts.set(part, owner)
-  listUnfinished(part)
+  listUnfinished(part, path)
   return part
 }
 
-/** The engine has finished with the file, one way or the other: it is no longer this process's to remove. */
-export function enginePartDone(part: string): void {
+/**
+ * The engine has finished with the file, one way or the other: it is no longer this process's to
+ * remove. If it is still there, as when another program holds it, or its folder cannot be reached,
+ * the engine could not remove it either, and it stays on the list for the next start. Never rejects.
+ */
+export async function enginePartDone(part: string): Promise<void> {
   engineParts.delete(part)
-  unlistUnfinished(part)
+  if (existsSync(wholeName(part))) return endPart(part).catch(() => {})
+  await stat(dirname(part)).then(
+    () => {
+      if (!existsSync(part)) unlistUnfinished(part)
+    },
+    () => {}
+  )
 }
 
 /**
@@ -340,15 +392,18 @@ export function removeEngineParts(owner?: object): Promise<void> {
   if (parts.length === 0) return partsRemoved
   removals++
   // After the removal before it, so that waiting for this one is waiting for all of them.
-  partsRemoved = Promise.allSettled([partsRemoved, ...parts.map((part) => removePart(part).then(() => unlistUnfinished(part)))]).then(() => {
+  partsRemoved = Promise.allSettled([partsRemoved, ...parts.map((part) => endPart(part))]).then(() => {
     removals--
   })
   return partsRemoved
 }
 
-/** Resolves when every removal that was started has ended. */
-export function enginePartsRemoved(): Promise<void> {
-  return partsRemoved
+/** How long quitting waits for the engine's unfinished files to be removed. The next start removes what is left. */
+export const PARTS_WAIT_LIMIT_MS = 5000
+
+/** Resolves when every removal that was started has ended, or after `limitMs`, whichever comes first. */
+export function enginePartsRemoved(limitMs = PARTS_WAIT_LIMIT_MS): Promise<void> {
+  return settledWithin([partsRemoved], limitMs)
 }
 
 /** Whether unfinished Parquet files are being removed right now. Quitting waits for that. */

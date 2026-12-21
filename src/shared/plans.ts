@@ -115,12 +115,12 @@ export function leadingWords(statement: string, count: number): string[] {
 }
 
 /** Statements DuckDB cannot explain. */
-const NOT_ESTIMATED = new Set(['attach', 'detach', 'export', 'import', 'pragma', 'load', 'install', 'checkpoint'])
+const NOT_ESTIMATED = new Set(['attach', 'detach', 'export', 'import', 'pragma', 'load', 'install', 'checkpoint', 'comment'])
 
 /** What asking for the estimated plan of a statement comes to. */
 export type Estimate =
   | { kind: 'plan'; sql: string }
-  /** A statement that has no plan. `word` is what it starts with. */
+  /** A statement that has no plan. `word` is what it starts with, in as many words as it takes to tell. */
   | { kind: 'skip'; word: string }
   /**
    * `USE`, or a `SET` of the schema or the search path: what follows would be
@@ -183,6 +183,9 @@ export function estimateOf(statement: string): Estimate {
   const word = /^[A-Za-z_]+/.exec(sql)?.[0].toLowerCase() ?? ''
   if (word === 'use' || setsSchema(sql)) return { kind: 'use' }
   if (NOT_ESTIMATED.has(word)) return { kind: 'skip', word: word.toUpperCase() }
+  // Any other COPY has a plan. DuckDB turns this one into a PRAGMA, and its error for one speaks of that.
+  const copied = leadingWords(sql, 3).join(' ')
+  if (copied === 'copy from database') return { kind: 'skip', word: copied.toUpperCase() }
   return { kind: 'plan', sql }
 }
 

@@ -392,3 +392,52 @@ describe('script files', () => {
     expect(readFileSync(file('kept.sql'), 'utf8')).toBe('select 41 as kept;')
   })
 })
+
+describe('a part of a script', () => {
+  const script = '-- one\n-- two\nselect 1 as a;\nGO\nselect from from;'
+  /** Puts the script in the editor and selects it from its third line on. */
+  const selectPart = async (): Promise<void> => {
+    await page.locator('.monaco-editor').first().click()
+    await page.keyboard.press('ControlOrMeta+A')
+    await page.keyboard.press('Delete')
+    await page.keyboard.insertText(script)
+    for (let line = 0; line < 2; line++) await page.keyboard.press('Shift+ArrowUp')
+    await page.keyboard.press('Shift+Home')
+  }
+
+  it('is run and formatted with the line numbers of the script in what is said of it', async () => {
+    await page.keyboard.press('ControlOrMeta+N')
+    await selectPart()
+    await page.keyboard.press('F5')
+    await status('Query completed with errors.')
+    expect(await page.getByTestId('messages').innerText()).toContain('Batch starting at line 5:')
+    await page.locator('.monaco-editor').first().click()
+    await selectPart()
+    await page.keyboard.press('Shift+Alt+F')
+    await status('formatted: Batch starting at line 5:')
+  })
+})
+
+describe('the engine stopping', () => {
+  it('is said in a query window that had a transaction open, also when another is showing', async () => {
+    await page.keyboard.press('ControlOrMeta+N')
+    const title = await activeTitle()
+    await type('begin; create table lost(a integer);')
+    await page.keyboard.press('F5')
+    await status('Query executed successfully.')
+    await page.keyboard.press('ControlOrMeta+N')
+    await expect.poll(activeTitle).not.toBe(title)
+    await app.evaluate(({ app }) => {
+      process.kill(app.getAppMetrics().find((metric) => metric.name === 'Querywright Engine')!.pid)
+    })
+    await page.getByTestId('messages').filter({ hasText: 'The database engine stopped unexpectedly.' }).waitFor()
+    expect(await page.getByTestId('messages').innerText()).not.toContain('transaction')
+    await page.locator('.doc-tabs [role="tab"]', { hasText: title }).click()
+    await page.getByTestId('messages').filter({ hasText: 'The transaction that was open in this query window was rolled back.' }).waitFor()
+    // It goes on with a new engine.
+    await page.keyboard.press('ControlOrMeta+N')
+    await type('select 1 as again')
+    await page.keyboard.press('F5')
+    await status('Query executed successfully.')
+  })
+})

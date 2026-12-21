@@ -105,3 +105,50 @@ describe('files the app is started with', () => {
     expect(await tabTitles()).toEqual(['SQLQuery1.sql', 'report.sql', 'third.sql'])
   })
 })
+
+describe('the page of the app as it is built', () => {
+  it('has its Content-Security-Policy, and runs no script put into it', async () => {
+    const policy = await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content')
+    expect(policy).toContain("script-src 'self'")
+    const ran = await page.evaluate(() => {
+      const script = document.createElement('script')
+      script.textContent = 'window.inlineScriptRan = true'
+      document.head.append(script)
+      script.remove()
+      return 'inlineScriptRan' in window
+    })
+    expect(ran).toBe(false)
+  })
+})
+
+describe('query windows running side by side', () => {
+  it('has a fifth one answer while four run long queries', async () => {
+    const newQuery = async (sql: string): Promise<void> => {
+      const count = (await tabTitles()).length
+      await page.keyboard.press('ControlOrMeta+N')
+      await expect.poll(async () => (await tabTitles()).length).toBe(count + 1)
+      await page.locator('.monaco-editor').first().click()
+      await page.keyboard.insertText(sql)
+      await page.keyboard.press('F5')
+    }
+    const long: string[] = []
+    try {
+      for (let window = 0; window < 4; window++) {
+        await newQuery('select count(*) from range(100000000000) t(i) where i % 7 = 3')
+        await status('Executing query…')
+        long.push((await activeTitle()).trim())
+      }
+      await newQuery('select 42 as answer')
+      // Each long query holds a thread of the engine's, which had only four: this one never began.
+      await status('Query executed successfully.')
+      expect(await page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['42'])
+    } finally {
+      // The app would ask before it closes with these still running.
+      for (const title of long) {
+        await page.locator('.doc-tabs [role="tab"]', { hasText: title }).click()
+        await page.getByRole('button', { name: /^Cancel/ }).click()
+        await status(/cancelled/i)
+      }
+    }
+  })
+})

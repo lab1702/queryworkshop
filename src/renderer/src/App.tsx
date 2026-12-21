@@ -1,19 +1,28 @@
-import { useCallback, useEffect, useId, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { fileKind, fileName, previewScript, savedText } from '../../shared/files'
 import { sameName } from '../../shared/names'
 import { sameStamp } from '../../shared/protocol'
 import { trimBlanks } from '../../shared/tokens'
-import type { AppCommand, AttachResult, CatalogDatabase, ExportResult, FileStamp, RunRequest, WriteOutcome } from '../../shared/protocol'
+import type {
+  AppCommand,
+  AttachResult,
+  CatalogDatabase,
+  ExportResult,
+  FileStamp,
+  PieceLine,
+  RunRequest,
+  WriteOutcome
+} from '../../shared/protocol'
 import { exportEnd, exportRows, exportStart, formatOf, parquetNotice, savedNotice } from '../../shared/results'
 import { Editor } from './components/Editor'
-import type { EditorHandle } from './components/Editor'
+import type { EditorHandle, RunText } from './components/Editor'
 import { ObjectExplorer } from './components/ObjectExplorer'
 import type { DatabaseActions } from './components/ObjectExplorer'
 import { ResultsPane, tabTarget } from './components/ResultsPane'
 import { StatusBar } from './components/StatusBar'
 import { engine, refusedUntouched } from './engineClient'
-import { letterOf } from './keys'
+import { SELECT_ALL_EVENT, letterOf } from './keys'
 import { clearRecent, forgetRecent, noteDatabase, noteRecent, noteScript, publishRecent, recentKind, recentReadOnly } from './recent'
 import { databaseSwitches } from './switches'
 import type { SwitchResult } from './switches'
@@ -22,6 +31,7 @@ import { inTurns } from './turns'
 import {
   activeGrid,
   combinedNotice,
+  databaseFileOf,
   dialogsClosed,
   dropRows,
   endSave,
@@ -49,7 +59,8 @@ import {
   stageSql,
   startSave,
   strayTabs,
-  tabCloseWarnings
+  tabCloseWarnings,
+  tabOnFile
 } from './state'
 import type { Notice, QueryTab, ResultSet } from './state'
 import type { Action, AppState, SavedDatabase, TabFile } from './state'
@@ -484,6 +495,15 @@ export function reopenFailure(before: CatalogDatabase | undefined, error: unknow
   return { type: 'reopenFailed', database: before, error: error instanceof Error ? error.message : String(error) }
 }
 
+/** Database files asked for together, for one query window: see `openFor`. */
+interface OpenRequest {
+  tabId: string
+  /** The mark of the window's database taken as they were asked for: see `DatabaseSwitches.mark`. */
+  mark: number
+  /** Set once one of them is open. */
+  opened: boolean
+}
+
 /**
  * How a save of a query window went: not saved (false), saved, or saved with the window's text
  * changed while the file was written, so that what was typed meanwhile is not in the file.
@@ -548,6 +568,7 @@ export function App() {
   const editorRef = useRef<EditorHandle>(null)
   const documentRef = useRef<HTMLDivElement>(null)
   const resultsRef = useRef<HTMLDivElement>(null)
+  const toolbarRef = useRef<HTMLDivElement>(null)
 
   const [explorerWidth, setExplorerWidth] = useState(260)
   const [resultsHeight, setResultsHeight] = useState(300)
@@ -679,7 +700,7 @@ export function App() {
   useEffect(() => forgetStraySql(stateRef.current.tabs.map((tab) => tab.id)), [])
 
   const tabsSignature = state.tabs
-    .map((tab) => `${tab.id}\n${tab.title}\n${tab.database}\n${tab.file?.path}\n${tab.file?.encoding}\n${tab.file?.stamp?.mtimeMs}\n${tab.file?.stamp?.size}\n${tab.file?.cr}\n${tab.file?.incomplete}\n${tab.file?.unfinished}\n${tab.dirty}`)
+    .map((tab) => `${tab.id}\n${tab.title}\n${tab.database}\n${tab.databaseFile}\n${tab.file?.path}\n${tab.file?.encoding}\n${tab.file?.stamp?.mtimeMs}\n${tab.file?.stamp?.size}\n${tab.file?.cr}\n${tab.file?.incomplete}\n${tab.file?.unfinished}\n${tab.dirty}`)
     .join('\n')
   useEffect(() => {
     saveTabs(stateRef.current)
@@ -706,8 +727,9 @@ export function App() {
           const path = await window.querywright.chooseSavePath(current?.path ?? tab.title)
           if (path === null) return false
           // Two windows on one file would overwrite each other's work without a word.
-          const other = stateRef.current.tabs.find((t) => t.id !== tabId && t.file && samePath(t.file.path, path))
-          if (other) {
+          // Nor onto a file another window is still being saved to, which it is not on yet.
+          const others = stateRef.current.tabs.filter((t) => t.id !== tabId)
+          if (tabOnFile(others, path)) {
             const text = `"${fileName(path)}" is open in another query window. Close that window first, or choose another name.`
             dispatch({ type: 'notice', notice: { text, detail: path, error: true } })
             return false
@@ -913,14 +935,17 @@ export function App() {
       if (!current) return
       // A run waiting for a database switch goes with the window, and is never sent. Nor are the
       // window's switches that are still to be sent: they would come after the window is closed.
+      // The window that takes its place, if it was the last, is in the database chosen for it.
+      const database = switches.current.chosen(tabId)
       setWaitingRun(tabId, null)
       switches.current.close(tabId)
       engine.send({ type: 'closeTab', tabId })
+      passedOver.current.delete(tabId)
       dropRows(current)
       forgetSql(tabId)
       written.current.delete(tabId)
       if (byKeys) tabKeys.current = { closed: tabId }
-      dispatch({ type: 'closeTab', id: tabId, replacementId: crypto.randomUUID() })
+      dispatch({ type: 'closeTab', id: tabId, replacementId: crypto.randomUUID(), database })
     },
     [saveTab, transactionsHeard]
   )
@@ -929,18 +954,22 @@ export function App() {
    * Makes `database` the current database of a tab. Resolves to its name, or to the reason it failed.
    * Every move of a window's database goes through here, the dropdown's and that of a database file
    * just opened, and is pending until the engine has answered: after the window's switches before
-   * it, and before whatever is to run in the window then.
+   * it, and before whatever is to run in the window then. `opened` is for a file just opened: which
+   * it is, where the catalog may not have it yet, and the mark of the request it was opened for.
    */
-  const useTabDatabase = (tabId: string, database: string): Promise<SwitchResult> =>
-    switches.current.begin(tabId, database, async () => {
+  const useTabDatabase = (tabId: string, database: string, opened?: { file: string; mark: number }): Promise<SwitchResult> => {
+    const send = async (): Promise<SwitchResult> => {
       try {
         const name = await engine.request<string>({ type: 'useDatabase', tabId, database })
-        dispatch({ type: 'setTabDatabase', tabId, database: name })
+        const file = opened ? opened.file : databaseFileOf(stateRef.current.catalog, name)
+        dispatch({ type: 'setTabDatabase', tabId, database: name, file })
         return { name }
       } catch (error) {
         return { error: error instanceof Error ? error.message : String(error) }
       }
-    })
+    }
+    return switches.current.begin(tabId, database, send, opened?.mark)
+  }
 
   const switchDatabase = useCallback(
     async (tabId: string, database: string) => {
@@ -983,20 +1012,45 @@ export function App() {
   }, [])
 
   /**
-   * Attaches a database file and puts the active query window in it. Reports
+   * The database file each query window was not put in because another file had been asked for
+   * since. That one is to have the window, but if it cannot be opened, this one is.
+   */
+  const passedOver = useRef(new Map<string, { mark: number; name: string; path: string }>())
+
+  /**
+   * Notes that database files are to be opened for the query window `tabId`, for all the files that
+   * are asked for together. Taken as they are asked for, and not as each has its turn: a large file
+   * takes a while to open, and a window the user has gone to meanwhile must not find itself in
+   * another database. Counted as a choice of the window's database, so of two requests for it the
+   * one made last wins. `end` is called once they have all been dealt with.
+   */
+  const openFor = (tabId: string): OpenRequest => ({ tabId, mark: switches.current.mark(tabId), opened: false })
+  const endOpenFor = async ({ tabId, mark, opened }: OpenRequest): Promise<void> => {
+    if (opened) return
+    // Nothing was opened, so nothing was chosen: a file asked for before these may have the window.
+    switches.current.withdraw(tabId, mark)
+    const last = passedOver.current.get(tabId)
+    if (!last || switches.current.chosenSince(tabId, last.mark)) return
+    passedOver.current.delete(tabId)
+    const tab = stateRef.current.tabs.find((t) => t.id === tabId)
+    const since = { chosenSince: false, waiting: waitingRuns.current.has(tabId) }
+    if (movesToOpened(tab, since)) await useTabDatabase(tabId, last.name, { file: last.path, mark: last.mark })
+  }
+
+  /**
+   * Attaches a database file and puts the query window it was asked for in it. Reports
    * nothing itself: resolves to what to tell the user, and to the database the
    * query window is now in, if it moved. `launched` is for a file the app was
    * launched with, which is opened read-write: see `reopensReadWrite`.
    *
-   * The window is the one that was active when this was asked for. A large file
-   * takes a while to open, and a window the user has gone to meanwhile must not
-   * find itself in another database. Nor must this one, if the user has chosen
-   * another database for it meanwhile: see `movesToOpened`.
+   * The window stays where it is if the user has chosen another database for it
+   * since the file was asked for: see `movesToOpened`.
    */
   const attachDatabase = useCallback(
     async (
       path: string,
       mode: 'open' | 'readOnly' | 'create',
+      request: OpenRequest,
       launched = false
     ): Promise<{ notice: Notice; database?: string }> => {
       const problem = (text: string): Notice => ({
@@ -1004,9 +1058,7 @@ export function App() {
         detail: `${path}\n${text}`,
         error: true
       })
-      const tabId = stateRef.current.activeId
-      // Counted as a choice of the window's database, so of two files opened for it the one asked for last wins.
-      const mark = switches.current.mark(tabId)
+      const { tabId, mark } = request
       try {
         const result = await engine.request<AttachResult>(() => ({
           type: 'attach',
@@ -1021,6 +1073,7 @@ export function App() {
           // connection opens are sent first, and their names are reserved by then.
           unavailable: reservedDatabases(stateRef.current.unavailable, [...reopening.current], forgotten.current)
         }))
+        request.opened = true
         let opened = result
         let reopen: ReadWriteReopen | null = null
         if (reopensReadWrite(launched, mode, result, chosenReadOnly.current)) {
@@ -1033,8 +1086,12 @@ export function App() {
         }
         const tab = stateRef.current.tabs.find((t) => t.id === tabId)
         const since = { chosenSince: switches.current.chosenSince(tabId, mark), waiting: waitingRuns.current.has(tabId) }
+        // Kept for if the files asked for since cannot be opened. Of those passed over, the last asked for.
+        if (since.chosenSince && mark >= (passedOver.current.get(tabId)?.mark ?? 0)) {
+          passedOver.current.set(tabId, { mark, name: result.name, path: result.path })
+        }
         // After the window's switches that are still pending, all of them chosen before the file was asked for.
-        const moved = movesToOpened(tab, since) ? await useTabDatabase(tab.id, result.name) : null
+        const moved = movesToOpened(tab, since) ? await useTabDatabase(tab.id, result.name, { file: result.path, mark }) : null
         // As it is open now, which is not what was asked for if it was open already. Noted even when
         // the query window could not be put in it: the file is open all the same, and is reopened next time.
         noteDatabase(path, opened.path, opened.readOnly)
@@ -1059,23 +1116,25 @@ export function App() {
     if (run) {
       const runId = crypto.randomUUID()
       dispatch({ type: 'runStarted', tabId: id, runId, now: Date.now() })
-      engine.send({ type: 'run', tabId: id, runId, sql, database })
+      const file = database === undefined ? undefined : databaseFileOf(stateRef.current.catalog, database)
+      engine.send({ type: 'run', tabId: id, runId, sql, database, file })
     }
     return kept
   }, [])
 
   /**
-   * Opens a script file in a query window of its own, or goes to the window it
-   * is already open in. Resolves to what to tell the user, if anything.
+   * Opens a script file in a query window of its own, or goes to the window it is already open in,
+   * or being saved to it from. Resolves to what to tell the user, if anything.
    */
   /** Files being read right now, so a second request for one of them does not open it twice. */
   const opening = useRef(new Set<string>())
   const openScript = useCallback(async (given: string): Promise<Notice | null> => {
     const openIn = (path: string): boolean => {
-      const open = stateRef.current.tabs.find((tab) => tab.file && samePath(tab.file.path, path))
+      const open = tabOnFile(stateRef.current.tabs, path)
       if (open) {
         dispatch({ type: 'activate', id: open.id })
-        noteScript(given, open.file!.path)
+        // By the name the window has the file under. One it is still being saved to is noted once it is.
+        if (open.file && samePath(open.file.path, path)) noteScript(given, open.file.path)
       }
       return open !== undefined
     }
@@ -1094,11 +1153,15 @@ export function App() {
         if (openIn(path) || opening.current.has(keyOf(path))) return null
         opening.current.add(keyOf(path))
         keys.push(keyOf(path))
+      } else if (openIn(path)) {
+        // Another window has been saved to it, or is being, since it was asked for.
+        return null
       }
       const id = crypto.randomUUID()
       const opened = openedFile(path, file)
       const kept = stageSql(id, opened.text)
-      dispatch({ type: 'newTab', id, file: opened.file })
+      // It starts in the database the window it is opened from was last put in, as a new query does.
+      dispatch({ type: 'newTab', id, file: opened.file, database: switches.current.chosen(stateRef.current.activeId) })
       noteScript(given, path)
       if (!kept) {
         // Said again here, because opening the window cleared what the status bar said.
@@ -1155,8 +1218,13 @@ export function App() {
   /** Asks for a database file and opens it. */
   const openDatabase = useCallback(
     async (mode: 'open' | 'readOnly' | 'create') => {
+      const tabId = stateRef.current.activeId
       const path = await window.querywright.chooseDatabase(mode === 'create' ? 'create' : 'open')
-      if (path !== null) dispatch({ type: 'notice', notice: (await attachDatabase(path, mode)).notice })
+      if (path === null) return
+      const request = openFor(tabId)
+      const { notice } = await attachDatabase(path, mode, request)
+      await endOpenFor(request)
+      dispatch({ type: 'notice', notice })
     },
     [attachDatabase]
   )
@@ -1164,18 +1232,23 @@ export function App() {
   /**
    * Opens files dropped on the window or picked in the Open dialog: a database
    * file is attached; a script gets a query window; data files get a new query
-   * window with a preview query for each, which is run.
+   * window with a preview query for each, which is run. `tabId` is the query window
+   * they are opened for, the active one as they were asked for.
    */
   const openFiles = useCallback(
-    async (paths: string[]) => {
+    async (paths: string[], tabId: string) => {
       const notices: Notice[] = []
       // The database a dropped database file put the query window in, if any.
       let attached: string | undefined
-      for (const path of paths) {
-        if (fileKind(path) !== 'database') continue
-        const result = await attachDatabase(path, 'open')
-        notices.push(result.notice)
-        attached = result.database ?? attached
+      const databases = paths.filter((path) => fileKind(path) === 'database')
+      if (databases.length > 0) {
+        const request = openFor(tabId)
+        for (const path of databases) {
+          const result = await attachDatabase(path, 'open', request)
+          notices.push(result.notice)
+          attached = result.database ?? attached
+        }
+        await endOpenFor(request)
       }
 
       const scriptNotices: Notice[] = []
@@ -1245,7 +1318,7 @@ export function App() {
       setDropping(false)
       const files = Array.from(event.dataTransfer?.files ?? [])
       const paths = files.map((file) => window.querywright.pathForFile(file)).filter((path) => path !== '')
-      if (paths.length > 0) void openFiles(paths)
+      if (paths.length > 0) void openFiles(paths, stateRef.current.activeId)
       else dispatch({ type: 'notice', notice: { text: 'Only files on this computer can be dropped here.', error: true } })
     }
     window.addEventListener('dragenter', onDragOver, true)
@@ -1366,9 +1439,16 @@ export function App() {
           source: result.source,
           path,
           part,
-          database: moved ?? tab.database
+          database: moved ?? tab.database,
+          file: moved === undefined || sameName(moved, tab.database) ? tab.databaseFile : undefined
         })
-        dispatch({ type: 'notice', notice: { text: parquetNotice(saved, path), error: false } })
+        // One that warns names the file without its path, which is in the tooltip, so that the bar
+        // has room for the warning, and stays until the next action so that it is not missed.
+        const warns = !saved.cancelled && (saved.retyped?.length ?? 0) > 0
+        const notice: Notice = warns
+          ? { text: parquetNotice(saved, fileName(path)), detail: path, error: false, stays: true }
+          : { text: parquetNotice(saved, path), error: false }
+        dispatch({ type: 'notice', notice })
       } catch (error) {
         failed(`Could not save the results to ${path}`, error)
       } finally {
@@ -1423,17 +1503,23 @@ export function App() {
         return
       }
       const short = result.truncated ? 'truncated' : result.partial ? 'partial' : undefined
-      dispatch({ type: 'notice', notice: { text: savedNotice(rows.length, target.path, short), error: false } })
+      // One that warns is told as in `saveParquet`.
+      const notice: Notice = short
+        ? { text: savedNotice(rows.length, fileName(target.path), short), detail: target.path, error: false, stays: true }
+        : { text: savedNotice(rows.length, target.path), error: false }
+      dispatch({ type: 'notice', notice })
     },
     [failed, saveParquet]
   )
 
-  /** Runs `sql` in a query window, in `database`, which is where the window is. */
-  const startRun = (tab: QueryTab, sql: string, plan: RunRequest['plan'], database: string): void => {
+  /** Runs a script, or the pieces of one that are selected, in a query window, in `database`, which is where the window is. */
+  const startRun = (tab: QueryTab, { sql, pieces }: RunText, plan: RunRequest['plan'], database: string): void => {
     const runId = crypto.randomUUID()
     dropRows(tab)
     dispatch({ type: 'runStarted', tabId: tab.id, runId, now: Date.now(), planOnly: plan === 'estimated' })
-    engine.send({ type: 'run', tabId: tab.id, runId, sql, database, plan })
+    // Not known where the window has just been switched: it has a connection then, which knows.
+    const file = sameName(database, tab.database) ? tab.databaseFile : undefined
+    engine.send({ type: 'run', tabId: tab.id, runId, sql, database, file, pieces, plan })
   }
 
   const lastShortcut = useRef<{ command: AppCommand; source: CommandSource; at: number } | null>(null)
@@ -1460,6 +1546,13 @@ export function App() {
         clearRecent()
         return
       }
+      // Nor this, as the text in a dialog can be selected too. It is for what has the keyboard, and
+      // where neither the grid nor the editor does, for the browser's own Select All.
+      if (command === 'selectAll') {
+        const asked = new CustomEvent(SELECT_ALL_EVENT, { bubbles: true, cancelable: true })
+        if ((document.activeElement ?? document.body).dispatchEvent(asked)) document.execCommand('selectAll')
+        return
+      }
       if (document.querySelector('dialog[open]')) return
       const current = stateRef.current
       const tab = current.tabs.find((t) => t.id === current.activeId)
@@ -1468,11 +1561,11 @@ export function App() {
         case 'execute':
         case 'estimatedPlan': {
           if (tab.status === 'running' || tab.exporting || waitingRuns.current.has(tab.id)) return
-          const sql = editorRef.current?.getRunText() ?? ''
-          if (trimBlanks(sql) === '') return
+          const script = editorRef.current?.getRunText()
+          if (!script || trimBlanks(script.sql) === '') return
           const plan = command === 'estimatedPlan' ? 'estimated' : actualPlanRef.current ? 'actual' : undefined
           if (!switches.current.pending(tab.id)) {
-            startRun(tab, sql, plan, tab.database)
+            startRun(tab, script, plan, tab.database)
             break
           }
           // A database just chosen in the dropdown is not the window's until the engine has said so.
@@ -1502,7 +1595,7 @@ export function App() {
               return
             }
             // The state may not have the database the switch put the window in yet: the switch says it.
-            startRun(now, sql, plan, name ?? now.database)
+            startRun(now, script, plan, name ?? now.database)
           })
           break
         }
@@ -1525,7 +1618,7 @@ export function App() {
           break
         case 'openFile':
           void window.querywright.chooseFiles().then(
-            (paths) => (paths.length > 0 ? openFiles(paths) : undefined),
+            (paths) => (paths.length > 0 ? openFiles(paths, tab.id) : undefined),
             (error: unknown) => failed('Could not open', error)
           )
           break
@@ -1583,7 +1676,7 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [runCommand])
 
-  const formatSql = useCallback((sql: string) => engine.format(sql), [])
+  const formatSql = useCallback((sql: string, pieces?: PieceLine[]) => engine.format(sql, pieces), [])
   const onFormatted = useCallback(({ changed, problems }: { changed: boolean; problems: string[] }) => {
     const [problem] = problems
     if (problem) {
@@ -1612,15 +1705,17 @@ export function App() {
     window.querywright.onCloseRequested(() => {
       // What was typed a moment ago is kept first, or is known not to fit.
       editorRef.current?.flushSaves()
+      // So is the list of query windows, for which there may be room again as well.
+      saveTabs(stateRef.current)
       // While the engine has not said which windows are inside a transaction, as just after a
       // reload, the answer says so: the main process asks the engine for those, which knows.
       return pageCloseRisks(stateRef.current)
     })
   }, [])
 
-  // "Formatted." is only news for a moment; a problem stays until the next action.
+  // "Formatted." is only news for a moment; a problem, or news that warns, stays until the next action.
   useEffect(() => {
-    if (!state.notice || state.notice.error) return
+    if (!state.notice || state.notice.error || state.notice.stays) return
     const timer = setTimeout(() => dispatch({ type: 'notice', notice: null }), 4000)
     return () => clearTimeout(timer)
   }, [state.notice])
@@ -1642,22 +1737,27 @@ export function App() {
       window.querywright.onOpenRecent((path, launched) => {
         const notices = openNotices.current
         notices.begin()
-        const turn = openTurns.current('', async () => {
+        // Opened as what it was last time, which its name need not say.
+        const kind = recentKind(path)
+        // Noted now, and not at its turn, for the query window the user is in now.
+        const request = kind === 'database' ? openFor(stateRef.current.activeId) : null
+        const open = async (): Promise<Notice | null> => {
           // Not while a dialog is in front, and not dropped either: a file given through
           // "Open with" is opened once the dialog is closed, and those after it in their order.
           await dialogsClosed(() => document.querySelector('dialog[open]') !== null)
           // A script that is open in a window is gone to, whatever has become of its file.
-          const open = stateRef.current.tabs.some((tab) => tab.file && samePath(tab.file.path, path))
-          if (!open && (await window.querywright.fileIsGone(path).catch(() => false))) {
+          const shown = tabOnFile(stateRef.current.tabs, path) !== undefined
+          if (!shown && (await window.querywright.fileIsGone(path).catch(() => false))) {
             forgetRecent(path)
             const text = `"${fileName(path)}" is no longer there. It has been taken off the recent list.`
             return { text, detail: path, error: true }
           }
-          // Opened as what it was last time, which its name need not say.
-          return recentKind(path) === 'database'
-            ? (await attachDatabase(path, recentAttachMode(launched, recentReadOnly(path)), launched)).notice
+          return request
+            ? (await attachDatabase(path, recentAttachMode(launched, recentReadOnly(path)), request, launched)).notice
             : await openScript(path)
-        })
+        }
+        // Within the turn, so that a script given after a database starts where that has put the window.
+        const turn = openTurns.current('', () => open().finally(() => (request ? endOpenFor(request) : undefined)))
         // A turn that fails has nothing to say, and must still be counted as over.
         void turn.then(notices.end, () => notices.end(null))
       }),
@@ -1685,6 +1785,14 @@ export function App() {
   const panelId = `${useId()}-panel`
   const tabIdOf = (id: string): string => `${panelId}-tab-${id}`
 
+  // A run that starts or ends disables the toolbar control it was started, stopped or waited for
+  // with, and a control that is disabled loses the keyboard: what is typed next would reach
+  // nothing. The editor has it then, as after F5. Focus that is anywhere else is left alone.
+  useLayoutEffect(() => {
+    const held = document.activeElement
+    if (held && toolbarRef.current?.contains(held) && held.matches(':disabled')) editorRef.current?.focus()
+  }, [buttons.run, buttons.cancel, running])
+
   // The editor takes the keyboard whenever its tab changes, which is what a click on a tab is for.
   // A tab gone to with the arrow keys, or closed with Delete, leaves the keyboard in the strip
   // instead, so the keys can go on from there. This runs after the editor's own effects, being
@@ -1698,7 +1806,22 @@ export function App() {
 
   return (
     <div className="app">
-      <div className="toolbar" role="toolbar">
+      <div
+        className="toolbar"
+        role="toolbar"
+        ref={toolbarRef}
+        // A click on a button leaves the keyboard where it is, in the editor or the results, as F5
+        // does. The dropdown takes it, as its list is gone through with the keys too.
+        onMouseDown={(e) => {
+          if (!(e.target as Element).closest('select')) e.preventDefault()
+        }}
+        // A disabled button, as the second click of a double click on Execute finds it, is told of no
+        // mouse button, and the click takes the keyboard away all the same: it is given back.
+        onPointerDown={(e) => {
+          const held = document.activeElement
+          if ((e.target as Element).closest('button:disabled') && held instanceof HTMLElement) setTimeout(() => held.focus())
+        }}
+      >
         <button
           className="tool-button"
           onClick={() => runCommand('newQuery', 'button')}

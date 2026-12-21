@@ -19,8 +19,9 @@ export interface DatabaseSwitches {
   /**
    * Switches a query window's database by `send`, after the switches of the window asked for
    * before it, and counts it pending until it is over. Resolves to how it ended; never rejects.
+   * `marked` is for a switch that a mark was taken for: it is the choice noted then, and no new one.
    */
-  begin(tabId: string, database: string, send: () => Promise<SwitchResult>): Promise<SwitchResult>
+  begin(tabId: string, database: string, send: () => Promise<SwitchResult>, marked?: number): Promise<SwitchResult>
   /** Whether a switch of the window is pending. */
   pending(tabId: string): boolean
   /** The database last chosen for the window while a switch of it is pending, or undefined. */
@@ -36,9 +37,14 @@ export interface DatabaseSwitches {
    */
   mark(tabId: string): number
   /**
+   * Takes back a mark whose database is not to be had after all, as when none of the files it was
+   * for could be opened: `chosenSince` then says what it would have said had it never been taken.
+   */
+  withdraw(tabId: string, marked: number): void
+  /**
    * Whether a database has been chosen for the window since `mark` gave `marked`: a switch of it
-   * begun, or another mark taken. A move that was decided on then is not to be made, for the
-   * database chosen last is the one the window is to end in.
+   * begun, other than for that mark, or another mark taken and not withdrawn. A move that was
+   * decided on then is not to be made, for the database chosen last is the one the window is to end in.
    */
   chosenSince(tabId: string, marked: number): boolean
   /**
@@ -69,16 +75,19 @@ export function databaseSwitches(onChange: (tabId: string, chosen: string | null
     closed: boolean
   }
   const windows = new Map<string, Pending>()
-  /** How many times a database has been chosen for each window, its switches and its marks. */
-  const choices = new Map<string, number>()
-  const choose = (tabId: string): number => {
-    const count = (choices.get(tabId) ?? 0) + 1
-    choices.set(tabId, count)
+  /**
+   * The choices of a database for each window that stand, its switches and its marks, the last one
+   * last. Those before a switch are left out: a switch is never taken back, so they stay behind it.
+   */
+  const choices = new Map<string, number[]>()
+  let count = 0
+  const choose = (tabId: string, before: number[]): number => {
+    choices.set(tabId, [...before, ++count])
     return count
   }
   return {
-    begin(tabId, database, send) {
-      choose(tabId)
+    begin(tabId, database, send, marked) {
+      if (marked === undefined) choose(tabId, [])
       let entry = windows.get(tabId)
       if (!entry) {
         entry = { count: 0, chosen: database, last: Promise.resolve(), settled: { failed: false }, waiting: [], closed: false }
@@ -112,8 +121,12 @@ export function databaseSwitches(onChange: (tabId: string, chosen: string | null
       if (!entry) return Promise.resolve({ failed: false })
       return new Promise((resolve) => entry.waiting.push(resolve))
     },
-    mark: choose,
-    chosenSince: (tabId, marked) => choices.get(tabId) !== marked,
+    mark: (tabId) => choose(tabId, choices.get(tabId) ?? []),
+    withdraw(tabId, marked) {
+      const standing = choices.get(tabId)
+      if (standing) choices.set(tabId, standing.filter((choice) => choice !== marked))
+    },
+    chosenSince: (tabId, marked) => choices.get(tabId)?.at(-1) !== marked,
     close(tabId) {
       const entry = windows.get(tabId)
       if (entry) entry.closed = true

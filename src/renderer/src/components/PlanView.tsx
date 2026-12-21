@@ -1,5 +1,5 @@
 import { memo, useId, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, UIEvent as ReactUIEvent } from 'react'
 import { formatSeconds, layoutPlan, operatorSeconds, operatorSubject, operatorTitle } from '../../../shared/plans'
 import type { PlacedNode } from '../../../shared/plans'
 import type { PlanNode, QueryPlan } from '../../../shared/protocol'
@@ -231,6 +231,7 @@ interface PanelProps {
   role: string
   id: string
   'aria-labelledby': string
+  onScroll(event: ReactUIEvent<HTMLDivElement>): void
 }
 
 /** The Execution Plan tab: one diagram per statement that has a plan. */

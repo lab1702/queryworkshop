@@ -6,13 +6,20 @@ import 'monaco-editor/languages/definitions/sql/register.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
 import { complete } from '../../../shared/completion'
 import type { CompletionKind } from '../../../shared/completion'
-import type { CatalogDatabase, FormatResult, Vocabulary } from '../../../shared/protocol'
+import type { CatalogDatabase, FormatResult, PieceLine, Vocabulary } from '../../../shared/protocol'
 import { scanSql } from '../../../shared/tokens'
-import { loadSql, saveSql, stageSql, unstageSql } from '../state'
+import { SELECT_ALL_EVENT } from '../keys'
+import { keepUnkeptSql, loadSql, saveSql, stageSql, unstageSql } from '../state'
 import { currentTheme, editorTheme, onForcedColorsChange, onThemeChange } from '../theme'
 
 self.MonacoEnvironment = {
   getWorker: () => new EditorWorker()
+}
+
+/** What F5 runs: `pieces` says where in the script the pieces of `sql` are from, and is absent for the whole script. */
+export interface RunText {
+  sql: string
+  pieces?: PieceLine[]
 }
 
 export interface EditorHandle {
@@ -20,7 +27,7 @@ export interface EditorHandle {
    * The selected text, or the whole script when nothing is selected (as F5 does
    * in SSMS). Several selections, as a column block is, give all of their text.
    */
-  getRunText(): string
+  getRunText(): RunText
   /**
    * Reformats the lines the selections are on, those next to each other as one piece, or the
    * whole script when nothing is selected.
@@ -49,8 +56,8 @@ interface Props {
   ref: Ref<EditorHandle>
   tabIds: string[]
   activeId: string
-  /** Reformats SQL. The editor applies the result as one undoable edit. */
-  formatSql(sql: string): Promise<FormatResult>
+  /** Reformats SQL, `pieces` being where in the script it is from. The editor applies the result as one undoable edit. */
+  formatSql(sql: string, pieces?: PieceLine[]): Promise<FormatResult>
   /** Called once a format request has been applied (or found to need no change). */
   onFormatted(outcome: { changed: boolean; problems: string[] }): void
   /** What the editor suggests names from: the attached databases, the active tab's database, DuckDB's own words. */
@@ -78,6 +85,9 @@ const SUGGESTION_KINDS: Record<CompletionKind, monaco.languages.CompletionItemKi
 
 const SAVE_DELAY_MS = 400
 
+/** What has the keyboard when the editor's text does: one element or the other, by the browser's abilities. */
+const TEXT_INPUT = '.native-edit-context, .ime-text-area, .inputarea'
+
 /** Format SQL as a command of the editor's, for a key chord to be bound to. */
 const FORMAT_COMMAND = 'querywright.format'
 
@@ -90,11 +100,34 @@ type FormatModel = Pick<monaco.editor.ITextModel, 'getLineMaxColumn' | 'getValue
 
 /** Formats SQL, and hears how a format request went. */
 interface Formatter {
-  formatSql(sql: string): Promise<FormatResult>
+  formatSql(sql: string, pieces?: PieceLine[]): Promise<FormatResult>
   onFormatted(outcome: { changed: boolean; problems: string[] }): void
 }
 
 const LF = monaco.editor.EndOfLinePreference.LF
+
+/**
+ * The text of the selections that have any, in the order they are in the script and each on lines
+ * of its own, or the whole script when none has.
+ */
+export function selectedText(
+  model: Pick<monaco.editor.ITextModel, 'getValue' | 'getValueInRange' | 'getEOL'>,
+  selections: readonly monaco.IRange[]
+): RunText {
+  // Every selection, not only the first: a column block or a second selection made with
+  // Alt+click is highlighted like the rest, and running a part of it would be a surprise.
+  const ranges = selections
+    .filter((range) => range.startLineNumber !== range.endLineNumber || range.startColumn !== range.endColumn)
+    .sort((a, b) => a.startLineNumber - b.startLineNumber || a.startColumn - b.startColumn)
+  if (ranges.length === 0) return { sql: model.getValue() }
+  let line = 1
+  const pieces = ranges.map((range) => {
+    const piece = { line, script: range.startLineNumber }
+    line += range.endLineNumber - range.startLineNumber + 1
+    return piece
+  })
+  return { sql: ranges.map((range) => model.getValueInRange(range)).join(model.getEOL()), pieces }
+}
 
 /**
  * Formats each of `ranges` as one piece, and says how the request went once, for all of them
@@ -127,7 +160,8 @@ async function formatPieces(
         continue
       }
     }
-    const result = await formatter.formatSql(original)
+    // A problem names a line, which is to be the script's and not the piece's.
+    const result = await formatter.formatSql(original, selection ? [{ line: 1, script: range.startLineNumber }] : undefined)
     // Monaco drops the edits if the text or cursor moved meanwhile; then nothing was formatted.
     if (token.isCancellationRequested || model.isDisposed()) return []
     problems.push(...result.problems.map((problem) => `${where}${problem}`))
@@ -222,6 +256,8 @@ export function Editor(props: Props) {
   const viewStates = useRef(new Map<string, monaco.editor.ICodeEditorViewState | null>())
   const shownTab = useRef<string | null>(null)
   const pendingSaves = useRef(new Map<string, number>())
+  /** Text that did not fit when it was last to be kept may fit now, as once another window is closed. */
+  const keepUnkept = (): void => keepUnkeptSql((tabId) => monaco.editor.getModel(modelUri(tabId))?.getValue())
   const flushSaves = (): void => {
     const saves = pendingSaves.current
     for (const [tabId, timer] of saves) {
@@ -230,6 +266,7 @@ export function Editor(props: Props) {
       if (model) saveSql(tabId, model.getValue())
     }
     saves.clear()
+    keepUnkept()
   }
   const format = (): void => {
     const editor = editorRef.current
@@ -250,15 +287,7 @@ export function Editor(props: Props) {
     getRunText() {
       const editor = editorRef.current
       const model = editor?.getModel()
-      if (!editor || !model) return ''
-      // Every selection, not only the first: a column block or a second selection made with
-      // Alt+click is highlighted like the rest, and running a part of it would be a surprise.
-      const selections = (editor.getSelections() ?? []).filter((selection) => !selection.isEmpty())
-      if (selections.length === 0) return model.getValue()
-      return selections
-        .sort(monaco.Range.compareRangesUsingStarts)
-        .map((selection) => model.getValueInRange(selection))
-        .join(model.getEOL())
+      return editor && model ? selectedText(model, editor.getSelections() ?? []) : { sql: '' }
     },
     format,
     focus() {
@@ -332,7 +361,7 @@ export function Editor(props: Props) {
     // Formatting goes through Monaco's own commands, so Format Document and
     // Format Selection work from the context menu and undo in one step.
     const formatter: Formatter = {
-      formatSql: (sql) => formatRef.current.formatSql(sql),
+      formatSql: (sql, pieces) => formatRef.current.formatSql(sql, pieces),
       onFormatted: (outcome) => formatRef.current.onFormatted(outcome)
     }
     const completion = monaco.languages.registerCompletionItemProvider('sql', {
@@ -402,6 +431,17 @@ export function Editor(props: Props) {
       )
     }
 
+    // Edit > Select All: the browser's own does not reach the editor's text. Only when the text has
+    // the keyboard, and not a box of the editor's such as Find's, whose own text it is for then.
+    const onSelectAll = (event: Event): void => {
+      const model = editor.getModel()
+      if (!model || !(event.target as Element).matches(TEXT_INPUT)) return
+      event.preventDefault()
+      editor.setSelection(model.getFullModelRange())
+    }
+    const host = hostRef.current!
+    host.addEventListener(SELECT_ALL_EVENT, onSelectAll)
+
     window.addEventListener('beforeunload', flushSaves)
     // Monaco has one theme for all its editors, so it is set as a whole when the window's changes,
     // or when a contrast theme is turned on or off.
@@ -411,6 +451,7 @@ export function Editor(props: Props) {
     return () => {
       stopTheme()
       stopForced()
+      host.removeEventListener(SELECT_ALL_EVENT, onSelectAll)
       window.removeEventListener('beforeunload', flushSaves)
       flushSaves()
       for (const formatter of formatters) formatter.dispose()
@@ -471,6 +512,8 @@ export function Editor(props: Props) {
         pendingSaves.current.delete(tabId)
       }
     }
+    // The text of a closed window is no longer kept, which may leave room for another's.
+    keepUnkept()
   }, [tabIds])
 
   return <div className="editor-host" ref={hostRef} />

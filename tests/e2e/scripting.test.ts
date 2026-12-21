@@ -2,7 +2,7 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import type { ElectronApplication, Page } from 'playwright-core'
+import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { closeAndRemove, expectMenuUnder, launchApp, MENU_KEYS } from './app'
 
@@ -134,5 +134,58 @@ describe('right-click scripting', () => {
     await expectMenuUnder(page, row, 24)
     await page.keyboard.press('Escape')
     await expect.poll(() => page.getByRole('menu').count()).toBe(0)
+  })
+})
+
+describe('the keyboard in Object Explorer', () => {
+  const row = (text: string): Locator => page.locator('.tree-row', { hasText: text }).first()
+  /** The name of the row that has the keyboard, or null when none has. */
+  const focused = (): Promise<string | null> =>
+    page.evaluate(() => document.activeElement?.closest('.tree-row')?.querySelector('.tree-label')?.textContent ?? null)
+
+  it('goes to the row in place of one that Detach takes away', async () => {
+    const file = join(userData, 'one.duckdb').replaceAll('\\', '/')
+    await page.keyboard.press('ControlOrMeta+N')
+    await page.locator('.monaco-editor').first().click()
+    await page.keyboard.insertText(`attach '${file}' as one;`)
+    await page.keyboard.press('F5')
+    await row('one').waitFor()
+    await row('one').focus()
+    await page.keyboard.press('Shift+F10')
+    await page.getByRole('menuitem', { name: 'Detach (Release File)', exact: true }).focus()
+    await page.keyboard.press('Enter')
+    await status('Detached "one".')
+    // It was the last database, so the one before it.
+    await expect.poll(focused).toBe('memory')
+    await page.keyboard.press('ArrowDown')
+    expect(await focused()).toBe('Tables')
+  })
+
+  it('goes to the row in place of one that went while its menu was open', async () => {
+    await page.locator('.monaco-editor').first().click()
+    await page.keyboard.press('ControlOrMeta+A')
+    await page.keyboard.insertText('create table a_table(a integer); create table b_table(b integer);')
+    await page.keyboard.press('F5')
+    await row('main.b_table').waitFor()
+    await page.locator('.monaco-editor').first().click()
+    await page.keyboard.press('ControlOrMeta+A')
+    await page.keyboard.insertText('drop table a_table;')
+    await row('main.a_table').focus()
+    await page.keyboard.press('Shift+F10')
+    await page.getByRole('menu').waitFor()
+    await page.keyboard.press('F5')
+    await row('main.a_table').waitFor({ state: 'detached' })
+    await page.keyboard.press('Escape')
+    await expect.poll(() => page.getByRole('menu').count()).toBe(0)
+    expect(await focused()).toBe('main.b_table')
+  })
+
+  it('stays in the editor when a row goes', async () => {
+    await page.locator('.monaco-editor').first().click()
+    await page.keyboard.press('ControlOrMeta+A')
+    await page.keyboard.insertText('drop table b_table;')
+    await page.keyboard.press('F5')
+    await row('main.b_table').waitFor({ state: 'detached' })
+    expect(await page.evaluate(() => document.activeElement?.closest('.monaco-editor') !== null)).toBe(true)
   })
 })

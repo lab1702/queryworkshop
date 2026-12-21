@@ -1,5 +1,5 @@
 import { ENGINE_PORT_MESSAGE } from '../../shared/protocol'
-import type { AdminRequest, EngineEvent, EngineRequest, FormatResult } from '../../shared/protocol'
+import type { AdminRequest, EngineEvent, EngineRequest, FormatResult, PieceLine } from '../../shared/protocol'
 
 type Listener = (event: EngineEvent) => void
 
@@ -113,12 +113,15 @@ class EngineClient {
     }
   }
 
-  /** Reformats a script. Never rejects: on failure the script comes back unchanged with the reason. */
-  format(sql: string): Promise<FormatResult> {
+  /**
+   * Reformats a script, or the piece of one that `pieces` says the place of. Never rejects: on
+   * failure it comes back unchanged with the reason.
+   */
+  format(sql: string, pieces?: PieceLine[]): Promise<FormatResult> {
     return new Promise((resolve) => {
       const requestId = crypto.randomUUID()
       this.formats.set(requestId, { sql, resolve })
-      this.send({ type: 'format', requestId, sql })
+      this.send({ type: 'format', requestId, sql, pieces })
     })
   }
 

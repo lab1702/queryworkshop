@@ -560,3 +560,82 @@ describe('database files', () => {
     expect(await treeText()).not.toContain('shop')
   })
 })
+
+describe('database files and the query windows they are opened for', () => {
+  const quoted = (path: string): string => `'${path.replaceAll('\\', '/')}'`
+  const newWindow = async (): Promise<void> => {
+    const count = await queryTabs()
+    await page.keyboard.press('ControlOrMeta+N')
+    await expect.poll(queryTabs).toBe(count + 1)
+  }
+
+  it('puts the window two files were opened from in the second, and not one gone to meanwhile', async () => {
+    const paths = ['slow', 'quick'].map((name) => join(dataDir, `${name}.duckdb`))
+    await runScript(paths.map((path, index) => `attach ${quoted(path)} as made${index}; detach made${index};`).join('\n'))
+    await status('Query executed successfully.')
+    // The first file takes as long to open as the test likes.
+    await page.evaluate(() => {
+      const kept = globalThis as unknown as { letIn?: () => void }
+      const post = MessagePort.prototype.postMessage
+      MessagePort.prototype.postMessage = function (this: MessagePort, message: unknown, ...rest: unknown[]) {
+        const send = (): void => (post as (...args: unknown[]) => void).call(this, message, ...rest)
+        if ((message as { type?: unknown } | null)?.type !== 'attach' || kept.letIn) return send()
+        kept.letIn = () => {
+          MessagePort.prototype.postMessage = post
+          send()
+        }
+      }
+    })
+    await app.evaluate(({ dialog }, filePaths) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths })
+    }, paths)
+    await page.keyboard.press('ControlOrMeta+O')
+    await page.waitForFunction(() => (globalThis as unknown as { letIn?: unknown }).letIn !== undefined)
+    await newWindow()
+    await page.evaluate(() => (globalThis as unknown as { letIn: () => void }).letIn())
+    await status('Opened "quick".')
+    expect(await currentDatabase()).toBe('memory')
+    await page.keyboard.press('Control+Tab')
+    await expect.poll(currentDatabase).toBe('quick')
+    await page.keyboard.press('Control+Tab')
+  })
+
+  it('runs nothing in another file that has the name of the database of a window that has not run yet', async () => {
+    const shops = ['here', 'there'].map((name) => join(dataDir, `${name}.duckdb`))
+    const made = shops.map((path, index) => `attach ${quoted(path)} as made${index}; create table made${index}.t as select 1 as n; detach made${index};`)
+    await runScript([...made, `attach ${quoted(shops[0])} as stock;`].join('\n'))
+    await status('Query executed successfully.')
+    await chooseFromMenu('stock', 'New Query')
+    await expect.poll(currentDatabase).toBe('stock')
+    // By a script in the window before it, as Object Explorer's Detach would take this one out of the database.
+    await page.keyboard.press('Control+Shift+Tab')
+    await expect.poll(currentDatabase).toBe('memory')
+    await runScript(`detach stock; attach ${quoted(shops[1])} as stock;`)
+    await status('Query executed successfully.')
+    await page.keyboard.press('Control+Tab')
+    await expect.poll(currentDatabase).toBe('stock')
+    await runScript('update t set n = 2')
+    await status('Query completed with errors.')
+    expect(await page.getByTestId('messages').innerText()).toContain('another database attached under its name since, so nothing was run.')
+
+    // Also after a restart, for which the window's file is kept. In a window made for the file there now, it runs.
+    await closeForRelaunch(app)
+    await launch()
+    expect(await currentDatabase()).toBe('stock')
+    await runScript('update t set n = 2')
+    await status('Query completed with errors.')
+    await page.locator('.tree-label', { hasText: /^stock$/ }).waitFor()
+    await chooseFromMenu('stock', 'New Query')
+    await runScript('select n from t')
+    await status('Query executed successfully.')
+    expect(await cells()).toEqual(['1'])
+
+    // Reopened, it is the same database still, also for a window that has not run since.
+    await chooseFromMenu('stock', 'New Query')
+    await chooseFromMenu('stock', 'Reopen Read-Only')
+    await status('"stock" is now open read-only.')
+    await runScript('select n from t')
+    await status('Query executed successfully.')
+    expect(await cells()).toEqual(['1'])
+  })
+})

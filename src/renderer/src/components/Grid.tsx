@@ -8,7 +8,7 @@ import type {
 import type { CellValue, ColumnInfo, NumberShape } from '../../../shared/protocol'
 import { cellText, clipboardText } from '../../../shared/results'
 import type { CellRange } from '../../../shared/results'
-import { asksForMenu, letterOf } from '../keys'
+import { SELECT_ALL_EVENT, asksForMenu, letterOf } from '../keys'
 import { activeGrid, gridViews } from '../state'
 import type { GridCell, GridSelection, GridView } from '../state'
 import { ContextMenu } from './ContextMenu'
@@ -255,8 +255,8 @@ export function autoColumnWidth(column: ColumnInfo, index: number, rows: CellVal
 
 /**
  * Hands the cells of `range` to `write` as clipboard text. Returns null, or
- * what to tell the user when it could not be done: a very large selection may
- * not fit in one string.
+ * what to tell the user when it could not be done: nothing may be selected, and a
+ * very large selection may not fit in one string.
  */
 export function copyCells(
   columns: ColumnInfo[],
@@ -266,6 +266,11 @@ export function copyCells(
   eol: string,
   write: (text: string) => void
 ): string | null {
+  // Said rather than done by halves: the names without their rows, or a clipboard left as it was
+  // without a word, would only be noticed where it is pasted.
+  if (!range && rows.length > 0) return 'Nothing was copied: no cells are selected. Select All, on the right-click menu, selects them all.'
+  // With no rows there is nothing to select, but the column names can still be copied.
+  if (!range && !headers) return 'Nothing was copied: the result has no rows. Copy with Headers copies the names of its columns.'
   try {
     write(clipboardText(columns, rows, range, headers, eol))
     return null
@@ -288,6 +293,11 @@ function rangeOf(selection: GridSelection, rowCount: number): CellRange {
     left: Math.min(selection.anchor.column, selection.focus.column),
     right: Math.max(selection.anchor.column, selection.focus.column)
   }
+}
+
+/** Whether a mouse button pressed asks for the menu. On a Mac, Ctrl+click is the other way to right-click. */
+function isSecondary(event: ReactMouseEvent): boolean {
+  return event.button === 2 || (event.ctrlKey && window.querywright.platform === 'darwin')
 }
 
 /** What a mouse event landed on, read from the data attributes the grid writes. */
@@ -519,8 +529,6 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     // Read from the stored selection: a menu item may run before the next render.
     const current = viewOf(viewKey).selection
     const range = current && rows.length > 0 ? rangeOf(current, rows.length) : null
-    // With no rows there is nothing to select, but the column names can still be copied.
-    if (!range && !headers) return
     const eol = window.querywright.platform === 'win32' ? '\r\n' : '\n'
     const problem = copyCells(columns, rows, range, headers, eol, window.querywright.copyText)
     if (problem !== null) {
@@ -615,8 +623,7 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     const target = targetOf(event)
     if (!target || (event.button !== 0 && event.button !== 2)) return
     const cell = { row: target.row, column: target.column ?? lastColumn }
-    // On a Mac, Ctrl+click is the other way to right-click.
-    const secondary = event.button === 2 || (event.ctrlKey && window.querywright.platform === 'darwin')
+    const secondary = isSecondary(event)
     if (secondary) {
       // A right-click inside the selection keeps it; elsewhere it selects what was clicked.
       const inside =
@@ -632,8 +639,12 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
   }
 
   const onHeaderMouseDown = (event: ReactMouseEvent<HTMLDivElement>, column: number): void => {
-    if (event.button !== 0 || rowCount === 0 || (event.target as HTMLElement).classList.contains('grid-resizer')) return
-    const anchorColumn = event.shiftKey && selection ? selection.anchor.column : column
+    if ((event.button !== 0 && event.button !== 2) || rowCount === 0) return
+    if ((event.target as HTMLElement).classList.contains('grid-resizer')) return
+    const secondary = isSecondary(event)
+    // As on the cells: a right-click on a header the selection reaches keeps the selection.
+    if (secondary && range && column >= range.left && column <= range.right) return
+    const anchorColumn = event.shiftKey && selection && !secondary ? selection.anchor.column : column
     drag.current?.stop()
     select(columnSelection(anchorColumn, column, lastRow))
   }
@@ -729,6 +740,21 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     event.preventDefault()
   }
 
+  // Edit > Select All arrives as an event of the app's own: the browser's Select All selects the
+  // page's text, of which a grid has none to select, and Edit > Copy then no longer comes to the grid.
+  const latestSelectAll = useRef(selectAll)
+  latestSelectAll.current = selectAll
+  useEffect(() => {
+    const scroller = scrollerRef.current!
+    const onSelectAll = (event: Event): void => {
+      // Also when there are no rows, or the text of the page would be selected instead.
+      event.preventDefault()
+      latestSelectAll.current()
+    }
+    scroller.addEventListener(SELECT_ALL_EVENT, onSelectAll)
+    return () => scroller.removeEventListener(SELECT_ALL_EVENT, onSelectAll)
+  }, [])
+
   // Edit > Copy arrives here rather than as a key press.
   const onCopy = (event: ReactClipboardEvent<HTMLDivElement>): void => {
     event.preventDefault()
@@ -817,7 +843,10 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
             aria-label="Row"
             style={{ width: ROW_NUMBER_WIDTH }}
             title="Select all"
-            onMouseDown={(e) => e.button === 0 && selectAll()}
+            onMouseDown={(e) => {
+              // A right-click for the menu selects everything only when nothing is selected yet.
+              if (isSecondary(e) ? !range : e.button === 0) selectAll()
+            }}
           />
           {before > 0 && <div className="grid-gap" role="presentation" style={{ width: before }} />}
           {headerCells}

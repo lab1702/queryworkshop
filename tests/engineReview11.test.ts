@@ -121,7 +121,7 @@ describe('Changing database in a window with an open transaction', () => {
     expect(end(await run('detach sales', 'a')).status).toBe('ok')
 
     await expect(session.useDatabase('b', 'sales')).rejects.toThrow('Database "sales" is not attached')
-    expect(session.tabDatabaseList()).toContainEqual({ tabId: 'b', database: 'memory' })
+    expect(session.tabDatabaseList()).toContainEqual({ tabId: 'b', database: 'memory', file: null })
     // The transaction is still healthy: what it inserted is there to read, and the COMMIT keeps it.
     expect(rowsOf(await run('select count(*) from t', 'b'))).toEqual([['2']])
     expect(end(await run('commit', 'b')).status).toBe('ok')
@@ -164,7 +164,7 @@ describe('Database names that differ only in the case of a letter outside ASCII'
     await setUp()
     const used = await run('use "äpfel"', 'b')
     expect(end(used).database).toBe('äpfel')
-    expect(session.tabDatabaseList()).toContainEqual({ tabId: 'b', database: 'äpfel' })
+    expect(session.tabDatabaseList()).toContainEqual({ tabId: 'b', database: 'äpfel', file: null })
     expect(rowsOf(await run('select src from fruit', 'b', { database: 'äpfel' }))).toEqual([['from äpfel']])
     // A window that asks for the other one is told it is not there, and nothing runs.
     const other = await run('select src from fruit', 'b', { database: 'Äpfel' })
@@ -187,7 +187,7 @@ describe('Database names that differ only in the case of a letter outside ASCII'
     expect(await session.useDatabase('b', 'äpfel')).toBe('äpfel')
     expect(end(await run('set search_path = \'"äpfel".main,"Äpfel".main\'', 'b', { database: 'äpfel' })).status).toBe('ok')
     await session.detach('Äpfel')
-    expect(session.tabDatabaseList()).toContainEqual({ tabId: 'b', database: 'äpfel' })
+    expect(session.tabDatabaseList()).toContainEqual({ tabId: 'b', database: 'äpfel', file: null })
     const searched = await run("select current_setting('search_path')", 'b', { database: 'äpfel' })
     expect(String(rowsOf(searched)[0][0])).toContain('äpfel')
     expect(rowsOf(await run('select src from fruit', 'b', { database: 'äpfel' }))).toEqual([['from äpfel']])

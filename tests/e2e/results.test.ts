@@ -300,6 +300,18 @@ describe('copying from the grid', () => {
     await expectCopied('cy')
   })
 
+  it('selects every cell with Edit > Select All, which Edit > Copy then copies', async () => {
+    await cell(1, 1).click()
+    await appMenu('Edit', 'Select All')
+    await expect.poll(() => page.locator('.grid-cell.is-selected').count()).toBe(9)
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.copy())
+    await expectCopied(`1\tann\tNULL${eol}2\tbob\tx${eol}3\tcy\ty`)
+    // The grid still has the keyboard, at the first cell.
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied('2')
+  })
+
   it('still copies text from the editor the usual way', async () => {
     await page.locator('.monaco-editor').first().click()
     // The editor uses the real clipboard, so what was on it is put back afterwards.
@@ -327,6 +339,96 @@ describe('copying from the grid', () => {
           before
         )
       }
+    }
+  })
+})
+
+describe('a grid with nothing selected', () => {
+  beforeAll(async () => {
+    await run("select * from (values (1, 'ann'), (2, 'bob')) t(id, name) order by id")
+  })
+
+  it('says so when asked to copy, and leaves the clipboard alone', async () => {
+    const copies = await copyCount()
+    await page.locator('.grid').focus()
+    for (const keys of ['ControlOrMeta+C', 'ControlOrMeta+Shift+C']) {
+      await page.keyboard.press(keys)
+      await status('Nothing was copied: no cells are selected.')
+      expect(await copyCount()).toBe(copies)
+      // Takes the note out of the status bar again.
+      await run("select * from (values (1, 'ann'), (2, 'bob')) t(id, name) order by id")
+      await page.locator('.grid').focus()
+    }
+  })
+
+  it('has a column selected by a right-click on its header, unless the selection reaches it', async () => {
+    const header = page.locator('.grid-hcell', { hasText: 'name' })
+    await menu(header, 'Copy with Headers')
+    await expectCopied(`name${eol}ann${eol}bob`)
+    await cell(1, 0).click()
+    await cell(1, 1).click({ modifiers: ['Shift'] })
+    await menu(header, 'Copy with Headers')
+    await expectCopied(`id\tname${eol}2\tbob`)
+    await menu(page.locator('.grid-corner'), 'Copy')
+    await expectCopied('2\tbob')
+  })
+})
+
+describe('the results pane', () => {
+  const body = (): Locator => page.locator('.results-body')
+  const scrollTop = (locator: Locator): Promise<number> => locator.evaluate((element) => element.scrollTop)
+  const pane = (name: string): Locator => page.locator('.pane-tabs').getByRole('tab', { name })
+
+  it('comes back scrolled as it was left, after Messages and after another query', async () => {
+    await run(Array.from({ length: 12 }, (_, at) => `select x as x${at} from range(100) t(x);`).join(' '))
+    await expect.poll(() => page.locator('.grid').count()).toBe(12)
+    await body().evaluate((element) => (element.scrollTop = 900))
+    // A grid scrolled inside the pane is not the pane scrolled.
+    await page.locator('.grid').nth(4).evaluate((element) => (element.scrollTop = 200))
+    await drawn()
+    await pane('Messages').click()
+    await page.getByTestId('messages').waitFor()
+    await pane('Results').click()
+    await body().waitFor()
+    expect(await scrollTop(body())).toBe(900)
+    expect(await scrollTop(page.locator('.grid').nth(4))).toBe(200)
+
+    await page.keyboard.press('ControlOrMeta+N')
+    await expect.poll(() => page.locator('.grid').count()).toBe(0)
+    await page.keyboard.press('Control+Tab')
+    await expect.poll(() => page.locator('.grid').count()).toBe(12)
+    expect(await scrollTop(body())).toBe(900)
+
+    // A pane that was not scrolled is at its top, wherever the one before it was.
+    await run(Array.from({ length: 40 }, (_, at) => `select ${at} as a;`).join(' '))
+    await expect.poll(() => page.locator('.grid').count()).toBe(40)
+    await body().evaluate((element) => (element.scrollTop = 900))
+    await drawn()
+    await pane('Messages').click()
+    const messages = page.getByTestId('messages')
+    await messages.waitFor()
+    expect(await scrollTop(messages)).toBe(0)
+    expect(await messages.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(100)
+
+    // The next run's results start at the top.
+    await run('select 1 as a; select 2 as b;')
+    await expect.poll(() => page.locator('.grid').count()).toBe(2)
+    expect(await scrollTop(body())).toBe(0)
+  })
+})
+
+describe('the Messages pane', () => {
+  const selected = (): Promise<string> => page.evaluate(() => window.getSelection()?.toString() ?? '')
+
+  it('has all its messages selected by Ctrl+A and by Edit > Select All, and nothing else', async () => {
+    await run('select 1 as a; create or replace table messages_t as select 1 as a;')
+    await page.locator('.pane-tabs').getByRole('tab', { name: 'Messages' }).click()
+    const messages = page.getByTestId('messages')
+    for (const selectAll of [() => page.keyboard.press('ControlOrMeta+A'), () => appMenu('Edit', 'Select All')]) {
+      await messages.focus()
+      await selectAll()
+      await expect.poll(selected).toMatch(/^\(1 row\)\s+\(1 row affected\)\s*$/)
+      await page.evaluate(() => window.getSelection()?.removeAllRanges())
     }
   })
 })
@@ -417,6 +519,22 @@ describe('the value viewer', () => {
     await dialog().getByRole('button', { name: /^Show 50 more of 50$/ }).click()
     expect(await dialog().locator('.value-key').count()).toBe(451)
     await page.keyboard.press('Escape')
+    await dialog().waitFor({ state: 'detached' })
+  })
+
+  it('keeps the keyboard when the last page takes its button away', async () => {
+    await cell(0, 4).dblclick()
+    await dialog().getByRole('button', { name: /^Show 200 more of 250$/ }).press('Enter')
+    // There is more to show, and the button keeps the keyboard.
+    await dialog().getByRole('button', { name: /^Show 50 more of 50$/ }).waitFor()
+    await page.keyboard.press('Enter')
+    await expect.poll(() => dialog().locator('.value-key').count()).toBe(451)
+    const body = dialog().locator('.value-viewer-body')
+    expect(await body.evaluate((element) => element === document.activeElement)).toBe(true)
+    const before = await body.evaluate((element) => element.scrollTop)
+    await page.keyboard.press('PageUp')
+    await expect.poll(() => body.evaluate((element) => element.scrollTop)).toBeLessThan(before)
+    await page.keyboard.press('Enter')
     await dialog().waitFor({ state: 'detached' })
   })
 })

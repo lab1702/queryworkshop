@@ -152,7 +152,7 @@ async function handle(request: EngineRequest): Promise<void> {
     case 'format': {
       const unchanged = { type: 'formatted' as const, requestId: request.requestId, sql: request.sql }
       try {
-        post({ ...unchanged, ...(await session.format(request.sql)) })
+        post({ ...unchanged, ...(await session.format(request.sql, request.pieces)) })
       } catch (error) {
         post({ ...unchanged, problems: [error instanceof Error ? error.message : String(error)] })
       }

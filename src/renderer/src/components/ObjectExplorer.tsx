@@ -112,6 +112,20 @@ export function treeTarget(levels: number[], index: number, key: string, open: b
 }
 
 /**
+ * The row the keyboard goes to when the row at `index` it was on has gone from the tree: the next
+ * of its siblings, or else the one before it, or else their parent. When the parent has gone as well,
+ * it is the row in place of that. `levels` holds how deep each row was, and `kept` whether it is
+ * still there. -1 when nothing is left to go to.
+ */
+export function rowInPlaceOf(levels: number[], kept: boolean[], index: number): number {
+  const level = levels[index]
+  for (let i = index + 1; i < levels.length && levels[i] >= level; i++) if (levels[i] === level && kept[i]) return i
+  let parent = index - 1
+  for (; parent >= 0 && levels[parent] >= level; parent--) if (levels[parent] === level && kept[parent]) return parent
+  return parent < 0 || kept[parent] ? parent : rowInPlaceOf(levels, kept, parent)
+}
+
+/**
  * Whether a click, the `detail`th in a row, opens or closes `node`, when the click before it landed
  * on `previous`. Only the first click on a node does: the second click of a double-click, the usual
  * way to open a node, would otherwise close it straight away. The count is the system's and knows
@@ -205,7 +219,7 @@ function TreeNode(props: NodeProps) {
         onKeyDown={onKeyDown}
         onContextMenu={onContextMenu}
       >
-        <span className="tree-caret">{expandable ? (open ? '▾' : '▸') : ''}</span>
+        <span className="tree-caret" aria-hidden="true">{expandable ? (open ? '▾' : '▸') : ''}</span>
         <span className={`tree-icon icon-${icon}`} aria-hidden="true" />
         <span className="tree-label">{label}</span>
         {detail && <span className="tree-detail">{detail}</span>}
@@ -458,14 +472,40 @@ export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props)
     [catalog, unavailable, toggled, engine.state, engine.version, engine.database]
   )
 
-  // The row Tab stopped at may have gone: its table dropped, or a node above it closed.
-  // The stop goes back to the first row then, or Tab could not reach the tree at all.
+  // Whether focus is in here, on the tree or its menu, as this render begins. A row that goes takes
+  // focus with it without a word, and once it has gone it is too late to ask.
+  const rootRef = useRef<HTMLDivElement>(null)
+  const hadFocus = useRef(false)
+  hadFocus.current = rootRef.current !== null && rootRef.current.contains(document.activeElement)
+  /** The rows as they were last drawn, with how deep each is. */
+  const drawn = useRef<{ rows: HTMLElement[]; levels: number[] }>({ rows: [], levels: [] })
+  /** The row that last had the keyboard, and once that has gone, the one that takes its place. */
+  const keyboardRow = useRef<HTMLElement | null>(null)
+  /** Whether `keyboardRow` is such a stand-in, which has not had the keyboard yet. */
+  const standsIn = useRef(false)
   useLayoutEffect(() => {
+    const rows = Array.from(treeRef.current?.querySelectorAll<HTMLElement>('.tree-row') ?? [])
+    const was = keyboardRow.current
+    if (was && !was.isConnected) {
+      const { rows: before, levels } = drawn.current
+      const place = rowInPlaceOf(levels, before.map((row) => row.isConnected), before.indexOf(was))
+      keyboardRow.current = before[place] ?? rows[0] ?? null
+      standsIn.current = true
+    }
+    drawn.current = { rows, levels: rows.map((row) => Number(row.getAttribute('aria-level'))) }
+    // The row Tab stopped at may have gone: its table dropped, or a node above it closed.
+    // The stop goes back to the first row then, or Tab could not reach the tree at all.
     if (!treeRef.current?.querySelector('.tree-row[tabindex="0"]')) tabStop.move(null)
   }, [tree, tabStop])
+  // Detach takes away the row it was chosen on, and a refresh the row of a table dropped. The arrow
+  // keys carry on from the row in its place. Looked at as the menu closes too: a row can go while its
+  // menu is open, and the menu has then nowhere to give the keyboard back to.
+  useLayoutEffect(() => {
+    if (hadFocus.current && standsIn.current && document.activeElement === document.body) keyboardRow.current?.focus()
+  }, [tree, menu])
 
   return (
-    <div className="explorer">
+    <div className="explorer" ref={rootRef}>
       <div className="explorer-title">
         <span>Object Explorer</span>
         <span>
@@ -482,7 +522,16 @@ export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props)
           </button>
         </span>
       </div>
-      <div className="explorer-tree" role="tree" aria-label="Object Explorer" ref={treeRef}>
+      <div
+        className="explorer-tree"
+        role="tree"
+        aria-label="Object Explorer"
+        ref={treeRef}
+        onFocus={(event) => {
+          keyboardRow.current = event.target
+          standsIn.current = false
+        }}
+      >
         {tree}
       </div>
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}

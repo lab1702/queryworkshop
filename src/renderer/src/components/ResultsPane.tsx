@@ -1,7 +1,8 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, UIEvent as ReactUIEvent } from 'react'
+import { SELECT_ALL_EVENT, letterOf } from '../keys'
 import type { GridCell, QueryTab, ResultPane, ResultSet } from '../state'
-import { rowStore } from '../state'
+import { gridViews, rowStore } from '../state'
 import { Grid, naturalGridHeight } from './Grid'
 import { PlanView } from './PlanView'
 import { ValueViewer } from './ValueViewer'
@@ -54,6 +55,21 @@ export function regainedFocus(
   return waiting && hasGrid ? 'grid' : null
 }
 
+/**
+ * How far each pane is scrolled, so that it comes back as it was left, as each grid in it does. Kept by
+ * the first thing the pane shows: that stays the same object while the run adds more, the next run
+ * brings another, and once it is let go of nothing is kept here either.
+ */
+const paneScroll = new WeakMap<object, number>()
+
+/** What the scroll position of `pane` is kept by, if it shows anything. */
+export function scrollOwner(tab: Pick<QueryTab, 'results' | 'messages' | 'plans'>, pane: ResultPane): object | undefined {
+  if (pane === 'messages') return tab.messages[0]
+  if (pane === 'plan') return tab.plans[0]
+  // A result is a new object for each batch of its rows; how its grid was left is not.
+  return tab.results.length > 0 ? gridViews.get(tab.results[0].key) : undefined
+}
+
 /** The Results / Messages / Execution Plan tabs under the editor. */
 export function ResultsPane({ tab, onPane, onSave, onProblem }: Props) {
   const single = tab.results.length === 1
@@ -84,7 +100,15 @@ export function ResultsPane({ tab, onPane, onSave, onProblem }: Props) {
     event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus()
   }
   // The one pane in the DOM is the panel of the tab that is showing.
-  const panel = { role: 'tabpanel', id: panelId, 'aria-labelledby': tabId }
+  const panel = {
+    role: 'tabpanel',
+    id: panelId,
+    'aria-labelledby': tabId,
+    onScroll: (event: ReactUIEvent<HTMLDivElement>): void => {
+      const owner = scrollOwner(tab, pane)
+      if (owner) paneScroll.set(owner, event.currentTarget.scrollTop)
+    }
+  }
 
   // The grids are memoised, so what they call must stay the same from one render to the next.
   const latest = useRef({ tab, onSave, onProblem })
@@ -103,9 +127,31 @@ export function ResultsPane({ tab, onPane, onSave, onProblem }: Props) {
     else console.error(text)
   }, [])
 
+  const rootRef = useRef<HTMLDivElement>(null)
+
+  // Only the pane that is showing is in the DOM, and each is made anew at its top, having a key of its own.
+  useLayoutEffect(() => {
+    const owner = scrollOwner(latest.current.tab, pane)
+    const top = owner && paneScroll.get(owner)
+    const body = rootRef.current?.querySelector('[role="tabpanel"]')
+    if (body && top !== undefined) body.scrollTop = top
+  }, [pane])
+
+  // The browser's own Select All starts from the whole page, most of which cannot be selected, and
+  // ends up with none of the messages. So they are selected here, for the key and for Edit > Select All.
+  const messagesRef = useRef<HTMLDivElement>(null)
+  const selectMessages = (event: { preventDefault(): void }): void => {
+    event.preventDefault()
+    if (messagesRef.current) window.getSelection()?.selectAllChildren(messagesRef.current)
+  }
+  useEffect(() => {
+    const messages = messagesRef.current
+    messages?.addEventListener(SELECT_ALL_EVENT, selectMessages)
+    return () => messages?.removeEventListener(SELECT_ALL_EVENT, selectMessages)
+  }, [pane])
+
   // Whether focus is in the pane as this render begins, before the page is changed: once a grid
   // has gone, focus has gone from it without a word, and can no longer be asked where it was.
-  const rootRef = useRef<HTMLDivElement>(null)
   const hadFocus = useRef(false)
   hadFocus.current = rootRef.current !== null && rootRef.current.contains(document.activeElement)
   // The tab focus was put on while the first grid of a run was still to come.
@@ -154,7 +200,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem }: Props) {
       {pane === 'plan' ? (
         <PlanView plans={tab.plans} panel={panel} />
       ) : pane === 'results' ? (
-        <div className={'results-body' + (single ? ' is-single' : '')} {...panel}>
+        <div key="results" className={'results-body' + (single ? ' is-single' : '')} {...panel}>
           {tab.results.length === 0 && (
             <div className="results-empty">
               {tab.status === 'running' ? 'Executing query…' : 'Press F5 to execute the query.'}
@@ -180,7 +226,18 @@ export function ResultsPane({ tab, onPane, onSave, onProblem }: Props) {
         </div>
       ) : (
         // In the Tab order, so that the keyboard can scroll through messages that do not fit.
-        <div className="messages-body" data-testid="messages" tabIndex={0} {...panel}>
+        <div
+          key="messages"
+          className="messages-body"
+          data-testid="messages"
+          tabIndex={0}
+          ref={messagesRef}
+          onKeyDown={(event) => {
+            const all = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && letterOf(event.nativeEvent) === 'a'
+            if (all) selectMessages(event)
+          }}
+          {...panel}
+        >
           {tab.messages.map((message, index) => (
             <pre className={'message' + (message.severity === 'error' ? ' is-error' : '')} key={index}>
               {message.text}

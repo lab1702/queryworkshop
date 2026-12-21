@@ -237,6 +237,112 @@ describe('Querywright', () => {
     expect(await bar()).not.toContain('Tab moves focus')
   })
 
+  it('leaves the keyboard in the editor when a run is started or cancelled from the toolbar', async () => {
+    const ended = (text: string): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+    const execute = page.getByRole('button', { name: 'Execute' })
+    await replaceScript('select 1 as a')
+    await execute.click()
+    await ended('Query executed successfully.')
+    await page.keyboard.insertText('a')
+    await expectScript('select 1 as aa')
+
+    // With the keys: the button has the keyboard as it is disabled, and the editor takes it then.
+    await execute.focus()
+    await page.keyboard.press('Enter')
+    await ended('Query executed successfully.')
+    await page.keyboard.insertText('b')
+    await expectScript('select 1 as aab')
+
+    // Also where a right-click menu had it, which goes with the click.
+    await page.locator('.monaco-editor').first().waitFor()
+    await page.getByRole('treeitem').first().click({ button: 'right' })
+    await page.getByRole('menu').waitFor()
+    await page.getByRole('button', { name: 'Format' }).click()
+    await expect.poll(() => page.getByRole('menu').count()).toBe(0)
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false)
+
+    await replaceScript('select 1 as aab')
+    await page.getByLabel('Current database').focus()
+    await page.keyboard.press('F5')
+    await ended('Query executed successfully.')
+    await page.keyboard.insertText('c')
+    await expectScript('select 1 as aabc')
+
+    await replaceScript('select count(*) from range(10000000000) t(i) where i % 7 = 3')
+    // The second click finds the button disabled by the first.
+    await execute.dblclick()
+    await ended('Executing query')
+    await expect.poll(() => page.evaluate(() => document.activeElement?.closest('.monaco-editor') !== null)).toBe(true)
+    const cancel = page.getByRole('button', { name: 'Cancel Executing Query' })
+    await cancel.focus()
+    await cancel.click()
+    await ended('Query was cancelled.')
+    await page.keyboard.insertText(' ')
+    await expectScript('select count(*) from range(10000000000) t(i) where i % 7 = 3 ')
+
+    // The keyboard is not taken from anywhere else.
+    await replaceScript('select 1')
+    await page.locator('.explorer-tree .tree-row').first().focus()
+    await page.keyboard.press('F5')
+    await ended('Query executed successfully.')
+    expect(await page.evaluate(() => document.activeElement?.closest('.explorer-tree') !== null)).toBe(true)
+  })
+
+  it('selects the whole script with Edit > Select All, and only the text of the find box from there', async () => {
+    const selectAll = (): Promise<void> =>
+      app.evaluate(({ Menu, BrowserWindow }) => {
+        const edit = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === 'Edit')!
+        const item = edit.submenu!.items.find((entry) => entry.label.replace('&', '') === 'Select All')!
+        item.click(undefined, BrowserWindow.getAllWindows()[0], undefined)
+      })
+    const selected = page.locator('.monaco-editor .selected-text')
+    await replaceScript('select 1;\nselect 2;\nselect 3;')
+    await page.keyboard.press('ControlOrMeta+F')
+    await page.locator('.find-widget.visible').waitFor()
+    await page.keyboard.insertText('no such text')
+    await selectAll()
+    // Asked and answered through the main process, so what the menu item does has been done after it.
+    await expect.poll(() => page.evaluate(() => (document.activeElement as HTMLTextAreaElement).selectionStart)).toBe(0)
+    expect(await page.evaluate(() => (document.activeElement as HTMLTextAreaElement).selectionEnd)).toBe(12)
+    expect(await selected.count()).toBe(0)
+    await page.keyboard.press('Escape')
+
+    await selectAll()
+    await expect.poll(() => selected.count()).toBeGreaterThan(0)
+    // What Edit > Copy would take, without touching the clipboard.
+    const copied = await page.evaluate(() => {
+      const clipboardData = new DataTransfer()
+      document.activeElement!.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }))
+      return clipboardData.getData('text/plain').replaceAll('\r\n', '\n')
+    })
+    expect(copied).toBe('select 1;\nselect 2;\nselect 3;')
+    await page.keyboard.insertText('select 4')
+    await expectScript('select 4')
+  })
+
+  it('says for as long as it matters that a saved file is not all of the result, with the rest in the tooltip', async () => {
+    const path = join(userData, 'a folder with a name long enough to push what follows it out of the bar.csv')
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+    }, path)
+    await replaceScript('select * from range(200001)')
+    await page.keyboard.press('F5')
+    await page.locator('.status-bar', { hasText: 'Query executed successfully.' }).waitFor()
+    await page.locator('.grid-row .grid-cell').first().click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Save Results As…' }).click()
+    const text = page.locator('.status-text', { hasText: 'Saved the first 200,000 rows to' })
+    await text.waitFor()
+    // Longer than news is shown for.
+    await page.waitForTimeout(4500)
+    expect(await text.innerText()).toContain('so the file is not all of it.')
+    const title = await text.getAttribute('title')
+    expect(title).toContain('so the file is not all of it.')
+    expect(title).toContain(path)
+    await page.keyboard.press('F5')
+    await text.waitFor({ state: 'detached' })
+    await page.locator('.status-bar', { hasText: 'Query executed successfully.' }).waitFor()
+  })
+
   it('logs no errors to the console', () => {
     expect(consoleErrors).toEqual([])
   })

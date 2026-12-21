@@ -126,6 +126,18 @@ export function endSave(state: AppState, tabId: string, file?: TabFile): void {
   saveTabs(file ? updateTab(state, tabId, (tab) => ({ ...tab, file })) : state)
 }
 
+/**
+ * The query window that has the file at `path`, or is about to: one whose text is being written to
+ * it now, by a first save or a Save As, is not on it until that is over. On a slow drive that takes
+ * seconds, in which another window must not be put on the same file.
+ */
+export function tabOnFile(tabs: QueryTab[], path: string): QueryTab | undefined {
+  return tabs.find((tab) => {
+    const writing = savesUnderWay.get(tab.id)
+    return (tab.file !== null && samePath(tab.file.path, path)) || (writing !== undefined && samePath(writing, path))
+  })
+}
+
 /** The file record a query window is kept with: noted when a save of it is under way. */
 function keptFile(tabId: string, file: TabFile | null): (TabFile & { saving?: true }) | null {
   const path = savesUnderWay.get(tabId)
@@ -151,6 +163,13 @@ export interface QueryTab {
   dirty: boolean
   /** The tab's current database, as in the dropdown of an SSMS query window. */
   database: string
+  /**
+   * The file of that database, by the path the engine gave, or null for one without a file. It
+   * tells the database from another attached under its name since, which a window that has no
+   * connection yet would otherwise run in. Undefined when it is not known, which keeps nothing
+   * from running.
+   */
+  databaseFile?: string | null
   runId: string | null
   status: TabStatus
   results: ResultSet[]
@@ -177,9 +196,14 @@ export interface EngineInfo {
 /** A one-off note in the status bar about something other than a query run. */
 export interface Notice {
   text: string
-  /** Shown as a tooltip, for text too long for the bar. */
+  /** Shown as a tooltip after the text, with what the bar has no room for. */
   detail?: string
   error: boolean
+  /**
+   * Set for news that also warns, as of a file that was saved but does not hold all of a result:
+   * it is not a problem, but stays until the next action as one does, and not only for a moment.
+   */
+  stays?: true
 }
 
 export interface AppState {
@@ -213,12 +237,14 @@ export type Action =
   | { type: 'tabFile'; tabId: string; file: TabFile }
   | { type: 'tabDirty'; tabId: string; dirty: boolean }
   | { type: 'exporting'; tabId: string; runId: string | null }
-  | { type: 'setTabDatabase'; tabId: string; database: string }
+  /** `file` is the file of `database`, as `QueryTab.databaseFile` has it. */
+  | { type: 'setTabDatabase'; tabId: string; database: string; file?: string | null }
   | { type: 'databaseDetached'; name: string; home: string }
   | { type: 'unavailable'; databases: UnavailableDatabase[] }
   | { type: 'reopenFailed'; database: CatalogDatabase; error: string }
   | { type: 'forgetDatabase'; path: string }
-  | { type: 'closeTab'; id: string; replacementId: string }
+  /** `database` is where the window that takes the place of the last one starts, if not where that one was. */
+  | { type: 'closeTab'; id: string; replacementId: string; database?: string }
   | { type: 'activate'; id: string }
   | { type: 'runStarted'; tabId: string; runId: string; now: number; planOnly?: boolean }
   | { type: 'setPane'; tabId: string; pane: ResultPane }
@@ -404,8 +430,11 @@ function hasSavedSql(tabId: string): boolean {
   return localStorage.getItem(sqlKey(tabId)) !== null
 }
 
-/** Keeps a query's text for the next launch. Storage is limited; false when the text did not fit. */
-export function saveSql(tabId: string, sql: string): boolean {
+/**
+ * Keeps a query's text for the next launch. Storage is limited; false when the text did not fit,
+ * which the user is told of unless `quiet`.
+ */
+export function saveSql(tabId: string, sql: string, quiet = false): boolean {
   try {
     localStorage.setItem(sqlKey(tabId), sql)
     unkeptSql.delete(tabId)
@@ -414,7 +443,7 @@ export function saveSql(tabId: string, sql: string): boolean {
     unkeptSql.add(tabId)
     // Older text must not come back in place of this: better nothing than the wrong thing.
     localStorage.removeItem(sqlKey(tabId))
-    sqlStorage.onFull?.()
+    if (!quiet) sqlStorage.onFull?.()
     return false
   }
 }
@@ -428,6 +457,19 @@ export function stageSql(tabId: string, sql: string): boolean {
 /** The editor has the staged text now. */
 export function unstageSql(tabId: string): void {
   stagedSql.delete(tabId)
+}
+
+/**
+ * Tries again to keep the text of the query windows whose text did not fit, for when there may be
+ * room again: another window was closed, say. `textOf` gives a window's text as the editor has it,
+ * or undefined for one the editor has not shown. The user was told that the text did not fit, and
+ * is not told again.
+ */
+export function keepUnkeptSql(textOf: (tabId: string) => string | undefined): void {
+  for (const tabId of [...unkeptSql]) {
+    const sql = textOf(tabId) ?? stagedSql.get(tabId)
+    if (sql !== undefined) saveSql(tabId, sql, true)
+  }
 }
 
 export function forgetSql(tabId: string): void {
@@ -618,9 +660,44 @@ export function saveDatabases(catalog: CatalogDatabase[], unavailable: Unavailab
   keep(DATABASES_KEY, JSON.stringify(files))
 }
 
+/**
+ * The file of the database attached as `name`: null for one without a file, and undefined when the
+ * catalog does not list it, as before the engine has sent it.
+ */
+export function databaseFileOf(catalog: CatalogDatabase[], name: string): string | null | undefined {
+  return catalog.find((database) => sameName(database.name, name))?.path
+}
+
+/**
+ * What is kept of the file of a query window's database. Only the full path of a file on this
+ * computer or its network: what another kind of database reports as its path can be what it was
+ * connected with, a password included, which must not be left in the browser's storage.
+ */
+function keptDatabaseFile(file: string | null | undefined): string | null | undefined {
+  return typeof file === 'string' && !/^([a-z]:)?[\\/]/i.test(file) ? undefined : file
+}
+
+/**
+ * The file of a query window's database as the last session left it. A version that did not keep it
+ * remembered the open databases by name, and the one of that name is the window's; where two have
+ * the name it is not known which.
+ */
+function savedDatabaseFile(saved: unknown, database: string, remembered: SavedDatabase[]): string | null | undefined {
+  if (saved === null || typeof saved === 'string') return saved
+  const named = remembered.filter(({ name }) => sameName(name, database))
+  return named.length === 1 ? named[0].path : undefined
+}
+
 export function saveTabs(state: AppState): void {
   const saved = {
-    tabs: state.tabs.map(({ id, title, database, file, dirty }) => ({ id, title, database, file: keptFile(id, file), dirty })),
+    tabs: state.tabs.map(({ id, title, database, databaseFile, file, dirty }) => ({
+      id,
+      title,
+      database,
+      databaseFile: keptDatabaseFile(databaseFile),
+      file: keptFile(id, file),
+      dirty
+    })),
     activeId: state.activeId,
     nextNumber: state.nextNumber
   }
@@ -630,13 +707,14 @@ export function saveTabs(state: AppState): void {
 /** Name of the database every session starts with. */
 const DEFAULT_DATABASE = 'memory'
 
-function blankTab(id: string, number: number, database = DEFAULT_DATABASE): QueryTab {
+function blankTab(id: string, number: number, database = DEFAULT_DATABASE, databaseFile?: string | null): QueryTab {
   return {
     id,
     title: `SQLQuery${number}.sql`,
     file: null,
     dirty: false,
     database,
+    databaseFile,
     runId: null,
     status: 'idle',
     results: [],
@@ -684,16 +762,18 @@ export function initialState(): AppState {
   }
   try {
     const saved = JSON.parse(localStorage.getItem(TABS_KEY) ?? 'null') as {
-      tabs?: { id: string; title: string; database?: unknown; file?: unknown; dirty?: unknown }[]
+      tabs?: { id: string; title: string; database?: unknown; databaseFile?: unknown; file?: unknown; dirty?: unknown }[]
       activeId?: string
       nextNumber?: number
     } | null
+    const remembered = loadDatabases()
     const tabs = (saved?.tabs ?? [])
       .filter((tab) => typeof tab?.id === 'string' && typeof tab?.title === 'string')
       .map((tab) => {
         const file = savedFile(tab.file)
+        const database = typeof tab.database === 'string' ? tab.database : DEFAULT_DATABASE
         return {
-          ...blankTab(tab.id, 0, typeof tab.database === 'string' ? tab.database : DEFAULT_DATABASE),
+          ...blankTab(tab.id, 0, database, savedDatabaseFile(tab.databaseFile, database, remembered)),
           title: tab.title,
           file,
           // A window whose file may be incomplete has changes until a save succeeds.
@@ -717,6 +797,23 @@ export function initialState(): AppState {
 function updateTab(state: AppState, tabId: string, update: (tab: QueryTab) => QueryTab): AppState {
   return { ...state, tabs: state.tabs.map((tab) => (tab.id === tabId ? update(tab) : tab)) }
 }
+
+/**
+ * A query window in the database the engine says it is in, and that database's file. Where the
+ * engine could not say the file, the one known for a database of the same name still holds: a run
+ * that was refused, because another file has the name now, leaves the window where it was.
+ */
+function inDatabase(tab: QueryTab, database: string, file: string | null | undefined): QueryTab {
+  const known = sameName(database, tab.database) ? tab.databaseFile : undefined
+  return { ...tab, database, databaseFile: file === undefined ? known : file }
+}
+
+/** Added to why the engine stopped, in a query window that had run BEGIN and not yet COMMIT or ROLLBACK. */
+export const LOST_TRANSACTION =
+  'The transaction that was open in this query window was rolled back. What you run here next is not part of it.'
+/** The same for a window that was running something, which may have been past its COMMIT. */
+export const MAYBE_LOST_TRANSACTION =
+  'A transaction was open in this query window when this run began. Unless the run had committed it already, it was rolled back.'
 
 function applyEngineEvent(state: AppState, event: EngineEvent, now: number): AppState {
   switch (event.type) {
@@ -746,8 +843,8 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
       return {
         ...state,
         tabs: state.tabs.map((tab) => {
-          const database = tab.runId === null ? event.databases.find(({ tabId }) => tabId === tab.id)?.database : undefined
-          return database === undefined || database === tab.database ? tab : { ...tab, database }
+          const said = tab.runId === null ? event.databases.find(({ tabId }) => tabId === tab.id) : undefined
+          return said === undefined ? tab : inDatabase(tab, said.database, said.file)
         })
       }
     case 'fatal':
@@ -759,16 +856,18 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
         catalog: [],
         tabs: state.tabs.map((tab) => {
           const interrupted = tab.status === 'running'
-          // The engine's transactions ended with it.
-          if (!interrupted && tab.id !== state.activeId) return tab.transaction ? { ...tab, transaction: false } : tab
+          // The engine's transactions ended with it. A window that had one is told so, wherever the
+          // user is: its next run would otherwise be taken for a part of it.
+          if (!interrupted && !tab.transaction && tab.id !== state.activeId) return tab
+          const lost: LogMessage[] = tab.transaction ? [{ severity: 'error', text: interrupted ? MAYBE_LOST_TRANSACTION : LOST_TRANSACTION }] : []
           return {
             ...tab,
             transaction: false,
-            status: interrupted ? 'error' : tab.status,
+            status: interrupted || tab.transaction ? 'error' : tab.status,
             elapsedMs: interrupted && tab.startedAt !== null ? now - tab.startedAt : tab.elapsedMs,
             // A result that was still arriving is short of its rows, and saving it must say so.
             results: tab.results.map((result) => (result.done ? result : { ...result, done: true, partial: true })),
-            messages: [...tab.messages, { severity: 'error', text: event.text }],
+            messages: [...tab.messages, { severity: 'error', text: event.text }, ...lost],
             pane: 'messages'
           }
         })
@@ -820,10 +919,9 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
         return { ...tab, plans: [...tab.plans, { ...event.plan, id: event.planId }] }
       case 'runEnd':
         return {
-          ...tab,
+          ...inDatabase(tab, event.database, event.file),
           status: event.status,
           elapsedMs: event.elapsedMs,
-          database: event.database,
           transaction: event.transaction === true,
           // Like SSMS: show Messages when something went wrong or there is no grid to show.
           // A run that only made plans shows those.
@@ -838,6 +936,16 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
         }
     }
   })
+}
+
+/**
+ * A new query window, in `database` as the catalog has it now, or, when none is given, in the
+ * database of the window `from`: that same one, also when another has been attached under its name.
+ */
+function startingTab(state: AppState, id: string, database: string | undefined, from: QueryTab | undefined): QueryTab {
+  return database === undefined
+    ? blankTab(id, state.nextNumber, from?.database, from?.databaseFile)
+    : blankTab(id, state.nextNumber, database, databaseFileOf(state.catalog, database))
 }
 
 export function reducer(state: AppState, action: Action): AppState {
@@ -863,18 +971,22 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'forgetDatabase':
       return { ...state, unavailable: state.unavailable.filter((entry) => entry.path !== action.path) }
     case 'setTabDatabase':
-      return updateTab(state, action.tabId, (tab) => ({ ...tab, database: action.database }))
+      return updateTab(state, action.tabId, (tab) => ({ ...tab, database: action.database, databaseFile: action.file }))
     case 'databaseDetached':
       // Only the windows in that database, matched as DuckDB matches a name: "äpfel" is another
       // database from "Äpfel", and its windows stay where they are.
       return {
         ...state,
-        tabs: state.tabs.map((tab) => (sameName(tab.database, action.name) ? { ...tab, database: action.home } : tab))
+        tabs: state.tabs.map((tab) =>
+          sameName(tab.database, action.name)
+            ? { ...tab, database: action.home, databaseFile: databaseFileOf(state.catalog, action.home) }
+            : tab
+        )
       }
     case 'newTab': {
       // A new query window starts in the database of the one you were in, as in SSMS.
       const current = state.tabs.find((tab) => tab.id === state.activeId)
-      const blank = blankTab(action.id, state.nextNumber, action.database ?? current?.database)
+      const blank = startingTab(state, action.id, action.database, current)
       // A window on a file is named after the file and does not use up a query number.
       const tab = action.file ? { ...blank, title: fileName(action.file.path), file: action.file } : blank
       const nextNumber = state.nextNumber + (action.file ? 0 : 1)
@@ -886,7 +998,7 @@ export function reducer(state: AppState, action: Action): AppState {
       const tabs = state.tabs.filter((tab) => tab.id !== action.id)
       if (tabs.length === 0) {
         // Never leave the window without a query tab.
-        const tab = blankTab(action.replacementId, state.nextNumber, state.tabs[index].database)
+        const tab = startingTab(state, action.replacementId, action.database, state.tabs[index])
         return { ...state, notice: null, tabs: [tab], activeId: tab.id, nextNumber: state.nextNumber + 1 }
       }
       const activeId =

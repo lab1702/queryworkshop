@@ -150,9 +150,19 @@ export function cellText(value: CellValue, shape?: NumberShape): string {
 }
 
 /**
+ * Text as it can go on the clipboard. Windows ends the clipboard's text at the
+ * first NUL character, so a paste would silently lose all that comes after it:
+ * each is replaced by `␀`, which shows where it was.
+ */
+export function pasteText(text: string): string {
+  return text.replaceAll('\0', '\u2400')
+}
+
+/**
  * The cells of `range` as tab-separated lines, the way a spreadsheet pastes
- * them. One cell on its own is copied exactly as it is; in a block, a value
- * that would break the layout is put in double quotes.
+ * them. One cell on its own is copied as it is; in a block, a value that would
+ * break the layout is put in double quotes. NUL characters are replaced in both
+ * (see pasteText).
  */
 export function clipboardText(
   columns: ColumnInfo[],
@@ -165,7 +175,7 @@ export function clipboardText(
   const right = range ? range.right : columns.length - 1
   const lines: string[] = []
   const single = range !== null && !headers && range.top === range.bottom && left === right
-  if (single) return cellText(rows[range.top]?.[left] ?? null, columns[left]?.numbers)
+  if (single) return pasteText(cellText(rows[range.top]?.[left] ?? null, columns[left]?.numbers))
 
   const field = (text: string): string =>
     /[\t\r\n]/.test(text) || text.startsWith('"') ? '"' + text.replaceAll('"', '""') + '"' : text
@@ -183,7 +193,7 @@ export function clipboardText(
       lines.push(fields.join('\t'))
     }
   }
-  return lines.join(eol)
+  return pasteText(lines.join(eol))
 }
 
 /**
@@ -226,7 +236,9 @@ export function uniqueNames(columns: ColumnInfo[]): string[] {
 
 function delimited(text: string, delimiter: string): string {
   // An empty string is quoted to keep it apart from NULL, which is written as nothing.
-  if (text === '' || text.includes(delimiter) || /["\r\n]/.test(text)) return '"' + text.replaceAll('"', '""') + '"'
+  // So is a #, as DuckDB does it: reading the file, DuckDB may take a bare one for the start of a
+  // comment, and then leaves out values and whole rows without a word.
+  if (text === '' || text.includes(delimiter) || /["#\r\n]/.test(text)) return '"' + text.replaceAll('"', '""') + '"'
   return text
 }
 
@@ -340,9 +352,12 @@ export function exportStart(format: TextFormat, columns: ColumnInfo[]): string {
   if (format === 'json') return '['
   if (format === 'ndjson') return ''
   const delimiter = format === 'csv' ? ',' : '\t'
+  const names = columns.map((column) => delimited(column.name, delimiter)).join(delimiter)
   // The mark at the start tells Excel the file is UTF-8; without it, accented letters come out wrong.
-  const mark = format === 'csv' ? '\uFEFF' : ''
-  return mark + columns.map((column) => delimited(column.name, delimiter)).join(delimiter) + '\n'
+  // Not before a name in quotes: DuckDB then does not see that the quotes open a field, and reads
+  // the file with its columns run together or broken up.
+  const mark = format === 'csv' && !names.startsWith('"') ? '\uFEFF' : ''
+  return mark + names + '\n'
 }
 
 /** Rows `from` up to but not including `to`, as they are written to a file. */

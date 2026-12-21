@@ -92,9 +92,12 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): voi
   }, [])
 
   useEffect(() => {
-    // A click elsewhere takes the keyboard where it lands, so nothing is given back.
+    // A click elsewhere takes the keyboard where it lands, so nothing is given back. Not one in the
+    // toolbar, whose buttons leave the keyboard where it is: that must not be in a menu that has gone.
     const onPointerDown = (event: PointerEvent): void => {
-      if (!ref.current?.contains(event.target as Node)) latestClose.current()
+      if (ref.current?.contains(event.target as Node)) return
+      if ((event.target as Element).closest?.('[role="toolbar"]')) close()
+      else latestClose.current()
     }
     // What the menu was opened on is about to scroll away from under it. A wheel turned
     // over another part of the window leaves the menu alone, as a click there would not.

@@ -12,6 +12,9 @@ const CSP = [
   "worker-src 'self' blob:"
 ].join('; ')
 
+/** Where in the page the policy goes. */
+const CSP_PLACE = '<!-- csp -->'
+
 /**
  * Adds the Content-Security-Policy to built pages only: the dev server needs
  * inline scripts and a websocket for hot reload, which the policy forbids.
@@ -20,8 +23,10 @@ function cspPlugin(): Plugin {
   return {
     name: 'querywright-csp',
     transformIndexHtml(html, ctx) {
-      const tag = ctx.server ? '' : `<meta http-equiv="Content-Security-Policy" content="${CSP}" />`
-      return html.replace('<!-- csp -->', tag)
+      if (ctx.server) return html
+      // Without the place for it the page would be built without a policy, and nothing would show it.
+      if (!html.includes(CSP_PLACE)) throw new Error(`The page has no ${CSP_PLACE} to put its Content-Security-Policy in.`)
+      return html.replace(CSP_PLACE, `<meta http-equiv="Content-Security-Policy" content="${CSP}" />`)
     }
   }
 }

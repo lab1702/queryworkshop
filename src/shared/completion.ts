@@ -208,6 +208,13 @@ const TABLE_INTRODUCERS = new Set([
 /** The words of DuckDB's PIVOT and UNPIVOT, which can start a statement or follow a table in FROM. */
 const PIVOTS = new Set(['pivot', 'unpivot', 'pivot_wider', 'pivot_longer'])
 
+/**
+ * What readReference is told it follows when the table is named by a statement
+ * that reads no rows of it as a query does: ALTER TABLE t, CREATE INDEX i ON t
+ * and COPY t. The word after such a name is part of the statement, never an alias.
+ */
+const NAMES_ONLY = new Set(['alter', 'index', 'copy'])
+
 /** Functions written with FROM inside their brackets: extract(year FROM d), trim(both ' ' FROM s). */
 const FROM_INSIDE = new Set(['extract', 'trim', 'substring', 'overlay', 'position'])
 
@@ -464,6 +471,10 @@ function readStatement(
   // The brackets that hold a join whose tables the query around them sees. Not those given an
   // alias, as in (a x JOIN b y ON ...) j: DuckDB then knows the tables inside by j alone.
   const joinBrackets = new Set<number>()
+  // The brackets (-1 for none) with a MERGE or DELETE whose USING has not come yet.
+  const awaitsSource = new Set<number>()
+  const first = tokens[start]?.word
+  const createsIndex = first === 'create' && tokens[tokens[start + 1]?.word === 'unique' ? start + 2 : start + 1]?.word === 'index'
   const canBeAlias = (token: Token | undefined): token is Token =>
     token?.kind === 'quoted' || (token?.kind === 'word' && !NEVER_ALIAS.has(token.word) && !reserved.has(token.word))
 
@@ -471,6 +482,8 @@ function readStatement(
   const readReference = (i: number, introducer: string): number => {
     const at = i
     let parts: string[] | null = null
+    // COPY (SELECT ...) TO: a query, whose own FROM names its tables.
+    if (NAMES_ONLY.has(introducer) && !isName(tokens[i])) return i
     if (isPunct(tokens[i], '(')) {
       // FROM (a x JOIN b y ON ...): a join in brackets, not a subquery. Its JOIN is read as any
       // other, but its first table comes after the bracket rather than a FROM or JOIN. Brackets
@@ -494,6 +507,11 @@ function readStatement(
       while (isPunct(tokens[i], '.') && isName(tokens[i + 1]) && i + 1 < end) {
         parts.push(tokens[i + 1].value)
         i += 2
+      }
+      if (NAMES_ONLY.has(introducer)) {
+        // Not while the name is being typed: it may be the start of a longer one.
+        if (tokens[i - 1] !== typed) references.push({ parts, alias: null, columnAliases: [], at })
+        return i
       }
       if (isPunct(tokens[i], '(') && i < end) {
         // INSERT INTO t (a, b): the table, then the columns to fill. No alias follows.
@@ -526,6 +544,12 @@ function readStatement(
     }
     references.push({ parts, alias, columnAliases, at })
     return i
+  }
+
+  if (first === 'copy' && tokens[start + 1]?.word !== 'from') readReference(start + 1, 'copy')
+  if (first === 'alter' && tokens[start + 1]?.word === 'table') {
+    const exists = tokens[start + 2]?.word === 'if' && tokens[start + 3]?.word === 'exists'
+    readReference(start + (exists ? 4 : 2), 'alter')
   }
 
   for (let i = start; i < end; i++) {
@@ -610,10 +634,25 @@ function readStatement(
     const pivot = PIVOTS.has(token.word) && pivotsTable(tokens, inside, start, i)
     if (pivot) pivots.add(inside[i])
     else if (token.word === 'select' || token.word === 'from') pivots.delete(inside[i])
-    if (token.word === 'using' && (usingKey || pivots.has(inside[i]))) otherUsings.add(i)
-    // JOIN b USING (id) lists columns and USING SAMPLE is no table; MERGE and DELETE ... USING name one.
+    // ALTER ... TYPE integer USING x + 1 gives an expression, and CREATE INDEX ... USING art a kind of index.
+    if (token.word === 'using' && (usingKey || pivots.has(inside[i]) || first === 'alter' || createsIndex)) otherUsings.add(i)
+    // JOIN b USING (id) lists columns and USING SAMPLE is no table; MERGE and DELETE ... USING name one,
+    // and a bracket after theirs holds a query or a join: MERGE INTO t USING (SELECT ...) s. Only after
+    // the first, as MERGE can go on with the columns to match on: MERGE INTO t USING s USING (id).
+    if (token.word === 'merge' || token.word === 'delete') awaitsSource.add(inside[i])
+    const source = token.word === 'using' && awaitsSource.delete(inside[i]) && joined.get(inside[i]) !== true
     const using =
-      token.word === 'using' && !isPunct(tokens[i + 1], '(') && tokens[i + 1]?.word !== 'sample' && !otherUsings.has(i)
+      token.word === 'using' &&
+      (source || !isPunct(tokens[i + 1], '(')) &&
+      tokens[i + 1]?.word !== 'sample' &&
+      !otherUsings.has(i)
+    if (createsIndex && token.word === 'on' && inside[i] === inside[start]) readReference(i + 1, 'index')
+    // INSERT INTO t ... ON CONFLICT DO UPDATE SET a = excluded.a: the row that could not be inserted,
+    // which has the columns of t. Found after the tables of the query, whose own names come first.
+    if (token.word === 'update' && tokens[i - 1]?.word === 'do') {
+      const target = references.find((reference) => tokens[reference.at - 1]?.word === 'into')
+      if (target) references.push({ parts: target.parts, alias: 'excluded', columnAliases: [], at: i })
+    }
     if (
       using ||
       pivot ||
@@ -800,12 +839,15 @@ class Suggestions {
     for (const name of names) this.add({ label: name, kind: 'alias', insertText: this.quote(name), detail, rank })
   }
 
-  /** One function or macro, by the name written for it; with brackets to type in unless `called`. */
+  /**
+   * One function or macro, by the name written for it; with brackets to type in unless `called`.
+   * In a snippet, a $ of the name would start a variable or a place for the cursor unless escaped.
+   */
   private function(label: string, name: string, called: boolean, detail: string, rank: number): void {
     this.add(
       called
         ? { label, kind: 'function', insertText: name, detail, rank }
-        : { label, kind: 'function', insertText: `${name}($0)`, snippet: true, detail, rank }
+        : { label, kind: 'function', insertText: `${name.replace(/[\\$}]/g, '\\$&')}($0)`, snippet: true, detail, rank }
     )
   }
 

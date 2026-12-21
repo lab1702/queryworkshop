@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CellValue, ColumnInfo, NumberShape } from '../../../shared/protocol'
-import { cellText, indentedJson, isNested, strictJson } from '../../../shared/results'
+import { cellText, indentedJson, isNested, pasteText, strictJson } from '../../../shared/results'
 
 /** How many members of a list or struct are shown before "Show more". */
 const PAGE = 200
@@ -155,7 +155,17 @@ function Node({ label, value: given, shape: givenShape, depth }: { label: string
       ))}
       {open && total > shown && (
         <div className="value-node" style={{ paddingLeft: (depth + 1) * 16 + 18 }}>
-          <button className="value-more" onClick={() => setShown(shown + PAGE)}>
+          <button
+            className="value-more"
+            onClick={(event) => {
+              // The last page takes this button away, and the keyboard with it: it goes to the value
+              // first, as when the viewer opened, so that Page Down and Enter still reach the viewer.
+              if (total <= shown + PAGE) {
+                event.currentTarget.closest<HTMLElement>('.value-viewer-body')?.focus({ preventScroll: true })
+              }
+              setShown(shown + PAGE)
+            }}
+          >
             Show {Math.min(PAGE, total - shown).toLocaleString('en-US')} more of {(total - shown).toLocaleString('en-US')}
           </button>
         </div>
@@ -210,7 +220,7 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
   // A JSON column is copied as its own text, not as the tree read from it. A nested value
   // is copied with the numbers in it as numbers, as the grid copies it.
   const copy = (): void =>
-    window.querywright.copyText(isNested(value) ? indentedJson(value, column.numbers) : cellText(value, column.numbers))
+    window.querywright.copyText(pasteText(isNested(value) ? indentedJson(value, column.numbers) : cellText(value, column.numbers)))
 
   return (
     <dialog

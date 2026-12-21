@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { wholeName } from '../src/main/finishFile'
 
 type ExportFiles = typeof import('../src/main/exportFiles')
 
@@ -67,6 +68,8 @@ describe('saving under a long name', () => {
     const path = join(out, longName('.csv'))
     const one = files.partName(path)
     expect(files.partName(path)).not.toBe(one)
+    // Nor may the name it has while it is put in place be too long.
+    expect(basename(wholeName(one))).toHaveLength(basename(one).length)
 
     writeFileSync(one, 'half')
     const list = join(folder(), 'unfinished.json')

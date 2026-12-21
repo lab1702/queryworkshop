@@ -1,4 +1,4 @@
-import { app, Menu } from 'electron'
+import { app, BrowserWindow, Menu } from 'electron'
 import type { MenuItemConstructorOptions } from 'electron'
 import type { AppCommand } from '../shared/protocol'
 
@@ -17,6 +17,22 @@ const CLOSE_QUERY_KEY = process.platform === 'darwin' ? 'Cmd+W' : 'Ctrl+F4'
  */
 const CANCEL_LABEL =
   process.platform === 'darwin' ? '&Cancel Executing Query' : '&Cancel Executing Query (Alt+Break)'
+
+/** What the Edit menu of a Mac program has below Select All. */
+const MAC_EDIT_ITEMS: MenuItemConstructorOptions[] = [
+  { type: 'separator' },
+  {
+    label: 'Substitutions',
+    submenu: [
+      { role: 'showSubstitutions' },
+      { type: 'separator' },
+      { role: 'toggleSmartQuotes' },
+      { role: 'toggleSmartDashes' },
+      { role: 'toggleTextReplacement' }
+    ]
+  },
+  { label: 'Speech', submenu: [{ role: 'startSpeaking' }, { role: 'stopSpeaking' }] }
+]
 
 /**
  * Builds the application menu. The shortcuts shown here are handled by the
@@ -51,6 +67,16 @@ export function installMenu(
     registerAccelerator: false,
     click: () => send('app:command', id)
   })
+
+  /**
+   * The system's own Select All reaches neither a grid nor the editor, so the page is asked, which
+   * knows what has the keyboard. On macOS an open or save dialog takes this item's key too, and
+   * no window of the app has the keyboard then: the name in the dialog is what is to be selected.
+   */
+  const selectAll: MenuItemConstructorOptions['click'] = (_item, window) => {
+    if (process.platform === 'darwin' && !(window ?? BrowserWindow.getFocusedWindow())) Menu.sendActionToFirstResponder('selectAll:')
+    else send('app:command', 'selectAll')
+  }
 
   const recentItems: MenuItemConstructorOptions[] = recent.map((path, index) => ({
     // An & in a label marks the next letter as its shortcut; doubled, it is just an &.
@@ -88,7 +114,23 @@ export function installMenu(
           : { role: 'quit', label: 'E&xit' }
       ]
     },
-    { role: 'editMenu' },
+    {
+      // The items the role gives by itself, but for Select All.
+      role: 'editMenu',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        ...(process.platform === 'darwin' ? [{ role: 'pasteAndMatchStyle' } as MenuItemConstructorOptions] : []),
+        { role: 'delete' },
+        ...(process.platform === 'darwin' ? [] : [{ type: 'separator' } as MenuItemConstructorOptions]),
+        { ...command('Select All', 'selectAll', 'CmdOrCtrl+A'), click: selectAll },
+        ...(process.platform === 'darwin' ? MAC_EDIT_ITEMS : [])
+      ]
+    },
     {
       label: '&Query',
       submenu: [

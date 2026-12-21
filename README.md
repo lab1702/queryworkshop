@@ -31,6 +31,9 @@ query, press F5 and read the grid.
   stopped at the very moment it begins may go unnoticed, before the note that it is under way has
   reached the disk. A file over 64 MiB, which only Save As can write over, is not kept while it is
   written, so a failed save over one leaves it incomplete, and the status bar says so
+- Saving to a name that is a link to a file that is gone makes the file the link leads to. A file that
+  another query window is on, or is still being saved to, cannot be saved to with Save As; opening it
+  goes to that window
 - File > Open Recent lists the last ten scripts and database files you opened or saved; a
   database that was open read-only is opened read-only again from there
 - `.sql` and database files given on the command line, or through "Open with", are opened, also
@@ -58,13 +61,18 @@ query, press F5 and read the grid.
   when something cleans the temporary folder during the run, the statement is still reported as
   run, with what it changed kept, and the rest of the script runs without plans. To plan a
   script, DuckDB still opens the files and contacts the addresses the script names, so an
-  estimated plan is not a safe way to look at a script from someone else
+  estimated plan is not a safe way to look at a script from someone else. A statement with a `PIVOT`
+  that does not list its values with `IN` gets no estimated plan, because DuckDB has to run a query
+  for those values before it can plan it: Messages says so, and the rest of the script is planned
 - Open Database, Open Database Read-Only and New Database, from the File menu or by
   right-clicking in Object Explorer; several files can be open side by side. New Database
   does not take the name of a file that is already there. A database you open puts the query
-  window you opened it from in it, unless you chose another database for that window while the
-  file was opening, in its dropdown or with a USE, or it is running a query when the file is open
-- A database dropdown per query window, as in SSMS; `USE` in a script moves it too
+  window you opened it from in it, also when you have gone to another window while the file was
+  opening, unless you chose another database for that window meanwhile, in its dropdown or with a
+  USE, or it is running a query when the file is open. Of several files opened together, the window
+  ends in the last one that opens
+- A database dropdown per query window, as in SSMS; `USE` in a script moves it too. A new query
+  window, and one for a script you open, starts in the database of the window you were in
 - Right-click a database to reopen it read-only or read-write, or to detach it, which releases
   the file so other programs can open it. A database that a script attached with an encryption
   key or other `ATTACH` options is not reopened this way, since the app cannot repeat them: it
@@ -72,7 +80,8 @@ query, press F5 and read the grid.
   the file cannot be opened again either way, as when a network drive has dropped, the database
   stays listed as "not available" so you can try again
 - Completion that knows your databases: tables and views after `FROM`, columns of the tables in
-  the query (and after `alias.`), schemas and databases after a dot, DuckDB's functions and
+  the query (and after `alias.`), of the table that `ALTER TABLE`, `CREATE INDEX` or `COPY` names,
+  and after `excluded.` in `ON CONFLICT DO UPDATE`, schemas and databases after a dot, DuckDB's functions and
   keywords, and your own macros, written with their schema when they are not in the main schema
   of the window's database, and with their database too when they are in another database. Tab
   takes a suggestion; Enter always starts a new line
@@ -98,28 +107,41 @@ query, press F5 and read the grid.
   an encryption key or other `ATTACH` options, which the app cannot repeat
 - A query never runs in a different database from the one its window shows: if that database
   is gone, or another file has been attached under its name since, nothing runs (or is saved)
-  and the message says so. A database reopened read-only or read-write, or the same file opened
+  and the message says so, also in a window that has not run anything yet and in one that came back
+  at launch, which remembers the file of its database. A database reopened read-only or read-write, or the same file opened
   again, is still the window's own; to run in another file attached under the name, pick another
   database in the window's dropdown and then that one again
 - A file cannot be detached or reopened while a query is running or a query window has an open
   transaction, because DuckDB would keep the file locked
-- Query tabs, each with its own connection (temporary tables stay per tab)
-- F5 or Ctrl+E runs the selection, or the whole script when nothing is selected
-- Multi-statement scripts with one grid per result set; `GO` is accepted as a batch separator.
+- Query tabs, each with its own connection (temporary tables stay per tab). Long queries in several
+  windows do not keep another window, or Object Explorer, waiting to begin
+- If the database engine stops, the query window you are in, those that were running and those that had
+  a transaction open say so in Messages, and that the open transaction was rolled back, or, in one that
+  was running, that it was unless the run had committed it already
+- F5 or Ctrl+E runs the selection, or the whole script when nothing is selected. Running or cancelling
+  from the toolbar leaves the keyboard in the editor
+- Multi-statement scripts with one grid per result set; `GO` is accepted as a batch separator,
+  and an error in a batch names the line of the script the batch starts at, also when only a selection is run.
   A `COMMIT` of a transaction that has failed is reported as the rollback DuckDB makes of it, and
-  the script stops there
+  the script stops there. The results, the messages and the plans come back scrolled as they were left
+  when you have looked at another tab of the pane or at another query window
 - Cancel a running query (toolbar, Query menu, or Alt+Break)
 - Results grid that only renders the rows in view, and of a very wide result only the columns
   near it; nested values shown as JSON, with the numbers in them as numbers
 - Select cells as in a spreadsheet: click, drag, Shift+click, the arrow keys, a column header, a
   row number, or the corner for everything. Ctrl+C copies, Ctrl+Shift+C copies with the column
-  names; both are on the right-click menu too
+  names; both are on the right-click menu too. Right-clicking a column header selects that column,
+  unless it is in the selection already. With nothing selected nothing is copied, and the status bar
+  says so. A NUL character is copied as `␀`, since on Windows a paste would stop at it. Edit > Select
+  All selects all of what has the keyboard: the cells of a grid, the script in the editor, the messages
 - Double-click a cell (or press Enter) to see its whole value: lists, structs, maps and JSON as a
   tree you can open and close, with the text in them in quotes, long text in full
 - Save Results As (right-click a grid, or the File menu) writes the grid to CSV, tab-separated
   text or JSON, going by the file name you give: `.json` is one array of objects, `.jsonl` or
   `.ndjson` one object per line, `.tsv`, `.tab` or `.txt` tab-separated, and any other name
-  CSV. In JSON, a FLOAT or DOUBLE that is infinite or not a number is written as `Infinity`,
+  CSV. A CSV file starts with the mark that tells Excel it is UTF-8, except where the name of its first
+  column has to be in quotes, as `round(x, 2)` has, since DuckDB would then read the columns wrong. A
+  name or value with a `#` in it is put in quotes, as DuckDB does, so that it is not read as a comment. In JSON, a FLOAT or DOUBLE that is infinite or not a number is written as `Infinity`,
   `-Infinity` or `NaN` without quotes, as DuckDB writes it, so DuckDB reads the column back as
   numbers; so is one inside a JSON value, however DuckDB had it spelled (`nan`, `inf`, `-NaN`
   and the like). Strict JSON has no way to write these, so some other programs refuse such a file
@@ -128,9 +150,12 @@ query, press F5 and read the grid.
   Parquet, each column with the type it has where Parquet has that type. Where it has not, the
   column is written as the nearest type it has: a HUGEINT or UHUGEINT (which is what the sum of
   a BIGINT column is) as DECIMAL(38,0), with every digit kept, and a number of more than 38
-  digits is not saved at all rather than saved wrong; an ENUM, BIT or BIGNUM as VARCHAR; a UNION
+  digits is not saved at all rather than saved wrong; an INTERVAL as VARCHAR, since Parquet's own keeps
+  whole milliseconds only and no negative ones; an ENUM, BIT or BIGNUM as VARCHAR; a UNION
   as a STRUCT; a TIMESTAMP_S or TIMESTAMP_MS as TIMESTAMP; an array of fixed length as a list;
-  and a TIME WITH TIME ZONE as the same time in UTC
+  and a TIME WITH TIME ZONE as the same time in UTC. Saving over a file that is there keeps who may read
+  and change it, and where the name is a link, the file it leads to is written. A file that is read-only,
+  or that another program has open and does not share, as Excel does, is refused before any work is done
 - Messages tab with row counts and DuckDB's error text
 - Object Explorer listing databases, tables, views, columns and macros, refreshed after each run
 - Format SQL (Shift+Alt+F, or Ctrl+K Ctrl+D) with DuckDB's own formatter, the one the DuckDB CLI ships
@@ -164,12 +189,18 @@ query, press F5 and read the grid.
   Windows shuts down or signs you out,
   Querywright holds it back while it does this; if Windows ends it anyway, a `.wal` file can be
   left, and DuckDB takes it in the next time the database is opened. A results file that was
-  still being saved when the app was ended is removed the next time Querywright starts
+  still being saved is thrown away; on a drive that has stopped answering that is waited for half a
+  minute at most. What could not be removed, or was left when the app was ended, is removed the next
+  time Querywright starts or, if its drive is away then, at a later start within 90 days. On Windows,
+  complete results that were just being copied over an existing file are kept: that file may have only
+  part of them, and all of them are next to it, as `sales (complete).csv`
 
 Results are capped at 200,000 rows per result set for now; the Messages tab
-says so when a result is cut off. Save Results As to CSV, tab-separated text or
+says so when a result is cut off. The rest of a query is then stopped; a statement
+that changes data is run to its end, so that its change is made in full. Save Results As to CSV, tab-separated text or
 JSON saves what the grid holds, so a result that was cut off is saved cut off,
-and the status bar says so; the same goes for the rows of a query that was
+and the status bar says so until your next action (its tooltip has the whole text
+where the bar has no room for it); the same goes for the rows of a query that was
 cancelled while they were arriving. Saving as Parquet runs the query again and
 saves all of it. That is refused once the query window is in another time zone
 than when the query ran, which could change the instants, dates and hours. It
@@ -197,7 +228,8 @@ splitters beside Object Explorer and above the results take the keyboard too: th
 arrow keys move them, and Home and End make the pane as small or as large as it
 goes. In a grid, Alt+Right and Alt+Left widen and narrow the column of the active
 cell. Shift+F10 or the Menu key opens the right-click menu of the row the keyboard
-is on in Object Explorer, or of the active cell in a grid, on macOS too.
+is on in Object Explorer, or of the active cell in a grid, on macOS too. When that row
+goes, as after Detach, the keyboard moves to the row next to it, or the one it was under.
 
 On macOS the shortcuts above are pressed with Cmd where they say Ctrl (Cmd+O,
 Cmd+L, Cmd+K Cmd+D and so on), with these exceptions: Ctrl+Tab and

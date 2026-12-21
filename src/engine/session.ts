@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import type { Stats } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
@@ -41,7 +41,8 @@ import {
   version
 } from '@duckdb/node-api'
 import type { DuckDBDataChunk, DuckDBPreparedStatement, DuckDBType, DuckDBValue, DuckDBValueConverter, Json } from '@duckdb/node-api'
-import { joinScript, splitBatches, splitScript } from '../shared/batches'
+import { checkReplaceable, finishFile } from '../main/finishFile'
+import { joinScript, scriptLine, splitBatches, splitScript } from '../shared/batches'
 import { PREVIEW_ROWS } from '../shared/files'
 import { foldName, sameName } from '../shared/names'
 import { estimateOf, firstWord, leadingWords, planFromExplain, planFromProfile, splitStatements } from '../shared/plans'
@@ -62,6 +63,7 @@ import type {
   RunStatus,
   MacroParameter,
   MacroScriptAction,
+  PieceLine,
   ScriptAction,
   Vocabulary
 } from '../shared/protocol'
@@ -400,6 +402,9 @@ const hasInstant = (type: DuckDBType): boolean => typeHas(type, INSTANT_TYPES)
 /** The whole numbers too wide for any type of Parquet's that DuckDB writes them as. */
 const WIDE_INTEGER_TYPES: ReadonlySet<DuckDBTypeId> = new Set([DuckDBTypeId.HUGEINT, DuckDBTypeId.UHUGEINT])
 
+/** The types DuckDB would lose digits of in a Parquet file, which are written there as others: see `parquetType`. */
+const RECAST_TYPES: ReadonlySet<DuckDBTypeId> = new Set([...WIDE_INTEGER_TYPES, DuckDBTypeId.INTERVAL])
+
 /** The TIMESTAMPTZ values of a result, by the number each is, with what DuckDB writes for it once that is known. */
 interface Instants {
   micros: Map<bigint, string | null>
@@ -445,6 +450,23 @@ const CHANGING = new Set<StatementType>([
   StatementType.MERGE_INTO,
   StatementType.EXECUTE
 ])
+
+/** The words a query that changes data has in it, as `WITH added AS (INSERT INTO t ... RETURNING *) SELECT * FROM added` does. */
+const CHANGING_WORDS = new Set(['insert', 'update', 'delete', 'merge', 'truncate'])
+
+/**
+ * Whether what is left of a statement's result can be thrown away unread. Not so where the statement may
+ * change data: DuckDB takes back what a query changes when its result is closed before its last row is read.
+ * Where the text is not known, or the statement is of another kind than a query, it may. A query does so only in
+ * a WITH, where the word comes first in its brackets or after a WITH of its own; elsewhere it is a name.
+ */
+function droppable(type: StatementType, text: string | undefined): boolean {
+  // MULTI is a statement with a PIVOT in it that has no IN list.
+  if (type !== StatementType.SELECT && type !== StatementType.MULTI) return false
+  if (text === undefined) return false
+  const { tokens } = scanSql(text)
+  return !tokens.some((token, index) => CHANGING_WORDS.has(token) && (tokens[index - 1] === '(' || tokens[index - 1] === ')'))
+}
 
 /**
  * Whether a statement of a query window's own may put another database under `database`, the name of the one
@@ -658,10 +680,13 @@ function keptInParquet(type: DuckDBType, saved: DuckDBType): boolean {
 /**
  * A type as it is asked of DuckDB for a Parquet file. DuckDB writes a HUGEINT
  * or UHUGEINT there as a DOUBLE, which keeps some sixteen of its digits. A
- * DECIMAL(38,0) keeps them all, and Parquet holds that as it is.
+ * DECIMAL(38,0) keeps them all, and Parquet holds that as it is. Parquet's own
+ * INTERVAL counts whole milliseconds and takes no negative ones, so an INTERVAL
+ * is written as its text, which DuckDB casts back to the same INTERVAL.
  */
 function parquetType(type: DuckDBType): string {
   if (WIDE_INTEGER_TYPES.has(type.typeId)) return 'DECIMAL(38,0)'
+  if (type.typeId === DuckDBTypeId.INTERVAL) return 'VARCHAR'
   if (type instanceof DuckDBListType) return `${parquetType(type.valueType)}[]`
   if (type instanceof DuckDBArrayType) return `${parquetType(type.valueType)}[${type.length}]`
   if (type instanceof DuckDBStructType) {
@@ -1165,6 +1190,9 @@ function sameDatabase(a: DatabaseIdentity, b: DatabaseIdentity): boolean {
   return a.path === null && b.path === null && a.oid === b.oid
 }
 
+/** How long putting a saved file in place may go without any of it getting there before it is taken to be stuck. */
+const PLACING_STALL_MS = 30_000
+
 /**
  * Options of ATTACH that DuckDB 2.0 leaves out of the options duckdb_databases() lists. A database
  * attached with one of them and opened again without it is not the same: a DEFAULT_TABLE no longer
@@ -1397,7 +1425,7 @@ export class EngineSession {
       for (let previous = this.runs.get(tabId); previous; previous = this.runs.get(tabId)) {
         if (!previous.cancelled && !previous.probe) {
           emit({ ...scope, type: 'message', severity: 'error', text: 'A query is already running in this tab.' })
-          emit({ ...scope, type: 'runEnd', status: 'error', elapsedMs: 0, database: this.databaseOf(tabId) })
+          emit({ ...scope, type: 'runEnd', status: 'error', elapsedMs: 0, database: this.databaseOf(tabId), ...this.fileOf(tabId) })
           return
         }
         await previous.finished
@@ -1413,7 +1441,7 @@ export class EngineSession {
         type: 'runEnd',
         status: 'cancelled',
         elapsedMs: 0,
-        database: this.connections.has(tabId) ? this.databaseOf(tabId) : (request.database ?? this.database)
+        ...this.placeOf(request)
       })
       return
     }
@@ -1422,7 +1450,7 @@ export class EngineSession {
     await this.adminQueue
     const started = performance.now()
     // A tab without a connection yet is in the database it asks for, or in none if that fails.
-    let database = this.connections.has(tabId) ? this.databaseOf(tabId) : (request.database ?? this.database)
+    let place = this.placeOf(request)
 
     let status: RunStatus = 'ok'
     let messageCount = 0
@@ -1444,7 +1472,7 @@ export class EngineSession {
     // Where DuckDB writes what a query really did, when actual plans are asked for.
     let profile: string | null = null
     try {
-      const connection = await this.connectionFor(tabId, request.database)
+      const connection = await this.connectionFor(tabId, request.database, request.file)
       run.connection = connection
       // Another tab's script may have detached this tab's database. Running the
       // script somewhere else instead could change the wrong data, so stop.
@@ -1497,6 +1525,13 @@ export class EngineSession {
             }
             try {
               const row = await this.explain(connection, estimate.sql)
+              if (row === null) {
+                info(
+                  `No plan for: ${shown}\nIt has a PIVOT that does not list its values in IN (...). To plan one, DuckDB first runs a query for the ` +
+                    'values it pivots on, and an estimated plan runs nothing.'
+                )
+                continue
+              }
               emit({ ...scope, type: 'plan', planId: nextPlanId++, plan: planFromExplain(row, statement) })
               planned++
             } catch (error) {
@@ -1678,6 +1713,7 @@ export class EngineSession {
               unwritten = error
             }
             let outcome: ResultOutcome = 'whole'
+            const drop = droppable(prepared.statementType, text)
             // Whether the rows of a result were arriving when DuckDB failed to write the profile.
             let reading = false
             if (result !== null) {
@@ -1685,6 +1721,7 @@ export class EngineSession {
               const query = result.returnType === ResultReturnType.QUERY_RESULT
               try {
                 outcome = await this.emitResult(result, run, scope, nextResultId, emit, info, { source, zone, changing })
+                if (outcome === 'cutOff' && !drop) outcome = await this.readRest(result, run, changing)
               } catch (error) {
                 if (!this.profileUnwritten(tabId, error)) throw error
                 unwritten = error
@@ -1693,8 +1730,9 @@ export class EngineSession {
                 // A query that DuckDB began after the cancel came, and so was not interrupted, has given no row yet:
                 // closed as it is, its result has DuckDB run all of the query first, on this thread, where nothing
                 // else can happen meanwhile. Interrupted, it is closed at once. Not a statement that changes data,
-                // whose change closing the result commits.
-                if (run.cancelled && !changing) connection.interrupt()
+                // whose change closing the result commits. The same goes for a query cut off at the row limit, whose rows
+                // to come nobody will see: outside of a fetch, the interrupt does an open transaction no harm.
+                if ((run.cancelled && !changing) || (outcome === 'cutOff' && drop)) connection.interrupt()
                 // An unread streaming result blocks its connection until closed.
                 result.closeSync()
               }
@@ -1816,7 +1854,7 @@ export class EngineSession {
         run.stopped = true
       } else {
         status = 'error'
-        const where = batches.length > 1 ? `Batch starting at line ${batchLine}:\n` : ''
+        const where = batches.length > 1 ? `Batch starting at line ${scriptLine(batchLine, request.pieces)}:\n` : ''
         emit({ ...scope, type: 'message', severity: 'error', text: where + errorText(error) })
       }
     } finally {
@@ -1827,7 +1865,10 @@ export class EngineSession {
       run.connection = undefined
       // Also after a run that did not ask for plans: an earlier one may have had to leave profiling on.
       if (connection && !run.closeWhenDone) await this.stopProfiling(tabId, connection)
-      if (connection && !run.closeWhenDone) database = await this.syncDatabase(tabId, connection)
+      if (connection && !run.closeWhenDone) {
+        await this.syncDatabase(tabId, connection)
+        place = this.placeOf(request)
+      }
       this.runs.delete(tabId)
       if (run.closeWhenDone) this.dropConnection(tabId)
       run.finish()
@@ -1840,7 +1881,7 @@ export class EngineSession {
     } else if (status === 'ok' && messageCount === 0) {
       emit({ ...scope, type: 'message', severity: 'info', text: 'Commands completed successfully.' })
     }
-    emit({ ...scope, type: 'runEnd', status, elapsedMs: Math.round(performance.now() - started), database })
+    emit({ ...scope, type: 'runEnd', status, elapsedMs: Math.round(performance.now() - started), ...place })
   }
 
   /**
@@ -1997,6 +2038,8 @@ export class EngineSession {
     /** The name to write under until the file is complete. */
     part: string
     database?: string
+    /** The file of `database`, as in a `RunRequest`. */
+    file?: string | null
   }): Promise<ExportResult> {
     const { tabId, runId, source, path, part } = request
     let finish = (): void => undefined
@@ -2017,12 +2060,13 @@ export class EngineSession {
     }
     if (this.runs.has(tabId)) throw new Error('A query is running in this query window. Save the results when it has finished.')
     this.runs.set(tabId, run)
+    let finishing = false
     try {
       await this.adminQueue
       // Closed or cancelled while a database was being opened or closed: a window that was closed must
       // not be given a connection now, which nothing would ever close.
       if (run.cancelled) return { rows: 0, cancelled: true }
-      const connection = await this.connectionFor(tabId, request.database)
+      const connection = await this.connectionFor(tabId, request.database, request.file, true)
       run.connection = connection
       // The user's own profiling, if they have turned it on, is off throughout: their file would otherwise hold
       // the profile of the query run again here, or of a lookup around it, in the place of their own query's.
@@ -2074,6 +2118,8 @@ export class EngineSession {
         if (await this.inTransaction(connection)) {
           throw new Error('This query window has an open transaction. Commit it or roll it back before saving results as Parquet.')
         }
+        // Before any of the work, which may take minutes, is done for a file that cannot be written.
+        await checkReplaceable(path)
         // On Windows DuckDB takes either slash; elsewhere a backslash is part of a name.
         const target = process.platform === 'win32' ? part.replaceAll('\\', '/') : part
         const unreadable = 'This result cannot be saved as Parquet: its query could not be read as one statement.'
@@ -2093,16 +2139,18 @@ export class EngineSession {
         // DuckDB writes a HUGEINT to Parquet as a DOUBLE, and so does every sum of BIGINTs lose digits
         // without a word. Such a column is written as a DECIMAL instead, which keeps them all. A number
         // of more than 38 digits does not fit one: DuckDB then refuses the cast, and nothing is saved.
+        // An INTERVAL would lose what it has below a millisecond the same way, and is written as text.
         // Columns are taken by their place, since two of a result may have the same name.
         const widened = types.some((type) => typeHas(type, WIDE_INTEGER_TYPES))
+        const recast = types.some((type) => typeHas(type, RECAST_TYPES))
         const columns = types.map((type, index) =>
-          typeHas(type, WIDE_INTEGER_TYPES)
+          typeHas(type, RECAST_TYPES)
             ? `CAST(#${index + 1} AS ${parquetType(type)}) AS ${ident(names[index])}`
             : `#${index + 1} AS ${ident(names[index])}`
         )
         // The line break ends a comment the query may close with.
-        const select = widened ? `SELECT ${columns.join(', ')} FROM (${source.sql}\n)` : source.sql
-        const extracted = await connection.extractStatements(`COPY (${select}\n) TO ${literal(target)} (FORMAT parquet)`)
+        const select = recast ? `SELECT ${columns.join(', ')} FROM (${source.sql}\n)` : source.sql
+        const extracted = await connection.extractStatements(`COPY (${select}\n) TO ${literal(target)} (FORMAT parquet, USE_TMP_FILE false)`)
         if (extracted.count !== 1) throw new Error(unreadable)
         const prepared = await extracted.prepare(0)
         let rows: number
@@ -2120,6 +2168,10 @@ export class EngineSession {
             // those, or nothing at all: it must still stop the save before it starts. The ROLLBACK below ends
             // the transaction, and the part file is deleted.
             if (run.cancelled) return { rows: 0, cancelled: true }
+            // Where it replaces a file, which may be one that not everybody may read, nobody else may read the
+            // rows until they have that file's permissions. Made here, as DuckDB would let everybody; it writes
+            // into the file that is there, and with USE_TMP_FILE into no other first.
+            if (existsSync(path)) writeFileSync(part, '', { mode: 0o600, flag: 'wx' })
             rows = (await this.stoppable(run, connection, () => prepared.run())).rowsChanged
           } catch (error) {
             if (!run.cancelled && /read-only mode/i.test(errorText(error))) {
@@ -2149,19 +2201,32 @@ export class EngineSession {
           prepared.destroySync()
         }
         if (run.cancelled) return { rows: 0, cancelled: true }
-        renameSync(part, path)
+        // From here a cancel stops nothing, and is not said to have: the file gets its name, or an error says why not.
+        finishing = true
+        const moved = (): void => void this.placing.set(tabId, Date.now())
+        moved()
+        await finishFile(part, path, moved)
         return { rows, cancelled: false, ...(retyped.length > 0 ? { retyped } : {}) }
       })
     } catch (error) {
-      if (run.cancelled) return { rows: 0, cancelled: true }
+      if (run.cancelled && !finishing) return { rows: 0, cancelled: true }
       throw error
     } finally {
+      this.placing.delete(tabId)
       discard(part)
       run.connection = undefined
       this.runs.delete(tabId)
       if (run.closeWhenDone) this.dropConnection(tabId)
       run.finish()
     }
+  }
+
+  /**
+   * Whether a saved Parquet file is being put in place. Over an existing file on Windows it is copied, and
+   * an engine killed meanwhile would leave the start of it there. Not said of a drive that has stopped answering.
+   */
+  isPlacing(): boolean {
+    return [...this.placing.values()].some((at) => Date.now() - at < PLACING_STALL_MS)
   }
 
   /**
@@ -2220,6 +2285,9 @@ export class EngineSession {
     return probe
   }
 
+  /** For each query window whose saved Parquet file is being put in place, when more of it last was. */
+  private readonly placing = new Map<string, number>()
+
   /**
    * The runs and exports asked for so far, as a mark for `tabsInTransaction`: those
    * asked for after it are not waited for.
@@ -2260,8 +2328,8 @@ export class EngineSession {
    * to windows it did not see the last run of: ask once what was running for the page before
    * it has let go, since a run notes where its USE took it as it ends.
    */
-  tabDatabaseList(): { tabId: string; database: string }[] {
-    return [...this.connections.keys()].map((tabId) => ({ tabId, database: this.databaseOf(tabId) }))
+  tabDatabaseList(): { tabId: string; database: string; file?: string | null }[] {
+    return [...this.connections.keys()].map((tabId) => ({ tabId, database: this.databaseOf(tabId), ...this.fileOf(tabId) }))
   }
 
   cancel(tabId: string, runId: string): void {
@@ -2324,9 +2392,10 @@ export class EngineSession {
       const read = async (sql: string): Promise<CellValue[][]> =>
         (await connection.runAndReadAll(sql)).getRowsJson() as CellValue[][]
       // DuckDB's own functions, named in full: the utility connection is in the home database, where a macro
-      // of the same name would otherwise answer in their place.
+      // of the same name would otherwise answer in their place. And here as in every lookup of the engine's own,
+      // each key of an ORDER BY says ASC: a SET default_order = 'DESC' in any query window holds for this one too.
       const keywords = await read(
-        `SELECT keyword_name, system.main.bool_or(keyword_category <> 'unreserved') FROM system.main.duckdb_keywords() GROUP BY 1 ORDER BY 1`
+        `SELECT keyword_name, system.main.bool_or(keyword_category <> 'unreserved') FROM system.main.duckdb_keywords() GROUP BY 1 ORDER BY 1 ASC`
       )
       // Operators are functions too ("+", "**"); only those called by name are of use here, and DuckDB's own
       // only, which are called by their bare names from any database. The user's macros belong to a database
@@ -2341,7 +2410,7 @@ export class EngineSession {
             system.main.bool_or(function_type NOT IN ('table', 'table_macro')) OR function_name = 'unnest'
          FROM system.main.duckdb_functions()
          WHERE internal AND function_type <> 'pragma' AND system.main.regexp_matches(function_name, '^[A-Za-z][A-Za-z0-9_]*$')
-         GROUP BY 1 ORDER BY 1`
+         GROUP BY 1 ORDER BY 1 ASC`
       )
       return {
         keywords: keywords.map(([name, reserved]) => ({ name: String(name), reserved: reserved === true })),
@@ -2385,7 +2454,7 @@ export class EngineSession {
         (
           await rows(
             `SELECT column_name, data_type FROM system.main.duckdb_columns()
-             WHERE database_name = $1 AND schema_name = $2 AND table_name = $3 ORDER BY column_index`
+             WHERE database_name = $1 AND schema_name = $2 AND table_name = $3 ORDER BY column_index ASC`
           )
         ).map(([column, type]) => ({ name: String(column), type: String(type) }))
 
@@ -2430,7 +2499,7 @@ export class EngineSession {
           if (kind === 'table') {
             const indexes = await rows(
               `SELECT sql FROM system.main.duckdb_indexes()
-               WHERE database_name = $1 AND schema_name = $2 AND table_name = $3 AND sql IS NOT NULL ORDER BY index_name`
+               WHERE database_name = $1 AND schema_name = $2 AND table_name = $3 AND sql IS NOT NULL ORDER BY index_name ASC`
             )
             for (const [sql] of indexes) statements.push(String(sql))
           }
@@ -2599,9 +2668,9 @@ export class EngineSession {
    * its default settings: the formatter the DuckDB CLI ships with. `GO` lines
    * stay where they are. A batch that does not parse is left untouched and
    * reported, since the formatter would rearrange it without complaint. So is
-   * a batch whose formatted text would no longer mean the same.
+   * a batch whose formatted text would no longer mean the same. `pieces` is as in a `RunRequest`.
    */
-  format(script: string): Promise<FormatResult> {
+  format(script: string, pieces?: PieceLine[]): Promise<FormatResult> {
     return this.utility(async (connection) => {
       const parts = splitScript(script)
       const batchCount = parts.filter((part) => part.kind === 'batch' && part.hasCode).length
@@ -2609,7 +2678,7 @@ export class EngineSession {
 
       for (const part of parts) {
         if (part.kind !== 'batch' || !part.hasCode) continue
-        const where = batchCount > 1 ? `Batch starting at line ${part.startLine}: ` : ''
+        const where = batchCount > 1 ? `Batch starting at line ${scriptLine(part.startLine, pieces)}: ` : ''
         try {
           // Throws on a syntax error, which is then reported for this batch.
           await connection.extractStatements(part.sql)
@@ -2955,8 +3024,12 @@ export class EngineSession {
     }
   }
 
-  /** The plan DuckDB gives for one statement, as JSON. The statement is not run. */
-  private explain(connection: DuckDBConnection, sql: string): Promise<string> {
+  /**
+   * The plan DuckDB gives for one statement, as JSON. The statement is not run. Null for one that DuckDB would
+   * have to run part of to plan it: a PIVOT that does not list the values it pivots on, wherever it stands in
+   * the statement, which DuckDB reads as several statements, the first of which finds those values.
+   */
+  private explain(connection: DuckDBConnection, sql: string): Promise<string | null> {
     // Unprofiled: under profiling_coverage = 'all' DuckDB writes a profile of an EXPLAIN too, in a file of
     // the user's. Prepared unprofiled as well, since DuckDB settles at that point whether it is profiled.
     return this.unprofiled(connection, async () => {
@@ -2965,6 +3038,8 @@ export class EngineSession {
       if (extracted.count !== 1) throw new Error('This could not be read as one statement.')
       const prepared = await extracted.prepare(0)
       try {
+        // Known once it is prepared, which runs none of them yet.
+        if (prepared.statementType === StatementType.MULTI) return null
         const rows = (await prepared.runAndReadAll()).getRowsJson() as CellValue[][]
         // Which plans come back depends on the explain_output setting.
         const row =
@@ -3190,25 +3265,58 @@ export class EngineSession {
   }
 
   /**
+   * Reads the rows a statement still has to give after its result was cut off at the row limit, and keeps none,
+   * where it must run to its end: see `droppable`. Left to closing the result, that would be done on this
+   * thread, where nothing else, a cancel least of all, can happen meanwhile. Resolves to how the result ended:
+   * a cancel ends this as it ends `emitResult`.
+   */
+  private async readRest(result: DuckDBResult, run: ActiveRun, changing: boolean): Promise<ResultOutcome> {
+    for (;;) {
+      if (run.cancelled) {
+        if (changing) return 'left'
+        run.stopped = true
+        return 'whole'
+      }
+      // One that is not streamed, as that of an EXECUTE or an INSERT ... RETURNING is not, has run to its end.
+      if (!result.isStreaming) return 'cutOff'
+      const chunk = await result.fetchChunk()
+      if (!chunk || chunk.rowCount === 0) return 'cutOff'
+    }
+  }
+
+  /**
    * The tab's connection. A new one starts in `database`; if that is not
    * attached this throws and the tab stays without a connection, so that a
-   * script never runs in a database other than the one its window shows.
+   * script never runs in a database other than the one its window shows. So it
+   * does when `file`, the file that the window knows `database` by, or null for
+   * none, is not the one attached under the name now: undefined when the window
+   * does not know. `saving` is for a save as Parquet.
    */
-  private async connectionFor(tabId: string, database?: string): Promise<DuckDBConnection> {
-    let connection = this.connections.get(tabId)
-    if (!connection) {
-      connection = await this.instance.connect()
-      if (database && !sameName(database, this.database)) {
-        try {
-          await this.switchTo(connection, database)
-        } catch {
-          connection.closeSync()
-          throw notAttached(database)
-        }
+  private async connectionFor(tabId: string, database?: string, file?: string | null, saving = false): Promise<DuckDBConnection> {
+    const existing = this.connections.get(tabId)
+    if (existing) return existing
+    const asked = database || this.database
+    const connection = await this.instance.connect()
+    try {
+      // A new connection starts in the home database, but in another one where a script has detached that.
+      const start = await this.currentDatabase(connection)
+      if (!start || !sameName(start, asked)) {
+        await this.switchTo(connection, asked).catch(() => {
+          throw notAttached(asked)
+        })
       }
-      this.connections.set(tabId, connection)
-      await this.syncDatabase(tabId, connection)
+      if (file !== undefined) {
+        const path = (await this.currentEntry(connection))?.identity.path ?? null
+        // As in `sameDatabase`: the file system is asked only where the texts differ.
+        const same = path === file || (path !== null && file !== null && samePath(path, file))
+        if (!same) throw replacedMeanwhile(asked, saving)
+      }
+    } catch (error) {
+      connection.closeSync()
+      throw error
     }
+    this.connections.set(tabId, connection)
+    await this.syncDatabase(tabId, connection)
     return connection
   }
 
@@ -3340,6 +3448,24 @@ export class EngineSession {
 
   private databaseOf(tabId: string): string {
     return this.tabDatabases.get(tabId) ?? this.database
+  }
+
+  /** The file of the database the tab went into, null for one without a file. Left out where that is not known. */
+  private fileOf(tabId: string): { file?: string | null } {
+    const identity = this.tabIdentities.get(tabId)
+    return identity ? { file: identity.path } : {}
+  }
+
+  /**
+   * Where a run leaves its tab, for the end of the run: the tab's database and that database's file. A tab
+   * without a connection, which is refused one where its database is gone or is another one now, is still
+   * where its window has it. The file that has the name now is not said then: the window would take it for
+   * its own, and the next run would go there.
+   */
+  private placeOf(request: RunRequest): { database: string; file?: string | null } {
+    const { tabId, database, file } = request
+    if (this.connections.has(tabId)) return { database: this.databaseOf(tabId), ...this.fileOf(tabId) }
+    return { database: database ?? this.database, ...(file === undefined ? {} : { file }) }
   }
 
   /**
@@ -3586,7 +3712,7 @@ export class EngineSession {
 
   private async attachedDatabases(connection: DuckDBConnection): Promise<AttachedDatabase[]> {
     const reader = await connection.runAndReadAll(
-      'SELECT database_name, database_oid, path, readonly, type, encrypted, options FROM system.main.duckdb_databases() WHERE NOT internal ORDER BY database_oid'
+      'SELECT database_name, database_oid, path, readonly, type, encrypted, options FROM system.main.duckdb_databases() WHERE NOT internal ORDER BY database_oid ASC'
     )
     return (reader.getRowsJson() as Json[][]).map(([name, oid, path, readOnly, type, encrypted, options]) => ({
       name: String(name),
@@ -3733,18 +3859,18 @@ export class EngineSession {
       `SELECT database_name, schema_name, table_name, 'table' FROM system.main.duckdb_tables() WHERE NOT internal
        UNION ALL
        SELECT database_name, schema_name, view_name, 'view' FROM system.main.duckdb_views() WHERE NOT internal
-       ORDER BY 1, 2, 3`
+       ORDER BY 1 ASC, 2 ASC, 3 ASC`
     )
     const columns = await query(
       `SELECT database_name, schema_name, table_name, column_name, data_type, is_nullable
        FROM system.main.duckdb_columns() WHERE NOT internal
-       ORDER BY database_name, schema_name, table_name, column_index`
+       ORDER BY database_name ASC, schema_name ASC, table_name ASC, column_index ASC`
     )
     // An overload is a row of its own. DuckDB lists them in no order of its own: fewest parameters first.
     const macros = await query(
       `SELECT database_name, schema_name, function_name, function_type = 'table_macro', parameters, parameter_types
        FROM system.main.duckdb_functions() WHERE NOT internal AND function_type IN ('macro', 'table_macro')
-       ORDER BY 1, 2, 3, 4, system.main.len(parameters), system.main.array_to_string(parameters, ',')`
+       ORDER BY 1 ASC, 2 ASC, 3 ASC, 4 ASC, system.main.len(parameters) ASC, system.main.array_to_string(parameters, ',') ASC`
     )
 
     const key = (...parts: CellValue[]): string => JSON.stringify(parts)

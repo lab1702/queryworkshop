@@ -155,7 +155,9 @@ describe('export', () => {
   })
 
   it('quotes column names that need it', () => {
-    expect(exportStart('csv', [column('a,b'), column('')])).toBe(BOM + '"a,b",""\n')
+    // Without the mark, as DuckDB does not read a name in quotes that comes right after it.
+    expect(exportStart('csv', [column('a,b'), column('')])).toBe('"a,b",""\n')
+    expect(exportStart('csv', [column('a'), column('a,b'), column('')])).toBe(BOM + 'a,"a,b",""\n')
   })
 
   it('writes tab-separated text', () => {

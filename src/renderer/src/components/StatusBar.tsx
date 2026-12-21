@@ -53,6 +53,8 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor }: Pr
   // A run that waits is said for as long as it waits, over news that is only for a moment. A
   // problem, such as a switch before the last one failing, is said over it until the next action.
   const shown = notice?.error || waitingFor === undefined ? notice : null
+  // All that is said can be read in the tooltip: the bar cuts off what it has no room for.
+  const whole = shown?.detail === undefined ? shown?.text : `${shown.text}\n\n${shown.detail}`
   const text = shown
     ? shown.text
     : waitingFor !== undefined
@@ -62,7 +64,7 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor }: Pr
   return (
     <div className={`status-bar status-${notice?.error ? 'error' : tab.status}`}>
       {/* Only the state is a live region: the clock and row count change too often to announce. */}
-      <span className="status-text" role="status" title={shown?.detail}>
+      <span className="status-text" role="status" title={whole}>
         {text}
       </span>
       <span className="status-spacer" />

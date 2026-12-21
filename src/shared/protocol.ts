@@ -86,6 +86,12 @@ export interface CatalogDatabase {
 
 export type RunStatus = 'ok' | 'error' | 'cancelled'
 
+/** Where a piece of a text begins: at line `line` of the text, which is line `script` of the script it was taken from. */
+export interface PieceLine {
+  line: number
+  script: number
+}
+
 export interface RunRequest {
   type: 'run'
   /** Each query tab has its own DuckDB connection, as in SSMS. */
@@ -97,6 +103,18 @@ export interface RunRequest {
    * make the tab a new connection; an existing connection keeps its own.
    */
   database?: string
+  /**
+   * The file of `database` as the page knows it, by the path the engine gave, or null for one
+   * without a file. A tab without a connection has nothing else to tell its database from another
+   * attached under the same name since, and nothing is run when the files differ. Absent when the
+   * page does not know.
+   */
+  file?: string | null
+  /**
+   * Where in the script the pieces of `sql` begin, in order, when only what was selected is run,
+   * so that messages give the script's own line numbers. Absent when `sql` is the whole script.
+   */
+  pieces?: PieceLine[]
   /**
    * `estimated`: nothing is run; each statement's plan is reported instead.
    * `actual`: the script is run as usual, and each statement's plan is
@@ -170,7 +188,7 @@ export type AdminRequest =
    * Parquet file. `runId` is what a `cancel` names. `part` is the name the file
    * is written under until it is complete. Answered with an `ExportResult`.
    */
-  | { type: 'exportParquet'; tabId: string; runId: string; source: ResultSource; path: string; part: string; database?: string }
+  | { type: 'exportParquet'; tabId: string; runId: string; source: ResultSource; path: string; part: string; database?: string; file?: string | null }
   /** Answered with the script's text. */
   | { type: 'script'; action: ScriptAction; database: string; schema: string; name: string }
   /** Answered with the script's text. A table macro and another macro may have the same name: `table` says which. */
@@ -228,7 +246,8 @@ export interface FormatResult {
 
 export type EngineRequest =
   | RunRequest
-  | { type: 'format'; requestId: string; sql: string }
+  /** `pieces` is as in a `RunRequest`. */
+  | { type: 'format'; requestId: string; sql: string; pieces?: PieceLine[] }
   | (AdminRequest & { requestId: string })
   | { type: 'cancel'; tabId: string; runId: string }
   | { type: 'closeTab'; tabId: string }
@@ -250,12 +269,14 @@ export type RunEvent =
   | (RunScoped & { type: 'resultEnd'; resultId: number; rowCount: number; truncated: boolean; partial?: boolean })
   | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string })
   | (RunScoped & { type: 'plan'; planId: number; plan: QueryPlan })
-  /** `database` is the tab's current database once the run is over; a script may have changed it. */
   /**
+   * `database` is the tab's current database once the run is over; a script may have changed it.
+   * `file` is that database's file, or null for one without; absent where the engine could not say.
+   *
    * `transaction` is true when the run left the tab inside a transaction: there is work that is
    * neither committed nor rolled back, and closing the tab or the app will lose it.
    */
-  | (RunScoped & { type: 'runEnd'; status: RunStatus; elapsedMs: number; database: string; transaction?: boolean })
+  | (RunScoped & { type: 'runEnd'; status: RunStatus; elapsedMs: number; database: string; file?: string | null; transaction?: boolean })
 
 export type EngineEvent =
   | RunEvent
@@ -273,7 +294,7 @@ export type EngineEvent =
    * that a reload interrupted may have moved its window with USE, and the page before it was
    * the one to be told at the end of that run.
    */
-  | { type: 'tabDatabases'; databases: { tabId: string; database: string }[] }
+  | { type: 'tabDatabases'; databases: { tabId: string; database: string; file?: string | null }[] }
   | { type: 'fatal'; text: string }
   | { type: 'catalog'; catalog: CatalogDatabase[] }
   | ({ type: 'formatted'; requestId: string } & FormatResult)
@@ -350,6 +371,7 @@ export type AppCommand =
   | 'clearRecent'
   | 'estimatedPlan'
   | 'toggleActualPlan'
+  | 'selectAll'
 
 /** The window's colours. The page reads which is on from `prefers-color-scheme`. */
 export type Theme = 'light' | 'dark'

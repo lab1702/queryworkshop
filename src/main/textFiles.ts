@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path'
 import type { FileHandle } from 'node:fs/promises'
 import { sameStamp } from '../shared/protocol'
 import type { FileStamp, TextEncoding, TextFile, WriteOutcome } from '../shared/protocol'
+import { followLinks } from './paths'
 
 /** A script larger than this is not opened: the editor is not made for it. */
 export const MAX_TEXT_FILE_BYTES = 64 * 1024 * 1024
@@ -180,23 +181,38 @@ async function restoreBytes(file: FileHandle, original: Uint8Array): Promise<boo
   }
 }
 
-/** Removes a file a failed write made. True if it is gone, also when something else removed it first. */
-async function removeMade(path: string): Promise<boolean> {
+/** Removes a file, or finds that something else removed it first. Throws if it may still be there. */
+export async function removeFile(path: string): Promise<void> {
   try {
     await unlink(path)
-    return true
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     // Not there is also the answer for a file whose folder cannot be reached, as when a USB drive
-    // has been pulled out and its mount point has gone, or, on Windows, its drive letter. The
-    // file is then still on the drive with part of the text, so it is gone only if its folder is there.
-    try {
-      await stat(dirname(path))
-      return true
-    } catch {
-      return false
-    }
+    // has been pulled out and its mount point has gone, or, on Windows, its drive letter. The file
+    // is then still on the drive with what was written to it, so it is gone only if its folder is there.
+    await stat(dirname(path)).catch(() => {
+      throw error
+    })
   }
+}
+
+/** Removes a file a failed write made. True if it is gone, also when something else removed it first. */
+function removeMade(path: string): Promise<boolean> {
+  return removeFile(path).then(
+    () => true,
+    () => false
+  )
+}
+
+/** A refusal to open or change a file in plain words, for the ways there are to be refused. Any other error as it is. */
+export function plainRefusal(error: unknown): unknown {
+  const code = (error as NodeJS.ErrnoException | null)?.code
+  // What Windows answers for a file another program has open and lets nobody else write, as Excel does.
+  if (code === 'EBUSY') return new Error('The file is open in another program, which does not let it be changed.')
+  if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+    return new Error('The file is read-only, or you do not have permission to change it.')
+  }
+  return error
 }
 
 /**
@@ -218,7 +234,8 @@ const halfWritten = new Map<string, FileStamp>()
  * With `expected`, how the file looked when the text was last read from it or
  * written to it, a file that looks different now is left alone: another
  * program has changed it, and the answer says that nothing was written. A file
- * that is gone has nothing in it to lose and is written again.
+ * that is gone has nothing in it to lose and is written again; where the name is
+ * a link to it, it is made where the link leads, and the link stays.
  *
  * What the file held is kept while it is written. A write that fails part-way
  * puts it back, so the file is not left with the start of the new text and the
@@ -252,16 +269,16 @@ export async function writeTextFile(
   const bytes = encodeText(text, encoding)
   let file: FileHandle
   let existing = true
+  /** The file this write makes, if it makes one. */
+  let made = path
   try {
     file = await open(path, 'r+')
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === 'ENOENT') {
-      file = await open(path, 'wx')
-      existing = false
-    } else if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
-      throw new Error('The file is read-only, or you do not have permission to change it.')
-    } else throw error
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw plainRefusal(error)
+    // Asked to make a file under the name of a link, the system says the name is taken.
+    made = followLinks(path)
+    file = await open(made, 'wx')
+    existing = false
   }
   const key = resolve(path)
   let stamp: FileStamp
@@ -312,7 +329,7 @@ export async function writeTextFile(
       // save to the same path in the moment since, as Save As from a second window, could have
       // written to it too, and what that save wrote would go with it; two saves of one missing file
       // at once are not looked for.
-      if (!existing) putBack = await removeMade(path)
+      if (!existing) putBack = await removeMade(made)
       const left = await fileStamp(path)
       if (left) halfWritten.set(key, left)
       else halfWritten.delete(key)

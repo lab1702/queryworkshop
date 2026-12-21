@@ -204,13 +204,13 @@ describe('a database file the app is given to open', () => {
     expect(recentAttachMode(false, true)).toBe('readOnly')
     expect(recentAttachMode(false, false)).toBe('open')
     expect(appSource).toMatch(/onOpenRecent\(\(path, launched\) => \{/)
-    expect(appSource).toMatch(/attachDatabase\(path, recentAttachMode\(launched, recentReadOnly\(path\)\), launched\)/)
+    expect(appSource).toMatch(/attachDatabase\(path, recentAttachMode\(launched, recentReadOnly\(path\)\), request, launched\)/)
   })
 })
 
 describe('an empty script', () => {
   it('is known by the blanks DuckDB skips, not by JavaScript trim()', () => {
-    expect(appSource).toContain("if (trimBlanks(sql) === '') return")
-    expect(appSource).not.toMatch(/sql\.trim\(\) === ''/)
+    expect(appSource).toContain("trimBlanks(script.sql) === '') return")
+    expect(appSource).not.toMatch(/\.trim\(\) === ''/)
   })
 })

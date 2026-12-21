@@ -635,7 +635,7 @@ describe('EngineSession.run', () => {
   it('says which database a window was left in by a script that cancelAll stopped after its USE', async () => {
     const target = await open()
     await run(target, "attach ':memory:' as other")
-    expect(target.tabDatabaseList()).toEqual([{ tabId: 'tab', database: 'memory' }])
+    expect(target.tabDatabaseList()).toEqual([{ tabId: 'tab', database: 'memory', file: null }])
     const events: RunEvent[] = []
     const running = target.run(
       { type: 'run', tabId: 'tab', runId: 'slow', sql: 'use other; select count(*) from range(10000000000) t(i) where i % 7 = 3', database: 'memory' },
@@ -645,7 +645,7 @@ describe('EngineSession.run', () => {
     target.cancelAll()
     await running
     // What a page that connects now is told, so that its next run is sent for the database the window is in.
-    expect(target.tabDatabaseList()).toEqual([{ tabId: 'tab', database: 'other' }])
+    expect(target.tabDatabaseList()).toEqual([{ tabId: 'tab', database: 'other', file: null }])
     const next: RunEvent[] = []
     await target.run({ type: 'run', tabId: 'tab', runId: 'next', sql: 'select 1', database: 'other' }, (event) => next.push(event))
     expect(end(next)).toMatchObject({ status: 'ok', database: 'other' })
@@ -1055,11 +1055,16 @@ describe('EngineSession.exportParquet', () => {
     const events = await run(target, sql)
     expect(ofType(events, 'resultEnd')[0]).toMatchObject({ rowCount: 5, truncated: true })
     const source = ofType(events, 'resultStart')[0].source!
-    expect(await save(target, source.sql, 'all.parquet', 'tab', source.context)).toEqual({ rows: 1000, cancelled: false })
+    expect(await save(target, source.sql, 'all.parquet', 'tab', source.context)).toEqual({
+      rows: 1000,
+      cancelled: false,
+      // Parquet's own INTERVAL has no digits below a millisecond.
+      retyped: [{ column: 'i', from: 'INTERVAL', to: 'VARCHAR' }]
+    })
     expect(readdirSync(dir)).toEqual(['all.parquet'])
     expect(await read(target, `select count(*), sum(d)::varchar from ${quoted('all.parquet')}`)).toEqual([['1000', '499500.00']])
     expect(await read(target, `select typeof(x), typeof(d), typeof(l), typeof(s), typeof(m), typeof(i) from ${quoted('all.parquet')} limit 1`)).toEqual([
-      ['BIGINT', 'DECIMAL(10,2)', 'BIGINT[]', 'STRUCT(k BIGINT)', 'MAP(BIGINT, VARCHAR)', 'INTERVAL']
+      ['BIGINT', 'DECIMAL(10,2)', 'BIGINT[]', 'STRUCT(k BIGINT)', 'MAP(BIGINT, VARCHAR)', 'VARCHAR']
     ])
   })
 

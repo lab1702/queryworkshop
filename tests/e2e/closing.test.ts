@@ -9,7 +9,7 @@
  * one to stumble over. What the tests do share is on disk: the first one makes
  * the database and writes the rows that the later ones count.
  */
-import { existsSync, mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
@@ -199,5 +199,40 @@ describe('closing the app', () => {
     expect(await asked()).toEqual([question, question, question])
     void releaseAnswers().catch(() => undefined)
     await exited
+  })
+
+  it('is not held up by a results file on a drive that has stopped answering', async () => {
+    await launch(1)
+    await runScript('select 1 as a')
+    // From here a write to a file has no answer until the test gives one, as on a network drive that is gone.
+    await app.evaluate(async ({ dialog }, path) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath: path })
+      const state = globalThis as Asked & { answer?: () => void }
+      const answered = new Promise<void>((done) => (state.answer = done))
+      const files = process.getBuiltinModule('node:fs/promises')
+      const open = files.open
+      files.open = async (...args) => {
+        const file = await open(...args)
+        const [write, close] = [file.write.bind(file), file.close.bind(file)]
+        let writing: Promise<unknown> = Promise.resolve()
+        file.write = ((...what: Parameters<typeof write>) => (writing = answered.then(() => write(...what)))) as unknown as typeof file.write
+        // A file is closed only once what is being written to it has been.
+        file.close = () => writing.then(close, close)
+        return file
+      }
+    }, join(dataDir, 'results.csv'))
+    await page.locator('.grid-row .grid-cell').first().click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Save Results As…' }).click()
+    await expect.poll(() => readdirSync(dataDir).filter((name) => name.endsWith('.part')).length).toBe(1)
+
+    // The answer is Close Anyway. The window used to stay up, and the engine to go on, until the drive answered.
+    quit()
+    await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible())).toBe(false)
+    await expect
+      .poll(() => app.evaluate(({ app }) => app.getAppMetrics().some((metric) => metric.name === 'Querywright Engine')))
+      .toBe(false)
+    void app.evaluate(() => (globalThis as { answer?: () => void }).answer?.()).catch(() => undefined)
+    await exited
+    expect(readdirSync(dataDir).filter((name) => name.startsWith('results'))).toEqual([])
   })
 })

@@ -200,8 +200,9 @@ describe('the database switches of a query window', () => {
 
 describe('every move of a query window to another database', () => {
   it('goes through the switches, the dropdown and a database file just opened alike', () => {
-    const using = part(/const useTabDatabase = [\s\S]*?\n {4}\}\)\n/)
-    expect(using).toMatch(/switches\.current\.begin\(tabId, database, async \(\) => \{/)
+    const using = part(/const useTabDatabase = [\s\S]*?\n {2}\}\n/)
+    // With the mark of the request a file was opened for, when it is for one.
+    expect(using).toMatch(/return switches\.current\.begin\(tabId, database, send, opened\?\.mark\)/)
     expect(using).toMatch(/engine\.request<string>\(\{ type: 'useDatabase', tabId, database \}\)/)
     expect(appSource.match(/type: 'useDatabase'/g)).toHaveLength(1)
     const switching = part(/const switchDatabase = useCallback\([\s\S]*?\n {2}\)\n/)
@@ -209,7 +210,7 @@ describe('every move of a query window to another database', () => {
     // Only one that failed is said: not one never sent because the window was closed first.
     expect(switching).toMatch(/if \('error' in result\) failed\(`Could not switch to "\$\{database\}"`, result\.error\)/)
     const attaching = part(/const attachDatabase = useCallback\([\s\S]*?\n {2}\)\n/)
-    expect(attaching).toMatch(/await useTabDatabase\(tab\.id, result\.name\)/)
+    expect(attaching).toMatch(/await useTabDatabase\(tab\.id, result\.name, \{ file: result\.path, mark \}\)/)
   })
 
   it('shows the database chosen in the dropdown while it is pending, which stays open to the keys', () => {
@@ -226,13 +227,13 @@ describe('F5 or Ctrl+L just after a database is chosen', () => {
   const running = part(/case 'execute':\n\s*case 'estimatedPlan': \{[\s\S]*?\n {8}\}\n/)
 
   it('runs at once when no switch is pending', () => {
-    expect(running).toMatch(/if \(!switches\.current\.pending\(tab\.id\)\) \{\s*startRun\(tab, sql, plan, tab\.database\)\s*break\s*\}/)
+    expect(running).toMatch(/if \(!switches\.current\.pending\(tab\.id\)\) \{\s*startRun\(tab, script, plan, tab\.database\)\s*break\s*\}/)
   })
 
   it('waits for the switches, then runs the text it was given where the window ended up', () => {
-    expect(running).toMatch(/const sql = editorRef\.current\?\.getRunText\(\) \?\? ''[\s\S]*switches\.current\.settled\(tab\.id\)\.then\(/)
+    expect(running).toMatch(/const script = editorRef\.current\?\.getRunText\(\)[\s\S]*switches\.current\.settled\(tab\.id\)\.then\(/)
     expect(running).toMatch(/const now = stateRef\.current\.tabs\.find\(\(t\) => t\.id === tab\.id\)/)
-    expect(running).toMatch(/startRun\(now, sql, plan, name \?\? now\.database\)/)
+    expect(running).toMatch(/startRun\(now, script, plan, name \?\? now\.database\)/)
   })
 
   it('has the status bar say it waits for as long as it does, and not by a notice that goes', () => {
@@ -263,7 +264,7 @@ describe('F5 or Ctrl+L just after a database is chosen', () => {
   it('is the only way a run is sent in a window that already is, with the database it is given', () => {
     // The other run is of a new window, made with the database it is to run in.
     expect(appSource.match(/engine\.send\(\{ type: 'run'/g)).toHaveLength(2)
-    expect(part(/const startRun = [\s\S]*?\n {2}\}\n/)).toMatch(/engine\.send\(\{ type: 'run', tabId: tab\.id, runId, sql, database, plan \}\)/)
+    expect(part(/const startRun = [\s\S]*?\n {2}\}\n/)).toMatch(/engine\.send\(\{ type: 'run', tabId: tab\.id, runId, sql, database, file, pieces, plan \}\)/)
     expect(part(/const openQueryWindow = useCallback\([\s\S]*?\n {2}\}, \[\]\)/)).toMatch(/dispatch\(\{ type: 'newTab', id, database \}\)/)
     expect(appSource).not.toMatch(/database: tab\.database/)
   })

@@ -19,7 +19,7 @@ const folder = (): string => {
 
 /** The list of unfinished files as it is on disk, or null if there is none. */
 const listed = (path: string): string[] | null =>
-  existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as string[]) : null
+  existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as [string][]).map(([part]) => part) : null
 
 const source = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8')
 
@@ -130,7 +130,7 @@ describe('the list of unfinished files', () => {
 
     const part = files.expectEnginePart(join(out, 'results.parquet'), {})
     expect(listed(list)).toEqual([part])
-    files.enginePartDone(part)
+    await files.enginePartDone(part)
     expect(listed(list)).toBeNull()
 
     const lost = files.expectEnginePart(join(out, 'lost.parquet'))

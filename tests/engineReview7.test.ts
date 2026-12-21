@@ -70,7 +70,7 @@ describe('a USE that waits for another admin task', () => {
     session.closeTab('other')
     release()
     expect(await used).toBe('memory')
-    expect(session.tabDatabaseList()).toEqual([{ tabId: 'open', database: 'memory' }])
+    expect(session.tabDatabaseList()).toEqual([{ tabId: 'open', database: 'memory', file: null }])
   })
 })
 
