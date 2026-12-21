@@ -94,8 +94,9 @@ describe('dropping files', () => {
     await dropFiles([file('people.csv'), file('notes.txt'), file('events.jsonl')], 120, 300)
     await status(/Cannot open "notes.txt"/)
     expect(await tabCount()).toBe(before + 1)
+    // The notice comes with the new window, before the editor has drawn its text.
+    await expect.poll(editorText).toContain('read_csv(')
     const text = await editorText()
-    expect(text).toContain('read_csv(')
     expect(text).toContain('read_json(')
     expect(text).not.toContain('notes.txt')
     await page.locator('.grid').nth(1).waitFor()
