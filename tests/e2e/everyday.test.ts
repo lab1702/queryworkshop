@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp } from './app'
+import { START_OF_SCRIPT, closeAndRemove, launchApp } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -83,7 +83,7 @@ describe('an error', () => {
     expect(await messages().innerText()).toContain('LINE 4: from nosuch')
     // The script has changed since: the line it goes to is still the one that is wrong.
     await page.locator('.monaco-editor').first().click()
-    await page.keyboard.press('ControlOrMeta+Home')
+    await page.keyboard.press(START_OF_SCRIPT)
     await page.keyboard.insertText('-- zero\n')
     await messages().getByRole('link', { name: 'LINE 4' }).click()
     await page.keyboard.insertText('really_')
@@ -140,7 +140,7 @@ describe('the Edit menu', () => {
 
   it('shows where it has deleted a selection that began out of view', async () => {
     await type(Array.from({ length: 200 }, (_, i) => `select ${i + 1};`).join('\n'))
-    await page.keyboard.press('ControlOrMeta+Home')
+    await page.keyboard.press(START_OF_SCRIPT)
     for (let line = 0; line < 60; line++) await page.keyboard.press('Shift+ArrowDown')
     await editMenu('Delete')
     await expect.poll(async () => (await editorText()).split('\n')[0]).toBe('select 61;')
