@@ -121,7 +121,8 @@ query, press F5 and read the grid.
 - F5 or Ctrl+E runs the selection, or the whole script when nothing is selected. Running or cancelling
   from the toolbar leaves the keyboard in the editor
 - Multi-statement scripts with one grid per result set; `GO` is accepted as a batch separator,
-  and an error in a batch names the line of the script the batch starts at, also when only a selection is run.
+  and an error in a batch names the line of the script the batch starts at, also when only a
+  selection is run. A query that also changes data, in its `WITH`, shows its rows as any other does.
   A `COMMIT` of a transaction that has failed is reported as the rollback DuckDB makes of it, and
   the script stops there. The results, the messages and the plans come back scrolled as they were left
   when you have looked at another tab of the pane or at another query window

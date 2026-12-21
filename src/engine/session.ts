@@ -469,6 +469,19 @@ function droppable(type: StatementType, text: string | undefined): boolean {
 }
 
 /**
+ * Whether a result that DuckDB says is of changed rows has a query's own rows. It says so of a query whose
+ * first changing WITH has no RETURNING, as `WITH gone AS (DELETE FROM t) SELECT x FROM sales`, and of an EXECUTE
+ * of one. What it changed is not counted then: the rows are the query's, all of them there, and the change is made.
+ * An EXECUTE is told by its columns, as DuckDB does not say of what it is: a count is one BIGINT called Count.
+ */
+function queryThatChanged(type: StatementType, result: DuckDBResult): boolean {
+  if (result.returnType !== ResultReturnType.CHANGED_ROWS) return false
+  if (type === StatementType.SELECT) return true
+  if (type !== StatementType.EXECUTE) return false
+  return !(result.columnCount === 1 && result.columnName(0) === 'Count' && result.columnTypeId(0) === DuckDBTypeId.BIGINT)
+}
+
+/**
  * Whether a statement of a query window's own may put another database under `database`, the name of the one
  * the window is in, and leave the window in it. Only an ATTACH OR REPLACE of that name can: an ATTACH of a name
  * that is taken fails, or does nothing IF NOT EXISTS, and DuckDB will not DETACH a connection's own database.
@@ -1716,12 +1729,16 @@ export class EngineSession {
             const drop = droppable(prepared.statementType, text)
             // Whether the rows of a result were arriving when DuckDB failed to write the profile.
             let reading = false
+            // Whether what the statement changes was changed before its first row came.
+            let made = changing
             if (result !== null) {
               // Read first: once DuckDB has failed it, a result says it is of no kind at all.
-              const query = result.returnType === ResultReturnType.QUERY_RESULT
+              const changed = queryThatChanged(prepared.statementType, result)
+              const query = changed || result.returnType === ResultReturnType.QUERY_RESULT
+              made = changing || changed
               try {
-                outcome = await this.emitResult(result, run, scope, nextResultId, emit, info, { source, zone, changing })
-                if (outcome === 'cutOff' && !drop) outcome = await this.readRest(result, run, changing)
+                outcome = await this.emitResult(result, run, scope, nextResultId, emit, info, { source, zone, query, changing: made })
+                if (outcome === 'cutOff' && !drop) outcome = await this.readRest(result, run, made)
               } catch (error) {
                 if (!this.profileUnwritten(tabId, error)) throw error
                 unwritten = error
@@ -1732,7 +1749,7 @@ export class EngineSession {
                 // else can happen meanwhile. Interrupted, it is closed at once. Not a statement that changes data,
                 // whose change closing the result commits. The same goes for a query cut off at the row limit, whose rows
                 // to come nobody will see: outside of a fetch, the interrupt does an open transaction no harm.
-                if ((run.cancelled && !changing) || (outcome === 'cutOff' && drop)) connection.interrupt()
+                if ((run.cancelled && !made) || (outcome === 'cutOff' && drop)) connection.interrupt()
                 // An unread streaming result blocks its connection until closed.
                 result.closeSync()
               }
@@ -3186,7 +3203,7 @@ export class EngineSession {
   /**
    * Sends one result, and resolves to how that ended. `zone` is the time zone
    * of the connection, for a result with a TIMESTAMPTZ in it. `changing` says
-   * that the statement changes data, and these are the rows it returns of that.
+   * that the statement changes data, and has done so by now; `query` that it has rows to show, and not only a count.
    */
   private async emitResult(
     result: DuckDBResult,
@@ -3195,13 +3212,12 @@ export class EngineSession {
     resultId: number,
     emit: Emit,
     info: (text: string) => void,
-    { source, zone, changing }: { source?: ResultSource; zone: string | null; changing: boolean }
+    { source, zone, query, changing }: { source?: ResultSource; zone: string | null; query: boolean; changing: boolean }
   ): Promise<ResultOutcome> {
-    if (result.returnType === ResultReturnType.CHANGED_ROWS) {
-      info(`(${plural(result.rowsChanged, 'row')} affected)`)
+    if (!query) {
+      if (result.returnType === ResultReturnType.CHANGED_ROWS) info(`(${plural(result.rowsChanged, 'row')} affected)`)
       return 'whole'
     }
-    if (result.returnType !== ResultReturnType.QUERY_RESULT) return 'whole'
 
     const names = result.columnNames()
     const types = result.columnTypes()
