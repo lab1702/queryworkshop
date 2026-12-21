@@ -1,5 +1,5 @@
 /** What makes writing and running queries smooth, in the real app: going to an error, the Edit menu, grids and tabs. */
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
@@ -57,7 +57,8 @@ async function cutShort(start: string): Promise<string[]> {
 
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
-  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-everyday-'))
+  // By its full name, as the app shows it: the temporary folder can be a link, or a short name on Windows.
+  dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-everyday-')))
   app = await launchApp({
     args: [root],
     cwd: root,
