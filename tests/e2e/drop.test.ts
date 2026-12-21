@@ -164,6 +164,19 @@ describe('dropping files', () => {
     expect(await tabCount()).toBe(before + 1)
   })
 
+  it('takes a file let go just as it comes over another part of the window', async () => {
+    // The browser asks once more as the file is let go. Over an element it had not asked about yet, it
+    // asks with a dragenter alone, and there is no drop unless that is answered. The editor drawing
+    // itself anew under a pointer held still makes for a new element too.
+    writeFileSync(file('moved.sql'), 'select 4 as four;\n')
+    const before = await tabCount()
+    await drag('dragEnter', [file('moved.sql')], 600, 200)
+    await drag('dragOver', [file('moved.sql')], 600, 200)
+    await drag('drop', [file('moved.sql')], 100, 300)
+    await expect.poll(activeTitle).toBe('moved.sql')
+    expect(await tabCount()).toBe(before + 1)
+  })
+
   it('opens the script and previews the data file of one drop', async () => {
     const before = await tabCount()
     await dropFiles([file('other.sql'), file('people.csv')])

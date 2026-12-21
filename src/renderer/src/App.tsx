@@ -1224,6 +1224,9 @@ export function App() {
   const [dropping, setDropping] = useState(false)
   useEffect(() => {
     const hasFiles = (event: DragEvent): boolean => event.dataTransfer?.types.includes('Files') ?? false
+    // Said on dragenter too. The browser sends that alone when what is under the pointer has changed,
+    // be it that the pointer moved or that the editor drew itself anew, and files let go right then
+    // are dropped only if it was answered: with dragover alone, such a drop was lost without a word.
     const onDragOver = (event: DragEvent): void => {
       if (!hasFiles(event)) return
       event.preventDefault()
@@ -1245,10 +1248,12 @@ export function App() {
       if (paths.length > 0) void openFiles(paths)
       else dispatch({ type: 'notice', notice: { text: 'Only files on this computer can be dropped here.', error: true } })
     }
+    window.addEventListener('dragenter', onDragOver, true)
     window.addEventListener('dragover', onDragOver, true)
     window.addEventListener('dragleave', onDragLeave, true)
     window.addEventListener('drop', onDrop, true)
     return () => {
+      window.removeEventListener('dragenter', onDragOver, true)
       window.removeEventListener('dragover', onDragOver, true)
       window.removeEventListener('dragleave', onDragLeave, true)
       window.removeEventListener('drop', onDrop, true)
