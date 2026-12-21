@@ -12,3 +12,8 @@ export function foldName(name: string): string {
 export function sameName(a: string, b: string): boolean {
   return foldName(a) === foldName(b)
 }
+
+/** A name as SQL has it in double quotes, whatever characters are in it. */
+export function quotedName(name: string): string {
+  return `"${name.replaceAll('"', '""')}"`
+}

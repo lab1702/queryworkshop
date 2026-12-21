@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -330,6 +330,30 @@ describe('detach', () => {
     other.close()
   })
 
+  it('deletes the file too when asked, but only of a database with nothing in it', async () => {
+    for (const made of ['table x(i int)', 'view x as select 1', 'sequence x', "type x as enum ('a')", 'macro x() as 1', 'macro x() as table select 1', 'schema x']) {
+      expect((await run(`use sales; create ${made}; use memory`)).end.status).toBe('ok')
+      await expect(session.detach('sales', file('sales.duckdb')), made).rejects.toThrow(/not empty/)
+      expect(existsSync(file('sales.duckdb')), made).toBe(true)
+      const kind = made.split(' ')[0] + (made.includes('as table') ? ' table' : '')
+      expect((await run(`drop ${kind} sales.${kind === 'schema' ? 'x' : 'main.x'}`)).end.status, made).toBe('ok')
+    }
+    await expect(session.detach('memory', file('sales.duckdb'))).rejects.toThrow()
+    expect(await session.detach('sales', file('sales.duckdb'))).toBeUndefined()
+    expect(await names()).toEqual(['memory'])
+    expect(existsSync(file('sales.duckdb'))).toBe(false)
+    expect(existsSync(file('sales.duckdb.wal'))).toBe(false)
+  })
+
+  it('deletes no other file that has been attached under the name since', async () => {
+    await session.detach('sales')
+    await session.attach({ path: file('mine.duckdb'), readOnly: false, create: true, alias: 'sales' })
+    await expect(session.detach('sales', file('sales.duckdb'))).rejects.toThrow(/no longer/)
+    expect(await names()).toEqual(['memory', 'sales'])
+    expect(existsSync(file('mine.duckdb'))).toBe(true)
+    expect(existsSync(file('sales.duckdb'))).toBe(true)
+  })
+
   it('refuses while a tab on the database is running, and leaves everything as it was', async () => {
     await session.useDatabase('busy', 'sales')
     const running = await startSlowQuery('busy')
@@ -586,6 +610,7 @@ describe('a database with macros named like the functions Query Workshop asks wi
     const source = events.flatMap((event) => (event.type === 'resultStart' ? [event.source] : []))[0]
     expect(source).toEqual({
       sql: "select nextval('sq') as v",
+      changes: true,
       context: 'hostile.main',
       timeZone: expect.any(String),
       settings: expect.any(String),

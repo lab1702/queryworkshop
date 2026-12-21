@@ -72,6 +72,41 @@ describe('Dark Mode', () => {
     expect(toolbar!.x + toolbar!.width - (button!.x + button!.width)).toBeLessThan(16)
   })
 
+  it("gives the editor's right-click menu a background and text that can be read on it, light and dark", async () => {
+    /** How light a colour is, from 0 to 1; null for one that is transparent. */
+    const lightness = (color: string): number | null => {
+      const [red, green, blue, alpha = 1] = color.match(/[\d.]+/g)!.map(Number)
+      return alpha === 0 ? null : (red + green + blue) / 3 / 255
+    }
+    const colours = async (): Promise<{ background: number | null; text: number | null }> => {
+      await page.locator('.monaco-editor .view-lines').first().click({ button: 'right' })
+      const item = page.locator('.monaco-menu .action-label', { hasText: 'Paste' })
+      await item.waitFor()
+      const found = await item.evaluate((element) => {
+        // What is behind the text: the first thing around it, within the menu, that has a colour.
+        let background = 'rgba(0, 0, 0, 0)'
+        for (let around: Element | null = element; around && background === 'rgba(0, 0, 0, 0)'; around = around.parentElement) {
+          background = getComputedStyle(around).backgroundColor
+        }
+        return { background, text: getComputedStyle(element).color }
+      })
+      await page.keyboard.press('Escape')
+      await item.waitFor({ state: 'detached' })
+      return { background: lightness(found.background), text: lightness(found.text) }
+    }
+    const light = await colours()
+    expect(light.background).toBeGreaterThan(0.8)
+    expect(light.text).toBeLessThan(0.5)
+    await toggle().click()
+    await expect.poll(looks).toEqual(DARK)
+    const dark = await colours()
+    expect(dark.background).toBeLessThan(0.3)
+    expect(dark.background).not.toBeNull()
+    expect(dark.text).toBeGreaterThan(0.6)
+    await toggle().click()
+    await expect.poll(looks).toEqual(LIGHT)
+  })
+
   it('turns the window, the editor and the menu dark from the button, and back', async () => {
     await toggle().click()
     await expect.poll(looks).toEqual(DARK)

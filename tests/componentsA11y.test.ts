@@ -170,6 +170,7 @@ describe('the row of Object Explorer that Tab stops at', () => {
     detach: never,
     setReadOnly: never,
     newQuery: never,
+    saveToFile: never,
     script: never,
     scriptMacro: never,
     retry: never,

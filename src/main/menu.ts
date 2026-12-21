@@ -111,6 +111,7 @@ export function installMenu(
         command('&Save', 'saveFile', 'CmdOrCtrl+S'),
         command('Save &As…', 'saveFileAs', 'CmdOrCtrl+Shift+S'),
         command('&Close Query', 'closeQuery', CLOSE_QUERY_KEY),
+        command('Reopen C&losed Query', 'reopenQuery', 'CmdOrCtrl+Shift+T'),
         { type: 'separator' },
         command('Open Data&base…', 'openDatabase'),
         // Not R, which is Open Recent's: every item of a menu has a letter of its own.

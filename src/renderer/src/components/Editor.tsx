@@ -516,5 +516,7 @@ export function Editor(props: Props) {
     keepUnkept()
   }, [tabIds])
 
-  return <div className="editor-host" ref={hostRef} />
+  // Monaco gives its colours to elements of this class of its own. Its right-click menu is put here, beside
+  // the editor and not in it (`fixedOverflowWidgets`), and without them has no background and black text.
+  return <div className="editor-host monaco-component" ref={hostRef} />
 }

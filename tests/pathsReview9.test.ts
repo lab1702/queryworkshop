@@ -79,7 +79,7 @@ describe('a script in the page', () => {
   const openScript = /const openScript = useCallback[\s\S]*?\n {2}\}, \[\]\)/.exec(app)?.[0] ?? ''
 
   it('is looked for among the open windows again by the path it was read by', () => {
-    expect(openScript).toMatch(/const path = file\.path \?\? given\s+if \(keyOf\(path\) !== key\) \{\s+if \(openIn\(path\) \|\| opening\.current\.has\(keyOf\(path\)\)\) return null/)
+    expect(openScript).toMatch(/const path = file\.path \?\? given\s+if \(keyOf\(path\) !== key\) \{\s+if \(openIn\(path\) \|\| opening\.current\.has\(keyOf\(path\)\)\) return beingOpened\(\)/)
     expect(openScript).toMatch(/openedFile\(path, file\)/)
     expect(openScript).toMatch(/noteScript\(given, path\)/)
   })

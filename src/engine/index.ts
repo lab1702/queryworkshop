@@ -162,7 +162,7 @@ async function handle(request: EngineRequest): Promise<void> {
       await openingOrClosing(reply(request.requestId, () => session.attach(request), session))
       break
     case 'detach':
-      await openingOrClosing(reply(request.requestId, () => session.detach(request.name), session))
+      await openingOrClosing(reply(request.requestId, () => session.detach(request.name, request.discard), session))
       break
     case 'setReadOnly':
       await openingOrClosing(reply(request.requestId, () => session.setReadOnly(request.name, request.readOnly), session))

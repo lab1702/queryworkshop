@@ -5,20 +5,34 @@
 import type { PlanNode, QueryPlan } from './protocol'
 import { dollarTagAt, isBlank, isWordChar, lineCommentEnd, trimBlanks, trimBlanksStart } from './tokens'
 
+/** One statement of a batch, and where in the batch its text begins. */
+export interface StatementPiece {
+  text: string
+  start: number
+}
+
+/** The text of each statement of a batch: see `statementPieces`. */
+export function splitStatements(sql: string): string[] {
+  return statementPieces(sql).map((piece) => piece.text)
+}
+
 /**
  * Splits a batch into its statements, at the semicolons that are not inside a
  * string, quoted name or comment. Pieces with nothing in them but comments are
  * dropped. It follows DuckDB's rules closely, but whoever uses a piece must
  * still check that DuckDB sees one statement in it.
  */
-export function splitStatements(sql: string): string[] {
-  const statements: string[] = []
+export function statementPieces(sql: string): StatementPiece[] {
+  const statements: StatementPiece[] = []
   const length = sql.length
   let start = 0
   let hasToken = false
   let i = 0
   const flush = (end: number): void => {
-    if (hasToken) statements.push(trimBlanks(sql.slice(start, end)))
+    if (hasToken) {
+      const piece = sql.slice(start, end)
+      statements.push({ text: trimBlanks(piece), start: start + piece.length - trimBlanksStart(piece).length })
+    }
     start = end + 1
     hasToken = false
   }
@@ -43,7 +57,8 @@ export function splitStatements(sql: string): string[] {
           i += 2
         } else i++
       }
-    } else if (ch === "'" || ch === '"') {
+    } else if (ch === "'" || ch === '"' || ch === '`') {
+      // DuckDB takes a name in backticks too.
       // In E'...' a backslash takes the next character with it. Only when the E is a word of its own:
       // after `äe` the quote starts a plain string, as it does for DuckDB, which takes a letter outside
       // ASCII for a letter of the name.

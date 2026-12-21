@@ -328,6 +328,9 @@ describe('Query Workshop', () => {
     await replaceScript('select * from range(200001)')
     await page.keyboard.press('F5')
     await page.locator('.status-bar', { hasText: 'Query executed successfully.' }).waitFor()
+    // Before it is saved too: where its rows are looked at, and where they are counted.
+    await page.locator('.status-bar', { hasText: '200,000+ rows (cut off)' }).waitFor()
+    expect(await page.locator('.result-cut-off').innerText()).toContain('only the first 200,000 rows are here')
     await page.locator('.grid-row .grid-cell').first().click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Save Results As…' }).click()
     const text = page.locator('.status-text', { hasText: 'Saved the first 200,000 rows to' })

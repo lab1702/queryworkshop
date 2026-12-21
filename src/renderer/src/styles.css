@@ -553,6 +553,7 @@ button {
 .result-slot {
   flex: none;
   display: flex;
+  flex-direction: column;
   min-height: 0;
   border-bottom: 3px solid var(--chrome-dark);
 }
@@ -560,6 +561,15 @@ button {
 .results-body.is-single .result-slot {
   flex: 1;
   border-bottom: none;
+}
+
+/* Under a grid that does not have all of its result's rows. */
+.result-cut-off {
+  flex: none;
+  padding: 3px 10px;
+  background: var(--status-running);
+  border-top: 1px solid var(--status-border);
+  user-select: text;
 }
 
 .results-empty {
@@ -773,6 +783,7 @@ button {
 .grid {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   overflow: auto;
   position: relative;
   font-variant-numeric: tabular-nums;
@@ -1095,6 +1106,11 @@ button {
   border-left: 1px solid var(--status-divider);
 }
 
+.status-item.is-cut-off {
+  background: var(--status-running);
+  font-weight: 600;
+}
+
 /* --- files dragged over the window --- */
 .drop-overlay {
   position: fixed;
@@ -1147,6 +1163,11 @@ button {
   .doc-tab.is-active .doc-tab-close:hover {
     background: transparent;
     outline: 1px solid HighlightText;
+  }
+
+  /* Monaco draws the edge of its menus this wide, but never says how wide, and then draws none. */
+  .editor-host {
+    --vscode-strokeThickness: 1px;
   }
 
   .grid-cell.is-focus,

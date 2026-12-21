@@ -233,7 +233,10 @@ export interface AppState {
 
 export type Action =
   | { type: 'engine'; event: EngineEvent; now: number }
-  | { type: 'newTab'; id: string; database?: string; file?: TabFile }
+  /** `databaseFile` is the file of `database`, where that is known and need not be the one the catalog has under its name. */
+  | { type: 'newTab'; id: string; database?: string; databaseFile?: string | null; file?: TabFile }
+  /** A query window that was closed, as it was then. */
+  | { type: 'reopenTab'; id: string; closed: Pick<QueryTab, 'title' | 'database' | 'databaseFile' | 'dirty'> }
   | { type: 'tabFile'; tabId: string; file: TabFile }
   | { type: 'tabDirty'; tabId: string; dirty: boolean }
   | { type: 'exporting'; tabId: string; runId: string | null }
@@ -243,8 +246,11 @@ export type Action =
   | { type: 'unavailable'; databases: UnavailableDatabase[] }
   | { type: 'reopenFailed'; database: CatalogDatabase; error: string }
   | { type: 'forgetDatabase'; path: string }
-  /** `database` is where the window that takes the place of the last one starts, if not where that one was. */
-  | { type: 'closeTab'; id: string; replacementId: string; database?: string }
+  /**
+   * `database` is where the window that takes the place of the last one starts, if not where that one was.
+   * `notice` is news of the closing, which does not cover what the window then in front is busy with.
+   */
+  | { type: 'closeTab'; id: string; replacementId: string; database?: string; notice?: Notice }
   | { type: 'activate'; id: string }
   | { type: 'runStarted'; tabId: string; runId: string; now: number; planOnly?: boolean }
   | { type: 'setPane'; tabId: string; pane: ResultPane }
@@ -537,7 +543,7 @@ export const UNKNOWN_TRANSACTION_WARNING =
  * What closing one query window now would lose, in the words used when the
  * app is closed: its running query or the work in its open transaction, which
  * go with its connection. Its text is not on the list: closing a window that
- * is not on a file has always let its text go without asking. `transactionsKnown`
+ * is not on a file does not ask, as Reopen Closed Query brings it back. `transactionsKnown`
  * false says that the engine has not yet said which windows it kept a transaction
  * for, as just after a reload.
  */
@@ -988,22 +994,33 @@ export function reducer(state: AppState, action: Action): AppState {
       const current = state.tabs.find((tab) => tab.id === state.activeId)
       const blank = startingTab(state, action.id, action.database, current)
       // A window on a file is named after the file and does not use up a query number.
-      const tab = action.file ? { ...blank, title: fileName(action.file.path), file: action.file } : blank
+      const named = action.file ? { ...blank, title: fileName(action.file.path), file: action.file } : blank
+      const tab = action.databaseFile === undefined ? named : { ...named, databaseFile: action.databaseFile }
       const nextNumber = state.nextNumber + (action.file ? 0 : 1)
       return { ...state, notice: null, tabs: [...state.tabs, tab], activeId: tab.id, nextNumber }
+    }
+    case 'reopenTab': {
+      // Under its own name, which no window made since has been given, and in the database it was in: as when
+      // the app starts, one that is gone by now is told of when something is run in it.
+      const { title, database, databaseFile, dirty } = action.closed
+      const tab = { ...blankTab(action.id, 0, database, databaseFile), title, dirty }
+      return { ...state, notice: null, tabs: [...state.tabs, tab], activeId: tab.id }
     }
     case 'closeTab': {
       const index = state.tabs.findIndex((tab) => tab.id === action.id)
       if (index === -1) return state
       const tabs = state.tabs.filter((tab) => tab.id !== action.id)
+      const notice = action.notice ?? null
       if (tabs.length === 0) {
         // Never leave the window without a query tab.
         const tab = startingTab(state, action.replacementId, action.database, state.tabs[index])
-        return { ...state, notice: null, tabs: [tab], activeId: tab.id, nextNumber: state.nextNumber + 1 }
+        return { ...state, notice, tabs: [tab], activeId: tab.id, nextNumber: state.nextNumber + 1 }
       }
       const activeId =
         state.activeId === action.id ? tabs[Math.min(index, tabs.length - 1)].id : state.activeId
-      return { ...state, notice: null, tabs, activeId }
+      const front = tabs.find((tab) => tab.id === activeId)
+      const busy = front !== undefined && (front.status === 'running' || front.exporting !== null)
+      return { ...state, notice: busy ? null : notice, tabs, activeId }
     }
     case 'tabFile':
       return updateTab(state, action.tabId, (tab) => ({ ...tab, file: action.file, title: fileName(action.file.path) }))

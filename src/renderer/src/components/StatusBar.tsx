@@ -50,6 +50,8 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor }: Pr
 
   const elapsed = running && tab.startedAt !== null ? Math.max(0, now - tab.startedAt) : tab.elapsedMs
   const rows = tab.results.reduce((sum, result) => sum + result.rowCount, 0)
+  // The count is then of the rows in the grids, and not of the rows the queries have.
+  const cutOff = tab.results.some((result) => result.truncated)
   // A run that waits is said for as long as it waits, over news that is only for a moment. A
   // problem, such as a switch before the last one failing, is said over it until the next action.
   const shown = notice?.error || waitingFor === undefined ? notice : null
@@ -85,7 +87,14 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor }: Pr
         {clock(elapsed ?? 0)}
       </span>
       {!tab.planOnly && (
-        <span className="status-item">{rows.toLocaleString('en-US')} {rows === 1 ? 'row' : 'rows'}</span>
+        <span
+          className={'status-item' + (cutOff ? ' is-cut-off' : '')}
+          title={cutOff ? 'A result was cut off at the row limit, so there are more rows than are shown.' : undefined}
+        >
+          {rows.toLocaleString('en-US')}
+          {cutOff ? '+' : ''} {rows === 1 && !cutOff ? 'row' : 'rows'}
+          {cutOff ? ' (cut off)' : ''}
+        </span>
       )}
     </div>
   )

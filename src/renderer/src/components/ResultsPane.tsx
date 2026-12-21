@@ -70,6 +70,16 @@ export function scrollOwner(tab: Pick<QueryTab, 'results' | 'messages' | 'plans'
   return tab.results.length > 0 ? gridViews.get(tab.results[0].key) : undefined
 }
 
+/**
+ * What is said under the grid of a result that was cut off at the row limit, where whoever reads or
+ * copies the grid sees it. Only a result whose query can be run again can be saved whole, which one that
+ * changes something cannot (see `ResultSource.changes`).
+ */
+export function cutOffNote(result: Pick<ResultSet, 'rowCount' | 'source'>): string {
+  const rows = `Cut off at the row limit: only the first ${result.rowCount.toLocaleString('en-US')} rows are here.`
+  return result.source && !result.source.changes ? `${rows} To save all of them, use Save Results As with a name that ends in .parquet, which runs the query again.` : rows
+}
+
 /** The Results / Messages / Execution Plan tabs under the editor. */
 export function ResultsPane({ tab, onPane, onSave, onProblem }: Props) {
   const single = tab.results.length === 1
@@ -221,6 +231,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem }: Props) {
                 onSave={save}
                 onProblem={problem}
               />
+              {result.truncated && <div className="result-cut-off">{cutOffNote(result)}</div>}
             </div>
           ))}
         </div>

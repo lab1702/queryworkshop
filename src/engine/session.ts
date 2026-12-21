@@ -40,12 +40,13 @@ import {
   listValue,
   version
 } from '@duckdb/node-api'
-import type { DuckDBDataChunk, DuckDBPreparedStatement, DuckDBType, DuckDBValue, DuckDBValueConverter, Json } from '@duckdb/node-api'
+import type { DuckDBDataChunk, DuckDBExtractedStatements, DuckDBPreparedStatement, DuckDBType, DuckDBValue, DuckDBValueConverter, Json } from '@duckdb/node-api'
 import { checkReplaceable, finishFile } from '../main/finishFile'
 import { joinScript, scriptLine, splitBatches, splitScript } from '../shared/batches'
 import { PREVIEW_ROWS } from '../shared/files'
-import { foldName, sameName } from '../shared/names'
-import { estimateOf, firstWord, leadingWords, planFromExplain, planFromProfile, splitStatements } from '../shared/plans'
+import { foldName, quotedName as ident, sameName } from '../shared/names'
+import { estimateOf, firstWord, leadingWords, planFromExplain, planFromProfile, splitStatements, statementPieces } from '../shared/plans'
+import type { StatementPiece } from '../shared/plans'
 import { CONTINUED, sameTokens, scanSql, trimBlanks, withoutBlanks } from '../shared/tokens'
 import type {
   AttachResult,
@@ -468,6 +469,13 @@ function droppable(type: StatementType, text: string | undefined): boolean {
   return !tokens.some((token, index) => CHANGING_WORDS.has(token) && (tokens[index - 1] === '(' || tokens[index - 1] === ')'))
 }
 
+/** Whether a query takes the next number of a sequence, as far as its own text says. */
+function takesFromSequence(text: string): boolean {
+  if (!/nextval/i.test(text)) return false
+  const { tokens } = scanSql(text)
+  return tokens.some((token, index) => token === 'nextval' && tokens[index + 1] === '(')
+}
+
 /**
  * Whether a result that DuckDB says is of changed rows has a query's own rows. It says so of a query whose
  * first changing WITH has no RETURNING, as `WITH gone AS (DELETE FROM t) SELECT x FROM sales`, and of an EXECUTE
@@ -752,11 +760,6 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** A name as a quoted SQL identifier. */
-function ident(name: string): string {
-  return `"${name.replaceAll('"', '""')}"`
-}
-
 /** Text as a SQL string literal. */
 function literal(text: string): string {
   return `'${text.replaceAll("'", "''")}'`
@@ -853,6 +856,35 @@ function asStatementError(error: unknown, type: StatementType): unknown {
   const wording = /^([A-Za-z ]*Error: Cannot execute statement of type )"EXECUTE"(?= on database ")/
   if (!wording.test(error.message)) return error
   return new Error(error.message.replace(wording, `$1"${StatementType[type]}"`))
+}
+
+/** Where DuckDB says an error is, which it puts last: the line, its text, and under it a mark. */
+const ERROR_PLACE = /\n\nLINE (\d+): ?([^\n]*)\n([ \t]*\^+)\s*$/
+
+/** How many lines end in a text, by the line ends DuckDB counts. */
+const lineEnds = (text: string): number => text.match(/\r\n|\r|\n/g)?.length ?? 0
+
+/** A line as an error shows it, and as the script has it, made alike: DuckDB shortens a long one at either end. */
+const lineShown = (line: string): string => line.replace(/^\.\.\.|\.\.\.$/g, '').replace(/[\s\uFFFD]+/g, ' ').trim()
+
+/**
+ * An error of `text`, which has `linesBefore` lines in front of it in its batch, with the line DuckDB
+ * names counted from the start of the batch. An error that shows another line than `text` has there loses its place:
+ * it is in a text of DuckDB's own, as it makes of a PIVOT or a PRAGMA. So does every one when `text` is null,
+ * for a statement that was read with its whole batch: DuckDB counts from the start of the statement but looks in
+ * the batch, and names a line the error is not on. No place is better than a wrong one.
+ */
+function placed(error: unknown, text: string | null, linesBefore: number): unknown {
+  if (!(error instanceof Error)) return error
+  const message = error.message.replace(ERROR_PLACE, (_, line: string, shown: string, mark: string) => {
+    const now = Number(line) + linesBefore
+    const found = text?.split(/\r\n|\r|\n/)[Number(line) - 1]
+    if (now < 1 || found === undefined || !lineShown(found).includes(lineShown(shown))) return ''
+    // The mark stays under what it is under when the number takes another digit.
+    const wider = String(now).length - line.length
+    return `\n\nLINE ${now}: ${shown}\n${wider < 0 ? mark.slice(-wider) : ' '.repeat(wider) + mark}`
+  })
+  return message === error.message ? error : new Error(message)
 }
 
 function describeError(error: unknown): string {
@@ -1517,7 +1549,7 @@ export class EngineSession {
         // No statement is executed. One that cannot be planned is reported, and the rest still are.
         let planned = 0
         estimate: for (const batch of batches) {
-          for (const statement of splitStatements(batch.sql)) {
+          for (const { text: statement, start } of statementPieces(batch.sql)) {
             if (run.cancelled) {
               run.stopped = true
               break estimate
@@ -1553,7 +1585,13 @@ export class EngineSession {
                 break estimate
               }
               status = 'error'
-              emit({ ...scope, type: 'message', severity: 'error', text: `No plan for: ${shown}\n${errorText(error)}` })
+              // Counted from the start of the batch, as when the script is run. What is planned ends where the
+              // statement does, and is planned with a line of its own in front of it: see `explain`.
+              const before = lineEnds(batch.sql.slice(0, start + statement.length - estimate.sql.length))
+              const problem = placed(error, `\n${estimate.sql}`, before - 1)
+              const where = batches.length > 1 ? `Batch starting at line ${scriptLine(batch.startLine, request.pieces)}:\n` : ''
+              const text = `No plan for: ${shown}\n${where}${errorText(problem)}`
+              emit({ ...scope, type: 'message', severity: 'error', text })
             }
           }
         }
@@ -1585,17 +1623,29 @@ export class EngineSession {
         }
         // Parses the whole batch up front: a syntax error anywhere in a batch
         // stops it before any of its statements run, as in SSMS.
-        const extracted = await connection.extractStatements(batch.sql)
+        const pieces = statementPieces(batch.sql)
+        const alone = await this.readAlone(connection, batch.sql, pieces, run)
+        const extracted = alone ? null : await connection.extractStatements(batch.sql)
+        const count = alone?.length ?? extracted!.count
         // The text of each statement, when it is certain which text is which statement's.
-        const pieces = splitStatements(batch.sql)
-        const sources = pieces.length === extracted.count ? pieces : null
-        for (let index = 0; index < extracted.count; index++) {
+        const sources = pieces.length === count ? pieces : null
+        for (let index = 0; index < count; index++) {
           // A cancel counts only while a statement is still to be run: after the last one it stopped nothing.
           if (run.cancelled) {
             run.stopped = true
             break batchLoop
           }
-          let prepared = await extracted.prepare(index)
+          const wellPlaced = (error: unknown): unknown => {
+            if (alone) return placed(error, pieces[index].text, lineEnds(batch.sql.slice(0, pieces[index].start)))
+            // The first statement of a batch starts where the batch does, but for what is in front of it.
+            return index === 0 ? error : placed(error, null, 0)
+          }
+          let prepared: DuckDBPreparedStatement
+          try {
+            prepared = alone ? await alone[index].prepare(0) : await extracted!.prepare(index)
+          } catch (error) {
+            throw wellPlaced(error)
+          }
           try {
             // A cancel that arrived while preparing interrupted nothing; honour it here.
             if (run.cancelled) {
@@ -1605,17 +1655,19 @@ export class EngineSession {
             // With profiling on, EXPLAIN ANALYZE answers with the profile as JSON where its plan
             // should be. The user wrote it to read that plan, so it runs as it would without
             // the option. How it answers is settled when it is prepared, so it is prepared again;
-            // and DuckDB prepares a statement of a batch once only, so from the batch read anew.
+            // and DuckDB prepares a statement of a batch once only, so from the text read anew.
             // Asked of the tab and not of this run: an earlier run may have had to leave profiling on.
             const explained = this.profiling.has(tabId) && prepared.statementType === StatementType.EXPLAIN
             if (explained) {
               await this.stopProfiling(tabId, connection)
               profile = null
-              const again = await (await connection.extractStatements(batch.sql)).prepare(index)
+              const again = alone
+                ? await (await connection.extractStatements(pieces[index].text)).prepare(0)
+                : await (await connection.extractStatements(batch.sql)).prepare(index)
               prepared.destroySync()
               prepared = again
             }
-            const text = sources?.[index]
+            const text = sources?.[index].text
             // The profiling settings are the user's to change, and DuckDB refuses a format that does not
             // go with the file Query Workshop has it write to. So a statement that may be changing them is
             // run with the settings as the user has them, and what it leaves is what is put back in the end.
@@ -1627,6 +1679,7 @@ export class EngineSession {
             // A query can be run again to save its result. Not so what DuckDB turns into a query
             // itself, as it does a PRAGMA; and anything else might change something.
             let source: ResultSource | undefined
+            const drop = droppable(prepared.statementType, text)
             if (text !== undefined && prepared.statementType === StatementType.SELECT && firstWord(text) !== 'pragma') {
               // Only another kind of statement can have changed where queries look for their tables.
               if (context === undefined) {
@@ -1644,6 +1697,7 @@ export class EngineSession {
               if (context !== null && temporary !== null && variables !== null && shared !== null) {
                 source = {
                   sql: text,
+                  ...(!drop || takesFromSequence(text) ? { changes: true } : {}),
                   context,
                   ...(sourceZone !== null ? { timeZone: sourceZone } : {}),
                   ...(temporary !== '' ? { temporary } : {}),
@@ -1726,7 +1780,6 @@ export class EngineSession {
               unwritten = error
             }
             let outcome: ResultOutcome = 'whole'
-            const drop = droppable(prepared.statementType, text)
             // Whether the rows of a result were arriving when DuckDB failed to write the profile.
             let reading = false
             // Whether what the statement changes was changed before its first row came.
@@ -1859,7 +1912,7 @@ export class EngineSession {
               await this.syncDatabase(tabId, connection, entering)
             }
           } catch (error) {
-            throw asStatementError(error, prepared.statementType)
+            throw asStatementError(wellPlaced(error), prepared.statementType)
           } finally {
             prepared.destroySync()
           }
@@ -1941,12 +1994,15 @@ export class EngineSession {
   /**
    * Detaches a database, which closes its file. Tabs that were using it are
    * switched to the home database first: a connection whose database vanishes
-   * can run nothing until it is given another one.
+   * can run nothing until it is given another one. With `discard`, the path of
+   * its file, that file is deleted as well, and nothing is done if the database is another one by now or has
+   * anything in it. Resolves to why the file could not be deleted, if so: the database is detached all the same.
    */
-  detach(name: string): Promise<void> {
+  detach(name: string, discard?: string): Promise<string | undefined> {
     return this.admin(async (connection) => {
       if (sameName(name, this.database)) throw new Error(`"${name}" is this session's own database and cannot be detached.`)
       await this.requireQuiet(name)
+      const file = discard === undefined ? null : await this.emptyFile(connection, name, discard)
       const moved = await this.moveTabsOff(name)
       try {
         await connection.run(`DETACH ${ident(name)}`)
@@ -1955,7 +2011,29 @@ export class EngineSession {
         throw error
       }
       await this.dropFromSearchPaths(name)
+      if (file === null) return undefined
+      try {
+        for (const path of [`${file}.wal`, file]) rmSync(path, { force: true })
+        return undefined
+      } catch (error) {
+        return errorText(error)
+      }
     })
+  }
+
+  /** The file of the database `name`. Throws unless it is `path` and has nothing in it. */
+  private async emptyFile(connection: DuckDBConnection, name: string, path: string): Promise<string> {
+    const database = byName(await this.attachedDatabases(connection), (entry) => entry.name, name)
+    if (!database || database.path === null || !samePath(database.path, path)) {
+      throw new Error(`"${name}" is no longer the database in "${path}".`)
+    }
+    const kinds = ['schemas', 'tables', 'views', 'types', 'functions']
+    const found = kinds.map((kind) => `SELECT 1 FROM system.main.duckdb_${kind}() WHERE database_name = $1 AND NOT internal`)
+    // DuckDB has no sequences of its own, and does not say of one whether it is.
+    found.push('SELECT 1 FROM system.main.duckdb_sequences() WHERE database_name = $1')
+    const reader = await connection.runAndReadAll(found.join(' UNION ALL '), [database.name])
+    if (reader.getRows().length > 0) throw new Error(`"${name}" is not empty, so its file was not deleted.`)
+    return database.path
   }
 
   /**
@@ -3042,6 +3120,34 @@ export class EngineSession {
   }
 
   /**
+   * The statements of a batch, each read from its own text: DuckDB looks for the place of an error, also of
+   * one that comes while the statement runs, in the text the statement was read from, and in that of
+   * a whole batch it finds another place for any but the first, or none. All are read before any is run, as
+   * the batch is. Null when it is not certain that these are the batch's statements, one for one: only when each
+   * piece is a whole statement to DuckDB does it end every one of them where the pieces end. Null too for a
+   * batch of one, and for one that does not parse, whose error is to be of the whole batch.
+   */
+  private async readAlone(
+    connection: DuckDBConnection,
+    batch: string,
+    pieces: StatementPiece[],
+    run: ActiveRun
+  ): Promise<DuckDBExtractedStatements[] | null> {
+    // DuckDB reads no further than a NUL.
+    if (batch.includes('\0') || (pieces.length < 2 && !(pieces[0]?.start > 0))) return null
+    const read: DuckDBExtractedStatements[] = []
+    for (const { text } of pieces) {
+      if (run.cancelled) return null
+      const extracted = await connection.extractStatements(text).catch(() => null)
+      if (extracted?.count !== 1) return null
+      read.push(extracted)
+    }
+    // A piece that ends in a line comment is whole also where DuckDB has the comment go on after it.
+    if (batch.includes('--') && (await connection.extractStatements(batch)).count !== read.length) return null
+    return read
+  }
+
+  /**
    * The plan DuckDB gives for one statement, as JSON. The statement is not run. Null for one that DuckDB would
    * have to run part of to plan it: a PIVOT that does not list the values it pivots on, wherever it stands in
    * the statement, which DuckDB reads as several statements, the first of which finds those values.
@@ -3051,7 +3157,8 @@ export class EngineSession {
     // the user's. Prepared unprofiled as well, since DuckDB settles at that point whether it is profiled.
     return this.unprofiled(connection, async () => {
       // Run as a string, anything after the first statement would be executed. So check there is one only.
-      const extracted = await connection.extractStatements(`EXPLAIN (FORMAT JSON) ${sql}`)
+      // On a line of its own, so that an error shows the statement's lines as they are, each one further down.
+      const extracted = await connection.extractStatements(`EXPLAIN (FORMAT JSON)\n${sql}`)
       if (extracted.count !== 1) throw new Error('This could not be read as one statement.')
       const prepared = await extracted.prepare(0)
       try {

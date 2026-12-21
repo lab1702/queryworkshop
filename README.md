@@ -43,7 +43,11 @@ leave out anything private, such as passwords or real data.
 
 ## What works today
 
-- In-memory DuckDB session on launch, no connect dialog
+- In-memory DuckDB session on launch, no connect dialog. What you make in the `memory` database is
+  gone when Query Workshop closes, without a question, and Object Explorer says "not saved" beside it. To keep
+  it, right-click `memory` and choose Save to Database File, which copies it to a new database file. What an
+  open transaction has not committed is not copied. DuckDB cannot copy some databases, such as one with a
+  table whose rows refer to others of the same table: then nothing is saved, and Query Workshop says so
 - Open (Ctrl+O) takes `.sql` files, data files and database files; Save (Ctrl+S) and Save As
   (Ctrl+Shift+S) write the query window to a `.sql` file. A window on a file is named after it,
   shows `*` while it has unsaved changes, and asks before it closes with them. A file keeps the
@@ -154,7 +158,8 @@ leave out anything private, such as passwords or real data.
   from the toolbar leaves the keyboard in the editor
 - Multi-statement scripts with one grid per result set; `GO` is accepted as a batch separator,
   and an error in a batch names the line of the script the batch starts at, also when only a
-  selection is run. A query that also changes data, in its `WITH`, shows its rows as any other does.
+  selection is run. The `LINE` of an error is counted from the start of its batch, or of the selection, whichever
+  statement it is in. A query that also changes data, in its `WITH`, shows its rows as any other does.
   A `COMMIT` of a transaction that has failed is reported as the rollback DuckDB makes of it, and
   the script stops there. The results, the messages and the plans come back scrolled as they were left
   when you have looked at another tab of the pane or at another query window
@@ -197,14 +202,17 @@ leave out anything private, such as passwords or real data.
   as one piece, and selections apart from each other each on their own; the status bar says how all
   of them went. A blank line in a block that starts at the left edge keeps it one piece, but a line
   too short to reach the block's left edge is left out of the block, which splits it there
-- Ctrl+R toggles the results pane; Ctrl+N opens a new query; Ctrl+F4 closes it
+- Ctrl+R toggles the results pane; Ctrl+N opens a new query; Ctrl+F4 closes it; Ctrl+Shift+T brings it back
 - Dark mode: the button at the right-hand end of the toolbar, or View > Dark Mode, switches the
   whole window to dark and back: the editor, grids, plans, the right-click menus and the value
   viewer. Open, Save and the other dialogs the system draws go with it on macOS; on Windows and
   Linux they keep the system's own colours. It starts light, whatever the system uses, and keeps
   your choice for the next launch
 - Query text is saved as you type and restored on the next launch, whether or not it is in a
-  file; a query that was never saved to a file closes without asking about its text. Closing a
+  file; a query that was never saved to a file closes without asking about its text. File > Reopen
+  Closed Query (Ctrl+Shift+T) brings back the one closed last, and then those before it, up to 20 of them,
+  until Query Workshop closes: one that was never saved with the text it had, and a script from its file,
+  or with the text it had if the file is gone, each in the database it was in. Closing a
   query window that is running a query or saving results, or that has an open transaction, asks
   first, since the query would be cancelled and the transaction rolled back
 - Closing Query Workshop asks first if a query is running, results are being saved, a database file
@@ -228,8 +236,8 @@ leave out anything private, such as passwords or real data.
   complete results that were just being copied over an existing file are kept: that file may have only
   part of them, and all of them are next to it, as `sales (complete).csv`
 
-Results are capped at 200,000 rows per result set for now; the Messages tab
-says so when a result is cut off. The rest of a query is then stopped; a statement
+Results are capped at 200,000 rows per result set for now; a line under the grid,
+the row count in the status bar and the Messages tab say so when a result is cut off. The rest of a query is then stopped; a statement
 that changes data is run to its end, so that its change is made in full. Save Results As to CSV, tab-separated text or
 JSON saves what the grid holds, so a result that was cut off is saved cut off,
 and the status bar says so until your next action (its tooltip has the whole text

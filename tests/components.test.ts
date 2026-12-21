@@ -338,6 +338,7 @@ describe('ObjectExplorer', () => {
     detach: never,
     setReadOnly: never,
     newQuery: never,
+    saveToFile: never,
     script: never,
     scriptMacro: never,
     retry: never,

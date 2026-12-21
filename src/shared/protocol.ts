@@ -180,7 +180,11 @@ export type AdminRequest =
        */
       unavailable?: { name: string; path: string }[]
     }
-  | { type: 'detach'; name: string }
+  /**
+   * `discard` is the path of the database's file, to be deleted as well. Refused when the database is in another
+   * file by now, or has anything in it. Answered with why the file could not be deleted, or null.
+   */
+  | { type: 'detach'; name: string; discard?: string }
   | { type: 'setReadOnly'; name: string; readOnly: boolean }
   | { type: 'useDatabase'; tabId: string; database: string }
   /**
@@ -197,6 +201,11 @@ export type AdminRequest =
 /** The query a result is of. */
 export interface ResultSource {
   sql: string
+  /**
+   * Set for a query whose own text says that it changes something when it runs, so that saving its result as Parquet
+   * will be refused. One that does so through a view or a macro is found out only then.
+   */
+  changes?: true
   /** The database and schema it ran in. Run anywhere else, it could read other tables of the same name. */
   context: string
   /** The time zone it ran in, where the window could say. Run in another, it could give other instants, dates and hours. */
@@ -357,6 +366,7 @@ export type AppCommand =
   | 'cancel'
   | 'newQuery'
   | 'closeQuery'
+  | 'reopenQuery'
   | 'nextQuery'
   | 'previousQuery'
   | 'toggleResults'

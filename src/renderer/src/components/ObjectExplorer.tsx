@@ -11,6 +11,8 @@ export interface DatabaseActions {
   detach(name: string): void
   setReadOnly(name: string, readOnly: boolean): void
   newQuery(database: string): void
+  /** Copies an in-memory database to a new database file, which the user is asked for. */
+  saveToFile(database: string): void
   /** Writes a script for a table or view into a new query window. */
   script(action: ScriptAction, database: string, object: CatalogObject): void
   /** Writes a script for a macro into a new query window. */
@@ -279,6 +281,7 @@ export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props)
         { label: 'Detach (Release File)', run: () => act().detach(database.name) }
       )
     }
+    if (database.path === null) items.push('separator', { label: 'Save to Database File…', run: () => act().saveToFile(database.name) })
     return items
   }
 
@@ -406,8 +409,9 @@ export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props)
               of={catalog.length + unavailable.length}
               icon="database"
               label={database.name}
-              detail={database.readOnly ? 'read-only' : undefined}
-              title={database.path ?? 'In memory: gone when the app closes'}
+              // Said in the tree and not only in the tooltip: what is made in it is lost without a question.
+              detail={database.path === null ? 'not saved' : database.readOnly ? 'read-only' : undefined}
+              title={database.path ?? 'In memory: what is in it is gone when the app closes. Right-click it to save it to a database file.'}
               menu={() => databaseMenu(database)}
               {...common}
             >

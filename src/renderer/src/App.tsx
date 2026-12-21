@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { fileKind, fileName, previewScript, savedText } from '../../shared/files'
-import { sameName } from '../../shared/names'
+import { quotedName, sameName } from '../../shared/names'
 import { sameStamp } from '../../shared/protocol'
 import { trimBlanks } from '../../shared/tokens'
 import type {
@@ -12,9 +12,12 @@ import type {
   FileStamp,
   PieceLine,
   RunRequest,
+  RunStatus,
   WriteOutcome
 } from '../../shared/protocol'
 import { exportEnd, exportRows, exportStart, formatOf, parquetNotice, savedNotice } from '../../shared/results'
+import { closedQueries } from './closedQueries'
+import type { ClosedQuery } from './closedQueries'
 import { Editor } from './components/Editor'
 import type { EditorHandle, RunText } from './components/Editor'
 import { ObjectExplorer } from './components/ObjectExplorer'
@@ -118,7 +121,10 @@ function commandForKey(event: KeyboardEvent): AppCommand | null {
     if (letter === 'o') return 'openFile'
     if (letter === 's') return 'saveFile'
   }
-  if (mod && event.shiftKey && !event.altKey && letterOf(event) === 's') return 'saveFileAs'
+  if (mod && event.shiftKey && !event.altKey) {
+    if (letterOf(event) === 's') return 'saveFileAs'
+    if (letterOf(event) === 't') return 'reopenQuery'
+  }
   return null
 }
 
@@ -544,7 +550,7 @@ export async function askToCloseTab(find: () => QueryTab | undefined, heard: boo
       if (!(await ask.confirmClose(known.title, warnings))) return false
       for (const warning of warnings) agreed.add(warning)
     }
-    // A query that was never a file is closed without asking, as before; its text is only a scratch pad.
+    // A query that was never a file is closed without asking: Reopen Closed Query brings it back.
     const asked = find()
     if (!asked) return false
     if (!asked.file || !(saved === null ? asked.dirty : saved === 'changedSince')) return true
@@ -660,6 +666,9 @@ export function App() {
     })
   }, [])
 
+  /** What is to be told how a run ends, by the run: `stopped` when the engine stopped with it. */
+  const awaited = useRef(new Map<string, (status: RunStatus | 'stopped') => void>())
+
   // Engine events: rows go to the row store, everything goes through the reducer.
   useEffect(() => {
     const unsubscribe = engine.subscribe((event) => {
@@ -676,6 +685,15 @@ export function App() {
         switches.current.mark(event.tabId)
       }
       dispatch({ type: 'engine', event, now: Date.now() })
+      if (event.type === 'fatal') {
+        const stopped = [...awaited.current.values()]
+        awaited.current.clear()
+        for (const ended of stopped) ended('stopped')
+      } else if (event.type === 'runEnd') {
+        const ended = awaited.current.get(event.runId)
+        awaited.current.delete(event.runId)
+        ended?.(event.status)
+      }
     })
     engine.onConnected = restoreDatabases
     engine.connect()
@@ -907,6 +925,8 @@ export function App() {
     setWaitingTabs(new Set(waitingRuns.current.keys()))
   }
 
+  /** The query windows closed last, for Reopen Closed Query. */
+  const [closed] = useState(() => closedQueries())
   const closing = useRef(new Set<string>())
   const closeTab = useCallback(
     async (tabId: string, byKeys = false) => {
@@ -937,6 +957,17 @@ export function App() {
       // window's switches that are still to be sent: they would come after the window is closed.
       // The window that takes its place, if it was the last, is in the database chosen for it.
       const database = switches.current.chosen(tabId)
+      // Taken from the editor, which has what was typed a moment ago. A window with nothing in it is not kept.
+      const sql = editorRef.current?.snapshot(tabId).text ?? ''
+      const { title, file, dirty } = current
+      const scratch = file === null && trimBlanks(sql) !== ''
+      if (file !== null || scratch) {
+        const place =
+          database === undefined
+            ? { database: current.database, databaseFile: current.databaseFile }
+            : { database, databaseFile: databaseFileOf(stateRef.current.catalog, database) }
+        closed.add({ title, dirty, sql, ...place, ...(file ? { path: file.path } : {}) })
+      }
       setWaitingRun(tabId, null)
       switches.current.close(tabId)
       engine.send({ type: 'closeTab', tabId })
@@ -945,9 +976,13 @@ export function App() {
       forgetSql(tabId)
       written.current.delete(tabId)
       if (byKeys) tabKeys.current = { closed: tabId }
-      dispatch({ type: 'closeTab', id: tabId, replacementId: crypto.randomUUID(), database })
+      // Its text is nowhere else, and it was closed without a question.
+      const notice = scratch
+        ? { text: `Closed ${title}. ${isMac ? '⇧⌘T' : 'Ctrl+Shift+T'} brings it back.`, error: false }
+        : undefined
+      dispatch({ type: 'closeTab', id: tabId, replacementId: crypto.randomUUID(), database, notice })
     },
-    [saveTab, transactionsHeard]
+    [closed, saveTab, transactionsHeard]
   )
 
   /**
@@ -1108,13 +1143,15 @@ export function App() {
    * Opens a new query window holding `sql`, in `database`, and runs it if asked.
    * Returns whether its text was kept for the next session. Opening the window
    * clears what the status bar said, so it is for the caller to say when it was not.
+   * `ended` is told how the run ended.
    */
-  const openQueryWindow = useCallback((sql: string, database: string | undefined, run: boolean): boolean => {
+  const openQueryWindow = useCallback((sql: string, database: string | undefined, run: boolean, ended?: (status: RunStatus | 'stopped') => void): boolean => {
     const id = crypto.randomUUID()
     const kept = stageSql(id, sql)
     dispatch({ type: 'newTab', id, database })
     if (run) {
       const runId = crypto.randomUUID()
+      if (ended) awaited.current.set(runId, ended)
       dispatch({ type: 'runStarted', tabId: id, runId, now: Date.now() })
       const file = database === undefined ? undefined : databaseFileOf(stateRef.current.catalog, database)
       engine.send({ type: 'run', tabId: id, runId, sql, database, file })
@@ -1124,11 +1161,13 @@ export function App() {
 
   /**
    * Opens a script file in a query window of its own, or goes to the window it is already open in,
-   * or being saved to it from. Resolves to what to tell the user, if anything.
+   * or being saved to it from. Resolves to what to tell the user, if anything. `was` is the window it
+   * was closed in, for one that is opened again: it goes back to its database, and its text is
+   * what there is when the file cannot be read.
    */
   /** Files being read right now, so a second request for one of them does not open it twice. */
   const opening = useRef(new Set<string>())
-  const openScript = useCallback(async (given: string): Promise<Notice | null> => {
+  const openScript = useCallback(async (given: string, was?: ClosedQuery): Promise<Notice | null> => {
     const openIn = (path: string): boolean => {
       const open = tabOnFile(stateRef.current.tabs, path)
       if (open) {
@@ -1141,7 +1180,12 @@ export function App() {
     const keyOf = (path: string): string => (window.queryWorkshop.platform === 'linux' ? path : path.toLowerCase())
     if (openIn(given)) return null
     const key = keyOf(given)
-    if (opening.current.has(key)) return null
+    // Should the file prove to be gone, the text it is being reopened for is still kept.
+    const beingOpened = (): null => {
+      if (was) closed.add(was)
+      return null
+    }
+    if (opening.current.has(key)) return beingOpened()
     opening.current.add(key)
     const keys = [key]
     try {
@@ -1150,7 +1194,7 @@ export function App() {
       // Under that name it may be open already, or being opened by another way of spelling it.
       const path = file.path ?? given
       if (keyOf(path) !== key) {
-        if (openIn(path) || opening.current.has(keyOf(path))) return null
+        if (openIn(path) || opening.current.has(keyOf(path))) return beingOpened()
         opening.current.add(keyOf(path))
         keys.push(keyOf(path))
       } else if (openIn(path)) {
@@ -1161,7 +1205,10 @@ export function App() {
       const opened = openedFile(path, file)
       const kept = stageSql(id, opened.text)
       // It starts in the database the window it is opened from was last put in, as a new query does.
-      dispatch({ type: 'newTab', id, file: opened.file, database: switches.current.chosen(stateRef.current.activeId) })
+      const place = was
+        ? { database: was.database, databaseFile: was.databaseFile }
+        : { database: switches.current.chosen(stateRef.current.activeId) }
+      dispatch({ type: 'newTab', id, file: opened.file, ...place })
       noteScript(given, path)
       if (!kept) {
         // Said again here, because opening the window cleared what the status bar said.
@@ -1180,12 +1227,39 @@ export function App() {
       }
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error)
-      return { text: `Could not open "${fileName(given)}": ${text.split('\n')[0]}`, detail: `${given}\n${text}`, error: true }
+      const problem = `Could not open "${fileName(given)}": ${text.split('\n')[0]}`
+      const detail = `${given}\n${text}`
+      if (was === undefined || trimBlanks(was.sql) === '') return { text: problem, detail, error: true }
+      const id = crypto.randomUUID()
+      const kept = stageSql(id, was.sql)
+      dispatch({ type: 'reopenTab', id, closed: { ...was, dirty: true } })
+      const rest = kept ? '' : ' There is too much query text to keep between sessions, so save it before closing Query Workshop.'
+      return { text: `${was.title} was opened with the text it had, not from its file. ${problem}${rest}`, detail, error: true }
     } finally {
       // The new window is in the state by the time anything else can run, so the check above takes over.
       setTimeout(() => keys.forEach((done) => opening.current.delete(done)), 0)
     }
   }, [])
+
+  /** Opens the query window closed last again: from its file, or with the text it had. */
+  const reopenClosed = useCallback(async () => {
+    let last = closed.take()
+    // One whose file has been opened again since is not closed any more.
+    while (last?.path !== undefined && tabOnFile(stateRef.current.tabs, last.path)) last = closed.take()
+    if (!last) {
+      dispatch({ type: 'notice', notice: { text: 'There is no closed query to reopen.', error: false } })
+      return
+    }
+    if (last.path !== undefined) {
+      const notice = await openScript(last.path, last)
+      if (notice) dispatch({ type: 'notice', notice })
+      return
+    }
+    const id = crypto.randomUUID()
+    const kept = stageSql(id, last.sql)
+    dispatch({ type: 'reopenTab', id, closed: last })
+    if (!kept) dispatch({ type: 'notice', notice: STORAGE_FULL })
+  }, [closed, openScript])
 
   // A query window on a file comes back with the text it had. If another program has changed
   // the file since, a window without changes of its own shows the file as it is now. One with
@@ -1337,6 +1411,55 @@ export function App() {
     open: (mode) => void openDatabase(mode),
     refresh: () => engine.send({ type: 'refreshCatalog' }),
     newQuery: (database) => dispatch({ type: 'newTab', id: crypto.randomUUID(), database }),
+    saveToFile: async (name) => {
+      const path = await window.queryWorkshop.chooseDatabase('create')
+      if (path === null) return
+      try {
+        const result = await engine.request<AttachResult>(() => ({
+          type: 'attach',
+          path,
+          readOnly: false,
+          create: true,
+          unavailable: reservedDatabases(stateRef.current.unavailable, [...reopening.current], forgotten.current)
+        }))
+        // Without a copy the file is an empty database, in the way of trying again under the same name.
+        const ended = async (status: RunStatus | 'stopped'): Promise<void> => {
+          const problem = (text: string, why?: string): void =>
+            dispatch({ type: 'notice', notice: { text, detail: why === undefined ? path : `${path}\n${why}`, error: true } })
+          if (status === 'ok' || status === 'stopped') noteDatabase(path, result.path, result.readOnly)
+          if (status === 'ok') return
+          if (status === 'stopped') {
+            return problem(`The database engine stopped before the copy to "${fileName(path)}" was done. The new file is still there, and may be empty.`)
+          }
+          const nothing = `Nothing was saved to "${fileName(path)}": the copy ${status === 'cancelled' ? 'was cancelled' : 'failed, as Messages says'}.`
+          try {
+            const left = await engine.request<string | null>({ type: 'detach', name: result.name, discard: result.path })
+            dispatch({ type: 'databaseDetached', name: result.name, home: stateRef.current.engine.database || 'memory' })
+            problem(`${nothing} The new file ${left === null ? 'was' : 'could not be'} deleted.`, left ?? undefined)
+          } catch (error) {
+            const attached = stateRef.current.catalog.some((database) => database.path !== null && samePath(database.path, result.path))
+            if (attached) noteDatabase(path, result.path, result.readOnly)
+            const why = error instanceof Error ? error.message : String(error)
+            problem(`${nothing} The new file is still there${attached ? ', and open' : ''}.`, why)
+          }
+        }
+        // What a transaction has not committed no other connection sees, and so neither does the copy.
+        const open = stateRef.current.tabs.filter((tab) => tab.transaction).map((tab) => tab.title.replace(/[\r\n]/g, ' '))
+        // Run in a query window, where it can be seen and cancelled, and says what went wrong.
+        const sql =
+          '-- Copies the in-memory database to the new database file. What you change in memory after this is not in the file.\n' +
+          (open.length > 0 ? `-- Not copied: what is not committed yet in the open transaction of ${open.join(', ')}.\n` : '') +
+          `COPY FROM DATABASE ${quotedName(name)} TO ${quotedName(result.name)};\n`
+        const kept = openQueryWindow(sql, result.name, true, (status) => void ended(status))
+        if (!kept) dispatch({ type: 'notice', notice: STORAGE_FULL })
+        else if (open.length > 0) {
+          const text = 'What an open transaction has not committed is not copied. Commit it and save again to have it in a file.'
+          dispatch({ type: 'notice', notice: { text, detail: open.join('\n'), error: false, stays: true } })
+        }
+      } catch (error) {
+        failed(`Could not create "${fileName(path)}"`, error)
+      }
+    },
     script: async (action, database, object) => {
       try {
         const sql = await engine.request<string>({
@@ -1616,6 +1739,9 @@ export function App() {
         case 'closeQuery':
           void closeTab(tab.id)
           break
+        case 'reopenQuery':
+          void reopenClosed()
+          break
         case 'openFile':
           void window.queryWorkshop.chooseFiles().then(
             (paths) => (paths.length > 0 ? openFiles(paths, tab.id) : undefined),
@@ -1658,7 +1784,7 @@ export function App() {
           break
       }
     },
-    [closeTab, failed, openDatabase, openFiles, saveResults, saveTab]
+    [closeTab, failed, openDatabase, openFiles, reopenClosed, saveResults, saveTab]
   )
 
   useEffect(() => {
