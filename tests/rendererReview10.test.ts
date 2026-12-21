@@ -95,8 +95,8 @@ describe('a query window whose file a failed save left incomplete', () => {
   })
 
   it('says so when it is closed with its changes', () => {
-    const closing = part(/const closeTab = useCallback\([\s\S]*?\n {2}\)\n/)
-    expect(closing).toMatch(/confirmSave\(asked\.title, asked\.file\.incomplete === true\)/)
+    const asking = part(/export async function askToCloseTab\([\s\S]*?\n\}\n/)
+    expect(asking).toMatch(/confirmSave\(asked\.title, saved === null && asked\.file\.incomplete === true\)/)
   })
 
   it('is left alone by the look at the files as the app starts', () => {
@@ -149,9 +149,10 @@ describe('what the page says closing would lose', () => {
     expect(appSource).toMatch(/onCloseRequested\(\(\) => \{[\s\S]*?return pageCloseRisks\(stateRef\.current\)/)
     const closing = part(/const closeTab = useCallback\([\s\S]*?\n {2}\)\n/)
     expect(closing).toMatch(
-      /const heard = tab\.runId !== null \|\| !startingTabIds\.current\.has\(tabId\) \|\| \(await transactionsHeard\(\)\)\s*const known = stateRef\.current\.tabs\.find\(\(t\) => t\.id === tabId\)/
+      /const heard = tab\.runId !== null \|\| !startingTabIds\.current\.has\(tabId\) \|\| \(await transactionsHeard\(\)\)[\s\S]*?await askToCloseTab\(\(\) => stateRef\.current\.tabs\.find\(\(t\) => t\.id === tabId\), heard, \{/
     )
-    expect(closing).toMatch(/const warnings = tabCloseWarnings\(known, heard\)/)
+    const asking = part(/export async function askToCloseTab\([\s\S]*?\n\}\n/)
+    expect(asking).toMatch(/const known = find\(\)[\s\S]*?const warnings = tabCloseWarnings\(known, heard\)/)
     expect(appSource).toMatch(/if \(state\.transactionsKnown\) for \(const resolve of transactionsWaiting\.current\.splice\(0\)\) resolve\(\)/)
   })
 

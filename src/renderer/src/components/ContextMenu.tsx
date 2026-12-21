@@ -38,6 +38,27 @@ export function movesUnder(scrolled: unknown, source: unknown): boolean {
 }
 
 /**
+ * Whether a press on `target`, inside the menu, lands off its items: on the
+ * menu's edge or a separator. Neither can take the keyboard, so the press
+ * would send it to the page itself, where no key reaches the menu. It is not
+ * the window losing the keyboard either, so the menu would stay open with
+ * nothing but the mouse to close it.
+ */
+export function offItems(target: unknown): boolean {
+  const closest = (target as { closest?: unknown } | null)?.closest
+  return !(typeof closest === 'function' && closest.call(target, '[role="menuitem"]'))
+}
+
+/**
+ * Gives the keyboard back to `to`, where it was a moment ago. It is not
+ * brought into view: it has not moved, and a grid only partly in view would
+ * scroll the results pane from under the pointer.
+ */
+export function giveKeyboardBack(to: Element | null): void {
+  if (to instanceof HTMLElement) to.focus({ preventScroll: true })
+}
+
+/**
  * A right-click menu. Closes on a choice, Escape, a click elsewhere, a turn of
  * the wheel over what it was opened on, a scroll that moves what it was opened
  * on, when the keyboard goes elsewhere, or when the window loses focus or
@@ -67,7 +88,7 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): voi
   /** Closes the menu and gives the keyboard back to what had it. */
   const close = useCallback((): void => {
     latestClose.current()
-    if (returnFocus.current instanceof HTMLElement) returnFocus.current.focus()
+    giveKeyboardBack(returnFocus.current)
   }, [])
 
   useEffect(() => {
@@ -136,6 +157,10 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): voi
       // would stay in front with no key to close it: Escape goes to where the keyboard is.
       onBlur={(event) => {
         if (leavesMenu(ref.current, event.relatedTarget)) latestClose.current()
+      }}
+      // A press on the menu's edge or a separator leaves the keyboard on the item that has it.
+      onMouseDown={(event) => {
+        if (offItems(event.target)) event.preventDefault()
       }}
     >
       {menu.items.map((item, index) =>

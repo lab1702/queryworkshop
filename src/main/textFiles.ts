@@ -1,7 +1,7 @@
 /** Reading and writing script files, keeping each file in the encoding it came in. */
 import { constants } from 'node:fs'
-import { open, stat } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { open, stat, unlink } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
 import type { FileHandle } from 'node:fs/promises'
 import { sameStamp } from '../shared/protocol'
 import type { FileStamp, TextEncoding, TextFile, WriteOutcome } from '../shared/protocol'
@@ -180,6 +180,25 @@ async function restoreBytes(file: FileHandle, original: Uint8Array): Promise<boo
   }
 }
 
+/** Removes a file a failed write made. True if it is gone, also when something else removed it first. */
+async function removeMade(path: string): Promise<boolean> {
+  try {
+    await unlink(path)
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
+    // Not there is also the answer for a file whose folder cannot be reached, as when a USB drive
+    // has been pulled out and its mount point has gone, or, on Windows, its drive letter. The
+    // file is then still on the drive with part of the text, so it is gone only if its folder is there.
+    try {
+      await stat(dirname(path))
+      return true
+    } catch {
+      return false
+    }
+  }
+}
+
 /**
  * Files a write of ours failed on after it had begun, by path, with how each
  * looked afterwards. Such a file holds part of the new text and looks changed,
@@ -208,8 +227,12 @@ const halfWritten = new Map<string, FileStamp>()
  * way the file has been changed, by this app and nobody else. The next write
  * takes a file that still looks as the failed one left it for its own and
  * replaces it; one that has been changed again since is left alone like any
- * other. A file made by the write had nothing in it to lose, and is left as
- * the write left it.
+ * other. A file made by the write was not there before, and a write to it
+ * that fails is put back by removing it: left behind, it would hold part of
+ * the text, and the query window, which holds the only whole copy, would be
+ * taken for saved and could later be refreshed from it. If it cannot be
+ * removed, or its folder can no longer be reached to tell whether it was, an
+ * IncompleteFileError says so.
  *
  * Text that cannot be written as it is, because it holds half of a character
  * pair, is refused, and the file is left as it was.
@@ -265,8 +288,10 @@ export async function writeTextFile(
         await file.truncate(bytes.length)
         await file.sync()
       } catch (error) {
-        // An existing file whose bytes were not kept cannot be put back.
-        putBack = original ? await restoreBytes(file, original) : !existing
+        // An existing file whose bytes were not kept cannot be put back. One made by this
+        // write is not put back here either: it is removed once it is closed, below, and
+        // whether that removed it decides.
+        putBack = original ? await restoreBytes(file, original) : false
         throw error
       }
       // Asked of the open file, so it is this write that is described and no later one.
@@ -281,6 +306,13 @@ export async function writeTextFile(
     // file. A file that cannot be looked at now, as on a share that has dropped, may not have
     // been written to at all: the next save asks about it if it looks changed by then.
     if (begun) {
+      // A file this write made is put back as it was, which is not there at all. It is removed
+      // only now that it is closed, as Windows may not remove a file that is still open. It is
+      // taken for ours, as the open that made it would have failed had the file been there. Another
+      // save to the same path in the moment since, as Save As from a second window, could have
+      // written to it too, and what that save wrote would go with it; two saves of one missing file
+      // at once are not looked for.
+      if (!existing) putBack = await removeMade(path)
       const left = await fileStamp(path)
       if (left) halfWritten.set(key, left)
       else halfWritten.delete(key)
@@ -353,6 +385,11 @@ export interface PageStorage {
   flushStorageData(): void
 }
 
+/** Saves the page asked for that have not ended yet. */
+const savesUnderWay = new Set<Promise<WriteOutcome>>()
+/** Set once quitting waits for the saves under way: from then on no save is started. */
+let savesClosed = false
+
 /**
  * Saves a file for the page, once what the page has stored has been sent to disk. Before it asks
  * for the write, the page notes that the save is under way, so that the next launch knows the file
@@ -368,5 +405,43 @@ export function saveForPage(
   expected?: FileStamp
 ): Promise<WriteOutcome> {
   storage.flushStorageData()
-  return saveTextFile(path, text, encoding, expected)
+  // The page saves a window's files one after another, and asks for the next save only once the
+  // one before has ended: a wait for the saves under way could end in that moment, and the quit go
+  // on while the next one writes. Once the quit waits, a save is refused, and the file is left as
+  // the save before wrote it, whole. The window's text was kept before the page asked, and the
+  // note that the save is under way has just been sent to disk, so the next launch keeps that text.
+  if (savesClosed) return Promise.reject(new Error('Querywright is closing.'))
+  const saving = saveTextFile(path, text, encoding, expected)
+  // A file is written in place, so a save the app ends in the middle of leaves the start of the
+  // new text and the rest of the old. Quitting waits for it (see savesEnded).
+  savesUnderWay.add(saving)
+  const done = (): void => void savesUnderWay.delete(saving)
+  saving.then(done, done)
+  return saving
+}
+
+/** True while a save the page asked for is under way. */
+export function savesBusy(): boolean {
+  return savesUnderWay.size > 0
+}
+
+/**
+ * How long quitting waits for the saves under way. A save to a network drive that has stopped
+ * answering can hang for minutes; past this the app ends anyway, and the next launch knows from
+ * the page's note that the save did not finish.
+ */
+export const SAVE_WAIT_LIMIT_MS = 30_000
+
+/**
+ * For quitting: refuses every save the page asks for from now on, and resolves once none of
+ * those under way is, or after `limitMs`, whichever comes first. Never rejects.
+ */
+export async function savesEnded(limitMs = SAVE_WAIT_LIMIT_MS): Promise<void> {
+  savesClosed = true
+  if (savesUnderWay.size === 0) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, limitMs)
+  })
+  await Promise.race([Promise.allSettled([...savesUnderWay]), late]).finally(() => clearTimeout(timer))
 }

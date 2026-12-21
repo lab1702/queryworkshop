@@ -45,7 +45,7 @@ import { joinScript, splitBatches, splitScript } from '../shared/batches'
 import { PREVIEW_ROWS } from '../shared/files'
 import { foldName, sameName } from '../shared/names'
 import { estimateOf, firstWord, leadingWords, planFromExplain, planFromProfile, splitStatements } from '../shared/plans'
-import { sameTokens, trimBlanks, withoutBlanks } from '../shared/tokens'
+import { CONTINUED, sameTokens, scanSql, trimBlanks, withoutBlanks } from '../shared/tokens'
 import type {
   AttachResult,
   CatalogDatabase,
@@ -447,6 +447,41 @@ const CHANGING = new Set<StatementType>([
 ])
 
 /**
+ * Whether a statement of a query window's own may put another database under `database`, the name of the one
+ * the window is in, and leave the window in it. Only an ATTACH OR REPLACE of that name can: an ATTACH of a name
+ * that is taken fails, or does nothing IF NOT EXISTS, and DuckDB will not DETACH a connection's own database.
+ * A USE or a SET of the schema or search path to another name is taken for the window's choice whatever is
+ * said here, and to the same name changes nothing. Where the statement's text, or the name it attaches under,
+ * is not known, it may.
+ */
+function mayReplace(type: StatementType, text: string | undefined, database: string): boolean {
+  if (type !== StatementType.ATTACH) return false
+  if (text === undefined) return true
+  const found = attachOptions(text)
+  if (!found?.replace) return false
+  const name = found.alias ?? (found.path === undefined ? undefined : attachedName(found.path))
+  return name === undefined || sameName(name, database)
+}
+
+/**
+ * The name DuckDB attaches a file under when it is given none: its file name up to the first dot, as for
+ * sales.2024.duckdb, sales. Undefined for a path with a prefix, as md:, s3:// or sqlite: have, or :memory:,
+ * which an extension or DuckDB may name otherwise.
+ */
+function attachedName(path: string): string | undefined {
+  if (path.replace(/^[a-z]:/i, '').includes(':')) return undefined
+  // Up to the first dot, as DuckDB takes it, passing over empty pieces: .hidden.duckdb is "hidden".
+  const name = path
+    .split(process.platform === 'win32' ? /[\\/]/ : /\//)
+    .at(-1)!
+    .split('.')
+    .find((piece) => piece !== '')
+  if (name === undefined) return undefined
+  // DuckDB will not take the name of one of its own databases for a file, and adds _db to it.
+  return /^(main|temp|system)$/i.test(name) ? `${name}_db` : name
+}
+
+/**
  * The statements that cannot make, replace or drop a temporary macro. Any other may, an EXECUTE
  * or an EXPLAIN ANALYZE of one say, and a ROLLBACK takes back one made in its transaction.
  */
@@ -526,6 +561,26 @@ function columnTypes(prepared: DuckDBPreparedStatement): DuckDBType[] | null {
 /** A type as the user wrote it: a named type such as JSON says VARCHAR of itself. */
 function typeName(type: DuckDBType): string {
   return type.alias ?? String(type)
+}
+
+/**
+ * A column's type as the window shows it: as `typeName`, and with a named type inside a list, struct,
+ * map, array or union by its name too, where the library writes VARCHAR of a JSON as well: JSON[] would
+ * read as VARCHAR[]. Written out as the library writes a type, with each part by its own name.
+ */
+function typeLabel(type: DuckDBType): string {
+  if (type.alias !== undefined) return type.alias
+  if (type instanceof DuckDBListType) return `${typeLabel(type.valueType)}[]`
+  if (type instanceof DuckDBArrayType) return `${typeLabel(type.valueType)}[${type.length}]`
+  if (type instanceof DuckDBStructType && type.entryNames.length > 0) {
+    if (type.isTuple) return `TUPLE(${type.entryTypes.map(typeLabel).join(', ')})`
+    return `STRUCT(${type.entryNames.map((name, index) => `${ident(name)} ${typeLabel(type.entryTypes[index])}`).join(', ')})`
+  }
+  if (type instanceof DuckDBMapType) return `MAP(${typeLabel(type.keyType)}, ${typeLabel(type.valueType)})`
+  if (type instanceof DuckDBUnionType) {
+    return `UNION(${type.memberTags.map((tag, index) => `${ident(tag)} ${typeLabel(type.memberTypes[index])}`).join(', ')})`
+  }
+  return String(type)
 }
 
 /** The column types SUMMARIZE averages and takes the standard deviation of, as duckdb_columns() names them. */
@@ -823,6 +878,37 @@ function notAttached(database: string): Error {
   )
 }
 
+/**
+ * For a query window whose database was detached, by a script say, and another attached under its name
+ * since: a file of the same name opened from another folder, or ATTACH OR REPLACE. DuckDB keeps a
+ * connection's database by its name alone, and would run the window's next script in that other one.
+ * A dropdown only answers to a change, so the database is picked again by way of another. A result is
+ * saved by running its query again, and is refused the same way: `saving` says so in words that fit it,
+ * as the window must be put in that other database before its query can be run again there and saved.
+ */
+function replacedMeanwhile(database: string, saving = false): Error {
+  const since = `The database "${database}" this query window was in has been detached, and another database attached under its name since`
+  if (saving) {
+    return new Error(
+      `${since}, so nothing was saved. To save a result from that one, pick another database for this query window and then ` +
+        `"${database}" again, and run the query there before saving it as Parquet.`
+    )
+  }
+  return new Error(
+    `${since}, so nothing was run. To run in that one, pick another database for this query window and then "${database}" again.`
+  )
+}
+
+/** Marks an error as said of a request that was turned down before it changed anything. See `wasUntouched`. */
+function untouched(message: string): Error {
+  return Object.assign(new Error(message), { untouched: true as const })
+}
+
+/** Whether an error says the request it failed was turned down before it changed anything. */
+export function wasUntouched(error: unknown): boolean {
+  return error instanceof Error && (error as { untouched?: unknown }).untouched === true
+}
+
 /** For a script sent for one database to a query window that has since been put in another. */
 function movedMeanwhile(asked: string, now: string): Error {
   return new Error(
@@ -1028,10 +1114,14 @@ function plural(count: number, noun: string): string {
   return `${count.toLocaleString('en-US')} ${noun}${count === 1 ? '' : 's'}`
 }
 
-/** A tab moved off its database for a while, and the search path it had there; null when there is none to put back. */
+/**
+ * A tab moved off its database for a while, and the search path it had there; null when there is none to
+ * put back. With which database it was, which it is again when it is put back: Reopen opens the same file.
+ */
 interface MovedTab {
   tabId: string
   searchPath: string | null
+  identity?: DatabaseIdentity
 }
 
 interface AttachedDatabase {
@@ -1049,11 +1139,106 @@ interface AttachedDatabase {
 }
 
 /**
+ * Which database a name stood for when a query window went into it. A file is known by its real path,
+ * so that the same file opened again, as Reopen and Open do, is still the same database; one with no
+ * file, as one in memory, by DuckDB's number for that attach of it.
+ */
+interface DatabaseIdentity {
+  oid: string
+  path: string | null
+  type: string
+}
+
+/** The identity of a database as DuckDB lists it: a path it reports as empty is no file. */
+function identityOf(oid: Json, path: Json, type: Json): DatabaseIdentity {
+  return { oid: String(oid), path: typeof path === 'string' && path !== '' ? path : null, type: String(type).toLowerCase() }
+}
+
+/**
+ * Whether two identities are of the same database. Both paths are as DuckDB listed them, so the same
+ * file is nearly always the same text, and is taken so without asking the file system: this is asked
+ * before every run, and a file on a network share that has gone away could hold the engine up for as
+ * long as the share takes to time out. Only two texts that differ are each resolved to the real file.
+ */
+function sameDatabase(a: DatabaseIdentity, b: DatabaseIdentity): boolean {
+  if (a.path !== null && b.path !== null) return a.type === b.type && (a.path === b.path || samePath(a.path, b.path))
+  return a.path === null && b.path === null && a.oid === b.oid
+}
+
+/**
  * Options of ATTACH that DuckDB 2.0 leaves out of the options duckdb_databases() lists. A database
  * attached with one of them and opened again without it is not the same: a DEFAULT_TABLE no longer
  * answers to the database's name, and a RECOVERY_MODE no longer holds.
  */
-const UNLISTED_OPTIONS = /\b(default_table|recovery_mode)\b/gi
+const UNLISTED_OPTIONS = new Set(['default_table', 'recovery_mode'])
+
+/** What `attachOptions` reads out of an ATTACH. The alias and the path are there where it is sure of them. */
+interface AttachOptions {
+  /** The options of UNLISTED_OPTIONS it is attached with, in lower case. */
+  unlisted: string[]
+  /** Whether it is an ATTACH OR REPLACE. */
+  replace?: boolean
+  alias?: string
+  path?: string
+}
+
+/**
+ * The options of UNLISTED_OPTIONS an ATTACH statement names in its list of options, whether it replaces a
+ * database, and the database's alias and path: null for any other statement. Read from its tokens, so that
+ * the words in its path, its alias or a comment are not taken for options: a file called recovery_mode.db
+ * is attached with none. The list is the one in brackets after the path and the alias. Where the path is
+ * not plain text, as when it is worked out by a function, where it ends is not sure: then the brackets the
+ * statement ends with are taken for the list, which they are if it has one.
+ */
+function attachOptions(text: string): AttachOptions | null {
+  const tokens = scanSql(text).tokens.filter((token) => token !== CONTINUED)
+  while (tokens.at(-1) === ';') tokens.pop()
+  if (tokens[0] !== 'attach') return null
+  // A name as DuckDB takes it: in double quotes as it is, else in any case.
+  const unquoted = (token: string): string => (token.startsWith('"') ? token.slice(1, -1).replaceAll('""', '"') : token)
+  const found: AttachOptions = { unlisted: [], replace: tokens[1] === 'or' && tokens[2] === 'replace' }
+  let at = 1
+  for (const word of ['or', 'replace', 'database', 'if', 'not', 'exists']) {
+    if (tokens[at] === word) at++
+  }
+  let list: number
+  if (tokens[at]?.startsWith("'")) {
+    // A string split over lines is one string; its pieces stand in a row here.
+    let path = ''
+    while (tokens[at]?.startsWith("'")) path += tokens[at++].slice(1, -1).replaceAll("''", "'")
+    found.path = path
+    if (tokens[at] === 'as' && tokens[at + 1] !== undefined) {
+      found.alias = unquoted(tokens[at + 1])
+      at += 2
+    }
+    list = tokens[at] === '(' ? at : -1
+  } else {
+    list = -1
+    if (tokens.at(-1) === ')') {
+      for (let index = tokens.length - 1, depth = 0; index > 0; index--) {
+        if (tokens[index] === ')') depth++
+        else if (tokens[index] === '(' && --depth === 0) {
+          list = index
+          break
+        }
+      }
+    }
+  }
+  if (list === -1) return found
+  // An option's name comes first in the list, and after each comma in it.
+  for (let index = list + 1, depth = 1, key = true; index < tokens.length && depth > 0; index++) {
+    const token = tokens[index]
+    if (depth === 1 && key) {
+      const name = unquoted(token).toLowerCase()
+      if (UNLISTED_OPTIONS.has(name) && !found.unlisted.includes(name)) found.unlisted.push(name)
+    }
+    key = false
+    if (token === '(') depth++
+    else if (token === ')') depth--
+    else if (token === ',' && depth === 1) key = true
+  }
+  return found
+}
 
 /**
  * The settings, other than the time zone, under which the same query can give other rows, in
@@ -1117,6 +1302,14 @@ export class EngineSession {
   private clockQueue: Promise<unknown> = Promise.resolve()
   /** Each tab connection's current database, as last seen. */
   private readonly tabDatabases = new Map<string, string>()
+  /**
+   * Which database that name stood for when the tab went into it: from the dropdown, by a USE of its own,
+   * or as its connection was made. DuckDB knows a connection's database by its name only, and another
+   * window's script can detach it and attach another under that name. Not noted again where the name is
+   * the same, unless the tab chose it again, or an ATTACH OR REPLACE of its own may have put another under the
+   * name: see `syncDatabase`.
+   */
+  private readonly tabIdentities = new Map<string, DatabaseIdentity>()
   /**
    * Tabs whose database a script detached, and whose connection then had to be
    * sent home to be asked about its transaction. Their window still shows the
@@ -1244,9 +1437,8 @@ export class EngineSession {
     let nextPlanId = 0
     // The database and schema the script is in: undefined when to be found out, null when it cannot be.
     let context: string | null | undefined
-    // And the time zone it is in, its temporary objects and its variables, found out with it: only
-    // another kind of statement can change any of them.
-    let sourceZone: string | null = null
+    // And its temporary objects and its variables, found out with it: they are the connection's own, and
+    // only another kind of statement can change any of them. Not its time zone: see `source` below.
     let temporary: string | null = null
     let variables: string | null = null
     // Where DuckDB writes what a query really did, when actual plans are asked for.
@@ -1264,7 +1456,7 @@ export class EngineSession {
         await this.rejoin(tabId, connection).catch(() => undefined)
       } else {
         await this.rejoin(tabId, connection)
-        if ((await this.currentDatabase(connection)) === null) throw notAttached(this.databaseOf(tabId))
+        await this.requireSameDatabase(tabId, connection)
       }
 
       // A cancel that interrupted the question is left to the loop below, which stops at once.
@@ -1391,13 +1583,16 @@ export class EngineSession {
               // Only another kind of statement can have changed where queries look for their tables.
               if (context === undefined) {
                 context = await this.context(connection)
-                sourceZone = await this.timeZone(connection)
                 temporary = await this.temporaryObjects(connection)
                 variables = await this.variables(connection)
               }
-              // Asked for every query, since another query window can change these meanwhile.
+              // Asked for every query, since another query window can change these meanwhile. The time zone too:
+              // a SET GLOBAL TimeZone in another window changes it for every connection that has not set its own.
+              // Not the zone the grid is written in, below, which is not asked for a result without a TIMESTAMPTZ;
+              // a query that casts one to a DATE depends on the zone all the same.
               const known = context !== null && temporary !== null && variables !== null
               const shared = known ? await this.sharedState(connection) : null
+              const sourceZone = known ? await this.timeZone(connection) : null
               if (context !== null && temporary !== null && variables !== null && shared !== null) {
                 source = {
                   sql: text,
@@ -1432,11 +1627,19 @@ export class EngineSession {
             const zone = (columnTypes(prepared)?.some(hasInstant) ?? true) ? await this.timeZone(connection) : null
             const changing = CHANGING.has(prepared.statementType)
             // An ATTACH with an option DuckDB will not list afterwards: the databases there are before it, to
-            // tell the one it attaches by. Where the statement's own text is not known, its batch's is read.
-            const unlisted =
+            // tell the one it attaches by. Where the statement's own text is not known, every ATTACH of its
+            // batch is read, and what any of them names is taken for this one's: better a database that is
+            // not reopened than one reopened without an option it was attached with.
+            const attaching: AttachOptions[] =
               prepared.statementType === StatementType.ATTACH
-                ? [...new Set([...(text ?? batch.sql).matchAll(UNLISTED_OPTIONS)].map((match) => match[1].toLowerCase()))]
+                ? text !== undefined
+                  ? [attachOptions(text)].flatMap((found) => (found ? [found] : []))
+                  : splitStatements(batch.sql).flatMap((piece) => {
+                      const found = attachOptions(piece)
+                      return found ? [{ unlisted: found.unlisted }] : []
+                    })
                 : []
+            const unlisted = [...new Set(attaching.flatMap((found) => found.unlisted))]
             const before = unlisted.length > 0 ? await this.databaseOids(connection) : null
             // DuckDB answers the COMMIT of a failed transaction as if it had committed, and rolls it back.
             // Asked before, so that the script stops there and says so, as for a statement that failed.
@@ -1445,6 +1648,14 @@ export class EngineSession {
               text !== undefined &&
               TRANSACTION_COMMITS.has(firstWord(text)) &&
               (await this.failedTransaction(connection))
+            // What an ATTACH OR REPLACE of the window's own puts under the window's name is its choice, and is
+            // recorded as soon as it has run. Only where the window was still in the database it went into as the
+            // statement started: one that another window attached under the name since then, while this script
+            // ran, would otherwise be taken for it, by a statement that was not about it. And only for one that
+            // may replace that database: while any other ran, which may take seconds for an ATTACH that replays a
+            // large file's log, another window may do so, and that is not to be taken for it. See `syncDatabase`.
+            const entering =
+              mayReplace(prepared.statementType, text, this.databaseOf(tabId)) && (await this.stillThere(tabId, connection))
             // The queries just asked of the connection catch what goes wrong with them, so an interrupt that
             // landed on one of them was swallowed there; and a statement that changes data does its work in
             // stream() itself. So the cancel is honoured here, and not first when its result is read.
@@ -1513,9 +1724,17 @@ export class EngineSession {
               )
             }
             if (before !== null) {
-              for (const oid of (await this.databaseOids(connection)) ?? []) {
-                if (!before.has(oid)) this.unlistedOptions.set(oid, unlisted)
-              }
+              // Another window may have attached a database meanwhile. Where it is sure which this one is,
+              // by the name it gave it or else by its file, only that one is taken; where that finds none,
+              // as for a path DuckDB found by its file_search_path, every new one is.
+              const added = [...((await this.databaseOids(connection)) ?? [])].filter(([oid]) => !before.has(oid))
+              const [own] = attaching.length === 1 ? attaching : []
+              const named = added.filter(([, database]) =>
+                own?.alias !== undefined
+                  ? sameName(database.name, own.alias)
+                  : own?.path !== undefined && database.path !== null && samePath(database.path, own.path)
+              )
+              for (const [oid] of named.length > 0 ? named : added) this.unlistedOptions.set(oid, unlisted)
             }
             const cutOff = outcome === 'cutOff'
             if (outcome === 'left') {
@@ -1578,8 +1797,12 @@ export class EngineSession {
             }
             // USE is a SET to DuckDB. Recorded at once: if the script goes on to fail inside a
             // transaction, the connection cannot say where it is, and the window would show
-            // the database the script left while the next script ran in this one.
-            if (prepared.statementType === StatementType.SET && !run.cancelled) await this.syncDatabase(tabId, connection)
+            // the database the script left while the next script ran in this one. And what an ATTACH OR REPLACE
+            // put under the window's name is recorded now, and not as the run ends: by then another window may
+            // have attached another database under it.
+            if ((prepared.statementType === StatementType.SET || entering) && !run.cancelled) {
+              await this.syncDatabase(tabId, connection, entering)
+            }
           } catch (error) {
             throw asStatementError(error, prepared.statementType)
           } finally {
@@ -1597,7 +1820,8 @@ export class EngineSession {
         emit({ ...scope, type: 'message', severity: 'error', text: where + errorText(error) })
       }
     } finally {
-      // The script may have changed database with USE.
+      // The script may have changed database with USE. What it chose was recorded as it chose it: what is
+      // under the window's name now may be what another window attached there since.
       // From here a cancel has nothing to interrupt; it must not hit the query below.
       const connection = run.connection
       run.connection = undefined
@@ -1682,16 +1906,18 @@ export class EngineSession {
    */
   setReadOnly(name: string, readOnly: boolean): Promise<void> {
     return this.admin(async (connection) => {
+      // Each refusal before the DETACH below is said to have changed nothing. A database that is not attached may
+      // have been detached ahead of this, and the page must not take it for one this closed and could not open.
       const database = byName(await this.attachedDatabases(connection), (entry) => entry.name, name)
-      if (!database) throw new Error(`Database "${name}" is not attached.`)
-      if (database.path === null) throw new Error(`"${name}" is not a database file.`)
+      if (!database) throw untouched(`Database "${name}" is not attached.`)
+      if (database.path === null) throw untouched(`"${name}" is not a database file.`)
       if (database.readOnly === readOnly) return
       // Reopening is a DETACH and an ATTACH of the file by its path. What else the database was attached
       // with is not all known here, its key least of all, and without it the file could not be opened again:
       // so it is refused before anything is closed, rather than leave the user without their database.
       const how = unrepeatable(database)
       if (how !== null) {
-        throw new Error(
+        throw untouched(
           `"${database.name}" was attached with ${how}, which Querywright cannot repeat, so it was left as it is. ` +
             `To reopen it, run DETACH and then ATTACH in a query window, with the same ${database.encrypted ? 'key' : 'options'}${readOnly ? ' and READ_ONLY' : ''}.`
         )
@@ -1705,7 +1931,9 @@ export class EngineSession {
           `ATTACH ${literal(database.path!)} AS ${ident(database.name)}${options.length > 0 ? ` (${options.join(', ')})` : ''}`
         )
       }
-      await this.requireQuiet(database.name)
+      await this.requireQuiet(database.name).catch((error: unknown) => {
+        throw untouched(errorText(error))
+      })
       const moved = await this.moveTabsOff(name)
       try {
         await connection.run(`DETACH ${ident(database.name)}`)
@@ -1751,7 +1979,8 @@ export class EngineSession {
       // home database would run the tab's next script there, whatever its window shows.
       const connection = existing ?? (await this.connectionFor(tabId, database))
       this.stranded.delete(tabId)
-      return this.syncDatabase(tabId, connection)
+      // Chosen in the dropdown: whatever database has the name now is the one the window is in.
+      return this.syncDatabase(tabId, connection, true)
     }).finally(() => this.uses.delete(use))
   }
 
@@ -1770,22 +1999,36 @@ export class EngineSession {
     database?: string
   }): Promise<ExportResult> {
     const { tabId, runId, source, path, part } = request
-    // Waited for only when there is one: otherwise the tab is taken at once, before a run can take it.
-    if (this.runs.get(tabId)?.probe) await this.afterProbes(tabId)
-    if (this.runs.has(tabId)) throw new Error('A query is running in this query window. Save the results when it has finished.')
     let finish = (): void => undefined
     const finished = new Promise<void>((resolve) => (finish = resolve))
     const run: ActiveRun = { runId, cancelled: false, stopped: false, closeWhenDone: false, finished, finish, order: ++this.asked }
+    // Waited for only when there is one: otherwise the tab is taken at once, before a run can take it.
+    // Meanwhile it is in neither `runs` nor anything else a close looks in: it is listed with the runs
+    // that wait, so that closing its window or cancelling it stops it, as it does them.
+    if (this.runs.get(tabId)?.probe) {
+      this.waiting.set(run, tabId)
+      try {
+        await this.afterProbes(tabId)
+      } finally {
+        this.waiting.delete(run)
+      }
+      // Nothing has been written, and the window, which may be closed, is given no connection.
+      if (run.cancelled) return { rows: 0, cancelled: true }
+    }
+    if (this.runs.has(tabId)) throw new Error('A query is running in this query window. Save the results when it has finished.')
     this.runs.set(tabId, run)
     try {
       await this.adminQueue
+      // Closed or cancelled while a database was being opened or closed: a window that was closed must
+      // not be given a connection now, which nothing would ever close.
+      if (run.cancelled) return { rows: 0, cancelled: true }
       const connection = await this.connectionFor(tabId, request.database)
       run.connection = connection
       // The user's own profiling, if they have turned it on, is off throughout: their file would otherwise hold
       // the profile of the query run again here, or of a lookup around it, in the place of their own query's.
       return await this.unprofiled(connection, async (): Promise<ExportResult> => {
-        await this.rejoin(tabId, connection)
-        if ((await this.currentDatabase(connection)) === null) throw notAttached(this.databaseOf(tabId))
+        await this.rejoin(tabId, connection, true)
+        await this.requireSameDatabase(tabId, connection, true)
         // Run somewhere else, the query could read another table of the same name. This also
         // refuses a window that a detach under way has moved since the save was asked for.
         const context = await this.context(connection)
@@ -2085,7 +2328,10 @@ export class EngineSession {
       const keywords = await read(
         `SELECT keyword_name, system.main.bool_or(keyword_category <> 'unreserved') FROM system.main.duckdb_keywords() GROUP BY 1 ORDER BY 1`
       )
-      // Operators are functions too ("+", "**"); only those called by name are of use here.
+      // Operators are functions too ("+", "**"); only those called by name are of use here, and DuckDB's own
+      // only, which are called by their bare names from any database. The user's macros belong to a database
+      // and a schema, and are named from the catalog, where those are known. Not only names in lower case:
+      // a few of DuckDB's own have capitals in them (formatReadableSize), and are called by them as well.
       const functions = await read(
         `SELECT function_name, system.main.min(CASE function_type
             WHEN 'table' THEN 'table' WHEN 'table_macro' THEN 'table'
@@ -2094,7 +2340,7 @@ export class EngineSession {
             -- unnest is listed as a table function only, but is mostly written in a SELECT list
             system.main.bool_or(function_type NOT IN ('table', 'table_macro')) OR function_name = 'unnest'
          FROM system.main.duckdb_functions()
-         WHERE function_type <> 'pragma' AND system.main.regexp_matches(function_name, '^[a-z][a-z0-9_]*$')
+         WHERE internal AND function_type <> 'pragma' AND system.main.regexp_matches(function_name, '^[A-Za-z][A-Za-z0-9_]*$')
          GROUP BY 1 ORDER BY 1`
       )
       return {
@@ -2574,17 +2820,22 @@ export class EngineSession {
   }
 
   /**
-   * DuckDB's numbers for the databases attached now; null when the connection cannot say.
+   * DuckDB's numbers for the databases attached now, each with its name and its file; null when the connection cannot say.
    * Asked just before and after a statement of the user's, whose profile is read after it:
    * unprofiled, so that this query's profile does not take its place, in the file actual
    * plans are read from or in a file of the user's own.
    */
-  private async databaseOids(connection: DuckDBConnection): Promise<Set<string> | null> {
+  private async databaseOids(connection: DuckDBConnection): Promise<Map<string, { name: string; path: string | null }> | null> {
     try {
       const reader = await this.unprofiled(connection, () =>
-        connection.runAndReadAll('SELECT database_oid FROM system.main.duckdb_databases()')
+        connection.runAndReadAll('SELECT database_oid, database_name, path FROM system.main.duckdb_databases()')
       )
-      return new Set((reader.getRowsJson() as Json[][]).map(([oid]) => String(oid)))
+      return new Map(
+        (reader.getRowsJson() as Json[][]).map(([oid, name, path]) => [
+          String(oid),
+          { name: String(name), path: typeof path === 'string' && path !== '' ? path : null }
+        ])
+      )
     } catch {
       return null
     }
@@ -2665,7 +2916,8 @@ export class EngineSession {
         const saved = columnTypes(prepared)
         if (saved?.length !== types.length) return []
         return types.flatMap((type, index): RetypedColumn[] => {
-          const [from, to] = [typeName(type), typeName(saved[index])]
+          // By the names the window gives the column: a JSON inside a struct is JSON in the file as well.
+          const [from, to] = [typeLabel(type), typeLabel(saved[index])]
           return from === to || keptInParquet(type, saved[index]) ? [] : [{ column: names[index], from, to }]
         })
       } finally {
@@ -2880,8 +3132,8 @@ export class EngineSession {
     const types = result.columnTypes()
     const columns: ColumnInfo[] = names.map((name, i) => ({
       name,
-      // A named type such as JSON says VARCHAR of itself; its name is what the user wrote.
-      type: types[i].alias ?? String(types[i]),
+      // A named type such as JSON says VARCHAR of itself, also inside another; its name is what the user wrote.
+      type: typeLabel(types[i]),
       align: NUMERIC_TYPES.has(types[i].typeId) ? 'right' : 'left',
       numbers: numberShape(types[i])
     }))
@@ -3024,15 +3276,53 @@ export class EngineSession {
   /**
    * Puts a stranded tab back in the database its window shows, if that
    * database is attached again. Throws when it is not: the tab's connection is
-   * in the home database, and nothing may run there under another name.
+   * in the home database, and nothing may run there under another name. `saving` is for a save as Parquet.
    */
-  private async rejoin(tabId: string, connection: DuckDBConnection): Promise<void> {
+  private async rejoin(tabId: string, connection: DuckDBConnection, saving = false): Promise<void> {
     if (!this.stranded.has(tabId)) return
     const database = this.databaseOf(tabId)
+    // Another database may have been opened under its name meanwhile, from a file of the same name in another
+    // folder say. The connection is not taken there: it stays at home, and the tab stranded, until its window
+    // picks a database. Where it cannot be told, the switch below fails as well.
+    const recorded = this.tabIdentities.get(tabId)
+    const now = await this.listedDatabases(connection).then(
+      (listed) => byName(listed.databases, (entry) => entry.name, database),
+      () => undefined
+    )
+    if (recorded && now && !sameDatabase(recorded, now.identity)) throw replacedMeanwhile(database, saving)
     await this.switchTo(connection, database).catch(() => {
       throw notAttached(database)
     })
     this.stranded.delete(tabId)
+  }
+
+  /**
+   * Throws, and nothing is to run, when the connection's database has been detached, or when the database
+   * attached under its name now is another than the one the tab went into: DuckDB would run the window's
+   * script there, under the name its window shows. Where the connection cannot say, as inside a failed
+   * transaction, the script is left to run, and fails there unless it ends the transaction. `saving` is for a
+   * save as Parquet.
+   */
+  private async requireSameDatabase(tabId: string, connection: DuckDBConnection, saving = false): Promise<void> {
+    const entry = await this.currentEntry(connection)
+    if (entry === null) throw notAttached(this.databaseOf(tabId))
+    if (entry === undefined || !sameName(entry.name, this.databaseOf(tabId))) return
+    const recorded = this.tabIdentities.get(tabId)
+    if (recorded && !sameDatabase(recorded, entry.identity)) throw replacedMeanwhile(entry.name, saving)
+  }
+
+  /**
+   * Whether the tab's connection is in the database the tab went into, and not in another attached under its
+   * name since, as `requireSameDatabase` asks. False where the connection cannot say, or its database has been
+   * detached.
+   */
+  private async stillThere(tabId: string, connection: DuckDBConnection): Promise<boolean> {
+    const entry = await this.currentEntry(connection)
+    if (!entry) return false
+    // Under another name, it is recorded as the window's whatever is said here: see `syncDatabase`.
+    if (!sameName(entry.name, this.databaseOf(tabId))) return true
+    const recorded = this.tabIdentities.get(tabId)
+    return !recorded || sameDatabase(recorded, entry.identity)
   }
 
   private dropConnection(tabId: string): void {
@@ -3040,6 +3330,7 @@ export class EngineSession {
     if (!connection) return
     this.connections.delete(tabId)
     this.tabDatabases.delete(tabId)
+    this.tabIdentities.delete(tabId)
     this.stranded.delete(tabId)
     connection.closeSync()
     const profiling = this.profiling.get(tabId)
@@ -3068,23 +3359,43 @@ export class EngineSession {
    * failed transaction, where every statement but ROLLBACK is refused.
    */
   private async currentDatabase(connection: DuckDBConnection): Promise<string | null | undefined> {
+    const entry = await this.currentEntry(connection)
+    return entry && entry.name
+  }
+
+  /** As `currentDatabase`, with the identity of that database. */
+  private async currentEntry(
+    connection: DuckDBConnection
+  ): Promise<{ name: string; identity: DatabaseIdentity } | null | undefined> {
     try {
-      return await this.unprofiled(connection, async () => {
-        // A connection still names a database that has been detached, so the attached ones are read with it.
-        // Nothing but the two functions, named in full: anything else, an operator included, is looked up
-        // along the search path, and fails when that names a detached database, be it the current one or not.
-        const reader = await connection.runAndReadAll(
-          'SELECT system.main.current_database(), database_name FROM system.main.duckdb_databases()'
-        )
-        const rows = reader.getRows()
-        const current = String(rows[0][0])
-        // current_database() echoes whatever spelling USE was given; report the attached name instead.
-        const attached = byName(rows, ([, name]) => String(name), current)
-        return attached ? String(attached[1]) : null
-      })
+      const listed = await this.listedDatabases(connection)
+      // current_database() echoes whatever spelling USE was given; report the attached name instead.
+      return byName(listed.databases, (entry) => entry.name, listed.current) ?? null
     } catch {
       return undefined
     }
+  }
+
+  /**
+   * The databases attached now, each with its identity, and the connection's current database as
+   * current_database() gives it. Throws where the connection cannot say, as in a failed transaction.
+   */
+  private listedDatabases(
+    connection: DuckDBConnection
+  ): Promise<{ current: string; databases: { name: string; identity: DatabaseIdentity }[] }> {
+    return this.unprofiled(connection, async () => {
+      // A connection still names a database that has been detached, so the attached ones are read with it.
+      // Nothing but the two functions, named in full: anything else, an operator included, is looked up
+      // along the search path, and fails when that names a detached database, be it the current one or not.
+      const reader = await connection.runAndReadAll(
+        'SELECT system.main.current_database(), database_name, database_oid, path, type FROM system.main.duckdb_databases()'
+      )
+      const rows = reader.getRowsJson() as Json[][]
+      return {
+        current: String(rows[0][0]),
+        databases: rows.map(([, name, oid, path, type]) => ({ name: String(name), identity: identityOf(oid, path, type) }))
+      }
+    })
   }
 
   /**
@@ -3143,12 +3454,24 @@ export class EngineSession {
     return mode
   }
 
-  /** Records the connection's current database, if it can be told, and returns the recorded one. */
-  private async syncDatabase(tabId: string, connection: DuckDBConnection): Promise<string> {
+  /**
+   * Records the connection's current database, if it can be told, and returns the recorded one. The database
+   * a name stands for is noted as the tab goes into it, and also where `entered` says the tab chose it, or an
+   * ATTACH OR REPLACE of its own that has just run may have put another under that name; not otherwise. A run that
+   * ends where it began, or a statement that does not move the window, must not make another database
+   * attached under the name meanwhile the window's own.
+   */
+  private async syncDatabase(tabId: string, connection: DuckDBConnection, entered = false): Promise<string> {
     // A stranded tab's connection is at home, but its window is not, and nothing has run there.
     if (this.stranded.has(tabId)) return this.databaseOf(tabId)
-    const database = await this.currentDatabase(connection)
-    if (typeof database === 'string') this.tabDatabases.set(tabId, database)
+    const entry = await this.currentEntry(connection)
+    if (entry) {
+      const known = this.tabDatabases.get(tabId)
+      if (entered || known === undefined || !sameName(known, entry.name) || !this.tabIdentities.has(tabId)) {
+        this.tabIdentities.set(tabId, entry.identity)
+      }
+      this.tabDatabases.set(tabId, entry.name)
+    }
     return this.databaseOf(tabId)
   }
 
@@ -3293,7 +3616,8 @@ export class EngineSession {
       const connection = this.connections.get(tabId)
       // A stranded tab's connection is at home already, and the path it has there is not one of `name`.
       const asked = connection && !this.stranded.has(tabId) ? await this.searchPath(connection) : null
-      moved.push({ tabId, searchPath: asked || null })
+      const identity = this.tabIdentities.get(tabId)
+      moved.push({ tabId, searchPath: asked || null, ...(identity ? { identity } : {}) })
     }
     await this.moveTabsTo(
       moved.map((tab) => tab.tabId),
@@ -3312,6 +3636,10 @@ export class EngineSession {
       moved.map((tab) => tab.tabId),
       database
     )
+    // Back in the database they were in, or stranded where it could not be opened: in both, the one they knew.
+    for (const { tabId, identity } of moved) {
+      if (identity && this.connections.has(tabId)) this.tabIdentities.set(tabId, identity)
+    }
     for (const { tabId, searchPath } of moved) {
       const connection = this.connections.get(tabId)
       if (!connection || searchPath === null || this.stranded.has(tabId)) continue
@@ -3374,7 +3702,11 @@ export class EngineSession {
         await this.syncDatabase(tabId, connection)
       } catch {
         // The window shows `database`, or is about to, and the connection could not follow it there.
+        // The database the tab knew is not this one, which is noted once the tab gets there. Kept, it would
+        // tell a window put home by a detach, on its next run, that its home database had been replaced.
+        // `moveTabsBack` gives a tab put back in the database it was in the one it knew there.
         this.tabDatabases.set(tabId, database)
+        this.tabIdentities.delete(tabId)
         this.stranded.add(tabId)
       }
     }

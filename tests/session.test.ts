@@ -1078,7 +1078,7 @@ describe('EngineSession.exportParquet', () => {
       retyped: [
         { column: 's', from: 'HUGEINT', to: 'DECIMAL(38,0)' },
         { column: 'l', from: 'UHUGEINT[]', to: 'DECIMAL(38,0)[]' },
-        { column: 'st', from: 'STRUCT("h" HUGEINT, "j" VARCHAR)', to: 'STRUCT("h" DECIMAL(38,0), "j" VARCHAR)' },
+        { column: 'st', from: 'STRUCT("h" HUGEINT, "j" JSON)', to: 'STRUCT("h" DECIMAL(38,0), "j" JSON)' },
         { column: 'm', from: 'MAP(HUGEINT, VARCHAR)', to: 'MAP(DECIMAL(38,0), VARCHAR)' },
         { column: 'e', from: "ENUM('a', 'b')", to: 'VARCHAR' },
         { column: 's', from: 'HUGEINT', to: 'DECIMAL(38,0)' }

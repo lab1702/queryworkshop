@@ -14,7 +14,7 @@ import {
 } from '../shared/protocol'
 import type { EngineEvent, EngineRequest, RunEvent } from '../shared/protocol'
 import { openTransaction, shutDown } from './closing'
-import { EngineSession } from './session'
+import { EngineSession, wasUntouched } from './session'
 
 let port: MessagePortMain | null = null
 let lastCatalog = ''
@@ -45,7 +45,7 @@ async function pushCatalog(session: EngineSession, force: boolean): Promise<void
 
 let lastVocabulary = ''
 
-/** Sends DuckDB's keywords and functions if they changed: a script may create a macro or load an extension. */
+/** Sends DuckDB's keywords and functions if they changed: a script may load an extension. */
 async function pushVocabulary(session: EngineSession, force: boolean): Promise<void> {
   try {
     const vocabulary = await session.vocabulary()
@@ -100,7 +100,10 @@ async function reply(requestId: string, task: () => Promise<unknown>, refresh?: 
     post({ type: 'reply', requestId, ok: true, value: value ?? null })
   } catch (error) {
     if (refresh) await pushCatalog(refresh, false)
-    post({ type: 'reply', requestId, ok: false, error: error instanceof Error ? error.message : String(error) })
+    // Said where the engine knows it, so that the page does not take a database that was gone before the
+    // request, as one detached ahead of a reopen, for one that the request closed and could not open again.
+    const untouched = wasUntouched(error) ? { untouched: true as const } : {}
+    post({ type: 'reply', requestId, ok: false, error: error instanceof Error ? error.message : String(error), ...untouched })
   }
 }
 

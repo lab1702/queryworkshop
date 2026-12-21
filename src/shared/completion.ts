@@ -6,8 +6,8 @@
  * and their aliases, and what kind of thing is expected at the cursor. Half
  * written SQL is the normal case, so nothing here may fail on it.
  */
-import { sameName } from './names'
-import type { CatalogColumn, CatalogDatabase, CatalogObject, Vocabulary } from './protocol'
+import { foldName, sameName } from './names'
+import type { CatalogColumn, CatalogDatabase, CatalogMacro, CatalogObject, Vocabulary } from './protocol'
 import { LINE_BLANKS, dollarTagAt, isBlank, lineCommentEnd, wordAt } from './tokens'
 
 export type CompletionKind = 'column' | 'table' | 'view' | 'schema' | 'database' | 'function' | 'keyword' | 'alias'
@@ -233,16 +233,32 @@ function enclosingBrackets(tokens: Token[]): Int32Array {
  * Whether the FROM at token `index` names a table. It does not in
  * "x IS DISTINCT FROM y" or inside the brackets of extract() and its kin.
  * Nor does the UPDATE of "ON CONFLICT DO UPDATE SET" or of MERGE's
- * "THEN UPDATE SET", which changes the row at hand and names no table.
+ * "THEN UPDATE SET", which changes the row at hand and names no table, nor
+ * the FROM of COPY t FROM 'f.csv', which names a file (see namesFile).
  * `inside` is what `enclosingBrackets` gives for the tokens.
  */
 function introducesTable(tokens: Token[], inside: Int32Array, start: number, index: number): boolean {
   if (PIVOTS.has(tokens[index].word)) return pivotsTable(tokens, inside, start, index)
   if (tokens[index].word === 'update') return !['do', 'then'].includes(tokens[index - 1]?.word ?? '')
   if (tokens[index].word !== 'from') return true
+  if (namesFile(tokens, inside, start, index)) return false
   if (tokens[index - 1]?.word === 'distinct' && ['is', 'not'].includes(tokens[index - 2]?.word ?? '')) return false
   const open = inside[index]
   return open === -1 || !FROM_INSIDE.has(tokens[open - 1]?.word ?? '')
+}
+
+/**
+ * Whether the FROM at token `index` is the statement's own FROM of COPY or
+ * INSTALL, which names a file or a repository rather than a table: COPY t
+ * FROM 'f.csv', COPY FROM DATABASE a TO b, INSTALL x FROM 'url'. What follows
+ * the file is no alias: in COPY t FROM 'f.csv' DELIMITER ',', the old way of
+ * writing COPY's options, DELIMITER is an option. The FROM of a query inside
+ * brackets, as in COPY (SELECT * FROM t) TO 'f.csv', names a table as usual.
+ */
+function namesFile(tokens: Token[], inside: Int32Array, start: number, index: number): boolean {
+  if (inside[index] !== inside[start]) return false
+  const first = tokens[start]?.word === 'force' ? tokens[start + 1]?.word : tokens[start]?.word
+  return first === 'copy' || first === 'install'
 }
 
 /**
@@ -321,9 +337,38 @@ interface TableReference {
   alias: string | null
   /** The names given to the first columns, as in FROM t AS x(a, b); empty when none are. */
   columnAliases: string[]
-  /** The index of its first token, for telling which query it belongs to. */
+  /**
+   * The index of its first token, for telling which query it belongs to; for
+   * a table in a join in brackets, the index of the outermost of those brackets,
+   * though never one outside brackets that have an alias of their own.
+   */
   at: number
 }
+
+/** Words that start a query in brackets after FROM or JOIN, as opposed to a join in brackets. */
+const QUERY_STARTS = new Set(
+  'select from with values table describe summarize show pivot unpivot pivot_wider pivot_longer'.split(' ')
+)
+
+/**
+ * Clause words that can never stand directly in a list or struct, being
+ * reserved: met while a "[" or "{" is open, they show it was left unclosed.
+ * Not WITH, which a cast to TIMESTAMP WITH TIME ZONE can hold, nor words such
+ * as VALUES and SET, which can be the key of a struct.
+ */
+const LITERAL_ENDS = new Set(
+  (
+    'select from where group order having limit offset qualify window join on using returning union intersect ' +
+    'except into'
+  ).split(' ')
+)
+
+/** Each closing bracket and the open bracket it closes. */
+const OPENERS = new Map([
+  [')', '('],
+  [']', '['],
+  ['}', '{']
+])
 
 const isName = (token: Token | undefined): token is Token => token?.kind === 'word' || token?.kind === 'quoted'
 const isPunct = (token: Token | undefined, value: string): boolean => token?.kind === 'punct' && token.value === value
@@ -403,6 +448,22 @@ function readStatement(
   const pivots = new Set<number>()
   // The brackets (-1 for none) whose last WITH list is WITH RECURSIVE.
   const recursive = new Set<number>()
+  // The brackets open at each token, innermost last: "(" and also the "[" of a list and the "{" of a
+  // struct, which `inside` does not count. A comma in a list or struct separates values, never tables.
+  const literals: string[] = []
+  // How many brackets of each kind `literals` holds, so that a closing bracket with none of its
+  // kind open is passed over at once rather than by searching the whole of `literals`.
+  const opened: Record<string, number> = { '(': 0, '[': 0, '{': 0 }
+  const closeLiterals = (length: number): void => {
+    while (literals.length > length) opened[literals.pop() as string]--
+  }
+  // The brackets after FROM or JOIN that may hold a join rather than a query: what follows them
+  // starts no query. One holds a join, as in FROM (a x JOIN b y ON ...), once a JOIN is found
+  // directly in it, and not in ((SELECT 1) UNION SELECT ... FROM t), which holds a query.
+  const joinCandidates = new Set<number>()
+  // The brackets that hold a join whose tables the query around them sees. Not those given an
+  // alias, as in (a x JOIN b y ON ...) j: DuckDB then knows the tables inside by j alone.
+  const joinBrackets = new Set<number>()
   const canBeAlias = (token: Token | undefined): token is Token =>
     token?.kind === 'quoted' || (token?.kind === 'word' && !NEVER_ALIAS.has(token.word) && !reserved.has(token.word))
 
@@ -411,7 +472,22 @@ function readStatement(
     const at = i
     let parts: string[] | null = null
     if (isPunct(tokens[i], '(')) {
+      // FROM (a x JOIN b y ON ...): a join in brackets, not a subquery. Its JOIN is read as any
+      // other, but its first table comes after the bracket rather than a FROM or JOIN. Brackets
+      // around it, as in ((a x JOIN ...)), are stepped through here rather than by a call for
+      // each, which a long run of them would take past the end of the stack. What the last
+      // bracket holds is then read once: a table, or the subquery of ((SELECT ...) x JOIN ...).
+      let k = i + 1
+      if (k < end && !QUERY_STARTS.has(tokens[k].word)) {
+        joinCandidates.add(i)
+        while (k < end && isPunct(tokens[k], '(') && !QUERY_STARTS.has(tokens[k + 1]?.word ?? '')) joinCandidates.add(k++)
+        readReference(k, introducer)
+      }
       i = skipBrackets(tokens, i, end)
+    } else if (tokens[i]?.kind === 'string' && i < end) {
+      // FROM 'orders.csv' AS o: a file DuckDB reads as a table. Its columns are not known here,
+      // but its alias hides a table of the same name.
+      i++
     } else if (isName(tokens[i]) && i < end) {
       parts = [tokens[i].value]
       i++
@@ -454,7 +530,23 @@ function readStatement(
 
   for (let i = start; i < end; i++) {
     const token = tokens[i]
+    if (token.kind === 'punct') {
+      if ('([{'.includes(token.value)) {
+        literals.push(token.value)
+        opened[token.value]++
+      }
+      const opener = OPENERS.get(token.value)
+      // Half-written SQL may leave a bracket of another kind open inside: it closes with this one.
+      if (opener !== undefined && opened[opener] > 0) closeLiterals(literals.lastIndexOf(opener))
+      // (a x JOIN b y ON ...) j: the alias hides the tables inside from the query around them.
+      if (isPunct(token, ')') && i + 1 < end) {
+        const open = isPunct(tokens[i - 1], '(') ? i - 1 : inside[i - 1]
+        const next = tokens[i + 1]
+        if (next.word === 'as' || (canBeAlias(next) && next !== typed)) joinBrackets.delete(open)
+      }
+    }
     if (isPunct(token, ',')) {
+      if (literals.at(-1) === '[' || literals.at(-1) === '{') continue
       // FROM a, b and FROM a JOIN b ON ..., c and DELETE ... USING a, b
       const clause = clauses.get(inside[i])
       if (
@@ -469,6 +561,16 @@ function readStatement(
       continue
     }
     if (token.kind !== 'word') continue
+    // In "SELECT [1, 2 FROM t, u" the list was never closed: its commas end where the FROM starts.
+    // Not so for a column named by a reserved word, as in [x.from, x.order], nor for the FROM of
+    // [a IS DISTINCT FROM b], which DuckDB takes in a list.
+    if (
+      LITERAL_ENDS.has(token.word) &&
+      !isPunct(tokens[i - 1], '.') &&
+      (token.word !== 'from' || introducesTable(tokens, inside, start, i))
+    ) {
+      while (literals.at(-1) === '[' || literals.at(-1) === '{') closeLiterals(literals.length - 1)
+    }
     // WITH RECURSIVE t(a) USING KEY (a) AS (...) names the key columns; it starts no USING clause.
     const usingKey = token.word === 'using' && tokens[i + 1]?.word === 'key' && isPunct(tokens[i + 2], '(')
     // The WITH of WITH ORDINALITY, TIMESTAMP WITH TIME ZONE or WITH (options) starts no WITH list.
@@ -477,14 +579,31 @@ function readStatement(
       if (tokens[i + 1]?.word === 'recursive') recursive.add(inside[i])
       else recursive.delete(inside[i])
     }
-    if (CLAUSE_WORDS.has(token.word) && !usingKey && !notWithList && introducesTable(tokens, inside, start, i)) {
+    // The USING of PIVOT t ON a USING sum(b), max(b) lists aggregates: the commas after it bring no table.
+    const pivotUsing = token.word === 'using' && pivots.has(inside[i])
+    if (
+      CLAUSE_WORDS.has(token.word) &&
+      !usingKey &&
+      !notWithList &&
+      !pivotUsing &&
+      introducesTable(tokens, inside, start, i)
+    ) {
       // The FROM of "a IS DISTINCT FROM b" starts no clause.
       clauses.set(inside[i], token.word)
       // A SELECT starts a new query, whose DISTINCT ON (...) is no join condition; this
       // matters in FROM-first queries and in a UNION branch whose FROM comes later.
       if (token.word === 'from' || token.word === 'select') joined.set(inside[i], false)
     }
-    if (token.word === 'join') joined.set(inside[i], true)
+    // A bracket that a query starts in directly holds that query, not a join: in
+    // ((SELECT 1) UNION SELECT ... FROM t JOIN u ...) the JOIN is the later branch's own.
+    if (token.word === 'select' || (token.word === 'from' && introducesTable(tokens, inside, start, i))) {
+      joinCandidates.delete(inside[i])
+    }
+    if (token.word === 'join') {
+      joined.set(inside[i], true)
+      // A join in brackets, and the brackets around it whose first thing it is, as in ((a JOIN b)).
+      for (let b = inside[i]; joinCandidates.has(b) && !joinBrackets.has(b); b--) joinBrackets.add(b)
+    }
     // PIVOT t ON a, b lists columns.
     if (PIVOTS.has(token.word)) joined.set(inside[i], false)
     // The statement form PIVOT t ... names its table; its USING lists aggregates, not a table.
@@ -534,6 +653,17 @@ function readStatement(
       }
     }
   }
+  // The tables of a join in brackets belong to the query whose FROM holds the brackets, and are
+  // as near to the cursor as its other tables: in a subquery, nearer than the query around it.
+  // Each join bracket's outermost join bracket is found once, outer brackets first, as each
+  // bracket comes after the one it is in, so that a join at every one of many levels does not
+  // send every table up through all the levels above it.
+  const outermost = new Map<number, number>()
+  for (const b of [...joinBrackets].sort((x, y) => x - y)) outermost.set(b, outermost.get(inside[b]) ?? b)
+  for (const reference of references) {
+    const top = outermost.get(inside[reference.at])
+    if (top !== undefined) reference.at = top
+  }
   return { references, ctes, tableCommas, otherUsings }
 }
 
@@ -574,7 +704,8 @@ class Suggestions {
   }
 
   private add(item: CompletionItem): void {
-    const key = `${item.kind}\n${item.label.toLowerCase()}`
+    // Folded as DuckDB folds names, so that columns "Äb" and "äb" are both offered.
+    const key = `${item.kind}\n${foldName(item.label)}`
     if (this.seen.has(key)) return
     this.seen.add(key)
     this.items.push(item)
@@ -651,7 +782,9 @@ class Suggestions {
   }
 
   schemas(database: CatalogDatabase, rank: number): void {
-    for (const schema of new Set(database.objects.map((object) => object.schema))) {
+    // A schema may hold nothing but macros.
+    const schemas = [...database.objects, ...database.macros].map((item) => item.schema)
+    for (const schema of new Set(schemas)) {
       this.add({ label: schema, kind: 'schema', insertText: this.quote(schema), detail: `schema in ${database.name}`, rank })
     }
   }
@@ -667,19 +800,54 @@ class Suggestions {
     for (const name of names) this.add({ label: name, kind: 'alias', insertText: this.quote(name), detail, rank })
   }
 
+  /** One function or macro, by the name written for it; with brackets to type in unless `called`. */
+  private function(label: string, name: string, called: boolean, detail: string, rank: number): void {
+    this.add(
+      called
+        ? { label, kind: 'function', insertText: name, detail, rank }
+        : { label, kind: 'function', insertText: `${name}($0)`, snippet: true, detail, rank }
+    )
+  }
+
+  /**
+   * The user's macros of one schema, by bare name, as after "schema." or "database.": table
+   * macros where a table goes, the others where a value does.
+   */
+  macros(database: CatalogDatabase, schema: string, asTable: boolean, called: boolean, rank: number): void {
+    for (const macro of database.macros) {
+      if (macro.table !== asTable || !same(macro.schema, schema)) continue
+      this.function(macro.name, this.quote(macro.name), called, macroDetail(macro, database), rank)
+    }
+  }
+
   /**
    * Functions usable as a table (after FROM) or as a value. `called` says the
    * brackets are already there, as when the name of an existing call is retyped.
+   * The user's macros come from the catalog, not the vocabulary, which holds only
+   * DuckDB's own. A bare macro name is sure to be found only in the main schema of
+   * the window's database. DuckDB also looks among the temporary macros and in the
+   * schema made current by USE, but which schema that is is not known here. So a
+   * macro anywhere else is written with its schema, and one in another database
+   * with its database and schema too.
    */
   functions(asTable: boolean, called: boolean, rank: number): void {
+    for (const database of this.context.catalog) {
+      for (const macro of database.macros) {
+        if (macro.table !== asTable) continue
+        const path =
+          database !== this.current
+            ? [database.name, macro.schema, macro.name]
+            : same(macro.schema, DEFAULT_SCHEMA)
+              ? [macro.name]
+              : [macro.schema, macro.name]
+        const name = path.map((part) => this.quote(part)).join('.')
+        this.function(path.join('.'), name, called, macroDetail(macro, database), rank)
+      }
+    }
     for (const fn of this.context.vocabulary.functions) {
       if (!(asTable ? fn.table : fn.value)) continue
       const detail = `${asTable ? 'table' : fn.kind === 'table' ? 'scalar' : fn.kind} function`
-      this.add(
-        called
-          ? { label: fn.name, kind: 'function', insertText: fn.name, detail, rank }
-          : { label: fn.name, kind: 'function', insertText: `${fn.name}($0)`, snippet: true, detail, rank }
-      )
+      this.function(fn.name, fn.name, called, detail, rank)
     }
   }
 
@@ -691,6 +859,11 @@ class Suggestions {
       this.add({ label: text, kind: 'keyword', insertText: text, rank })
     }
   }
+}
+
+/** What a user's macro is and where it lives, for the list of suggestions. */
+function macroDetail(macro: CatalogMacro, database: CatalogDatabase): string {
+  return `${macro.table ? 'table macro' : 'macro'} in ${database.name}.${macro.schema}`
 }
 
 /** The columns of a table under an alias that names its first columns: FROM t AS x(a, b). */
@@ -873,17 +1046,27 @@ export function complete(sql: string, offset: number, context: CompletionContext
       if (object) suggestions.columns(renamed(object.columns, reference?.columnAliases ?? []), object.name, 0)
     }
     // database.schema, database.table, schema.table, database.schema.table
+    // and the macros found the same way: schema.macro, database.macro, database.schema.macro
     if (qualifiers.length === 1) {
       const current = suggestions.database(context.database)
-      if (current && !wantsDatabase) suggestions.objects(current, qualifiers[0], 1)
+      if (current && !wantsDatabase) {
+        suggestions.objects(current, qualifiers[0], 1)
+        suggestions.macros(current, qualifiers[0], wantsTable, called, 3)
+      }
       const database = suggestions.database(qualifiers[0])
       if (database) {
         suggestions.schemas(database, 2)
-        if (!wantsDatabase) suggestions.objects(database, DEFAULT_SCHEMA, 1)
+        if (!wantsDatabase) {
+          suggestions.objects(database, DEFAULT_SCHEMA, 1)
+          suggestions.macros(database, DEFAULT_SCHEMA, wantsTable, called, 3)
+        }
       }
     } else if (qualifiers.length === 2 && !wantsDatabase) {
       const database = suggestions.database(qualifiers[0])
-      if (database) suggestions.objects(database, qualifiers[1], 1)
+      if (database) {
+        suggestions.objects(database, qualifiers[1], 1)
+        suggestions.macros(database, qualifiers[1], wantsTable, called, 3)
+      }
     }
   } else if (wantsDatabase) {
     suggestions.databases(0)

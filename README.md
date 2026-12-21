@@ -22,7 +22,8 @@ query, press F5 and read the grid.
 - A file that another program changed is not saved over without asking. On the next launch a
   window with no changes of its own shows the file as it is now; one with unsaved changes keeps them
 - A save that fails part-way, as on a full disk or a network drive that drops, puts back what the
-  file held. If even that fails, the status bar says the file may now be incomplete, and the query
+  file held, and removes a file the save was making anew (one that had been deleted, or a new name
+  given to Save As). If even that fails, the status bar says the file may now be incomplete, and the query
   window keeps its text as unsaved changes, also if you undo them, until a save succeeds. If
   Querywright is stopped while it saves, the query window comes back at the next launch with its
   text as unsaved changes, rather than showing the file, and the next save asks before it writes
@@ -72,7 +73,9 @@ query, press F5 and read the grid.
   stays listed as "not available" so you can try again
 - Completion that knows your databases: tables and views after `FROM`, columns of the tables in
   the query (and after `alias.`), schemas and databases after a dot, DuckDB's functions and
-  keywords. Tab takes a suggestion; Enter always starts a new line
+  keywords, and your own macros, written with their schema when they are not in the main schema
+  of the window's database, and with their database too when they are in another database. Tab
+  takes a suggestion; Enter always starts a new line
 - Right-click a table or view in Object Explorer: Select Top 1000 Rows and Summarize run in a
   new query window; Script as CREATE, SELECT or DROP, and for a table Script as INSERT, writes
   the statement there for you to read first. Summarize is written out as the query DuckDB's
@@ -94,7 +97,10 @@ query, press F5 and read the grid.
   address (`https://`, `s3://`, `md:`) is not opened again, and neither is one it attached with
   an encryption key or other `ATTACH` options, which the app cannot repeat
 - A query never runs in a different database from the one its window shows: if that database
-  is gone, nothing runs and the message says so
+  is gone, or another file has been attached under its name since, nothing runs (or is saved)
+  and the message says so. A database reopened read-only or read-write, or the same file opened
+  again, is still the window's own; to run in another file attached under the name, pick another
+  database in the window's dropdown and then that one again
 - A file cannot be detached or reopened while a query is running or a query window has an open
   transaction, because DuckDB would keep the file locked
 - Query tabs, each with its own connection (temporary tables stay per tab)
@@ -115,7 +121,8 @@ query, press F5 and read the grid.
   `.ndjson` one object per line, `.tsv`, `.tab` or `.txt` tab-separated, and any other name
   CSV. In JSON, a FLOAT or DOUBLE that is infinite or not a number is written as `Infinity`,
   `-Infinity` or `NaN` without quotes, as DuckDB writes it, so DuckDB reads the column back as
-  numbers; strict JSON has no way to write these, so some other programs refuse such a file
+  numbers; so is one inside a JSON value, however DuckDB had it spelled (`nan`, `inf`, `-NaN`
+  and the like). Strict JSON has no way to write these, so some other programs refuse such a file
   (the grid and Copy keep them in quotes). A name ending in `.gz` or `.zst` is refused, since what is written is not compressed and
   could not be read back under that name. Name it `.parquet` or `.parq` and DuckDB runs the query again and writes all of its result as
   Parquet, each column with the type it has where Parquet has that type. Where it has not, the
@@ -150,7 +157,9 @@ query, press F5 and read the grid.
   file itself and not left in a `.wal` file beside it. Writing a large database out of its `.wal`
   file can take a while; the window is hidden meanwhile, and Querywright waits for as long as the
   work goes on, up to ten minutes. A query that does not stop when it is cancelled is waited for a
-  few seconds only. A database that is still being opened when you quit is
+  few seconds only. A script that is still being saved is finished first, for up to half a minute,
+  and no other save is started once you have chosen to quit, so the file is not left with only
+  part of its new text. A database that is still being opened when you quit is
   finished first, and the databases that were already open are written out before that. When
   Windows shuts down or signs you out,
   Querywright holds it back while it does this; if Windows ends it anyway, a `.wal` file can be

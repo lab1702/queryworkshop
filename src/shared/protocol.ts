@@ -133,8 +133,9 @@ export interface Vocabulary {
   /** Lower-case. `reserved` ones cannot be used as a name without quotes. */
   keywords: { name: string; reserved: boolean }[]
   /**
-   * `table`: usable after FROM. `value`: usable in an expression. Some, like
-   * range, are both.
+   * DuckDB's own functions and macros, the ones an extension brings included; not the user's macros,
+   * which the catalog lists with their databases and schemas. `table`: usable after FROM.
+   * `value`: usable in an expression. Some, like range, are both.
    */
   functions: { name: string; kind: 'scalar' | 'aggregate' | 'table' | 'macro'; table: boolean; value: boolean }[]
 }
@@ -278,7 +279,12 @@ export type EngineEvent =
   | ({ type: 'formatted'; requestId: string } & FormatResult)
   | ({ type: 'vocabulary' } & Vocabulary)
   | { type: 'reply'; requestId: string; ok: true; value: unknown }
-  | { type: 'reply'; requestId: string; ok: false; error: string }
+  /**
+   * `untouched` is set where the request was turned down before it changed anything: a reopen
+   * refused before its database's file was closed, say. Without it, a failed request may have
+   * changed something on its way, and the page asks the catalog what is left.
+   */
+  | { type: 'reply'; requestId: string; ok: false; error: string; untouched?: true }
 
 /** How a script file is stored. The ones with a mark at the start of the file are kept that way. */
 export type TextEncoding = 'utf8' | 'utf8bom' | 'utf16le' | 'utf16be'

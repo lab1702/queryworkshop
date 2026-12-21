@@ -4,7 +4,7 @@ import { fileKind, fileName, previewScript, savedText } from '../../shared/files
 import { sameName } from '../../shared/names'
 import { sameStamp } from '../../shared/protocol'
 import { trimBlanks } from '../../shared/tokens'
-import type { AppCommand, AttachResult, ExportResult, FileStamp, RunRequest, WriteOutcome } from '../../shared/protocol'
+import type { AppCommand, AttachResult, CatalogDatabase, ExportResult, FileStamp, RunRequest, WriteOutcome } from '../../shared/protocol'
 import { exportEnd, exportRows, exportStart, formatOf, parquetNotice, savedNotice } from '../../shared/results'
 import { Editor } from './components/Editor'
 import type { EditorHandle } from './components/Editor'
@@ -12,7 +12,7 @@ import { ObjectExplorer } from './components/ObjectExplorer'
 import type { DatabaseActions } from './components/ObjectExplorer'
 import { ResultsPane, tabTarget } from './components/ResultsPane'
 import { StatusBar } from './components/StatusBar'
-import { engine } from './engineClient'
+import { engine, refusedUntouched } from './engineClient'
 import { letterOf } from './keys'
 import { clearRecent, forgetRecent, noteDatabase, noteRecent, noteScript, publishRecent, recentKind, recentReadOnly } from './recent'
 import { databaseSwitches } from './switches'
@@ -52,7 +52,7 @@ import {
   tabCloseWarnings
 } from './state'
 import type { Notice, QueryTab, ResultSet } from './state'
-import type { AppState, SavedDatabase, TabFile } from './state'
+import type { Action, AppState, SavedDatabase, TabFile } from './state'
 
 const isMac = window.querywright.platform === 'darwin'
 
@@ -460,6 +460,84 @@ export function recentAttachMode(launched: boolean, wasReadOnly: boolean): 'open
   return !launched && wasReadOnly ? 'readOnly' : 'open'
 }
 
+/**
+ * Which of the toolbar's run buttons can be pressed for the active query window. `waiting` says a
+ * run of it waits for its database switches to be over: Cancel calls that run off, as Alt+Break and
+ * Query > Cancel do, and on a Mac the toolbar and the menu are the only ways to. Execute and
+ * Estimated Plan would send nothing meanwhile, as one run at a time waits.
+ */
+export function runButtons(tab: QueryTab, waiting: boolean): { run: boolean; cancel: boolean } {
+  // Also while a result is being saved as Parquet: the engine is running its query again.
+  const busy = tab.status === 'running' || tab.exporting !== null || waiting
+  return { run: !busy, cancel: busy }
+}
+
+/**
+ * What a failed reopen of a database read-only or read-write leaves to be remembered: the database
+ * as it was open before (`before`), listed as not available, as the engine closed its file and could
+ * open it neither way. Nothing when the engine refused the reopen before closing anything, as when
+ * the database had been detached by the time the reopen's turn came: the user let that file go,
+ * and listing it would have it opened again at the next launch.
+ */
+export function reopenFailure(before: CatalogDatabase | undefined, error: unknown): Action | null {
+  if (!before || refusedUntouched(error)) return null
+  return { type: 'reopenFailed', database: before, error: error instanceof Error ? error.message : String(error) }
+}
+
+/**
+ * How a save of a query window went: not saved (false), saved, or saved with the window's text
+ * changed while the file was written, so that what was typed meanwhile is not in the file.
+ */
+export type SaveResult = false | 'saved' | 'changedSince'
+
+/** The questions closing a query window asks, and how saving its text goes: see `askToCloseTab`. */
+export interface CloseQuestions {
+  confirmClose(name: string, warnings: string[]): Promise<boolean>
+  confirmSave(name: string, incomplete: boolean): Promise<'save' | 'discard' | 'cancel'>
+  save(): Promise<SaveResult>
+}
+
+/**
+ * Asks what closing a query window would lose, and resolves to whether to close it. `find` gives the
+ * window as it is now, and `heard` whether the engine has said which windows have a transaction, as
+ * for `tabCloseWarnings`. A window on a file with unsaved changes is asked about saving them.
+ *
+ * The window can still be used while its text is saved, which can take a while on a slow drive, or
+ * behind a save already under way. What is typed meanwhile is not in the file, and a query run
+ * meanwhile, or a Parquet save, would go with the window. So once it is saved it is looked at again,
+ * and asked about again if it has changed again or has something new to lose. Whether it has
+ * changed again is the save's word: `find` may not have caught up with the save yet, and would
+ * still say it has the changes that were just saved.
+ */
+export async function askToCloseTab(find: () => QueryTab | undefined, heard: boolean, ask: CloseQuestions): Promise<boolean> {
+  // What the user has agreed to lose already, which is not asked about twice.
+  const agreed = new Set<string>()
+  // How the last save here went; none has been made yet.
+  let saved: SaveResult | null = null
+  for (;;) {
+    const known = find()
+    if (!known) return false
+    // Its running query, export and open transaction go with its connection, as when the app is
+    // closed, and are asked about as they are then.
+    const warnings = tabCloseWarnings(known, heard)
+    if (warnings.some((warning) => !agreed.has(warning))) {
+      if (!(await ask.confirmClose(known.title, warnings))) return false
+      for (const warning of warnings) agreed.add(warning)
+    }
+    // A query that was never a file is closed without asking, as before; its text is only a scratch pad.
+    const asked = find()
+    if (!asked) return false
+    if (!asked.file || !(saved === null ? asked.dirty : saved === 'changedSince')) return true
+    // A file a failed save left incomplete stays so if the changes are not saved, and the question
+    // says so. One saved here since is whole.
+    const answer = await ask.confirmSave(asked.title, saved === null && asked.file.incomplete === true)
+    if (answer === 'cancel') return false
+    if (answer === 'discard') return true
+    saved = await ask.save()
+    if (!saved) return false
+  }
+}
+
 export function App() {
   const [state, dispatch] = useReducer(reducer, undefined, initialState)
   const stateRef = useRef<AppState>(state)
@@ -612,7 +690,7 @@ export function App() {
   // would take its own earlier write for another program's.
   const written = useRef(new Map<string, { before: TabFile | null; after: TabFile }>())
   const saveNow = useCallback(
-    async (tabId: string, as: boolean): Promise<boolean> => {
+    async (tabId: string, as: boolean): Promise<SaveResult> => {
       const tab = stateRef.current.tabs.find((t) => t.id === tabId)
       if (!tab) return false
       const last = written.current.get(tabId)
@@ -620,6 +698,8 @@ export function App() {
       let file = current
       // How the file should look if nobody else has touched it. Not known for a file this window was never on.
       let expected = current?.stamp
+      // Whether the window's text was changed while the file was written, which the file then lacks.
+      let changedSince = false
       try {
         if (!file || as) {
           // With the file's own path, so that the dialog opens in the folder the file is in.
@@ -696,9 +776,17 @@ export function App() {
             leftFile = file
             written.current.set(tabId, { before: open.file, after: file })
             dispatch({ type: 'tabFile', tabId, file })
-            editor.markSaved(tabId, version)
+            // Told by the editor, as the page state is not up to date with the save until it is drawn
+            // again. A window that had not been shown had no version when its text was taken, but it
+            // may have been shown, and typed in, while the file was written: then its text says.
+            const now = editor.snapshot(tabId)
+            changedSince = version === null ? now.version !== null && now.text !== shown : now.version !== version
+            // Its version from before it was shown is not one the editor knows, so that the text it
+            // has now would be taken for what was saved: it stays changed until it is saved again.
+            if (version === null && changedSince) editor.markUnsaved(tabId)
+            else editor.markSaved(tabId, version)
             // A window on a file is only restored if its text was kept, even when that text is empty.
-            saveSql(tabId, editor.snapshot(tabId).text)
+            saveSql(tabId, now.text)
           }
         } finally {
           endSave(stateRef.current, tabId, leftFile)
@@ -709,19 +797,19 @@ export function App() {
         return false
       }
       dispatch({ type: 'notice', notice: { text: `Saved ${file.path}.`, error: false } })
-      return true
+      return changedSince ? 'changedSince' : 'saved'
     },
     [failed]
   )
 
   /**
    * Saves a query window's text to its file, asking for a file first if it has
-   * none or `as` is set. Resolves to whether it was saved. Saves of one window
+   * none or `as` is set. Resolves to whether it was saved, as `SaveResult` says. Saves of one window
    * take turns: two at once would each write over the file the other knew.
    */
-  const saveTurns = useRef(inTurns<boolean>())
+  const saveTurns = useRef(inTurns<SaveResult>())
   const saveTab = useCallback(
-    (tabId: string, as: boolean): Promise<boolean> => saveTurns.current(tabId, () => saveNow(tabId, as)),
+    (tabId: string, as: boolean): Promise<SaveResult> => saveTurns.current(tabId, () => saveNow(tabId, as)),
     [saveNow]
   )
 
@@ -810,21 +898,14 @@ export function App() {
         // has run something here was told at the end of the run, and the engine's word is not for it;
         // nor is it for one made since the page started.
         const heard = tab.runId !== null || !startingTabIds.current.has(tabId) || (await transactionsHeard())
-        const known = stateRef.current.tabs.find((t) => t.id === tabId)
-        if (!known) return
-        // Its running query, export and open transaction go with its connection, as when the app
-        // is closed, and are asked about as they are then. Not heard in time, the user is told
-        // that it may have a transaction, rather than kept waiting or told nothing.
-        const warnings = tabCloseWarnings(known, heard)
-        if (warnings.length > 0 && !(await window.querywright.confirmClose(known.title, warnings))) return
-        // A query that was never a file is closed without asking, as before; its text is only a scratch pad.
-        const asked = stateRef.current.tabs.find((t) => t.id === tabId)
-        if (asked?.file && asked.dirty) {
-          // A file a failed save left incomplete stays so if the changes are not saved, and the question says so.
-          const answer = await window.querywright.confirmSave(asked.title, asked.file.incomplete === true)
-          if (answer === 'cancel') return
-          if (answer === 'save' && !(await saveTab(tabId, false))) return
-        }
+        // Not heard in time, the user is told that it may have a transaction, rather than kept
+        // waiting or told nothing. Asked about until nothing new has come up while it was saved.
+        const close = await askToCloseTab(() => stateRef.current.tabs.find((t) => t.id === tabId), heard, {
+          confirmClose: (name, warnings) => window.querywright.confirmClose(name, warnings),
+          confirmSave: (name, incomplete) => window.querywright.confirmSave(name, incomplete),
+          save: () => saveTab(tabId, false)
+        })
+        if (!close) return
       } finally {
         closing.current.delete(tabId)
       }
@@ -894,9 +975,10 @@ export function App() {
       await engine.request({ type: 'setReadOnly', name, readOnly })
       return null
     } catch (error) {
-      const text = error instanceof Error ? error.message : String(error)
-      if (before) dispatch({ type: 'reopenFailed', database: before, error: text })
-      return text
+      // Not when the engine refused before closing the file, as for a database detached ahead of this.
+      const lost = reopenFailure(before, error)
+      if (lost) dispatch(lost)
+      return error instanceof Error ? error.message : String(error)
     }
   }, [])
 
@@ -1593,6 +1675,8 @@ export function App() {
     state.catalog.map((database) => database.name),
     switching.get(activeTab.id) ?? activeTab.database
   )
+  // A run waiting for the window's switches can be called off from the toolbar too.
+  const buttons = runButtons(activeTab, waitingTabs.has(activeTab.id))
   const panelId = `${useId()}-panel`
   const tabIdOf = (id: string): string => `${panelId}-tab-${id}`
 
@@ -1626,7 +1710,8 @@ export function App() {
           value={databaseBox.value}
           // Only while the window is busy, and not while a switch is pending: a box that is disabled
           // loses the keyboard, and the next arrow key would not choose the next database. The
-          // switches are made in the order they were chosen.
+          // switches are made in the order they were chosen. Nor while a run waits for them: it
+          // waits for a database chosen meanwhile too, and runs there.
           disabled={running}
           onChange={(e) => void switchDatabase(activeTab.id, e.target.value)}
         >
@@ -1638,7 +1723,7 @@ export function App() {
         </select>
         <button
           className="tool-button"
-          disabled={running}
+          disabled={!buttons.run}
           onClick={() => runCommand('execute', 'button')}
           title="Execute (F5)"
         >
@@ -1647,7 +1732,7 @@ export function App() {
         </button>
         <button
           className="tool-button"
-          disabled={!running}
+          disabled={!buttons.cancel}
           onClick={() => runCommand('cancel', 'button')}
           title={isMac ? 'Cancel Executing Query' : 'Cancel Executing Query (Alt+Break)'}
           aria-label="Cancel Executing Query"
@@ -1657,7 +1742,7 @@ export function App() {
         <span className="toolbar-separator" />
         <button
           className="tool-button"
-          disabled={running}
+          disabled={!buttons.run}
           onClick={() => runCommand('estimatedPlan', 'button')}
           title={`Display Estimated Execution Plan (${isMac ? '⌘' : 'Ctrl+'}L). The statements are not executed.`}
         >

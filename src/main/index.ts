@@ -37,7 +37,17 @@ import {
   saveDialogPath
 } from './paths'
 import type { AppCommand, FileStamp, Theme, WriteOutcome } from '../shared/protocol'
-import { confirmSaveDetail, fileStamp, isFileStamp, isTextEncoding, overwriteQuestion, readTextFile, saveForPage } from './textFiles'
+import {
+  confirmSaveDetail,
+  fileStamp,
+  isFileStamp,
+  isTextEncoding,
+  overwriteQuestion,
+  readTextFile,
+  saveForPage,
+  savesBusy,
+  savesEnded
+} from './textFiles'
 import { isTheme, readTheme, WINDOW_BACKGROUND, writeTheme } from './theme'
 
 // Lets tests run against a throwaway profile.
@@ -838,9 +848,13 @@ async function prepareToQuit(): Promise<boolean> {
   quitDecided = true
   // Half-written files are removed first; that takes a moment, so the quit waits for it.
   await abandonExports()
+  // A script being saved is written in place, and ended part-way it would hold the start of the
+  // new text and the rest of the old. It is waited for while the engine stops, for a while only.
+  const saved = savesEnded()
   // From here the page has no engine, and it is not told: it must not be used meanwhile.
   if (window && !window.isDestroyed()) window.hide()
   await stopEngine()
+  await saved
   // A Parquet file the engine was writing is removed once the engine is gone and has let go of it.
   await enginePartsRemoved()
   return true
@@ -848,7 +862,7 @@ async function prepareToQuit(): Promise<boolean> {
 
 app.on('before-quit', (event) => {
   if (quitting) return
-  const nothingToDo = !mainWindow && !engine && !engineStopping && !exportsBusy() && !removingEngineParts()
+  const nothingToDo = !mainWindow && !engine && !engineStopping && !exportsBusy() && !removingEngineParts() && !savesBusy()
   if (nothingToDo) {
     quitting = true
     return
@@ -883,6 +897,13 @@ void app.whenReady().then(() => {
   createWindow()
   void openLaunchFiles(process.argv.slice(1), process.cwd())
   app.on('activate', () => {
+    // On macOS starting the app again while it runs, from the Finder, the Dock or Spotlight, comes
+    // here rather than as a second instance. While it is quitting, its window is only hidden, or
+    // one made now could run nothing, so it starts again once it has ended, as a second instance does.
+    if (quitting || quitDecided) {
+      relaunchLater([])
+      return
+    }
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
 })

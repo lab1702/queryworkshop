@@ -230,20 +230,34 @@ function delimited(text: string, delimiter: string): string {
   return text
 }
 
-/** The words of NON_FINITE, looked for in JSON text. */
-const NON_FINITE_WORDS = [...NON_FINITE]
+/**
+ * A number that is not finite in JSON text, in any of the ways DuckDB reads
+ * one: nan, inf or infinity in capitals or not, after a minus or not. DuckDB
+ * keeps each as it was written, so '{"x":nan}'::JSON and a JSON column read
+ * from a file can hold -NaN or inf as well as the NaN to_json writes. A letter,
+ * digit or underscore straight after it makes it some other word.
+ */
+const NON_FINITE_JSON = /-?(?:nan|inf(?:inity)?)(?![A-Za-z0-9_])/iy
+
+/** Which of NON_FINITE a match of NON_FINITE_JSON is. A NaN after a minus is still NaN. */
+function nonFiniteWord(match: string): string {
+  if (/nan/i.test(match)) return 'NaN'
+  return match.startsWith('-') ? '-Infinity' : 'Infinity'
+}
 
 /**
  * JSON as DuckDB writes it, rewritten on one line in a form other programs
  * read too. DuckDB's JSON goes beyond strict JSON in two ways: a number that
  * is not finite is written NaN, Infinity or -Infinity, as to_json writes a
- * DOUBLE that is one, and a list or object may end in a comma, as in
- * '[1,2,]'::JSON. The comma is dropped, as DuckDB drops it when it reads the
- * text. A number that is not finite is kept bare when `saving`, so DuckDB
- * reads it back as the number it is, and is otherwise put in quotes, as
- * NON_FINITE says. Line breaks outside a string mean nothing and go, with the
- * indentation that follows them; DuckDB allows none inside one. Walked by
- * hand: a pattern that matches a whole string fails on a very long one.
+ * DOUBLE that is one, or in another way DuckDB reads (see NON_FINITE_JSON),
+ * and a list or object may end in a comma, as in '[1,2,]'::JSON. The comma is
+ * dropped, as DuckDB drops it when it reads the text. A number that is not
+ * finite is written as NON_FINITE spells it, however it was spelled: bare
+ * when `saving`, so DuckDB reads it back as the number it is, and otherwise
+ * in quotes, as NON_FINITE says. Line breaks outside a string mean nothing
+ * and go, with the indentation that follows them; DuckDB allows none inside
+ * one. Walked by hand: a pattern that matches a whole string fails on a very
+ * long one.
  */
 function rewrittenJson(text: string, saving: boolean): string {
   const kept: string[] = []
@@ -269,11 +283,18 @@ function rewrittenJson(text: string, saving: boolean): string {
       while (text[next] === ' ' || text[next] === '\t' || text[next] === '\r' || text[next] === '\n') next++
       if (text[next] === ']' || text[next] === '}') keep(at, at + 1)
       at++
-    } else if (char === 'N' || char === 'I' || char === '-') {
-      // Outside a string, nothing else that is JSON starts with N or I, or with a minus and a letter.
-      const word = NON_FINITE_WORDS.find((name) => text.startsWith(name, at))
-      if (word !== undefined && !saving) keep(at, at + word.length, JSON.stringify(word))
-      at += word?.length ?? 1
+    } else if (char === 'n' || char === 'N' || char === 'i' || char === 'I' || char === '-') {
+      // Outside a string, nothing else that is JSON starts with I, or with a minus and a letter;
+      // null starts with n but is not taken for a nan. A minus before a digit is left as it is.
+      NON_FINITE_JSON.lastIndex = at
+      const match = NON_FINITE_JSON.exec(text)?.[0]
+      if (match === undefined) at++
+      else {
+        // Spelled as NON_FINITE spells it even when saving: other readers that take NaN refuse -NaN or inf.
+        const word = nonFiniteWord(match)
+        keep(at, at + match.length, saving ? word : JSON.stringify(word))
+        at += match.length
+      }
     } else at++
   }
   kept.push(text.slice(from))
