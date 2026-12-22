@@ -29,7 +29,13 @@ async function type(sql: string): Promise<void> {
 async function run(sql: string): Promise<void> {
   await type(sql)
   await runToEnd(page)
-  await status('Query executed successfully.')
+  try {
+    await status('Query executed successfully.')
+  } catch (error) {
+    // What the window says instead is why, and is gone once the app is closed.
+    const said = await page.evaluate(() => ['.status-bar', '.messages-body'].map((part) => document.querySelector(part)?.textContent))
+    throw new Error(`"${sql}" did not succeed. The status bar and Messages say: ${JSON.stringify(said)}`, { cause: error })
+  }
 }
 
 /** Picks an item of the File menu, as the user's click does. */
