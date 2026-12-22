@@ -1,3 +1,5 @@
+import { ENGINE_LOG_MARK_VARIABLE } from '../shared/protocol'
+
 /** How many calls into DuckDB can be under way at once: see `engineEnv`. */
 const ENGINE_THREADS = 64
 
@@ -12,4 +14,29 @@ const ENGINE_THREADS = 64
 export function engineEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const own = Number(env.UV_THREADPOOL_SIZE)
   return own >= ENGINE_THREADS ? { ...env } : { ...env, UV_THREADPOOL_SIZE: String(ENGINE_THREADS) }
+}
+
+/** What the engine process is started with: the options of Electron's utilityProcess.fork that it uses. */
+export interface EngineForkOptions {
+  serviceName: string
+  stdio: 'pipe' | ('ignore' | 'pipe')[]
+  env: NodeJS.ProcessEnv
+  cwd?: string
+}
+
+/**
+ * How the engine process is started. Its stderr is on a pipe, for the failures it writes there go to
+ * the log, marked with `logMark`, which it is given in its environment: see ENGINE_LOG_MARK_VARIABLE.
+ * Its stdout is on a pipe too in development, where it is printed where the app was started from:
+ * installed, there is nobody to read it, and DuckDB prints the SQL there when asked to. Relative paths
+ * in SQL are relative to its folder. Installed, the app starts in its own folder (or in / on macOS),
+ * where a file would be lost at the next update or could not be made, so it starts in `home` instead.
+ */
+export function engineForkOptions(packaged: boolean, env: NodeJS.ProcessEnv, home: string, logMark: string): EngineForkOptions {
+  return {
+    serviceName: 'Query Workshop Engine',
+    stdio: packaged ? ['ignore', 'ignore', 'pipe'] : 'pipe',
+    env: { ...engineEnv(env), [ENGINE_LOG_MARK_VARIABLE]: logMark },
+    ...(packaged ? { cwd: home } : {})
+  }
 }

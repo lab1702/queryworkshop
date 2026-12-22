@@ -1,0 +1,97 @@
+/** Where in the user's script an error is, worked out from where DuckDB says it is in the text it was given. */
+import { scriptPlace } from '../shared/batches'
+import type { PieceLine, ScriptPlace } from '../shared/protocol'
+import { errorText } from './errors'
+
+/** Where DuckDB says an error is, which it puts last: the line, its text, and under it a mark. */
+const ERROR_PLACE = /\n\nLINE (\d+): ?([^\n]*)\n([ \t]*\^+)\s*$/
+
+/** How many lines end in a text, by the line ends DuckDB counts. */
+export const lineEnds = (text: string): number => text.match(/\r\n|\r|\n/g)?.length ?? 0
+
+/** A line as an error shows it, and as the script has it, made alike: DuckDB shortens a long one at either end. */
+const lineShown = (line: string): string => line.replace(/^\.\.\.|\.\.\.$/g, '').replace(/[\s\uFFFD]+/g, ' ').trim()
+
+/** The place of an error, on line `now` where DuckDB said `line`. The mark stays under what it is under when that takes another digit. */
+function placeText(now: number, line: string, shown: string, mark: string): string {
+  const wider = String(now).length - line.length
+  return `\n\nLINE ${now}: ${shown}\n${wider < 0 ? mark.slice(-wider) : ' '.repeat(wider) + mark}`
+}
+
+/** An error with a place in a batch, of a text that DuckDB read from character `start` of the batch on. */
+class PlacedError extends Error {
+  constructor(
+    message: string,
+    readonly start: number
+  ) {
+    super(message)
+  }
+}
+
+/**
+ * An error of `text`, which has `linesBefore` lines in front of it in its batch and begins at its character `start`,
+ * with the line DuckDB names counted from the start of the batch. An error that shows another line than `text` has there loses its place:
+ * it is in a text of DuckDB's own, as it makes of a PIVOT or a PRAGMA. So does every one when `text` is null,
+ * for a statement that was read with its whole batch: DuckDB counts from the start of the statement but looks in
+ * the batch, and names a line the error is not on. No place is better than a wrong one.
+ */
+export function placed(error: unknown, text: string | null, linesBefore: number, start: number): unknown {
+  if (!(error instanceof Error)) return error
+  const message = error.message.replace(ERROR_PLACE, (_, line: string, shown: string, mark: string) => {
+    const now = Number(line) + linesBefore
+    const found = text?.split(/\r\n|\r|\n/)[Number(line) - 1]
+    if (now < 1 || found === undefined || !lineShown(found).includes(lineShown(shown))) return ''
+    return placeText(now, line, shown, mark)
+  })
+  return message === error.message && start === 0 ? error : new PlacedError(message, start)
+}
+
+/**
+ * What starts with one of these DuckDB counts as two columns wide when it puts its mark under it: East Asian
+ * scripts and emoji, but not a flag.
+ */
+const WIDE = /^(?![\u{1F1E6}-\u{1F1FF}])(?:[\u1100-\u115F\u2E80-\u303E\u3041-\uA4CF\uA960-\uA97C\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE6F\uFF00-\uFF60\uFFE0-\uFFE6]|\p{Emoji_Presentation}|[\u{20000}-\u{3FFFD}])/u
+/** What starts with one of these it counts as none: tabs, and marks with no letter before them, but not a soft hyphen. */
+const NO_WIDTH = /^(?!\u00AD)[\p{Cc}\p{Cf}\p{Mn}\p{Me}]/u
+/** The characters as they are seen, a letter with its marks or an emoji of several as one, which is how DuckDB counts. */
+const SEEN = new Intl.Segmenter('en', { granularity: 'grapheme' })
+
+/** The character of `text` that is `width` columns from its start, as an index into it. */
+function indexAtWidth(text: string, width: number): number {
+  let index = 0
+  for (const { segment } of SEEN.segment(text)) {
+    const none = NO_WIDTH.test(segment)
+    if (width <= 0 && !none) break
+    width -= none ? 0 : WIDE.test(segment) ? 2 : 1
+    index += segment.length
+  }
+  return index
+}
+
+/**
+ * The text of an error of a batch that starts at line `startLine` of what was run, as the user is shown it, and
+ * where in the script the error is. DuckDB counts the lines from the start of the batch: they are given as the
+ * script's own, also when only a selection was run. `where` says which batch it is, and is only
+ * put in front of an error that names no line of it.
+ */
+export function errorInScript(
+  error: unknown,
+  { sql, startLine }: { sql: string; startLine: number },
+  pieces: PieceLine[] | undefined,
+  where: string
+): { text: string; place?: ScriptPlace } {
+  const text = errorText(error)
+  const found = ERROR_PLACE.exec(text)
+  // Of the line it was read from the middle of, DuckDB knows only what it read.
+  const before = error instanceof PlacedError ? sql.slice(0, error.start).split(/\r\n|\r|\n/) : ['']
+  const missing = Number(found?.[1]) === before.length ? before.at(-1)!.length : 0
+  const line = found && sql.split(/\r\n|\r|\n/)[Number(found[1]) - 1]?.slice(missing)
+  // A line the batch does not have is one of a text of DuckDB's own: see `placed`.
+  if (!found || !line || !lineShown(line).includes(lineShown(found[2]))) return { text: where + text }
+  const [, number, shown, mark] = found
+  // Of a long line DuckDB shows only the part around the error.
+  const cut = shown.startsWith('...') && !line.startsWith('...') ? line.indexOf(shown.replace(/^\.\.\.|\.\.\.$/g, '')) - 3 : 0
+  const index = cut < -3 ? 0 : cut + indexAtWidth(shown, mark.indexOf('^') - `LINE ${number}: `.length)
+  const place = scriptPlace({ line: startLine + Number(number) - 1, column: missing + Math.max(index, 0) + 1 }, pieces)
+  return { text: text.replace(ERROR_PLACE, () => placeText(place.line, number, shown, mark)), place }
+}

@@ -1,0 +1,185 @@
+/** The dialogs the page asks for, and the script files it has read and written. */
+import { stat } from 'node:fs/promises'
+import { basename, dirname } from 'node:path'
+import type { Dialog } from 'electron'
+import { OPENABLE_EXTENSIONS } from '../shared/files'
+import type { FileStamp, TextFile, WriteOutcome } from '../shared/protocol'
+import { notAllowed } from './fromPage'
+import type { FromPage } from './fromPage'
+import { realPath, saveDialogPath } from './paths'
+import {
+  confirmSaveDetail,
+  fileStamp,
+  isFileStamp,
+  isTextEncoding,
+  overwriteQuestion,
+  readTextFile,
+  saveForPage
+} from './textFiles'
+
+/** The dialogs of the system, as Electron shows them. */
+export type Dialogs = Pick<Dialog, 'showMessageBox' | 'showOpenDialog' | 'showSaveDialog'>
+
+const DATABASE_FILTERS = [
+  { name: 'DuckDB Database', extensions: ['duckdb', 'db', 'ddb'] },
+  { name: 'All Files', extensions: ['*'] }
+]
+const SQL_FILTER = { name: 'SQL Files', extensions: ['sql'] }
+
+/** Save, Don't Save or Cancel, asked before a query window with changes closes. */
+type SaveAnswer = 'save' | 'discard' | 'cancel'
+/** What to do about a file that has changed since the query window last had it. */
+type OverwriteAnswer = 'overwrite' | 'reload' | 'cancel'
+
+export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
+  const none = (): null => null
+
+  // The page asks for a file; only a path the user picked in the dialog goes back.
+  page.answer<string | null>('dialog:database', none, async (window, mode) => {
+    if (mode === 'create') {
+      const result = await dialog.showSaveDialog(window, {
+        title: 'New Database',
+        buttonLabel: 'Create',
+        defaultPath: 'database.duckdb',
+        filters: DATABASE_FILTERS
+      })
+      if (result.canceled || !result.filePath) return null
+      // The system's dialog may have asked whether to replace a file that is there, but a
+      // database is never replaced here, and opening the old one instead would not be what was asked.
+      if ((await fileStamp(result.filePath)) !== null) {
+        await dialog.showMessageBox(window, {
+          type: 'warning',
+          message: `${basename(result.filePath)} already exists.`,
+          detail: 'New Database does not replace a file, and nothing was changed. Give the new database a name that is not taken, or use Open Database to open this one.',
+          buttons: ['OK'],
+          noLink: true
+        })
+        return null
+      }
+      return result.filePath
+    }
+    const result = await dialog.showOpenDialog(window, {
+      title: 'Open Database',
+      properties: ['openFile'],
+      filters: DATABASE_FILTERS
+    })
+    return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]
+  })
+
+  page.answer<string[]>(
+    'dialog:open',
+    () => [],
+    async (window) => {
+      const result = await dialog.showOpenDialog(window, {
+        title: 'Open',
+        properties: ['openFile', 'multiSelections'],
+        filters: [
+          { name: 'SQL, Data and Database Files', extensions: [...OPENABLE_EXTENSIONS] },
+          SQL_FILTER,
+          { name: 'All Files', extensions: ['*'] }
+        ]
+      })
+      // By their real names: the page knows a script open in a window by its path.
+      return result.canceled ? [] : result.filePaths.map(realPath)
+    }
+  )
+
+  page.answer<string | null>('dialog:saveScript', none, async (window, suggestedName) => {
+    const result = await dialog.showSaveDialog(window, {
+      title: 'Save As',
+      defaultPath: saveDialogPath(suggestedName, 'query.sql'),
+      filters: [SQL_FILTER, { name: 'All Files', extensions: ['*'] }]
+    })
+    // By its real name, so that the page sees whether another query window has the file open.
+    return result.canceled || !result.filePath ? null : realPath(result.filePath)
+  })
+
+  // Told when an earlier save left the file incomplete: not saving then leaves it so.
+  page.answer<SaveAnswer>(
+    'dialog:confirmSave',
+    () => 'cancel',
+    async (window, name, incomplete) => {
+      const { response } = await dialog.showMessageBox(window, {
+        type: 'question',
+        message: `Save changes to ${typeof name === 'string' ? name : 'this file'}?`,
+        detail: confirmSaveDetail(incomplete === true),
+        buttons: ['Save', "Don't Save", 'Cancel'],
+        defaultId: 0,
+        cancelId: 2,
+        noLink: true
+      })
+      return response === 0 ? 'save' : response === 1 ? 'discard' : 'cancel'
+    }
+  )
+
+  // Asked as closing the app is asked, for the one query window, with what closing it would lose.
+  page.answer<boolean>(
+    'dialog:confirmClose',
+    () => false,
+    async (window, name, warnings) => {
+      const lines = Array.isArray(warnings) ? warnings.filter((line): line is string => typeof line === 'string') : []
+      const { response } = await dialog.showMessageBox(window, {
+        type: 'warning',
+        message: `Close ${typeof name === 'string' ? name : 'this query window'}?`,
+        detail: lines.join('\n'),
+        buttons: ['Close', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true
+      })
+      return response === 0
+    }
+  )
+
+  // Either text may be the one to keep, so neither goes without a click: Cancel is what Enter and Escape give.
+  page.answer<OverwriteAnswer>(
+    'dialog:confirmOverwrite',
+    () => 'cancel',
+    async (window, name, unfinished) => {
+      const { response } = await dialog.showMessageBox(window, {
+        type: 'warning',
+        ...overwriteQuestion(typeof name === 'string' ? name : 'This file', unfinished === true),
+        buttons: ['Overwrite', 'Reload from Disk', 'Cancel'],
+        defaultId: 2,
+        cancelId: 2,
+        noLink: true
+      })
+      return response === 0 ? 'overwrite' : response === 1 ? 'reload' : 'cancel'
+    }
+  )
+
+  page.answer<boolean>(
+    'file:gone',
+    () => false,
+    async (_window, path) => {
+      if (typeof path !== 'string') return false
+      const missing = (target: string): Promise<boolean> =>
+        stat(target).then(
+          () => false,
+          (error: NodeJS.ErrnoException) => error.code === 'ENOENT'
+        )
+      // Gone only if the folder can be seen and the file is not in it.
+      return (await missing(path)) && !(await missing(dirname(path)))
+    }
+  )
+
+  // Script files are read and written at the path the page gives. The page can
+  // already reach any file through DuckDB itself (read_text, COPY ... TO), so
+  // limiting these to paths picked in a dialog would protect nothing.
+  page.answer<TextFile & { path: string }>('file:read', notAllowed, async (_window, path) => {
+    if (typeof path !== 'string') return notAllowed()
+    const file = await readTextFile(path)
+    // With the file's real name, which a dropped file or one kept from an earlier session may not be known by.
+    return { ...file, path: realPath(path) }
+  })
+
+  page.answer<FileStamp | null>('file:stamp', none, async (_window, path) =>
+    typeof path === 'string' ? fileStamp(path) : null
+  )
+
+  page.answer<WriteOutcome>('file:write', notAllowed, async (window, path, text, encoding, expected) => {
+    if (typeof path !== 'string' || typeof text !== 'string' || !isTextEncoding(encoding)) return notAllowed()
+    // Without a stamp it is not known how the file should look, and it is written as it always was.
+    return saveForPage(window.webContents.session, path, text, encoding, isFileStamp(expected) ? expected : undefined)
+  })
+}

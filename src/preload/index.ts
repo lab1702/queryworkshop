@@ -35,6 +35,7 @@ const api: QueryWorkshopApi = {
   confirmSave: (name, incomplete) => invoke('dialog:confirmSave', name, incomplete === true),
   confirmClose: (name, warnings) => invoke('dialog:confirmClose', name, warnings),
   setActualPlan: (on) => ipcRenderer.send('menu:actualPlan', on),
+  setTabMovesFocus: (on) => ipcRenderer.send('menu:tabMovesFocus', on),
   setTheme: (theme) => ipcRenderer.send('theme:set', theme),
   setRecentFiles: (paths) => ipcRenderer.send('recent:set', paths),
   onOpenRecent: (callback) => {
@@ -60,7 +61,7 @@ const api: QueryWorkshopApi = {
     return () => ipcRenderer.removeListener('app:command', listener)
   },
   onEngineExited: (callback) => {
-    ipcRenderer.on('engine:exited', () => callback())
+    ipcRenderer.on('engine:exited', (_event, why: string) => callback(why))
   },
   onCloseRequested: (report) => {
     reportCloseRisks = report

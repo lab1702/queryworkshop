@@ -1,0 +1,355 @@
+/**
+ * The colours of the real app, as the browser works them out: that text can be read on what is behind it in both
+ * themes, and that what is selected, chosen or focused can be told in a contrast theme, which takes the app's own
+ * colours away.
+ */
+import { mkdtempSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import type { ElectronApplication, Locator, Page } from 'playwright-core'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { closeAndRemove, launchApp } from './app'
+
+const root = resolve(__dirname, '../..')
+const THEMES = ['light', 'dark'] as const
+type Theme = (typeof THEMES)[number]
+/** Red, green, blue and how opaque, each from 0 to 1. */
+type Colour = [number, number, number, number]
+
+let app: ElectronApplication
+let page: Page
+let userData: string
+
+const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+
+/** A colour as the browser writes it: rgb() with whole numbers, or color(srgb …) for one that is mixed. */
+function colour(text: string): Colour {
+  const [red, green, blue, alpha = 1] = (/^[a-z]+\((?:srgb )?(.*)\)$/.exec(text)?.[1].match(/[\d.]+(?:e-\d+)?/g) ?? []).map(Number)
+  if (blue === undefined) throw new Error(`Not a colour: ${text}`)
+  return text.startsWith('color(') ? [red, green, blue, alpha] : [red / 255, green / 255, blue / 255, alpha]
+}
+const luminance = ([red, green, blue]: Colour): number => {
+  const [r, g, b] = [red, green, blue].map((part) => (part <= 0.03928 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4))
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+/** The WCAG contrast ratio of two colours; small text needs 4.5. */
+const contrast = (a: string, b: string): number => {
+  const [dark, light] = [luminance(colour(a)), luminance(colour(b))].sort((x, y) => x - y)
+  return (light + 0.05) / (dark + 0.05)
+}
+
+/** How something is painted: its text, what is behind that, and the lines around it. */
+interface Painted {
+  text: string
+  background: string
+  border: string
+  outline: string
+}
+const painted = (what: Locator, pseudo?: string): Promise<Painted> =>
+  what.evaluate((element, part) => {
+    const style = getComputedStyle(element, part)
+    let background = style.backgroundColor
+    // What is behind it is the first thing around it that is not clear.
+    for (let around = element.parentElement; around && background === 'rgba(0, 0, 0, 0)'; around = around.parentElement) {
+      background = getComputedStyle(around).backgroundColor
+    }
+    const { color, borderTopStyle, borderTopWidth, borderTopColor, outlineStyle, outlineWidth, outlineColor } = style
+    const line = (kind: string, width: string, its: string): string => (kind === 'none' ? 'none' : `${width} ${its}`)
+    return {
+      text: color,
+      background,
+      border: line(borderTopStyle, borderTopWidth, borderTopColor),
+      outline: line(outlineStyle, outlineWidth, outlineColor)
+    }
+  }, pseudo)
+/** The colours of a style as the browser works them out, by what they are written as. */
+const resolved = (...written: string[]): Promise<Record<string, string>> =>
+  page.evaluate((all) => {
+    const probe = document.body.appendChild(document.createElement('i'))
+    probe.style.setProperty('forced-color-adjust', 'none')
+    const found = Object.fromEntries(
+      all.map((each) => {
+        probe.style.color = ''
+        probe.style.color = each
+        return [each, getComputedStyle(probe).color]
+      })
+    )
+    probe.remove()
+    return found
+  }, written)
+
+async function wear(theme: Theme): Promise<void> {
+  await app.evaluate(({ nativeTheme }, source) => void (nativeTheme.themeSource = source), theme)
+  await expect.poll(() => page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)).toBe(theme === 'dark')
+}
+async function inBothThemes(check: (theme: Theme) => Promise<void>): Promise<void> {
+  for (const theme of THEMES) {
+    await wear(theme)
+    await check(theme)
+  }
+  await wear('light')
+}
+
+async function type(sql: string): Promise<void> {
+  await page.locator('.monaco-editor').first().click()
+  await page.keyboard.press('ControlOrMeta+A')
+  await page.keyboard.insertText(sql)
+}
+async function run(sql: string): Promise<void> {
+  await type(sql)
+  await page.keyboard.press('F5')
+  await status('Query executed successfully.')
+}
+const cell = (row: number, column: number): Locator => page.locator('.grid-row').nth(row).locator('.grid-cell').nth(column)
+
+beforeAll(async () => {
+  userData = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-colours-')))
+  app = await launchApp({
+    args: [root],
+    cwd: root,
+    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
+  })
+  page = await app.firstWindow()
+  await page.locator('.monaco-editor').first().waitFor()
+  await status('DuckDB v')
+  await page.keyboard.press('ControlOrMeta+N')
+  await page.keyboard.press('ControlOrMeta+N')
+  await run('select null as a, 1 as b union all select null, 2 union all select null, 3')
+})
+
+afterAll(() => closeAndRemove(app, userData))
+
+describe('text in the light and the dark theme', () => {
+  it('is measured as WCAG does', () => {
+    expect(contrast('rgb(0, 0, 0)', 'rgb(255, 255, 255)')).toBeCloseTo(21, 5)
+    expect(contrast('rgb(107, 111, 120)', 'color(srgb 0.811765 0.886275 0.984314)')).toBeCloseTo(3.82, 2)
+  })
+
+  it('keeps a NULL and the number of a selected row readable, with the keyboard in the grid or not', async () => {
+    await inBothThemes(async (theme) => {
+      await cell(0, 0).click()
+      await page.keyboard.press('Shift+ArrowRight')
+      const readable = async (what: Locator, name: string): Promise<string> => {
+        const { text, background } = await painted(what)
+        expect(contrast(text, background), `${theme} ${name}`).toBeGreaterThanOrEqual(4.5)
+        return background
+      }
+      const inGrid = await readable(cell(0, 0), 'NULL, selected')
+      await readable(page.locator('.grid-rownum.is-selected'), 'row number')
+      // Not selected, it is dim on a background of its own.
+      expect(await readable(cell(1, 0), 'NULL')).not.toBe(inGrid)
+      await page.locator('.monaco-editor').first().click()
+      // The selection is another colour then, and the NULL is still to be read on it.
+      expect(await readable(cell(0, 0), 'NULL, the keyboard elsewhere')).not.toBe(inGrid)
+    })
+  })
+
+  it('keeps the close button of a tab readable on every colour a tab takes', async () => {
+    await inBothThemes(async (theme) => {
+      const backgrounds = new Set<string>()
+      const active = page.locator('.doc-tab.is-active .doc-tab-close')
+      const other = page.locator('.doc-tab:not(.is-active)').first()
+      const check = async (what: Locator, name: string): Promise<void> => {
+        const { text, background } = await painted(what)
+        backgrounds.add(background)
+        expect(contrast(text, background), `${theme} ${name}`).toBeGreaterThanOrEqual(4.5)
+      }
+      await page.locator('.status-bar').hover()
+      await check(active, 'showing')
+      await check(other.locator('.doc-tab-close'), 'not showing')
+      await other.locator('.doc-tab-title').hover()
+      await check(other.locator('.doc-tab-close'), 'under the pointer')
+      expect(backgrounds.size).toBe(3)
+    })
+  })
+
+  it('is readable on every background the app has', async () => {
+    const backgrounds = ['surface', 'chrome', 'chrome-dark', 'grid-header', 'hover', 'selected', 'selected-dim']
+    const more = ['tab-active', 'status', 'status-running', 'status-error', 'null-bg']
+    const dimmer = ['text-dim', 'accent', 'error', 'value-string']
+    const written = (name: string): string => `var(--${name})`
+    await inBothThemes(async (theme) => {
+      const colours = await resolved(...['text', ...backgrounds, ...more, ...dimmer].map(written))
+      const check = (text: string, background: string): void =>
+        expect(
+          contrast(colours[written(text)], colours[written(background)]),
+          `${theme} ${text} on ${background}`
+        ).toBeGreaterThanOrEqual(4.5)
+      for (const background of [...backgrounds, ...more]) check('text', background)
+      // Dim text, links, errors and text in a value tree are on the plain backgrounds only.
+      for (const text of dimmer) for (const background of ['surface', 'grid-header']) check(text, background)
+    })
+  })
+
+  it('has another colour in each theme for all that the app draws but the icons of Object Explorer', async () => {
+    const { names, literal } = await page.evaluate(() => {
+      // Not the sheets the editor makes as it runs.
+      const rules = [...document.styleSheets].filter((sheet) => sheet.href).flatMap((sheet) => [...sheet.cssRules])
+      // The app's own rules start with its colours; those before them are the editor's.
+      const start = rules.findIndex((rule) => rule instanceof CSSStyleRule && [...rule.style].includes('--chrome'))
+      const [colours, ...own] = rules.slice(start) as CSSStyleRule[]
+      const all = (rule: CSSRule): CSSRule[] => [rule, ...[...((rule as CSSGroupingRule).cssRules ?? [])].flatMap(all)]
+      return {
+        names: [...colours.style].filter((name) => name.startsWith('--')),
+        literal: own
+          .flatMap(all)
+          .filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule)
+          .filter((rule) => [...rule.style].some((name) => /#[0-9a-f]{3,8}\b|rgba?\(/i.test(rule.style.getPropertyValue(name))))
+          .map((rule) => rule.selectorText)
+      }
+    })
+    expect(names.length).toBeGreaterThan(20)
+    const written = names.map((name) => `var(${name})`)
+    const light = await resolved(...written)
+    await wear('dark')
+    const dark = await resolved(...written)
+    await wear('light')
+    expect(written.filter((each) => light[each] === dark[each])).toEqual([])
+    // Mid-tone fills that read on either background.
+    expect(literal.length).toBeGreaterThan(0)
+    expect(literal.filter((selector) => !selector.split(', ').every((each) => each.startsWith('.icon-')))).toEqual([])
+  })
+
+  it('has the background of the page as that of the window behind it, which shows before the page has drawn', async () => {
+    const window = (): Promise<string> =>
+      app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBackgroundColor().toLowerCase())
+    const hex = (text: string): string =>
+      `#${colour(text).slice(0, 3).map((part) => Math.round(part * 255).toString(16).padStart(2, '0')).join('')}`
+    const seen = new Set<string>()
+    for (const theme of ['dark', 'light']) {
+      // As the user turns it, so that the window is told too.
+      await page.getByRole('button', { name: 'Dark Mode' }).click()
+      await expect.poll(() => page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)).toBe(theme === 'dark')
+      const { background } = await painted(page.locator('body'))
+      await expect.poll(window, { message: theme }).toBe(hex(background))
+      seen.add(background)
+    }
+    expect(seen.size).toBe(2)
+  })
+
+  it('frames a grid that the keyboard is in', async () => {
+    const slot = page.locator('.result-slot').first()
+    expect((await painted(slot, '::after')).border).toBe('none')
+    await page.locator('.pane-tab', { hasText: 'Results' }).click()
+    await page.keyboard.press('Tab')
+    await expect.poll(() => page.evaluate(() => document.activeElement?.className)).toContain('grid')
+    const accent = await resolved('var(--accent)')
+    expect((await painted(slot, '::after')).border).toBe(`2px ${accent['var(--accent)']}`)
+  })
+})
+
+describe('the subject of an operator in a plan', () => {
+  it('can be read on its box at every share of the time it took, and is dim on one that took none', async () => {
+    await type('select * from range(5) as numbers(n) where n > 1')
+    await page.keyboard.press('ControlOrMeta+L')
+    const box = page.locator('.plan-node', { has: page.locator('.plan-node-subject') }).first()
+    await box.waitFor()
+    const heated = (heat: number): Promise<void> =>
+      box.evaluate((element, share) => (element as HTMLElement).style.setProperty('--plan-heat', share), String(heat))
+    await inBothThemes(async (theme) => {
+      const backgrounds = new Set<string>()
+      for (let step = 0; step <= 20; step++) {
+        await heated(step / 20)
+        const { text } = await painted(box.locator('.plan-node-subject'))
+        const { background } = await painted(box)
+        backgrounds.add(background)
+        expect(contrast(text, background), `${theme} at heat ${step / 20}`).toBeGreaterThanOrEqual(4.5)
+      }
+      // The box does turn towards the colour of heat, which is what makes the text on it hard to read.
+      expect(backgrounds.size).toBe(21)
+      await heated(0)
+      const dim = await resolved('var(--text-dim)')
+      const { text } = await painted(box.locator('.plan-node-subject'))
+      expect(colour(text).map((part) => part.toFixed(2))).toEqual(colour(dim['var(--text-dim)']).map((part) => part.toFixed(2)))
+    })
+    // The hottest box in the light theme is the orange mixed 70% into white.
+    await heated(1)
+    const hottest = colour((await painted(box)).background).slice(0, 3)
+    expect(hottest.map((part) => Math.floor(part * 255 + 0.01))).toEqual([0xff, 0xb8, 0x76])
+  })
+})
+
+describe('a contrast theme, which takes the colours of the app away', () => {
+  let highlight: string
+  beforeAll(async () => {
+    await page.emulateMedia({ forcedColors: 'active' })
+    highlight = (await resolved('Highlight')).Highlight
+  })
+  afterAll(() => page.emulateMedia({ forcedColors: null }))
+
+  /** That the first has the highlight of the theme behind it and the second does not. */
+  const highlighted = async (marked: Locator, plain: Locator): Promise<void> => {
+    expect((await painted(marked)).background).toBe(highlight)
+    expect((await painted(plain)).background).not.toBe(highlight)
+  }
+
+  it('marks the tab that is showing, of the queries and of the results', async () => {
+    await page.locator('.status-bar').hover()
+    await highlighted(page.locator('.doc-tab.is-active'), page.locator('.doc-tab:not(.is-active)').first())
+    await highlighted(page.locator('.pane-tab.is-active'), page.locator('.pane-tab:not(.is-active)').first())
+  })
+
+  it('marks the operator chosen in a plan', async () => {
+    const operators = page.locator('.plan-node')
+    await operators.nth(1).click()
+    await page.locator('.monaco-editor').first().click()
+    expect((await painted(page.locator('.plan-node.is-selected'))).outline).toBe(`2px ${highlight}`)
+    expect((await painted(operators.nth(0))).outline).toBe('none')
+  })
+
+  it('marks the cells that are selected, their column and rows, and the one the selection ends on', async () => {
+    await run('select null as a, 1 as b, 2 as c union all select null, 2, 3 union all select null, 3, 4')
+    await cell(0, 0).click()
+    await page.keyboard.press('Shift+ArrowRight')
+    const check = async (): Promise<void> => {
+      await highlighted(cell(0, 0), cell(1, 0))
+      await highlighted(cell(0, 1), cell(1, 1))
+      await highlighted(page.locator('.grid-rownum.is-selected'), page.locator('.grid-rownum:not(.is-selected)').last())
+      await highlighted(page.locator('.grid-hcell.is-selected').first(), page.locator('.grid-hcell:not(.is-selected)').last())
+    }
+    await check()
+    expect((await painted(page.locator('.grid-cell.is-focus'))).outline).toMatch(/^2px /)
+    expect((await painted(cell(0, 0))).outline).toBe('none')
+    await page.locator('.monaco-editor').first().click()
+    await check()
+  })
+
+  it('marks what the keyboard is on: an item of a menu, and a splitter', async () => {
+    await page.locator('.tree-row').first().focus()
+    await page.keyboard.press('ContextMenu')
+    await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('role'))).toBe('menuitem')
+    const items = page.locator('.context-menu-item')
+    await highlighted(items.nth(0), items.nth(1))
+    await page.keyboard.press('Escape')
+
+    const splitter = page.getByRole('separator', { name: 'Object Explorer width' })
+    expect((await painted(splitter)).background).not.toBe(highlight)
+    await page.keyboard.press('Tab')
+    await splitter.focus()
+    expect((await painted(splitter)).background).toBe(highlight)
+  })
+
+  it('marks Actual Plan as pressed, and shows the focus ring on it while the keyboard is there', async () => {
+    const button = page.getByRole('button', { name: 'Actual Plan' })
+    const other = page.getByRole('button', { name: 'Estimated Plan' })
+    await page.locator('.monaco-editor').first().click()
+    const off = await painted(button)
+    await button.click()
+    const on = await painted(button)
+    expect(on.border).toContain(highlight)
+    expect(off.border).not.toContain(highlight)
+    expect(on.outline).toBe(`1px ${highlight}`)
+    // The keys are what a focus ring is for.
+    await page.getByLabel('Current database').focus()
+    await page.keyboard.press('Tab')
+    const focused = (what: Locator): Promise<boolean> => what.evaluate((element) => element === document.activeElement)
+    for (let step = 0; step < 6 && !(await focused(button)); step++) await page.keyboard.press('Tab')
+    const ring = await painted(button)
+    await page.keyboard.press('Shift+Tab')
+    await expect.poll(() => focused(other)).toBe(true)
+    // The same ring as on a button that is not pressed, and not the line that marks this one.
+    expect(ring.outline).toBe((await painted(other)).outline)
+    expect(ring.outline).toMatch(/^2px /)
+    await button.click()
+  })
+})

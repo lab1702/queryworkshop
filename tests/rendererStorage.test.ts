@@ -1,20 +1,20 @@
 // What the page keeps for the next launch, and what it does when that does not fit.
 /// <reference path="../src/renderer/src/env.d.ts" />
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { closeRisks } from '../src/renderer/src/state/closing'
+import { isLocalPath } from '../src/renderer/src/state/paths'
+import { reducer } from '../src/renderer/src/state/reducer'
 import {
-  closeRisks,
   forgetSavedDatabase,
   forgetStraySql,
   initialState,
-  isLocalPath,
   loadDatabases,
-  reducer,
   saveDatabases,
   saveSql,
   saveTabs,
   sqlStorage,
   stageSql
-} from '../src/renderer/src/state'
+} from '../src/renderer/src/state/storage'
 import type { CatalogDatabase } from '../src/shared/protocol'
 
 const stored = new Map<string, string>()

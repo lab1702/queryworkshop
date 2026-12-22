@@ -8,7 +8,7 @@ import type { RunEvent } from '../src/shared/protocol'
 let dir: string
 let session: EngineSession
 let runCounter = 0
-const slowQueries: Promise<void>[] = []
+const slowQueries: Promise<unknown>[] = []
 
 type RunEnd = Extract<RunEvent, { type: 'runEnd' }>
 
@@ -27,7 +27,7 @@ const names = async (): Promise<string[]> => (await session.catalog()).map((data
  * Starts a query that runs until cancelled, or for half a minute or so, and resolves once it is under way.
  * The run's own promise is wrapped, because an async function would wait for it.
  */
-async function startSlowQuery(tabId: string): Promise<{ done: Promise<void> }> {
+async function startSlowQuery(tabId: string): Promise<{ done: Promise<unknown> }> {
   const running = session.run(
     { type: 'run', tabId, runId: 'slow', sql: 'select count(*) from range(10000000000) t(i) where i % 7 = 3' },
     () => undefined

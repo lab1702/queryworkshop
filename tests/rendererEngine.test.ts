@@ -75,9 +75,9 @@ describe('the connection to the engine', () => {
 
   it('carries what is sent as it opens ahead of the requests that waited for it', () => {
     engine.send(run('waiting'))
-    engine.onConnected = () => engine.send({ type: 'refreshCatalog' })
+    engine.onConnected = () => engine.send({ type: 'refreshCatalog', requestId: 'refresh' })
     const port = arrive()
-    expect(port.sent).toEqual([{ type: 'refreshCatalog' }, run('waiting')])
+    expect(port.sent).toEqual([{ type: 'refreshCatalog', requestId: 'refresh' }, run('waiting')])
   })
 
   it('ignores a message that is not a port from this window', () => {
@@ -108,7 +108,7 @@ describe('the connection to the engine', () => {
     engine.send(run('one'))
     void engine.request({ type: 'useDatabase', tabId: 'used', database: 'memory' })
     void engine.format('select 1')
-    engine.send({ type: 'refreshCatalog' })
+    engine.send({ type: 'refreshCatalog', requestId: 'refresh' })
     expect([...engine.addressedTabs]).toEqual(['tab'])
     arrive()
     // A request waiting for the port is made up as it is sent, and counts from then.
@@ -227,14 +227,14 @@ describe('the engine process ending', () => {
   })
 
   it('opens the next connection as it did the first, so the databases can be opened again', () => {
-    const connected = vi.fn(() => engine.send({ type: 'refreshCatalog' }))
+    const connected = vi.fn(() => engine.send({ type: 'refreshCatalog', requestId: 'refresh' }))
     engine.onConnected = connected
     arrive()
     engineExited()
     engine.send(run('after'))
     const second = arrive()
     expect(connected).toHaveBeenCalledTimes(2)
-    expect(second.sent).toEqual([{ type: 'refreshCatalog' }, run('after')])
+    expect(second.sent).toEqual([{ type: 'refreshCatalog', requestId: 'refresh' }, run('after')])
   })
 
   it('settles a request once: an answer the old engine never gave does not reach the new one\'s', async () => {
@@ -268,6 +268,60 @@ describe('the engine process ending', () => {
     engine.send(run('one'))
     expect(first.sent).toEqual([])
     expect(second.sent).toEqual([run('one')])
+  })
+})
+
+describe('requests once the engine has stopped', () => {
+  beforeEach(() => void vi.stubGlobal('crypto', { randomUUID: () => 'request' }))
+
+  it('does not start a new engine to close a window or cancel a run', () => {
+    engine.connect()
+    arrive()
+    engineExited()
+    engine.send({ type: 'closeTab', tabId: 'tab' })
+    engine.send({ type: 'cancel', tabId: 'tab', runId: 'run' })
+    expect(connects).toBe(1)
+
+    // A query does, and what is sent after that waits for the new engine as usual.
+    engine.send({ type: 'run', tabId: 'tab', runId: 'next', sql: 'select 1' })
+    engine.send({ type: 'closeTab', tabId: 'other' })
+    expect(connects).toBe(2)
+    expect(arrive().sent).toEqual([
+      { type: 'run', tabId: 'tab', runId: 'next', sql: 'select 1' },
+      { type: 'closeTab', tabId: 'other' }
+    ])
+  })
+
+  it('still sends a window\'s closing while the first engine is being reached', () => {
+    // After a reload, the engine that is reached may still hold the window's connection.
+    engine.connect()
+    engine.send({ type: 'closeTab', tabId: 'tab' })
+    expect(arrive().sent).toEqual([{ type: 'closeTab', tabId: 'tab' }])
+  })
+
+  it('makes up a waiting request only after what is sent as the connection opens', () => {
+    // An attach that starts the engine reserves the names of the databases being reopened, which
+    // only begins as the connection opens.
+    const reopening: string[] = []
+    engine.onConnected = () => {
+      reopening.push('sales')
+      engine.send({ type: 'closeTab', tabId: 'restore' })
+    }
+    void engine.request(() => ({ type: 'detach', name: reopening.join() }))
+    expect(arrive().sent).toEqual([
+      { type: 'closeTab', tabId: 'restore' },
+      { type: 'detach', name: 'sales', requestId: 'request' }
+    ])
+    engine.onConnected = null
+  })
+
+  it('makes up a request at once when the engine is connected', () => {
+    engine.connect()
+    const port = arrive()
+    let made = 0
+    void engine.request(() => (made++, { type: 'detach', name: 'sales' }))
+    expect(made).toBe(1)
+    expect(port.sent).toEqual([{ type: 'detach', name: 'sales', requestId: 'request' }])
   })
 })
 

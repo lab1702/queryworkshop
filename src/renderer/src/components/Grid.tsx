@@ -8,9 +8,9 @@ import type {
 import type { CellValue, ColumnInfo, NumberShape } from '../../../shared/protocol'
 import { cellText, clipboardText } from '../../../shared/results'
 import type { CellRange } from '../../../shared/results'
-import { SELECT_ALL_EVENT, asksForMenu, letterOf } from '../keys'
-import { activeGrid, gridViews } from '../state'
-import type { GridCell, GridSelection, GridView } from '../state'
+import { SELECT_ALL_EVENT, asksForMenu, keyHint, letterOf } from '../keys'
+import { activeGrid, gridViews } from '../state/rows'
+import type { GridCell, GridSelection, GridView } from '../state/rows'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem, MenuState } from './ContextMenu'
 
@@ -428,7 +428,7 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
   const hasRows = rowCount > 0
   const autoWidths = useMemo(
     () => columns.map((column, c) => autoColumnWidth(column, c, rows)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
     [columns, hasRows]
   )
   // Kept the same from one render to the next, so the rows that did not change are not rendered again.
@@ -652,11 +652,11 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
   /** Opens the menu at a place on the page. `cell` is the one View Value is for, if there is one. */
   const openMenu = (cell: GridCell | null, x: number, y: number): void => {
     const items: MenuItem[] = []
-    if (rowCount > 0) items.push({ label: 'Copy', run: () => copy(false) })
-    items.push({ label: 'Copy with Headers', run: () => copy(true) })
+    if (rowCount > 0) items.push({ label: 'Copy', shortcut: keyHint('Mod+C'), run: () => copy(false) })
+    items.push({ label: 'Copy with Headers', shortcut: keyHint('Mod+Shift+C'), run: () => copy(true) })
     if (rowCount > 0) {
-      items.push({ label: 'Select All', run: selectAll })
-      if (cell) items.push('separator', { label: 'View Value', run: () => onView(viewKey, cell) })
+      items.push({ label: 'Select All', shortcut: keyHint('Mod+A'), run: selectAll })
+      if (cell) items.push('separator', { label: 'View Value', shortcut: 'Enter', run: () => onView(viewKey, cell) })
     }
     items.push('separator', { label: 'Save Results As…', run: () => onSave(viewKey) })
     setMenu({ x, y, items })

@@ -82,6 +82,11 @@ export interface CatalogDatabase {
   reopenable?: false
   objects: CatalogObject[]
   macros: CatalogMacro[]
+  /**
+   * Why what is in the database could not be read, as when another program has its file locked; its lists are then
+   * empty, and the other databases are listed all the same.
+   */
+  problem?: string
 }
 
 export type RunStatus = 'ok' | 'error' | 'cancelled'
@@ -166,6 +171,8 @@ export interface Vocabulary {
    * `value`: usable in an expression. Some, like range, are both.
    */
   functions: { name: string; kind: 'scalar' | 'aggregate' | 'table' | 'macro'; table: boolean; value: boolean }[]
+  /** Lower-case. The names of DuckDB's own types that are not keywords, such as date and uuid, for after `::`. */
+  types: string[]
 }
 
 /** The scripts Object Explorer can write for a table or view. */
@@ -207,6 +214,8 @@ export type AdminRequest =
   | { type: 'script'; action: ScriptAction; database: string; schema: string; name: string }
   /** Answered with the script's text. A table macro and another macro may have the same name: `table` says which. */
   | { type: 'scriptMacro'; action: MacroScriptAction; database: string; schema: string; name: string; table: boolean }
+  /** Reads the catalog again and sends it, also when nothing has changed. Refused with why, when it cannot be read. */
+  | { type: 'refreshCatalog' }
 
 /** The query a result is of. */
 export interface ResultSource {
@@ -270,7 +279,6 @@ export type EngineRequest =
   | (AdminRequest & { requestId: string })
   | { type: 'cancel'; tabId: string; runId: string }
   | { type: 'closeTab'; tabId: string }
-  | { type: 'refreshCatalog' }
 
 interface RunScoped {
   tabId: string
@@ -317,6 +325,8 @@ export type EngineEvent =
   | { type: 'tabDatabases'; databases: { tabId: string; database: string; file?: string | null }[] }
   | { type: 'fatal'; text: string }
   | { type: 'catalog'; catalog: CatalogDatabase[] }
+  /** The catalog could not be read, so the page has an old one. The next `catalog` says that it can be again. */
+  | { type: 'catalogFailed'; text: string }
   | ({ type: 'formatted'; requestId: string } & FormatResult)
   | ({ type: 'vocabulary' } & Vocabulary)
   | { type: 'reply'; requestId: string; ok: true; value: unknown }
@@ -396,6 +406,14 @@ export type AppCommand =
   | 'undo'
   | 'redo'
   | 'delete'
+  | 'find'
+  | 'replace'
+  | 'goToLine'
+  | 'toggleComment'
+  | 'toggleTabFocus'
+  | 'nextPane'
+  | 'previousPane'
+  | 'showShortcuts'
 
 /** The window's colours. The page reads which is on from `prefers-color-scheme`. */
 export type Theme = 'light' | 'dark'
@@ -424,11 +442,11 @@ export interface QueryWorkshopApi {
    */
   writeTextFile(path: string, text: string, encoding: TextEncoding, expected?: FileStamp): Promise<WriteOutcome>
   /**
-   * Asks whether to save over a file that another program has changed. True to overwrite.
+   * Asks whether to save over a file that another program has changed, or to take what the file holds now instead.
    * `unfinished` says that a save of this app's that did not finish wrote to it since it was
    * last known, which may be the change, and the question then tells that.
    */
-  confirmOverwrite(name: string, unfinished?: boolean): Promise<boolean>
+  confirmOverwrite(name: string, unfinished?: boolean): Promise<'overwrite' | 'reload' | 'cancel'>
   /**
    * Asks whether to save a script's changes before its window closes. `incomplete` says that
    * an earlier save left the file incomplete, which the question then tells.
@@ -438,6 +456,8 @@ export interface QueryWorkshopApi {
   confirmClose(name: string, warnings: string[]): Promise<boolean>
   /** Tells the main process whether Query > Include Actual Execution Plan is ticked. */
   setActualPlan(on: boolean): void
+  /** Tells the main process whether Tab moves out of the editor, for the tick in the View menu. */
+  setTabMovesFocus(on: boolean): void
   /** Switches the window to light or dark, and keeps it for the next start. */
   setTheme(theme: Theme): void
   /** Tells the main process what File > Open Recent should list, most recent first. */
@@ -473,7 +493,8 @@ export interface QueryWorkshopApi {
   connectEngine(): void
   /** Returns a function that removes the listener. */
   onCommand(callback: (command: AppCommand) => void): () => void
-  onEngineExited(callback: () => void): void
+  /** `why` is how the engine's process ended, in a few words, such as `exit code 3221225477`. */
+  onEngineExited(callback: (why: string) => void): void
   /**
    * Sets what answers the main process when it asks, before the window closes,
    * what closing would lose. While the page has not yet heard from the engine
@@ -512,3 +533,12 @@ export const ENGINE_SHUTDOWN_PROGRESS = 'shutdownProgress'
  */
 export const ENGINE_CLOSE_RISKS = 'closeRisks'
 export const ENGINE_CLOSE_RISKS_ANSWER = 'closeRisksAnswer'
+
+/**
+ * The variable of its environment that gives the engine the mark it puts before each failure it writes
+ * to its stderr for the log, as it has had what the user works with taken out. DuckDB prints to the same
+ * stream when asked to, the SQL and the names of tables and columns among it, so the log has only lines
+ * that begin with this mark. It is new for each engine process, and nothing but that process knows it:
+ * a mark that never changed could be in a name the user gave, and DuckDB would print it.
+ */
+export const ENGINE_LOG_MARK_VARIABLE = 'QUERY_WORKSHOP_ENGINE_LOG_MARK'

@@ -1,0 +1,59 @@
+/** What is known of a run while it is under way: for a cancel to stop it by, and for its script to go through. */
+import type { DuckDBConnection } from '@duckdb/node-api'
+import type { Batch } from '../shared/batches'
+import type { RunEvent, RunRequest } from '../shared/protocol'
+
+export interface ActiveRun {
+  runId: string
+  cancelled: boolean
+  /** Set where a cancel made a script leave something undone. One that came too late for that is not reported. */
+  stopped: boolean
+  /** Set when the tab was closed mid-run; the connection is dropped once the run ends. */
+  closeWhenDone: boolean
+  connection?: DuckDBConnection
+  /** Set while the query a cancel must stop is under way: interrupts it until it has ended. See `stoppable`. */
+  stop?: () => void
+  /** Resolves when the run has ended and its tab is free again. */
+  finished: Promise<void>
+  finish: () => void
+  /**
+   * Set when this is no run but the tab being asked whether it is inside a transaction.
+   * That takes a moment only, so what would be refused while a query runs waits for it instead.
+   */
+  probe?: true
+  /** Counts the runs and exports in the order they were asked for, from 1. Absent for a probe. */
+  order?: number
+}
+
+/** A run that nothing has been done of yet. */
+export function newRun(runId: string, order?: number): ActiveRun {
+  let finish = (): void => undefined
+  const finished = new Promise<void>((resolve) => (finish = resolve))
+  return { runId, cancelled: false, stopped: false, closeWhenDone: false, finished, finish, ...(order === undefined ? {} : { order }) }
+}
+
+export type Emit = (event: RunEvent) => void
+
+/** A script on its way through a query window's connection. */
+export interface ScriptRun {
+  readonly request: RunRequest
+  readonly run: ActiveRun
+  readonly connection: DuckDBConnection
+  readonly emit: Emit
+  /** Says something in the Messages tab. */
+  readonly info: (text: string) => void
+  /** Which batch is being run, for the place of an error in it. */
+  batch: Batch
+  nextResultId: number
+  nextPlanId: number
+  /**
+   * Where the script's queries look for their tables, and its temporary objects and variables, which are the
+   * connection's own: only another kind of statement than a query can change any of them. Undefined when to be found
+   * out, and each null when it cannot be. Not the time zone: see `sourceOf`.
+   */
+  surroundings?: { context: string | null; temporary: string | null; variables: string | null }
+  /** The text of each statement that has run to its end before any cancel came: see `RunTrace`. */
+  readonly done: string[]
+  /** The text of the statement under way, or of its batch where which text is its is not certain. */
+  under?: string
+}

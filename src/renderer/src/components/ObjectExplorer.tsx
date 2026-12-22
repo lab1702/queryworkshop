@@ -1,8 +1,30 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
-import type { CatalogDatabase, CatalogMacro, CatalogObject, MacroScriptAction, ScriptAction } from '../../../shared/protocol'
-import { asksForMenu } from '../keys'
-import type { EngineInfo, UnavailableDatabase } from '../state'
+import {
+  useDeferredValue,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore
+} from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode, Ref } from 'react'
+import { nameInSql, objectNameParts } from '../../../shared/names'
+import type {
+  CatalogDatabase,
+  CatalogMacro,
+  CatalogObject,
+  MacroScriptAction,
+  ScriptAction,
+  Vocabulary
+} from '../../../shared/protocol'
+import { asksForMenu, letterOf } from '../keys'
+import { countFound, objectFinder } from '../objectFilter'
+import type { FoundDatabase, FoundIn, FoundObject } from '../objectFilter'
+import { loadOpenNodes, saveOpenNodes, withChoice } from '../openNodes'
+import type { OpenNodes } from '../openNodes'
+import type { EngineInfo, UnavailableDatabase } from '../state/model'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem, MenuState } from './ContextMenu'
 
@@ -24,11 +46,23 @@ export interface DatabaseActions {
   refresh(): void
 }
 
+export interface ObjectExplorerHandle {
+  /** Puts the keyboard in the filter box, for Edit > Find while the keyboard is in Object Explorer. */
+  focusFilter(): void
+}
+
 interface Props {
   engine: EngineInfo
   catalog: CatalogDatabase[]
   unavailable: UnavailableDatabase[]
   actions: DatabaseActions
+  /** Why the catalog could not be read the last time, so that what is shown may be out of date. */
+  catalogProblem?: string | null
+  /** Its reserved words are quoted in the names that are copied and dragged. Without it every name is. */
+  vocabulary?: Vocabulary
+  /** The database of the query window in front. Names in another one are copied and dragged with their database. */
+  currentDatabase?: string
+  ref?: Ref<ObjectExplorerHandle>
 }
 
 interface NodeProps {
@@ -39,21 +73,46 @@ interface NodeProps {
   of: number
   icon: string
   label: string
+  /** What typing on the tree finds the row by, where that is not the label: the name without its schema. */
+  name?: string
   detail?: string
   title?: string
-  /** Ids of the nodes the user has flipped away from their default state. */
-  toggled: Set<string>
+  /** Marks the row as one with something wrong. */
+  problem?: boolean
+  /** The name as SQL has it, which is what the row is copied and dragged as. */
+  sqlName?: () => string
+  isOpen: IsOpen
   /** Nodes start open unless this is set. */
   startsClosed?: boolean
-  onToggle(id: string): void
+  onToggle(id: string, open: boolean): void
   /** Items for the node's menu, opened with a right-click or from the keyboard. */
   menu?: () => MenuItem[]
   onMenu(menu: MenuState): void
   tabStop: TabStop
   /** The id of the node the last click in the tree landed on, shared by every node of the tree. */
   lastClick: { current: string | null }
+  /** What has been typed to find a row, shared as well. */
+  typed: { current: Typed }
   children?: ReactNode
 }
+
+type IsOpen = (id: string, startsClosed?: boolean) => boolean
+
+/** The letters typed one after the other on the tree, and when the last of them was. */
+interface Typed {
+  text: string
+  at: number
+}
+
+/** How long after a letter the next one still belongs to the same name, in milliseconds. */
+const TYPING_PAUSE = 1000
+
+/**
+ * A folder of more tables than this starts closed: open, it would push everything after it out of sight. That is
+ * worked out as the folder first shows, and not again as tables are made or dropped, which would take away or bring
+ * back all the rows the user was working with.
+ */
+const MANY_TABLES = 100
 
 /**
  * Which row of the tree the Tab key stops at: the one that last had the
@@ -138,6 +197,34 @@ export function togglesOnClick(detail: number, node: string, previous: string | 
   return detail <= 1 || node !== previous
 }
 
+/**
+ * The row that typing `text` with the keyboard on the row at `index` goes to, as an index into `names`, or -1 when no
+ * name starts with it. It is the next one that does, going round past the end. A first letter goes on from
+ * the row, and so does the same letter typed again, which steps through the names that start with it; more letters
+ * stay on the row for as long as its name starts with them.
+ */
+export function typedTarget(names: string[], index: number, text: string): number {
+  const typed = text.toLowerCase()
+  const letters = [...typed]
+  const oneLetter = letters.every((letter) => letter === letters[0])
+  const wanted = oneLetter ? letters[0] : typed
+  for (let step = oneLetter ? 1 : 0; step <= names.length; step++) {
+    const at = (index + step) % names.length
+    if (names[at].toLowerCase().startsWith(wanted)) return at
+  }
+  return -1
+}
+
+/** Whether text is selected on the page that the user sees as selected, for which Copy is then meant. */
+function textIsSelected(): boolean {
+  const selection = window.getSelection()
+  if (!selection || selection.isCollapsed || selection.toString() === '') return false
+  // For a screen reader, the editor has a copy of its text on the page that is not seen, and selects in that
+  // what is selected in the script.
+  const node = selection.anchorNode
+  return !(node instanceof Element ? node : node?.parentElement)?.closest('.monaco-editor')
+}
+
 /** Node ids are JSON arrays, so names containing any separator cannot collide. */
 const nodeId = (...parts: string[]): string => JSON.stringify(parts)
 
@@ -148,11 +235,20 @@ function focusTarget(row: HTMLElement, key: string, open: boolean): void {
   rows[treeTarget(levels, rows.indexOf(row), key, open)]?.focus()
 }
 
+/** Moves the keyboard to the next row that is named as typed. A name with its schema can be typed too. */
+function focusTyped(row: HTMLElement, text: string): void {
+  const rows = Array.from(row.closest('[role="tree"]')?.querySelectorAll<HTMLElement>('.tree-row') ?? [])
+  const index = rows.indexOf(row)
+  let target = typedTarget(rows.map((each) => each.dataset.name ?? ''), index, text)
+  if (target < 0) target = typedTarget(rows.map((each) => each.querySelector('.tree-label')?.textContent ?? ''), index, text)
+  rows[target]?.focus()
+}
+
 function TreeNode(props: NodeProps) {
-  const { id, depth, position, of, icon, label, detail, title } = props
-  const { toggled, startsClosed, onToggle, menu, onMenu, tabStop, lastClick, children } = props
+  const { id, depth, position, of, icon, label, name = label, detail, title, problem, sqlName } = props
+  const { isOpen, startsClosed, onToggle, menu, onMenu, tabStop, lastClick, typed, children } = props
   const expandable = children !== undefined
-  const open = expandable && toggled.has(id) === Boolean(startsClosed)
+  const open = expandable && isOpen(id, startsClosed)
   // Until a row has had the keyboard, Tab stops at the first row of the tree.
   const isTabStop = (): boolean => (tabStop.current() === null ? depth === 0 : tabStop.current() === id)
   const tabbable = useSyncExternalStore(tabStop.subscribe, isTabStop, isTabStop)
@@ -165,6 +261,20 @@ function TreeNode(props: NodeProps) {
       onMenu({ x: box.left + 24, y: box.bottom, items: menu() })
       return
     }
+    const mod = event.ctrlKey || event.metaKey
+    if (sqlName && mod && !event.altKey && !event.shiftKey && letterOf(event.nativeEvent) === 'c' && !textIsSelected()) {
+      event.preventDefault()
+      window.queryWorkshop.copyText(sqlName())
+      return
+    }
+    // A letter, or a space in the middle of a name being typed; a space on its own opens and closes the node.
+    const typing = typed.current.text !== '' && event.timeStamp - typed.current.at < TYPING_PAUSE
+    if (!mod && !event.altKey && !event.nativeEvent.isComposing && [...event.key].length === 1 && (event.key !== ' ' || typing)) {
+      event.preventDefault()
+      typed.current = { text: (typing ? typed.current.text : '') + event.key, at: event.timeStamp }
+      focusTyped(event.currentTarget, typed.current.text)
+      return
+    }
     switch (event.key) {
       case 'ArrowDown':
       case 'ArrowUp':
@@ -174,17 +284,17 @@ function TreeNode(props: NodeProps) {
         break
       case 'ArrowRight':
         // Opens a closed node; on an open one, goes to its first child.
-        if (expandable && !open) onToggle(id)
+        if (expandable && !open) onToggle(id, true)
         else focusTarget(event.currentTarget, event.key, open)
         break
       case 'ArrowLeft':
         // Closes an open node; on a closed one or a leaf, goes to its parent.
-        if (open) onToggle(id)
+        if (open) onToggle(id, false)
         else focusTarget(event.currentTarget, event.key, open)
         break
       case 'Enter':
       case ' ':
-        if (expandable) onToggle(id)
+        if (expandable) onToggle(id, !open)
         break
       default:
         return
@@ -204,6 +314,8 @@ function TreeNode(props: NodeProps) {
       <div
         className="tree-row"
         role="treeitem"
+        data-id={id}
+        data-name={name}
         tabIndex={tabbable ? 0 : -1}
         title={title}
         aria-level={depth + 1}
@@ -215,14 +327,27 @@ function TreeNode(props: NodeProps) {
         onClick={(event) => {
           const previous = lastClick.current
           lastClick.current = id
-          if (expandable && togglesOnClick(event.detail, id, previous)) onToggle(id)
+          if (expandable && togglesOnClick(event.detail, id, previous)) onToggle(id, !open)
         }}
         onFocus={() => tabStop.move(id)}
         onKeyDown={onKeyDown}
         onContextMenu={onContextMenu}
+        // Edit > Copy arrives here rather than as a key press.
+        onCopy={(event) => {
+          if (!sqlName || event.target !== event.currentTarget || textIsSelected()) return
+          event.preventDefault()
+          window.queryWorkshop.copyText(sqlName())
+        }}
+        draggable={sqlName !== undefined}
+        onDragStart={(event) => {
+          if (!sqlName) return
+          event.dataTransfer.setData('text/plain', sqlName())
+          event.dataTransfer.effectAllowed = 'copy'
+        }}
       >
         <span className="tree-caret" aria-hidden="true">{expandable ? (open ? '▾' : '▸') : ''}</span>
-        <span className={`tree-icon icon-${icon}`} aria-hidden="true" />
+        {icon !== 'none' && <span className={`tree-icon icon-${icon}`} aria-hidden="true" />}
+        {problem && <span className="problem-mark" aria-hidden="true" />}
         <span className="tree-label">{label}</span>
         {detail && <span className="tree-detail">{detail}</span>}
       </div>
@@ -237,29 +362,92 @@ export function macroSignature(macro: CatalogMacro, parameters: CatalogMacro['ov
   return `${macro.name}(${list.join(', ')})`
 }
 
+const inWords = (count: number): string => count.toLocaleString('en-US')
+
+/** Everything in a database, listed as if it had all been found. */
+function allOf(database: CatalogDatabase): FoundDatabase {
+  const all = <T,>(listed: T[]): FoundIn<T> => ({ count: listed.length, listed })
+  const objects = (kind: CatalogObject['kind']): FoundIn<FoundObject> =>
+    all(database.objects.filter((object) => object.kind === kind).map((object) => ({ object, columns: null })))
+  return { database, tables: objects('table'), views: objects('view'), macros: all(database.macros) }
+}
+
 /** The SSMS-style tree on the left: connection, databases, tables, views and macros, columns. */
-export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props) {
-  const [toggled, setToggled] = useState<Set<string>>(new Set())
+export function ObjectExplorer(props: Props) {
+  const { engine, catalog, unavailable, actions, catalogProblem, vocabulary, currentDatabase, ref } = props
+  // What the user has opened and closed, from the last launch on.
+  const [choices, setChoices] = useState(loadOpenNodes)
+  const saved = useRef(choices)
+  useEffect(() => {
+    if (choices === saved.current) return
+    saved.current = choices
+    saveOpenNodes(choices)
+  }, [choices])
+
+  const [text, setText] = useState('')
+  const latestText = useRef(text)
+  latestText.current = text
+  // The box shows each letter at once, and the tree what it finds as soon as there is time to draw that.
+  const drawnFor = useDeferredValue(text.trim())
+  const filtering = drawnFor !== ''
+  const find = useMemo(() => objectFinder(catalog), [catalog])
+  const found = useMemo(() => (drawnFor === '' ? null : find(drawnFor)), [find, drawnFor])
+  // What is opened and closed among the things found is not kept: all is as it was once the box is cleared.
+  const [foundChoices, setFoundChoices] = useState<{ text: string; nodes: OpenNodes }>({ text: '', nodes: new Map() })
+  const nodes = !filtering ? choices : foundChoices.text === drawnFor ? foundChoices.nodes : null
+  const isOpen: IsOpen = (id, startsClosed) => nodes?.get(id) ?? !startsClosed
+  const toggle = (id: string, open: boolean): void => {
+    if (!filtering) setChoices((prev) => withChoice(prev, id, open))
+    else {
+      setFoundChoices((prev) => ({ text: drawnFor, nodes: withChoice(prev.text === drawnFor ? prev.nodes : new Map(), id, open) }))
+    }
+  }
+
+  /**
+   * Whether the folder of tables of each database started closed, as it first showed with tables in it since the
+   * database came. One that goes, as a file is detached, is forgotten: attached again, it may hold other tables.
+   */
+  const startedClosed = useRef(new Map<string, boolean>())
+  if (!filtering) {
+    for (const id of startedClosed.current.keys()) {
+      if (!catalog.some((database) => nodeId('folder', database.name, 'tables') === id)) startedClosed.current.delete(id)
+    }
+  }
+
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [tabStop] = useState(createTabStop)
   const lastClick = useRef<string | null>(null)
+  const typed = useRef<Typed>({ text: '', at: 0 })
   const treeRef = useRef<HTMLDivElement>(null)
-  const toggle = useCallback(
-    (id: string): void =>
-      setToggled((prev) => {
-        const next = new Set(prev)
-        if (!next.delete(id)) next.add(id)
-        return next
-      }),
-    []
-  )
-  // The tree is kept from one render to the next, so its menus read the actions through
-  // this when they are used. The actions are new on every render of the app.
-  const latest = useRef(actions)
-  latest.current = actions
-  const act = (): DatabaseActions => latest.current
+  const treeId = useId()
+  const filterRef = useRef<HTMLInputElement>(null)
+  /** The row Tab stopped at before anything was typed in the box, to go back to. */
+  const beforeFilter = useRef<string | null>(null)
+  /** Set while the keyboard is on its way from the box to the tree: to the first thing `found`, or to the row `id`. */
+  const goingToTree = useRef<{ found: boolean; id: string | null } | null>(null)
+  // The tree is kept from one render to the next, so its menus read the actions, and its names
+  // what they are written by, through this when they are used. The actions are new on every render of the app.
+  const latest = useRef({ actions, vocabulary, currentDatabase, catalog })
+  latest.current = { actions, vocabulary, currentDatabase, catalog }
+  const act = (): DatabaseActions => latest.current.actions
 
-  const common = { toggled, onToggle: toggle, onMenu: setMenu, tabStop, lastClick }
+  /** A name of one part or more as SQL has it, each part in quotes only where it needs them. */
+  const inSql = (...parts: string[]): string => {
+    const words = latest.current.vocabulary?.keywords ?? []
+    const reserved = words.length === 0 ? null : new Set(words.filter((word) => word.reserved).map((word) => word.name))
+    return parts.map((part) => nameInSql(part, reserved)).join('.')
+  }
+  /** What a table, view or macro is called in the query window in front: with its schema or database only where needed. */
+  const objectInSql = (database: string, schema: string, name: string): string => {
+    const { currentDatabase: current, catalog: attached } = latest.current
+    return inSql(...objectNameParts({ database, schema, name }, current, attached.map((each) => each.name)))
+  }
+  const copyItem = (name: () => string): MenuItem => ({
+    label: 'Copy Name',
+    run: () => window.queryWorkshop.copyText(name())
+  })
+
+  const common = { isOpen, onToggle: toggle, onMenu: setMenu, tabStop, lastClick, typed }
   const connectionLabel =
     engine.state === 'connecting' ? 'Connecting…' : `Local${engine.version ? ` (DuckDB ${engine.version})` : ''}`
 
@@ -269,7 +457,7 @@ export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props)
     { label: 'New Database…', run: () => act().open('create') }
   ]
   const connectionMenu = (): MenuItem[] => [...openItems, 'separator', { label: 'Refresh', run: () => act().refresh() }]
-  const databaseMenu = (database: CatalogDatabase): MenuItem[] => {
+  const databaseMenu = (database: CatalogDatabase, name: () => string): MenuItem[] => {
     const items: MenuItem[] = [{ label: 'New Query', run: () => act().newQuery(database.name) }]
     // Only an attached file can be released or reopened; the session's own database stays.
     if (database.path !== null && database.name !== engine.database) {
@@ -282,10 +470,11 @@ export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props)
       )
     }
     if (database.path === null) items.push('separator', { label: 'Save to Database File…', run: () => act().saveToFile(database.name) })
+    items.push('separator', copyItem(name))
     return items
   }
 
-  const objectMenu = (database: string, object: CatalogObject): MenuItem[] => {
+  const objectMenu = (database: string, object: CatalogObject, name: () => string): MenuItem[] => {
     const item = (label: string, action: ScriptAction): MenuItem => ({
       label,
       run: () => act().script(action, database, object)
@@ -298,182 +487,277 @@ export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props)
       item('Script as SELECT', 'select'),
       // Rows go into tables, not views.
       ...(object.kind === 'table' ? [item('Script as INSERT', 'insert')] : []),
-      item('Script as DROP', 'drop')
+      item('Script as DROP', 'drop'),
+      'separator',
+      copyItem(name)
     ]
   }
 
-  const macroMenu = (database: string, macro: CatalogMacro): MenuItem[] => {
+  const macroMenu = (database: string, macro: CatalogMacro, name: () => string): MenuItem[] => {
     const item = (label: string, action: MacroScriptAction): MenuItem => ({
       label,
       run: () => act().scriptMacro(action, database, macro)
     })
-    return [item('Script as CREATE', 'create'), item('Script as SELECT', 'select'), item('Script as DROP', 'drop')]
+    return [
+      item('Script as CREATE', 'create'),
+      item('Script as SELECT', 'select'),
+      item('Script as DROP', 'drop'),
+      'separator',
+      copyItem(name)
+    ]
   }
 
-  const macroNodes = (database: string, macros: CatalogMacro[], depth: number): ReactNode =>
-    macros.map((macro, index) => {
-      // A table macro and another macro can share a name.
-      const id = nodeId('macro', database, macro.table ? 'table' : 'scalar', macro.schema, macro.name)
-      return (
-        <TreeNode
-          key={id}
-          id={id}
-          depth={depth}
-          position={index + 1}
-          of={macros.length}
-          icon={macro.table ? 'table-macro' : 'macro'}
-          label={`${macro.schema}.${macro.name}`}
-          detail={macro.table ? 'table' : undefined}
-          startsClosed
-          menu={() => macroMenu(database, macro)}
-          {...common}
-        >
-          {/* Each overload, with its parameters. DuckDB does not list their defaults. */}
-          {toggled.has(id)
-            ? macro.overloads.map((parameters, at) => (
-                <TreeNode
-                  key={at}
-                  id={nodeId('overload', id, String(at))}
-                  depth={depth + 1}
-                  position={at + 1}
-                  of={macro.overloads.length}
-                  icon="column"
-                  label={macroSignature(macro, parameters)}
-                  {...common}
-                />
-              ))
-            : null}
-        </TreeNode>
-      )
-    })
+  const macroNode = (database: string, macro: CatalogMacro, position: number, of: number): ReactNode => {
+    // A table macro and another macro can share a name.
+    const id = nodeId('macro', database, macro.table ? 'table' : 'scalar', macro.schema, macro.name)
+    const sqlName = (): string => objectInSql(database, macro.schema, macro.name)
+    return (
+      <TreeNode
+        key={id}
+        id={id}
+        depth={3}
+        position={position}
+        of={of}
+        icon={macro.table ? 'table-macro' : 'macro'}
+        label={`${macro.schema}.${macro.name}`}
+        name={macro.name}
+        detail={macro.table ? 'table' : undefined}
+        startsClosed
+        sqlName={sqlName}
+        menu={() => macroMenu(database, macro, sqlName)}
+        {...common}
+      >
+        {/* Each overload, with its parameters. DuckDB does not list their defaults. */}
+        {isOpen(id, true)
+          ? macro.overloads.map((parameters, at) => (
+              <TreeNode
+                key={at}
+                id={nodeId('overload', id, String(at))}
+                depth={4}
+                position={at + 1}
+                of={macro.overloads.length}
+                icon="column"
+                label={macroSignature(macro, parameters)}
+                {...common}
+              />
+            ))
+          : null}
+      </TreeNode>
+    )
+  }
 
-  const objectNodes = (database: string, objects: CatalogObject[], depth: number): ReactNode =>
-    objects.map((object, index) => {
-      const id = nodeId('object', database, object.kind, object.schema, object.name)
-      return (
-        <TreeNode
-          key={id}
-          id={id}
-          depth={depth}
-          position={index + 1}
-          of={objects.length}
-          icon={object.kind}
-          label={`${object.schema}.${object.name}`}
-          startsClosed
-          menu={() => objectMenu(database, object)}
-          {...common}
-        >
-          {/* A table's columns are only built while it is open: most tables never are. */}
-          {toggled.has(id)
-            ? object.columns.map((column, at) => (
+  const objectNode = (database: string, { object, columns }: FoundObject, position: number, of: number): ReactNode => {
+    const id = nodeId('object', database, object.kind, object.schema, object.name)
+    const sqlName = (): string => objectInSql(database, object.schema, object.name)
+    // Found by its columns, it shows those, and is open for them to be seen.
+    const startsClosed = columns === null
+    const shown = columns ?? object.columns
+    return (
+      <TreeNode
+        key={id}
+        id={id}
+        depth={3}
+        position={position}
+        of={of}
+        icon={object.kind}
+        label={`${object.schema}.${object.name}`}
+        name={object.name}
+        startsClosed={startsClosed}
+        sqlName={sqlName}
+        menu={() => objectMenu(database, object, sqlName)}
+        {...common}
+      >
+        {/* A table's columns are only built while it is open: most tables never are. */}
+        {isOpen(id, startsClosed)
+          ? shown.map((column, at) => {
+              const columnName = (): string => inSql(column.name)
+              return (
                 <TreeNode
                   key={column.name}
                   id={nodeId('column', id, column.name)}
-                  depth={depth + 1}
+                  depth={4}
                   position={at + 1}
-                  of={object.columns.length}
+                  of={shown.length}
                   icon="column"
                   label={column.name}
                   detail={`${column.type}, ${column.nullable ? 'null' : 'not null'}`}
+                  sqlName={columnName}
+                  menu={() => [copyItem(columnName)]}
                   {...common}
                 />
-              ))
-            : null}
+              )
+            })
+          : null}
+      </TreeNode>
+    )
+  }
+
+  const folderNodes = ({ database, tables, views, macros }: FoundDatabase): ReactNode => {
+    interface Folder {
+      kind: string
+      label: string
+      /** How many there are in the database, found or not. */
+      total: number
+      found: FoundIn<unknown>
+      nodes(of: number): ReactNode[]
+      startsClosed?: boolean
+    }
+    const totalOf = (kind: CatalogObject['kind']): number => database.objects.filter((object) => object.kind === kind).length
+    const objects = (from: FoundIn<FoundObject>) => (of: number) =>
+      from.listed.map((each, index) => objectNode(database.name, each, index + 1, of))
+    // What is found is shown open; anything else as the folder first showed with tables in it. A database listed
+    // before it has any, as one not read yet, is decided when they come, so that hundreds then start closed.
+    const tablesId = nodeId('folder', database.name, 'tables')
+    if (!filtering && !startedClosed.current.has(tablesId) && tables.count > 0) {
+      startedClosed.current.set(tablesId, tables.count > MANY_TABLES)
+    }
+    const folders: Folder[] = [
+      {
+        kind: 'tables',
+        label: 'Tables',
+        total: totalOf('table'),
+        found: tables,
+        nodes: objects(tables),
+        startsClosed: !filtering && startedClosed.current.get(tablesId)
+      },
+      { kind: 'views', label: 'Views', total: totalOf('view'), found: views, nodes: objects(views) },
+      {
+        kind: 'macros',
+        label: 'Macros',
+        total: database.macros.length,
+        found: macros,
+        nodes: (of) => macros.listed.map((macro, index) => macroNode(database.name, macro, index + 1, of))
+      }
+    ]
+    const shown = filtering ? folders.filter((folder) => folder.found.count > 0) : folders
+    return shown.map((folder, index) => {
+      const id = nodeId('folder', database.name, folder.kind)
+      const listed = folder.found.listed.length
+      const rest = folder.found.count - listed
+      const of = listed + (rest > 0 ? 1 : 0)
+      return (
+        <TreeNode
+          key={folder.kind}
+          id={id}
+          depth={2}
+          position={index + 1}
+          of={shown.length}
+          icon="folder"
+          label={folder.label}
+          detail={filtering ? `${inWords(folder.found.count)} of ${inWords(folder.total)}` : undefined}
+          startsClosed={folder.startsClosed}
+          {...common}
+        >
+          {/* Built only while it is open as well: closed, a folder of thousands costs nothing. */}
+          {isOpen(id, folder.startsClosed) ? (
+            <>
+              {folder.nodes(of)}
+              {rest > 0 && (
+                <TreeNode
+                  id={nodeId('rest', id)}
+                  depth={3}
+                  position={of}
+                  of={of}
+                  icon="none"
+                  label={`${inWords(rest)} more. Type more of the name to find them.`}
+                  {...common}
+                />
+              )}
+            </>
+          ) : null}
         </TreeNode>
       )
     })
+  }
+
+  /** What is under a database that could not be read, in place of folders that would look empty. */
+  const problemNode = (database: string, problem: string): ReactNode => (
+    <TreeNode
+      id={nodeId('problem', database)}
+      depth={2}
+      position={1}
+      of={1}
+      icon="none"
+      problem
+      label={`Could not be read: ${problem.split('\n')[0]}`}
+      title={problem}
+      {...common}
+    />
+  )
 
   // The app renders again for every batch of rows a query sends. The tree is only built again
   // when what it shows has changed: for a catalog of thousands of tables it is a lot of work.
   const tree = useMemo(
-    () => (
-      <TreeNode
-        id={nodeId('connection')}
-        depth={0}
-        position={1}
-        of={1}
-        icon="server"
-        label={connectionLabel}
-        menu={connectionMenu}
-        {...common}
-      >
-        {catalog.map((database, index) => {
-          const tables = database.objects.filter((object) => object.kind === 'table')
-          const views = database.objects.filter((object) => object.kind === 'view')
-          return (
+    () => {
+      const databases = found ?? catalog.map(allOf)
+      // Those that could not be opened have nothing in them to find.
+      const missing = found ? [] : unavailable
+      return (
+        <TreeNode
+          id={nodeId('connection')}
+          depth={0}
+          position={1}
+          of={1}
+          icon="server"
+          label={connectionLabel}
+          menu={connectionMenu}
+          {...common}
+        >
+          {databases.map((each, index) => {
+            const { database } = each
+            const { problem } = database
+            const details = [
+              // Said in the tree and not only in the tooltip: what is made in it is lost without a question.
+              database.path === null ? 'not saved' : database.readOnly ? 'read-only' : '',
+              // For when the database is closed, with the reason under it out of sight.
+              problem === undefined ? '' : 'could not be read'
+            ].filter((detail) => detail !== '')
+            const place = database.path ?? 'In memory: what is in it is gone when the app closes. Right-click it to save it to a database file.'
+            const sqlName = (): string => inSql(database.name)
+            return (
+              <TreeNode
+                key={database.name}
+                id={nodeId('database', database.name)}
+                depth={1}
+                position={index + 1}
+                of={databases.length + missing.length}
+                icon="database"
+                label={database.name}
+                detail={details.length > 0 ? details.join(', ') : undefined}
+                title={problem === undefined ? place : `${place}\nCould not be read: ${problem}`}
+                problem={problem !== undefined}
+                sqlName={sqlName}
+                menu={() => databaseMenu(database, sqlName)}
+                {...common}
+              >
+                {problem === undefined ? folderNodes(each) : problemNode(database.name, problem)}
+              </TreeNode>
+            )
+          })}
+          {missing.map((database, index) => (
             <TreeNode
-              key={database.name}
-              id={nodeId('database', database.name)}
+              key={database.path}
+              id={nodeId('unavailable', database.path)}
               depth={1}
-              position={index + 1}
-              of={catalog.length + unavailable.length}
+              position={databases.length + index + 1}
+              of={databases.length + missing.length}
               icon="database"
               label={database.name}
-              // Said in the tree and not only in the tooltip: what is made in it is lost without a question.
-              detail={database.path === null ? 'not saved' : database.readOnly ? 'read-only' : undefined}
-              title={database.path ?? 'In memory: what is in it is gone when the app closes. Right-click it to save it to a database file.'}
-              menu={() => databaseMenu(database)}
+              detail="not available"
+              title={`${database.path}\n${database.error}`}
+              menu={() => [
+                { label: 'Try Again', run: () => act().retry(database) },
+                { label: 'Forget', run: () => act().forget(database) }
+              ]}
               {...common}
-            >
-              <TreeNode
-                id={nodeId('folder', database.name, 'tables')}
-                depth={2}
-                position={1}
-                of={3}
-                icon="folder"
-                label="Tables"
-                {...common}
-              >
-                {objectNodes(database.name, tables, 3)}
-              </TreeNode>
-              <TreeNode
-                id={nodeId('folder', database.name, 'views')}
-                depth={2}
-                position={2}
-                of={3}
-                icon="folder"
-                label="Views"
-                {...common}
-              >
-                {objectNodes(database.name, views, 3)}
-              </TreeNode>
-              <TreeNode
-                id={nodeId('folder', database.name, 'macros')}
-                depth={2}
-                position={3}
-                of={3}
-                icon="folder"
-                label="Macros"
-                {...common}
-              >
-                {macroNodes(database.name, database.macros, 3)}
-              </TreeNode>
-            </TreeNode>
-          )
-        })}
-        {unavailable.map((database, index) => (
-          <TreeNode
-            key={database.path}
-            id={nodeId('unavailable', database.path)}
-            depth={1}
-            position={catalog.length + index + 1}
-            of={catalog.length + unavailable.length}
-            icon="database"
-            label={database.name}
-            detail="not available"
-            title={`${database.path}\n${database.error}`}
-            menu={() => [
-              { label: 'Try Again', run: () => act().retry(database) },
-              { label: 'Forget', run: () => act().forget(database) }
-            ]}
-            {...common}
-          />
-        ))}
-      </TreeNode>
-    ),
+            />
+          ))}
+        </TreeNode>
+      )
+    },
     // The menus and labels are made from these and from nothing else that changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [catalog, unavailable, toggled, engine.state, engine.version, engine.database]
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+    [catalog, unavailable, found, nodes, engine.state, engine.version, engine.database]
   )
 
   // Whether focus is in here, on the tree or its menu, as this render begins. A row that goes takes
@@ -487,6 +771,14 @@ export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props)
   const keyboardRow = useRef<HTMLElement | null>(null)
   /** Whether `keyboardRow` is such a stand-in, which has not had the keyboard yet. */
   const standsIn = useRef(false)
+  // What is found is shown from the top, and not from as far down as the tree was scrolled before. Once the box is
+  // cleared, the row Tab stops at is brought into sight, which the keyboard may go back to.
+  useLayoutEffect(() => {
+    const scroller = treeRef.current
+    if (!scroller) return
+    scroller.scrollTop = 0
+    if (drawnFor === '') scroller.querySelector<HTMLElement>('.tree-row[tabindex="0"]')?.scrollIntoView({ block: 'nearest' })
+  }, [drawnFor])
   useLayoutEffect(() => {
     const rows = Array.from(treeRef.current?.querySelectorAll<HTMLElement>('.tree-row') ?? [])
     const was = keyboardRow.current
@@ -500,6 +792,8 @@ export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props)
     // The row Tab stopped at may have gone: its table dropped, or a node above it closed.
     // The stop goes back to the first row then, or Tab could not reach the tree at all.
     if (!treeRef.current?.querySelector('.tree-row[tabindex="0"]')) tabStop.move(null)
+    if (goingToTree.current && drawnFor === latestText.current.trim()) focusTree()
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [tree, tabStop])
   // Detach takes away the row it was chosen on, and a refresh the row of a table dropped. The arrow
   // keys carry on from the row in its place. Looked at as the menu closes too: a row can go while its
@@ -508,8 +802,51 @@ export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props)
     if (hadFocus.current && standsIn.current && document.activeElement === document.body) keyboardRow.current?.focus()
   }, [tree, menu])
 
+  /** Puts the keyboard on the row it is on its way to. */
+  const focusTree = (): void => {
+    const to = goingToTree.current
+    goingToTree.current = null
+    const rows = Array.from(treeRef.current?.querySelectorAll<HTMLElement>('.tree-row') ?? [])
+    const row = (id: string | null | undefined): HTMLElement | undefined => rows.find((each) => each.dataset.id === id)
+    // What was found is listed in the folders; the rows above those only lead to it.
+    const wanted = to?.found ? rows.find((each) => each.getAttribute('aria-level') === '4') : (row(tabStop.current()) ?? row(to?.id))
+    ;(wanted ?? rows[0])?.focus()
+  }
+  /** Goes to the tree, once that shows what is asked for in the box, which it may not yet do. */
+  const leaveFilter = (to: { found: boolean; id: string | null }, asked: string): void => {
+    goingToTree.current = to
+    if (drawnFor === asked.trim()) focusTree()
+  }
+  const onFilterKey = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+    // While an input method is composing, these keys are its own.
+    if (event.nativeEvent.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+    if (event.key === 'Escape') {
+      setText('')
+      leaveFilter({ found: false, id: beforeFilter.current }, '')
+    } else if (event.key === 'ArrowDown') leaveFilter({ found: text.trim() !== '', id: null }, text)
+    else return
+    event.preventDefault()
+  }
+
+  const focusFilter = (): void => {
+    filterRef.current?.focus()
+    filterRef.current?.select()
+  }
+  useImperativeHandle(ref, () => ({ focusFilter }), [])
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    const mac = window.queryWorkshop.platform === 'darwin'
+    const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+    if (!mod || event.altKey || event.shiftKey || letterOf(event.nativeEvent) !== 'f') return
+    event.preventDefault()
+    focusFilter()
+  }
+
+  const count = found?.reduce((sum, each) => sum + countFound(each), 0)
+  const foundText =
+    count === undefined ? '' : count === 0 ? '(no matches)' : `${inWords(count)} ${count === 1 ? 'match' : 'matches'}`
+
   return (
-    <div className="explorer" ref={rootRef}>
+    <div className="explorer" ref={rootRef} onKeyDown={onKeyDown}>
       <div className="explorer-title">
         <span>Object Explorer</span>
         <span>
@@ -526,8 +863,56 @@ export function ObjectExplorer({ engine, catalog, unavailable, actions }: Props)
           </button>
         </span>
       </div>
+      <div className="explorer-filter">
+        <input
+          ref={filterRef}
+          type="text"
+          value={text}
+          aria-label="Filter objects"
+          aria-controls={treeId}
+          placeholder="Filter objects"
+          title="Shows the tables, views and macros with this in their names, and the tables and views with it in the name of a column"
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(event) => {
+            if (text === '') beforeFilter.current = tabStop.current()
+            goingToTree.current = null
+            setText(event.target.value)
+          }}
+          onKeyDown={onFilterKey}
+        />
+        {text !== '' && (
+          <button
+            className="icon-button"
+            title="Clear Filter"
+            aria-label="Clear Filter"
+            onClick={() => {
+              setText('')
+              filterRef.current?.focus()
+            }}
+          >
+            ×
+          </button>
+        )}
+      </div>
+      {/* This and the status below are there also while they are empty: what then comes into one is read out. */}
+      <div className="explorer-found" role="status">
+        {foundText}
+      </div>
+      <div className={catalogProblem ? 'explorer-problem' : undefined} title={catalogProblem ?? undefined}>
+        {catalogProblem && <span className="problem-mark" aria-hidden="true" />}
+        <span className="explorer-problem-text" role="status">
+          {catalogProblem ? `Not up to date: ${catalogProblem}` : ''}
+        </span>
+        {catalogProblem && (
+          <button className="explorer-again" onClick={() => actions.refresh()}>
+            Try Again
+          </button>
+        )}
+      </div>
       <div
         className="explorer-tree"
+        id={treeId}
         role="tree"
         aria-label="Object Explorer"
         ref={treeRef}

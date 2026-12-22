@@ -1,0 +1,595 @@
+// @vitest-environment happy-dom
+// Object Explorer drawn by React: the box that filters it, typing to find a row, what is open from one
+// launch to the next, names copied and dragged out of it, and what it says of a catalog it could not read.
+/// <reference path="../src/renderer/src/env.d.ts" />
+import { act, createElement, createRef } from 'react'
+import { createRoot } from 'react-dom/client'
+import type { Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { CatalogDatabase, CatalogMacro, CatalogObject, Vocabulary } from '../src/shared/protocol'
+import { nameInSql } from '../src/shared/names'
+import { ObjectExplorer, typedTarget } from '../src/renderer/src/components/ObjectExplorer'
+import type { DatabaseActions, ObjectExplorerHandle } from '../src/renderer/src/components/ObjectExplorer'
+import { MOST_LISTED } from '../src/renderer/src/objectFilter'
+import { loadOpenNodes, saveOpenNodes, withChoice } from '../src/renderer/src/openNodes'
+
+const table = (name: string, columns: string[] = ['id'], schema = 'main'): CatalogObject => ({
+  kind: 'table',
+  schema,
+  name,
+  columns: columns.map((column) => ({ name: column, type: 'INTEGER', nullable: true }))
+})
+const view = (name: string): CatalogObject => ({ ...table(name), kind: 'view' })
+const macro = (name: string): CatalogMacro => ({ schema: 'main', name, table: false, overloads: [[{ name: 'x', type: null }]] })
+const database = (name: string, objects: CatalogObject[], more: Partial<CatalogDatabase> = {}): CatalogDatabase => ({
+  name,
+  path: name === 'memory' ? null : `C:/data/${name}.duckdb`,
+  readOnly: false,
+  objects,
+  macros: [],
+  ...more
+})
+
+const vocabulary: Vocabulary = {
+  keywords: [
+    { name: 'order', reserved: true },
+    { name: 'abort', reserved: false }
+  ],
+  functions: [],
+  types: []
+}
+
+type Props = Parameters<typeof ObjectExplorer>[0]
+
+let root: Root | null = null
+let host: HTMLElement
+const copied = vi.fn<(text: string) => void>()
+const actions = { refresh: vi.fn() } as unknown as DatabaseActions
+
+const shop = (): CatalogDatabase =>
+  database(
+    'shop',
+    [table('customers', ['id', 'full name']), table('Orders', ['id', 'customer_id']), table('order', [], 'sales'), view('recent_orders')],
+    { macros: [macro('order_total')] }
+  )
+let given: Props
+
+function draw(props: Partial<Props> = {}): void {
+  given = { ...given, ...props }
+  root ??= createRoot(host)
+  act(() => root!.render(createElement(ObjectExplorer, given)))
+}
+
+/** Takes the page away and starts it again, as the next launch does. */
+function relaunch(props: Partial<Props> = {}): void {
+  act(() => root!.unmount())
+  root = null
+  draw(props)
+}
+
+const rows = (): HTMLElement[] => [...host.querySelectorAll<HTMLElement>('.tree-row')]
+const labels = (): string[] => rows().map((row) => row.querySelector('.tree-label')!.textContent!)
+const row = (label: string): HTMLElement => {
+  const found = rows().find((each) => each.querySelector('.tree-label')!.textContent === label)
+  if (!found) throw new Error(`No row ${label} among ${labels().join(', ')}`)
+  return found
+}
+const detail = (label: string): string | undefined => row(label).querySelector('.tree-detail')?.textContent ?? undefined
+const focused = (): string | null => document.activeElement?.querySelector('.tree-label')?.textContent ?? null
+const box = (): HTMLInputElement => host.querySelector<HTMLInputElement>('input[aria-label="Filter objects"]')!
+const says = (): string => host.querySelector('.explorer-found[role="status"]')!.textContent!
+
+/** Sends a key to what has the keyboard. Returns whether its default was prevented. */
+function press(key: string, held: KeyboardEventInit = {}): boolean {
+  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...held })
+  act(() => void document.activeElement!.dispatchEvent(event))
+  return event.defaultPrevented
+}
+const type = (text: string): void => [...text].forEach((letter) => press(letter))
+const click = (element: Element): void => act(() => void element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })))
+function filter(text: string): void {
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(box(), text)
+    box().dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+function menuItems(label: string): HTMLElement[] {
+  act(() => void row(label).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
+  return [...host.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+}
+
+beforeEach(() => {
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  localStorage.clear()
+  copied.mockClear()
+  vi.mocked(actions.refresh).mockClear()
+  window.queryWorkshop = { platform: 'win32', copyText: copied } as unknown as typeof window.queryWorkshop
+  host = document.body.appendChild(document.createElement('div'))
+  given = {
+    engine: { state: 'ready', version: '1.2.3', database: 'memory' },
+    catalog: [database('memory', [table('people'), table('pets'), table('tasks')]), shop()],
+    unavailable: [{ name: 'gone', path: '/tmp/gone.duckdb', readOnly: false, error: 'No such file' }],
+    actions,
+    vocabulary,
+    currentDatabase: 'memory'
+  }
+})
+afterEach(() => {
+  act(() => root?.unmount())
+  root = null
+  host.remove()
+})
+
+describe('the filter box of Object Explorer', () => {
+  it('shows what has the text in its name, whatever the case, under open parents, and hides the rest', () => {
+    draw()
+    filter('ORDERS')
+    expect(labels()).toEqual(['Local (DuckDB 1.2.3)', 'shop', 'Tables', 'main.Orders', 'Views', 'main.recent_orders'])
+    expect(says()).toBe('2 matches')
+    expect(detail('Tables')).toBe('1 of 3')
+    expect(row('shop').getAttribute('aria-setsize')).toBe('1')
+    expect(row('Views').getAttribute('aria-posinset')).toBe('2')
+  })
+
+  it('shows what it finds from the top, however far down the tree was scrolled', () => {
+    draw()
+    const tree = host.querySelector<HTMLElement>('[role="tree"]')!
+    for (const text of ['p', 'pe', 'people', '']) {
+      tree.scrollTop = 400
+      filter(text)
+      expect(tree.scrollTop, text).toBe(0)
+    }
+  })
+
+  it('looks in every database, and in macros', () => {
+    draw()
+    filter('p')
+    expect(labels()).toContain('main.people')
+    filter('total')
+    expect(labels()).toEqual(['Local (DuckDB 1.2.3)', 'shop', 'Macros', 'main.order_total'])
+    expect(says()).toBe('1 match')
+  })
+
+  it('takes a name with its schema, and does not find everything by the schema main', () => {
+    draw()
+    filter('sales.o')
+    expect(labels()).toContain('sales.order')
+    expect(says()).toBe('1 match')
+    filter('sal')
+    expect(labels()).toContain('sales.order')
+    filter('main.pe')
+    expect(labels().slice(3)).toEqual(['main.people', 'main.pets'])
+    // In "main", but in none of the names.
+    filter('ain')
+    expect(says()).toBe('(no matches)')
+  })
+
+  it('finds a table by its columns, shows those of them, and puts it after the ones found by name', () => {
+    draw()
+    filter('customer')
+    expect(labels()).toEqual(['Local (DuckDB 1.2.3)', 'shop', 'Tables', 'main.customers', 'main.Orders', 'customer_id'])
+    expect(row('main.customers').getAttribute('aria-expanded')).toBe('false')
+    expect(row('main.Orders').getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('says politely that nothing was found', () => {
+    draw()
+    expect(says()).toBe('')
+    filter('nowhere')
+    expect(says()).toBe('(no matches)')
+    expect(labels()).toEqual(['Local (DuckDB 1.2.3)'])
+  })
+
+  it('opens what was closed only for as long as it filters, and keeps nothing opened meanwhile', () => {
+    draw()
+    click(row('memory'))
+    const before = labels()
+    expect(before).not.toContain('main.people')
+    filter('people')
+    expect(labels()).toContain('main.people')
+    click(row('main.people'))
+    expect(labels()).toContain('id')
+    filter('')
+    expect(labels()).toEqual(before)
+    click(row('memory'))
+    expect(row('main.people').getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('is cleared by its button, which leaves the keyboard in the box', () => {
+    draw()
+    expect(host.querySelector('[aria-label="Clear Filter"]')).toBeNull()
+    filter('people')
+    click(host.querySelector('[aria-label="Clear Filter"]')!)
+    expect(box().value).toBe('')
+    expect(document.activeElement).toBe(box())
+    expect(labels()).toContain('main.customers')
+  })
+
+  it('is gone to with Ctrl+F from the tree, and left for the first thing found with Down', () => {
+    draw()
+    act(() => row('main.pets').focus())
+    expect(press('f', { ctrlKey: true, code: 'KeyF' })).toBe(true)
+    expect(document.activeElement).toBe(box())
+    filter('order')
+    press('ArrowDown')
+    expect(focused()).toBe('main.Orders')
+  })
+
+  it('is gone to with Cmd+F on macOS, where Ctrl+F is another key', () => {
+    window.queryWorkshop = { ...window.queryWorkshop, platform: 'darwin' }
+    draw()
+    act(() => row('main.pets').focus())
+    press('f', { ctrlKey: true, code: 'KeyF' })
+    expect(focused()).toBe('main.pets')
+    press('f', { metaKey: true, code: 'KeyF' })
+    expect(document.activeElement).toBe(box())
+  })
+
+  it('is cleared by Escape, which goes back to the row the keyboard was on', () => {
+    draw()
+    act(() => row('main.pets').focus())
+    press('f', { ctrlKey: true, code: 'KeyF' })
+    filter('order')
+    press('Escape')
+    expect(box().value).toBe('')
+    expect(focused()).toBe('main.pets')
+    expect(labels()).toContain('main.people')
+  })
+
+  it('can be gone to from outside', () => {
+    const ref = createRef<ObjectExplorerHandle>()
+    draw({ ref })
+    act(() => ref.current!.focusFilter())
+    expect(document.activeElement).toBe(box())
+  })
+
+  it('lists no more than so many rows of a folder, those found by name first, and says how many there are', () => {
+    const many = Array.from({ length: 2000 }, (_each, index) => table(`t${index}`, ['order_id']))
+    draw({ catalog: [database('memory', [...many, table('orders')])] })
+    filter('order')
+    const shown = labels()
+    expect(says()).toBe('2,001 matches')
+    expect(shown[3]).toBe('main.orders')
+    expect(shown.length).toBeLessThan(MOST_LISTED + 10)
+    const tables = shown.filter((label) => label.startsWith('main.')).length
+    expect(shown.at(-1)).toBe(`${(2001 - tables).toLocaleString('en-US')} more. Type more of the name to find them.`)
+  })
+
+  it('goes by the new catalog when that arrives', () => {
+    draw()
+    filter('new_one')
+    expect(says()).toBe('(no matches)')
+    draw({ catalog: [database('memory', [table('new_one')])] })
+    expect(labels()).toContain('main.new_one')
+  })
+})
+
+describe('typing to find a row of Object Explorer', () => {
+  it('finds the next name that starts so, going round, and steps on with the same letter', () => {
+    const names = ['Local', 'memory', 'Tables', 'people', 'pets', 'tasks']
+    expect(typedTarget(names, 0, 'p')).toBe(3)
+    expect(typedTarget(names, 3, 'p')).toBe(4)
+    expect(typedTarget(names, 4, 'pp')).toBe(3)
+    // More letters stay on the row as long as it is one of those meant.
+    expect(typedTarget(names, 3, 'pe')).toBe(3)
+    expect(typedTarget(names, 3, 'PET')).toBe(4)
+    expect(typedTarget(names, 5, 't')).toBe(2)
+    expect(typedTarget(names, 5, 'ta')).toBe(5)
+    expect(typedTarget(names, 0, 'x')).toBe(-1)
+    // The only one there is.
+    expect(typedTarget(names, 1, 'm')).toBe(1)
+  })
+
+  it('goes by the name without its schema, and by the whole label too', () => {
+    draw()
+    act(() => rows()[0].focus())
+    type('pe')
+    expect(focused()).toBe('main.people')
+    type('t')
+    expect(focused()).toBe('main.pets')
+  })
+
+  it('takes a name typed with its schema', () => {
+    draw()
+    act(() => rows()[0].focus())
+    type('sales.o')
+    expect(focused()).toBe('sales.order')
+  })
+
+  it('starts again after a pause', () => {
+    draw()
+    act(() => rows()[0].focus())
+    const at = (key: string, timeStamp: number): void => {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'timeStamp', { value: timeStamp })
+      act(() => void document.activeElement!.dispatchEvent(event))
+    }
+    at('p', 5000)
+    at('e', 5300)
+    expect(focused()).toBe('main.people')
+    at('t', 9000)
+    expect(focused()).toBe('main.tasks')
+  })
+
+  it('leaves keys held with a modifier alone', () => {
+    draw()
+    act(() => rows()[0].focus())
+    for (const held of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      expect(press('p', held)).toBe(false)
+      expect(focused()).toBe('Local (DuckDB 1.2.3)')
+    }
+  })
+
+  it('opens and closes a node with a space, but not one in the middle of a name', () => {
+    draw({ catalog: [database('memory', [table('my cats'), table('my table')])] })
+    act(() => row('memory').focus())
+    press(' ')
+    expect(labels()).not.toContain('Tables')
+    press(' ')
+    expect(labels()).toContain('Tables')
+    type('my t')
+    expect(focused()).toBe('main.my table')
+    expect(row('main.my table').getAttribute('aria-expanded')).toBe('false')
+  })
+})
+
+describe('what is open in Object Explorer', () => {
+  it('is as it was at the next launch, also before the databases are there again', () => {
+    draw()
+    click(row('main.people'))
+    click(row('shop'))
+    const before = labels()
+    relaunch({ catalog: [] })
+    // The databases come back one after the other.
+    draw({ catalog: [database('memory', [table('people'), table('pets'), table('tasks')])] })
+    draw({ catalog: [database('memory', [table('people'), table('pets'), table('tasks')]), shop()] })
+    expect(labels()).toEqual(before)
+    expect(row('main.people').getAttribute('aria-expanded')).toBe('true')
+    expect(row('shop').getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('is kept for a database that is gone at one launch and back at the next', () => {
+    draw()
+    click(row('shop'))
+    relaunch({ catalog: [database('memory', [table('people')])] })
+    click(row('memory'))
+    relaunch({ catalog: [database('memory', [table('people')]), shop()] })
+    expect(row('shop').getAttribute('aria-expanded')).toBe('false')
+    expect(row('memory').getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it.each(['', '{', 'null', '{"a":1}', '[1,null,["x"],[3,true],["[\\"database\\",\\"memory\\"]",0]]'])('starts afresh from storage that holds %j', (text) => {
+    localStorage.setItem('queryworkshop.explorerNodes', text)
+    draw()
+    expect(labels()).toContain('main.people')
+  })
+
+  it('does not need storage', () => {
+    const full = vi.fn(() => {
+      throw new Error('full')
+    })
+    vi.stubGlobal('localStorage', { getItem: full, setItem: full })
+    draw()
+    click(row('shop'))
+    expect(row('shop').getAttribute('aria-expanded')).toBe('false')
+    // Read from once, and written to once.
+    expect(full).toHaveBeenCalledTimes(2)
+    vi.unstubAllGlobals()
+  })
+
+  it('keeps the latest choices when there are more than there is room for', () => {
+    let nodes = loadOpenNodes()
+    for (let index = 0; index < 5000; index++) nodes = withChoice(nodes, `["object","memory","table","main","t${index}"]`, true)
+    // Chosen again, the first is among the latest.
+    nodes = withChoice(nodes, '["object","memory","table","main","t0"]', false)
+    saveOpenNodes(nodes)
+    const kept = loadOpenNodes()
+    expect(localStorage.getItem('queryworkshop.explorerNodes')!.length).toBeLessThanOrEqual(100_000)
+    expect(kept.size).toBeGreaterThan(1000)
+    expect(kept.get('["object","memory","table","main","t0"]')).toBe(false)
+    expect(kept.get('["object","memory","table","main","t4999"]')).toBe(true)
+    expect(kept.has('["object","memory","table","main","t1"]')).toBe(false)
+  })
+
+  const many = (count: number): CatalogDatabase[] => [database('memory', Array.from({ length: count }, (_each, index) => table(`t${index}`)))]
+
+  it('leaves out the tables when there are more than a hundred, until the user opens the folder', () => {
+    draw({ catalog: many(101) })
+    expect(row('Tables').getAttribute('aria-expanded')).toBe('false')
+    expect(row('Views').getAttribute('aria-expanded')).toBe('true')
+    click(row('Tables'))
+    expect(labels()).toContain('main.t100')
+    // The choice was to have it open, which it stays also where it starts open.
+    draw({ catalog: many(3) })
+    expect(row('Tables').getAttribute('aria-expanded')).toBe('true')
+    relaunch({ catalog: many(500) })
+    expect(row('Tables').getAttribute('aria-expanded')).toBe('true')
+  })
+
+  // Only how it first shows: the rows the user is working with do not go as a table is made, or come as one is dropped.
+  it('keeps the folder of tables as it first showed while tables are made and dropped', () => {
+    draw({ catalog: many(100) })
+    act(() => row('main.t50').focus())
+    draw({ catalog: many(101) })
+    expect(row('Tables').getAttribute('aria-expanded')).toBe('true')
+    expect(focused()).toBe('main.t50')
+    relaunch({ catalog: many(101) })
+    expect(row('Tables').getAttribute('aria-expanded')).toBe('false')
+    draw({ catalog: many(100) })
+    expect(row('Tables').getAttribute('aria-expanded')).toBe('false')
+    // Gone and back, as a file detached and attached again, it shows as anything new does.
+    draw({ catalog: [] })
+    draw({ catalog: many(3) })
+    expect(row('Tables').getAttribute('aria-expanded')).toBe('true')
+  })
+
+  // As a database that could not be read is listed with nothing in it, and has its tables once it is read.
+  it('shows the folder of a database listed with no tables as it first shows with some', () => {
+    draw({ catalog: many(0) })
+    draw({ catalog: many(500) })
+    expect(row('Tables').getAttribute('aria-expanded')).toBe('false')
+    draw({ catalog: many(3) })
+    expect(row('Tables').getAttribute('aria-expanded')).toBe('false')
+    relaunch({ catalog: many(0) })
+    draw({ catalog: many(3) })
+    draw({ catalog: many(500) })
+    expect(row('Tables').getAttribute('aria-expanded')).toBe('true')
+  })
+})
+
+describe('names out of Object Explorer', () => {
+  it('are quoted only where SQL needs it', () => {
+    const reserved = new Set(['order'])
+    expect(nameInSql('people', reserved)).toBe('people')
+    expect(nameInSql('My_Table1', reserved)).toBe('My_Table1')
+    expect(nameInSql('my table', reserved)).toBe('"my table"')
+    expect(nameInSql('1st', reserved)).toBe('"1st"')
+    expect(nameInSql('sa"y', reserved)).toBe('"sa""y"')
+    expect(nameInSql('größe', reserved)).toBe('"größe"')
+    expect(nameInSql('Order', reserved)).toBe('"Order"')
+    expect(nameInSql('go', reserved)).toBe('"go"')
+    // Not known yet which words are reserved.
+    expect(nameInSql('people', null)).toBe('"people"')
+  })
+
+  it('are copied with Ctrl+C from the row the keyboard is on', () => {
+    draw()
+    click(row('main.customers'))
+    for (const [label, name] of [
+      ['memory', 'memory'],
+      ['main.people', 'people'],
+      ['shop', 'shop'],
+      // In another database than the query window is in.
+      ['main.customers', 'shop.main.customers'],
+      ['full name', '"full name"'],
+      ['sales.order', 'shop.sales."order"'],
+      ['main.recent_orders', 'shop.main.recent_orders'],
+      ['main.order_total', 'shop.main.order_total']
+    ]) {
+      copied.mockClear()
+      act(() => row(label).focus())
+      expect(press('c', { ctrlKey: true, code: 'KeyC' })).toBe(true)
+      expect(copied.mock.calls).toEqual([[name]])
+    }
+  })
+
+  it('have their database where their schema has the name of one, which DuckDB would not know them by otherwise', () => {
+    const odd = database('memory', [table('people'), table('items', ['id'], 'Shop'), table('logs', ['id'], 'system'), table('t', ['id'], 'TEMP')])
+    draw({ catalog: [odd, shop()] })
+    for (const [label, name] of [
+      ['main.people', 'people'],
+      ['Shop.items', 'memory.Shop.items'],
+      ['system.logs', 'memory.system.logs'],
+      ['TEMP.t', 'memory.TEMP.t']
+    ]) {
+      copied.mockClear()
+      act(() => row(label).focus())
+      press('c', { ctrlKey: true, code: 'KeyC' })
+      expect(copied.mock.calls).toEqual([[name]])
+    }
+  })
+
+  it('leave the database out in the query window that is in it, and where it is not known', () => {
+    draw({ currentDatabase: 'SHOP' })
+    act(() => row('sales.order').focus())
+    press('c', { ctrlKey: true, code: 'KeyC' })
+    draw({ currentDatabase: undefined })
+    act(() => row('main.customers').focus())
+    press('c', { metaKey: true, code: 'KeyC' })
+    expect(copied.mock.calls).toEqual([['sales."order"'], ['customers']])
+  })
+
+  it('are not copied in place of text that is selected, or from a row without one', () => {
+    draw()
+    act(() => row('Tables').focus())
+    expect(press('c', { ctrlKey: true, code: 'KeyC' })).toBe(false)
+    const message = host.appendChild(document.createElement('p'))
+    message.textContent = 'Catalog Error'
+    window.getSelection()!.selectAllChildren(message)
+    act(() => row('main.people').focus())
+    expect(press('c', { ctrlKey: true, code: 'KeyC' })).toBe(false)
+    const copy = new Event('copy', { bubbles: true, cancelable: true })
+    act(() => void row('main.people').dispatchEvent(copy))
+    expect(copy.defaultPrevented).toBe(false)
+    expect(copied).not.toHaveBeenCalled()
+    // Not text the user sees selected: what the editor keeps on the page for a screen reader.
+    message.className = 'monaco-editor'
+    press('c', { ctrlKey: true, code: 'KeyC' })
+    expect(copied.mock.calls).toEqual([['people']])
+    copied.mockClear()
+    window.getSelection()!.removeAllRanges()
+    // What Edit > Copy sends.
+    act(() => void row('main.people').dispatchEvent(new Event('copy', { bubbles: true, cancelable: true })))
+    expect(copied.mock.calls).toEqual([['people']])
+  })
+
+  it.each([
+    ['memory', 'memory'],
+    ['main.people', 'people'],
+    ['main.recent_orders', 'shop.main.recent_orders'],
+    ['main.order_total', 'shop.main.order_total'],
+    ['id', 'id']
+  ])('are copied by Copy Name in the menu of %s', (label, name) => {
+    draw()
+    click(row('main.people'))
+    const items = menuItems(label)
+    expect(items.at(-1)!.textContent).toBe('Copy Name')
+    click(items.at(-1)!)
+    expect(copied.mock.calls).toEqual([[name]])
+  })
+
+  it('are dragged as text, to be copied', () => {
+    draw()
+    const drag = (label: string): { data: Record<string, string>; effect: string } => {
+      const data: Record<string, string> = {}
+      const dataTransfer = { effectAllowed: 'uninitialized', setData: (kind: string, text: string) => void (data[kind] = text) }
+      const event = Object.assign(new Event('dragstart', { bubbles: true, cancelable: true }), { dataTransfer })
+      act(() => void row(label).dispatchEvent(event))
+      return { data, effect: dataTransfer.effectAllowed }
+    }
+    expect(row('sales.order').getAttribute('draggable')).toBe('true')
+    expect(drag('sales.order')).toEqual({ data: { 'text/plain': 'shop.sales."order"' }, effect: 'copy' })
+    // A folder has no name of its own, and a file that could not be opened none that SQL knows.
+    expect(row('Tables').getAttribute('draggable')).toBe('false')
+    expect(row('gone').getAttribute('draggable')).toBe('false')
+  })
+})
+
+describe('a catalog that could not be read', () => {
+  it('is said above the tree, with the reason and a way to try again', () => {
+    draw()
+    const line = (): HTMLElement | null => host.querySelector('.explorer-problem')
+    const status = [...host.querySelectorAll('[role="status"]')].at(-1)!
+    expect(line()).toBeNull()
+    expect(status.textContent).toBe('')
+    const reason = 'Failed to prepare query: file is not a database\nand more'
+    draw({ catalogProblem: reason })
+    // In the element that was there before, which is what has it read out.
+    expect(status.isConnected).toBe(true)
+    expect(status.textContent).toBe(`Not up to date: ${reason}`)
+    expect(line()!.title).toBe(reason)
+    expect(line()!.closest('[role="tree"]')).toBeNull()
+    click(line()!.querySelector('button')!)
+    expect(actions.refresh).toHaveBeenCalledTimes(1)
+    draw({ catalogProblem: null })
+    expect(line()).toBeNull()
+  })
+
+  it('of one database is said under it, in place of folders that would look empty', () => {
+    const locked = database('locked', [], { problem: 'database is locked\nby another program', readOnly: true })
+    draw({ catalog: [database('memory', [table('people')]), locked] })
+    expect(labels().slice(-3)).toEqual(['locked', 'Could not be read: database is locked', 'gone'])
+    expect(row('locked').querySelector('.problem-mark')).not.toBeNull()
+    expect(row('memory').querySelector('.problem-mark')).toBeNull()
+    expect(detail('locked')).toBe('read-only, could not be read')
+    expect(row('Could not be read: database is locked').title).toBe(locked.problem)
+    expect(menuItems('locked').map((item) => item.textContent)).toContain('Detach (Release File)')
+  })
+
+  it('of one database is still said while filtering, as nothing in it can be found', () => {
+    draw({ catalog: [database('memory', [table('people')]), database('locked', [], { problem: 'database is locked' })] })
+    filter('orders')
+    expect(says()).toBe('(no matches)')
+    expect(labels()).toEqual(['Local (DuckDB 1.2.3)', 'locked', 'Could not be read: database is locked'])
+  })
+})

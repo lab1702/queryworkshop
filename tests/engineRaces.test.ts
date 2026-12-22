@@ -8,7 +8,7 @@ import type { RunEvent } from '../src/shared/protocol'
 let dir: string
 let session: EngineSession
 let runCounter = 0
-const started: Promise<void>[] = []
+const started: Promise<unknown>[] = []
 
 type RunEnd = Extract<RunEvent, { type: 'runEnd' }>
 
@@ -19,7 +19,7 @@ type RunEnd = Extract<RunEvent, { type: 'runEnd' }>
 const SLOW = 'select count(*) from range(10000000000) t(i) where i % 7 = 3'
 
 /** Starts a run without waiting for it. What it emits is in `events` once `done` resolves. */
-function start(tabId: string, runId: string, sql: string, emit?: (event: RunEvent) => void): { events: RunEvent[]; done: Promise<void> } {
+function start(tabId: string, runId: string, sql: string, emit?: (event: RunEvent) => void): { events: RunEvent[]; done: Promise<unknown> } {
   const events: RunEvent[] = []
   const done = session.run({ type: 'run', tabId, runId, sql }, (event) => {
     events.push(event)

@@ -58,6 +58,7 @@ jobs:
             exit 1
           fi
 
+      - run: npm run lint
       - run: npm run typecheck
       - run: npm test
 

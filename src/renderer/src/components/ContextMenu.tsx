@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { ariaKeys } from '../keys'
 
 /**
  * `title` says more of it when the pointer is on it. `current` marks the one of several that is chosen now, in a
- * menu that chooses among them.
+ * menu that chooses among them. `shortcut` is the key that does the same without the menu, as `keyHint` writes it.
  */
-export type MenuItem = { label: string; title?: string; current?: boolean; run(): void } | 'separator'
+export type MenuItem = { label: string; title?: string; current?: boolean; shortcut?: string; run(): void } | 'separator'
 
 export interface MenuState {
   x: number
@@ -181,6 +182,7 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): voi
             className="context-menu-item"
             role="menuitem"
             aria-current={item.current || undefined}
+            aria-keyshortcuts={item.shortcut && ariaKeys(item.shortcut)}
             title={item.title}
             key={index}
             onClick={() => {
@@ -189,6 +191,8 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): voi
             }}
           >
             {item.label}
+            {/* Written by the styles, and no part of what the item is called: a screen reader has it from the attribute. */}
+            {item.shortcut && <span className="context-menu-shortcut" data-keys={item.shortcut} aria-hidden="true" />}
           </button>
         )
       )}

@@ -99,12 +99,13 @@ describe('completion', () => {
   })
 
   it('leaves Enter alone: it starts a new line even while suggestions show', async () => {
-    await type('select * from people p')
+    // An alias of one letter opens no list. One of two does when a word such as WHERE starts so.
+    await type('select * from people wh')
     await widget().waitFor()
     await page.keyboard.press('Enter')
-    await page.keyboard.type('where p.id = 1')
+    await page.keyboard.type('where wh.id = 1')
     await page.keyboard.press('Escape')
-    await expect.poll(editorText).toBe('select * from people p\nwhere p.id = 1')
+    await expect.poll(editorText).toBe('select * from people wh\nwhere wh.id = 1')
   })
 
   it('suggests keywords and functions, and writes a function as a call', async () => {
@@ -157,6 +158,51 @@ describe('completion', () => {
         return widget().locator('.monaco-list-row .label-name').allInnerTexts()
       })
       .toContain('add_sales_tax')
+  })
+
+  it('writes with Tab the table whose name starts with what is typed, before a keyword that does too', async () => {
+    await type('create table lineitem(a integer); create table items(a integer); create table sales(a integer); create table flights(a integer)')
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('F5')
+    await page.locator('.tree-row', { hasText: 'main.flights' }).waitFor()
+    const cases = [
+      ['select * from l', 'select * from lineitem'],
+      ['select * from people, l', 'select * from people, lineitem'],
+      ['drop table i', 'drop table items'],
+      ['describe s', 'describe sales'],
+      ['summarize f', 'summarize flights'],
+      ['delete from people using s', 'delete from people using sales'],
+      // A query's FROM takes no table after USING, only SAMPLE.
+      ['select * from people using s', 'select * from people using sample'],
+      ['select * from people natural left outer join items using s', 'select * from people natural left outer join items using sample'],
+      // DESCRIBE and SUMMARIZE take a query and no call of a table function, as seq_scan() or which_secret().
+      ['describe se', 'describe select'],
+      ['summarize w', 'summarize with']
+    ]
+    for (const [typed, written] of cases) {
+      await type(typed)
+      await widget().waitFor()
+      await page.keyboard.press('Tab')
+      await expect.poll(editorText).toBe(written)
+    }
+  })
+
+  it('takes no word of a type or a unit for an alias of the select list', async () => {
+    // Tab wrote "precision" and "days", which DuckDB has no column of: the columns are named CAST(...) and to_days(...).
+    for (const typed of ['select id::double precision from people where p', 'select interval 3 days from people where d']) {
+      await type(typed)
+      await widget().waitFor()
+      await page.keyboard.press('Tab')
+      await expect.poll(editorText).not.toBe(typed)
+      expect(await editorText()).not.toMatch(/where ("precision"|days)$/)
+    }
+  })
+
+  it('completes the body of a macro whose parameter is named type', async () => {
+    await type('create macro m2(type) as conca')
+    await widget().waitFor()
+    await page.keyboard.press('Tab')
+    await expect.poll(editorText).toMatch(/^create macro m2\(type\) as concat\(/)
   })
 
   it('learns about a table as soon as it is created', async () => {

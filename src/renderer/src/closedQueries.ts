@@ -1,5 +1,5 @@
-import { samePath } from './state'
-import type { QueryTab } from './state'
+import { samePath } from './state/paths'
+import type { QueryTab } from './state/model'
 
 /**
  * A query window that was closed. One that was on a file is opened again from it (`path`), and with

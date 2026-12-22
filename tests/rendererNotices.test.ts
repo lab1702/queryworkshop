@@ -1,8 +1,11 @@
 // What the status bar says when several files are opened one after the other.
 /// <reference path="../src/renderer/src/env.d.ts" />
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { combinedNotice, initialState, noticesInTurns, reducer } from '../src/renderer/src/state'
-import type { Action, AppState, Notice } from '../src/renderer/src/state'
+import { combinedNotice, noticesInTurns } from '../src/renderer/src/state/notices'
+import { reducer } from '../src/renderer/src/state/reducer'
+import { initialState } from '../src/renderer/src/state/storage'
+import type { AppState, Notice } from '../src/renderer/src/state/model'
+import type { Action } from '../src/renderer/src/state/reducer'
 
 beforeEach(() => {
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} })

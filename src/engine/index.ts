@@ -13,8 +13,14 @@ import {
   ENGINE_SHUTDOWN_PROGRESS
 } from '../shared/protocol'
 import type { EngineEvent, EngineRequest, RunEvent } from '../shared/protocol'
+import type { Asking } from './catalog'
 import { openTransaction, shutDown } from './closing'
-import { EngineSession, wasUntouched } from './session'
+import { errorText, logFailure, takeLogMark, wasUntouched } from './errors'
+import { EngineSession } from './session'
+import { touchedBy } from './touched'
+
+// Before anything is run that could read it.
+takeLogMark()
 
 let port: MessagePortMain | null = null
 let lastCatalog = ''
@@ -24,23 +30,36 @@ const sessionReady = EngineSession.open(':memory:')
 sessionReady.catch(() => undefined)
 
 function openFailure(error: unknown): string {
-  return `Could not open the database: ${error instanceof Error ? error.message : String(error)}`
+  return `Could not open the database: ${errorText(error)}`
 }
 
 function post(event: EngineEvent): void {
   port?.postMessage(event)
 }
 
-async function pushCatalog(session: EngineSession, force: boolean): Promise<void> {
+/**
+ * Sends what is in the databases, if it has changed or `force` says so. `asking` is as for `catalog` of the
+ * session. Where nothing can be read, the page is told so, as the one it has may be out of date, and this rejects.
+ */
+async function sendCatalog(session: EngineSession, force: boolean, asking: Asking = false): Promise<void> {
   try {
-    const catalog = await session.catalog()
+    const catalog = await session.catalog(asking)
     const serialized = JSON.stringify(catalog)
     if (!force && serialized === lastCatalog) return
     lastCatalog = serialized
     post({ type: 'catalog', catalog })
   } catch (error) {
-    console.error('Catalog refresh failed:', error)
+    // The next one is sent whatever is in it: that tells the page it can be read again.
+    lastCatalog = ''
+    logFailure('Catalog refresh failed', error)
+    post({ type: 'catalogFailed', text: errorText(error) })
+    throw error
   }
+}
+
+/** As `sendCatalog`, for when nobody waits for an answer. */
+async function pushCatalog(session: EngineSession, force: boolean, asking: Asking = false): Promise<void> {
+  await sendCatalog(session, force, asking).catch(() => undefined)
 }
 
 let lastVocabulary = ''
@@ -55,7 +74,7 @@ async function pushVocabulary(session: EngineSession, force: boolean): Promise<v
     post({ type: 'vocabulary', ...vocabulary })
   } catch (error) {
     // The editor then suggests names from the catalog only.
-    console.error('Could not read keywords and functions:', error)
+    logFailure('Could not read keywords and functions', error)
   }
 }
 
@@ -80,7 +99,7 @@ async function pushTransactions(session: EngineSession, to: MessagePortMain, unw
     if (port === to) post({ type: 'transactions', tabIds })
   } catch (error) {
     // Left unanswered, this would never count as finished, and closing would wait on it for good.
-    console.error('Could not tell which query windows are inside a transaction:', error)
+    logFailure('Could not tell which query windows are inside a transaction', error)
     // Every window kept from before is said to be in one: better asked about needlessly than
     // rolled back without a word.
     try {
@@ -103,7 +122,7 @@ async function reply(requestId: string, task: () => Promise<unknown>, refresh?: 
     // Said where the engine knows it, so that the page does not take a database that was gone before the
     // request, as one detached ahead of a reopen, for one that the request closed and could not open again.
     const untouched = wasUntouched(error) ? { untouched: true as const } : {}
-    post({ type: 'reply', requestId, ok: false, error: error instanceof Error ? error.message : String(error), ...untouched })
+    post({ type: 'reply', requestId, ok: false, error: errorText(error), ...untouched })
   }
 }
 
@@ -129,17 +148,18 @@ async function handle(request: EngineRequest): Promise<void> {
       // The end of the run is held back until it is known whether it left a transaction open.
       let end: Extract<RunEvent, { type: 'runEnd' }> | undefined
       const stopRunning = noteRunning(request.tabId)
-      try {
-        await session.run(request, (event) => {
+      const trace = await session
+        .run(request, (event) => {
           if (event.type === 'runEnd') end = event
           else post(event)
         })
-      } finally {
-        stopRunning()
-      }
+        .finally(stopRunning)
       // Asking gives the tab no connection: one that was closed meanwhile, or refused its database, stays without.
       if (end) post({ ...end, transaction: await openTransaction(session, request.tabId) })
-      await pushCatalog(session, false)
+      // A database left alone for having failed is asked again once a statement that read it has run to its
+      // end, or failed with an error that shows DuckDB read it: the lock has been let go of, and the tree should
+      // show what the user has just done in it.
+      await pushCatalog(session, false, { touched: touchedBy(trace) })
       track(pushVocabulary(session, false))
       break
     }
@@ -154,7 +174,7 @@ async function handle(request: EngineRequest): Promise<void> {
       try {
         post({ ...unchanged, ...(await session.format(request.sql, request.pieces)) })
       } catch (error) {
-        post({ ...unchanged, problems: [error instanceof Error ? error.message : String(error)] })
+        post({ ...unchanged, problems: [errorText(error)] })
       }
       break
     }
@@ -187,7 +207,7 @@ async function handle(request: EngineRequest): Promise<void> {
       await reply(request.requestId, () => session.scriptMacro(request))
       break
     case 'refreshCatalog':
-      await pushCatalog(session, true)
+      await reply(request.requestId, () => sendCatalog(session, true, true))
       break
   }
 }
@@ -295,7 +315,7 @@ async function shutdown(): Promise<void> {
     await shutDown(await sessionReady, working, progress, () => databaseWork > 0)
   } catch (error) {
     // The database never opened, or would not close. There is nothing more to do about it here.
-    console.error('Engine shutdown failed:', error)
+    logFailure('Engine shutdown failed', error)
   }
   process.parentPort.postMessage({ type: ENGINE_SHUTDOWN_DONE })
   // Not at once: the answer must be on its way first.
@@ -330,7 +350,7 @@ process.parentPort.on('message', (message) => {
     if (shuttingDown) return
     track(
       handle(event.data as EngineRequest).catch((error) => {
-        console.error('Engine request failed:', error)
+        logFailure('Engine request failed', error)
       })
     )
   })

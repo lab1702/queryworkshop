@@ -1,0 +1,155 @@
+import { sameName } from '../../shared/names'
+import type { EngineEvent, RunRequest, RunStatus } from '../../shared/protocol'
+import { trimBlanks } from '../../shared/tokens'
+import type { RunText } from './components/Editor'
+import type { Page } from './page'
+import { databaseFileOf } from './state/databaseLists'
+import type { QueryTab } from './state/model'
+import { dropRows } from './state/rows'
+import { stageSql } from './state/storage'
+
+export type QueryRuns = ReturnType<typeof queryRuns>
+
+/**
+ * The runs of the query windows. `isClosing` says whether a window is being closed, and `onWaiting` is told
+ * which windows have a run waiting for their database switches.
+ */
+export function queryRuns(
+  page: Page,
+  { isClosing, onWaiting }: { isClosing(tabId: string): boolean; onWaiting(tabIds: ReadonlySet<string>): void }
+) {
+  const { state, dispatch, engine, switches } = page
+
+  /** What is to be told how a run ends, by the run: `stopped` when the engine stopped with it. */
+  const awaited = new Map<string, (status: RunStatus | 'stopped') => void>()
+  /**
+   * The run of each query window that waits for its database switches to be over, as when F5 is
+   * pressed just after a database is chosen. One at a time: pressing F5 again meanwhile sends no
+   * second run. Taken out when the run is called off or its window is closed, and then not run.
+   */
+  const waitingRuns = new Map<string, object>()
+  /** Notes the run that waits in a query window, or with null that none does. */
+  const setWaitingRun = (tabId: string, waiting: object | null): void => {
+    if (waiting) waitingRuns.set(tabId, waiting)
+    else if (!waitingRuns.delete(tabId)) return
+    onWaiting(new Set(waitingRuns.keys()))
+  }
+
+  /** Runs a script, or the pieces of one that are selected, in a query window, in `database`, which is where the window is. */
+  const startRun = (tab: QueryTab, { sql, pieces, script }: RunText, plan: RunRequest['plan'], database: string): void => {
+    const runId = crypto.randomUUID()
+    dropRows(tab)
+    dispatch({ type: 'runStarted', tabId: tab.id, runId, now: Date.now(), planOnly: plan === 'estimated', script })
+    // Not known where the window has just been switched: it has a connection then, which knows.
+    const file = sameName(database, tab.database) ? tab.databaseFile : undefined
+    engine.send({ type: 'run', tabId: tab.id, runId, sql, database, file, pieces, plan })
+  }
+
+  /**
+   * Runs the script of a query window, or what is selected of it, or shows its estimated plan. Not in one that
+   * is busy, or has a run waiting already.
+   */
+  const execute = (tab: QueryTab, plan: RunRequest['plan']): void => {
+    if (tab.status === 'running' || tab.exporting || waitingRuns.has(tab.id)) return
+    const script = page.editor()?.getRunText()
+    if (script?.unselected) {
+      const text =
+        'Nothing was run: reloading the script let go of the selection, as the text in it changed. Select what to ' +
+        'run, or press F5 again to run the whole script.'
+      dispatch({ type: 'notice', notice: { text, error: true } })
+      return
+    }
+    if (!script || trimBlanks(script.sql) === '') return
+    if (!switches.pending(tab.id)) {
+      startRun(tab, script, plan, tab.database)
+      return
+    }
+    // A database just chosen in the dropdown is not the window's until the engine has said so.
+    // Sent now, the run would go to the database the window is leaving, and the switch would
+    // then fail for the run under way. It waits for that switch and any chosen after it, and
+    // runs the text as it was when it was asked for, in the database the window ended up in.
+    // The status bar says it waits, for as long as it does. What it said before is cleared, as
+    // when a run starts.
+    const waiting = {}
+    setWaitingRun(tab.id, waiting)
+    dispatch({ type: 'notice', notice: null })
+    void switches.settled(tab.id).then(({ failed, name }) => {
+      // Called off meanwhile, or its window closed.
+      if (waitingRuns.get(tab.id) !== waiting) return
+      setWaitingRun(tab.id, null)
+      // Not after the last switch failed, which the user is told of: the window is not in the
+      // database chosen last, where the run was meant for.
+      if (failed) return
+      const now = state().tabs.find((t) => t.id === tab.id)
+      if (!now) return
+      // Nor in a window being closed, or one that has started something else, which is said:
+      // the status bar no longer says the run waits, and must not leave the user thinking it ran.
+      const why = isClosing(now.id) ? 'being closed' : now.status === 'running' || now.exporting ? 'busy' : null
+      if (why) {
+        const text = `The query was not run: this query window was ${why} when it had switched databases.`
+        dispatch({ type: 'notice', notice: { text, error: true } })
+        return
+      }
+      // The state may not have the database the switch put the window in yet: the switch says it.
+      startRun(now, script, plan, name ?? now.database)
+    })
+  }
+
+  /** Cancels what a query window is running, or calls off the run that waits in it. */
+  const cancel = (tab: QueryTab): void => {
+    if (tab.status === 'running' && tab.runId) engine.send({ type: 'cancel', tabId: tab.id, runId: tab.runId })
+    else if (tab.exporting) engine.send({ type: 'cancel', tabId: tab.id, runId: tab.exporting })
+    else if (waitingRuns.has(tab.id)) {
+      setWaitingRun(tab.id, null)
+      const text = 'The query was not run. It was waiting for this query window to switch databases.'
+      dispatch({ type: 'notice', notice: { text, error: false } })
+    }
+  }
+
+  /**
+   * Opens a new query window holding `sql`, in `database`, and runs it if asked.
+   * Returns whether its text was kept for the next session. Opening the window
+   * clears what the status bar said, so it is for the caller to say when it was not.
+   * `ended` is told how the run ended.
+   */
+  const openQueryWindow = (
+    sql: string,
+    database: string | undefined,
+    run: boolean,
+    ended?: (status: RunStatus | 'stopped') => void
+  ): boolean => {
+    const id = crypto.randomUUID()
+    const kept = stageSql(id, sql)
+    dispatch({ type: 'newTab', id, database })
+    if (run) {
+      const runId = crypto.randomUUID()
+      if (ended) awaited.set(runId, ended)
+      dispatch({ type: 'runStarted', tabId: id, runId, now: Date.now(), script: sql })
+      const file = database === undefined ? undefined : databaseFileOf(state().catalog, database)
+      engine.send({ type: 'run', tabId: id, runId, sql, database, file })
+    }
+    return kept
+  }
+
+  return {
+    execute,
+    cancel,
+    openQueryWindow,
+    /** Whether a run of the query window waits for its database switches to be over. */
+    waits: (tabId: string): boolean => waitingRuns.has(tabId),
+    /** Drops the run that waits in a query window that is being closed: it is never sent. */
+    forget: (tabId: string): void => setWaitingRun(tabId, null),
+    /** Tells what waits for the end of a run that it has ended, once the event has gone to the page's state. */
+    heard: (event: EngineEvent): void => {
+      if (event.type === 'fatal') {
+        const stopped = [...awaited.values()]
+        awaited.clear()
+        for (const ended of stopped) ended('stopped')
+      } else if (event.type === 'runEnd') {
+        const ended = awaited.get(event.runId)
+        awaited.delete(event.runId)
+        ended?.(event.status)
+      }
+    }
+  }
+}

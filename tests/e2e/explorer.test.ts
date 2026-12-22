@@ -1,0 +1,220 @@
+/** Finding things in Object Explorer, taking their names out of it, and what it has open after a relaunch, in the real app. */
+import { mkdtempSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import type { ElectronApplication, Locator, Page } from 'playwright-core'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { closeAndRemove, closeForRelaunch, launchApp } from './app'
+
+const root = resolve(__dirname, '../..')
+
+let app: ElectronApplication
+let page: Page
+let userData: string
+let dataDir: string
+
+const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const labels = (): Promise<string[]> => page.locator('.tree-label').allInnerTexts()
+/** The row with exactly this name. */
+const row = (label: string): Locator => page.locator('.tree-row', { has: page.getByText(label, { exact: true }) }).first()
+const box = (): Locator => page.getByRole('textbox', { name: 'Filter objects' })
+const focused = (): Promise<string | null> =>
+  page.evaluate(() => document.activeElement?.closest('.tree-row')?.querySelector('.tree-label')?.textContent ?? null)
+const editorText = async (): Promise<string> =>
+  (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
+
+async function writeScript(sql: string): Promise<void> {
+  await page.locator('.monaco-editor').first().click()
+  await page.keyboard.press('ControlOrMeta+A')
+  await page.keyboard.press('Delete')
+  if (sql !== '') await page.keyboard.insertText(sql)
+}
+
+async function run(sql: string): Promise<void> {
+  await writeScript(sql)
+  await page.keyboard.press('F5')
+  await status('Query executed successfully.')
+}
+
+async function launch(): Promise<void> {
+  app = await launchApp({
+    args: [root],
+    cwd: root,
+    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
+  })
+  // What the app puts on the clipboard is noted, and the real clipboard left alone.
+  await app.evaluate(({ clipboard }) => {
+    clipboard.writeText = ((text: string) => {
+      ;(globalThis as { copiedText?: string }).copiedText = text
+    }) as typeof clipboard.writeText
+  })
+  page = await app.firstWindow()
+  await page.locator('.monaco-editor').first().waitFor()
+  await status('DuckDB v')
+}
+
+async function expectCopied(text: string): Promise<void> {
+  await expect.poll(() => app.evaluate(() => (globalThis as { copiedText?: string }).copiedText ?? null)).toBe(text)
+  await app.evaluate(() => delete (globalThis as { copiedText?: string }).copiedText)
+}
+
+beforeAll(async () => {
+  userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
+  dataDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-explorer-')))
+  await launch()
+  await run(
+    `attach '${join(dataDir, 'shop.duckdb').replaceAll('\\', '/')}' as shop; create schema shop.sales; ` +
+      'create table shop.main.customers(id integer, "full name" varchar); create table shop.sales."order"(id integer); ' +
+      'create table people(id integer); create table pets(id integer); create table "My Table"(id integer); ' +
+      'create view adults as select * from people;'
+  )
+  await row('main.customers').waitFor()
+})
+
+afterAll(() => closeAndRemove(app, userData, dataDir))
+
+describe('the filter box', () => {
+  it('is reached with Ctrl+F from the tree, and left for what was found with Down', async () => {
+    await row('main.people').focus()
+    await page.keyboard.press('ControlOrMeta+F')
+    expect(await box().evaluate((element) => element === document.activeElement)).toBe(true)
+    await page.keyboard.type('full')
+    await row('main.customers').waitFor()
+    await expect.poll(labels).toEqual([expect.stringMatching(/^Local/), 'shop', 'Tables', 'main.customers', 'full name'])
+    await page.getByRole('status').filter({ hasText: '1 match' }).waitFor()
+    await page.keyboard.press('ArrowDown')
+    await expect.poll(focused).toBe('main.customers')
+  })
+
+  it('says when nothing is found, and Escape clears it and goes back to the tree', async () => {
+    await box().fill('')
+    await row('main.pets').focus()
+    await page.keyboard.press('ControlOrMeta+F')
+    await page.keyboard.type('nowhere')
+    await page.getByRole('status').filter({ hasText: '(no matches)' }).waitFor()
+    await page.keyboard.press('Escape')
+    await expect.poll(focused).toBe('main.pets')
+    expect(await box().inputValue()).toBe('')
+    expect(await labels()).toContain('main.customers')
+  })
+
+  it('leaves Ctrl+F in the editor to the editor', async () => {
+    await writeScript('select 1')
+    await page.keyboard.press('ControlOrMeta+F')
+    await page.locator('.find-widget.visible').waitFor()
+    expect(await box().evaluate((element) => element === document.activeElement)).toBe(false)
+    await page.keyboard.press('Escape')
+  })
+})
+
+describe('typing on the tree', () => {
+  it('goes to the row named so, and round those with the same letter', async () => {
+    await row('memory').focus()
+    await page.keyboard.type('my t')
+    expect(await focused()).toBe('main.My Table')
+    // Once the name typed is over and done with.
+    await page.waitForTimeout(1100)
+    await page.keyboard.press('p')
+    expect(await focused()).toBe('main.people')
+    await page.keyboard.press('p')
+    expect(await focused()).toBe('main.pets')
+    await page.keyboard.press('p')
+    expect(await focused()).toBe('main.people')
+  })
+})
+
+describe('names', () => {
+  it('are copied by Copy Name in the menu', async () => {
+    await row('main.My Table').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Copy Name', exact: true }).click()
+    await expectCopied('"My Table"')
+    // The query window is in memory, and this one in another database.
+    await row('sales.order').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Copy Name', exact: true }).click()
+    await expectCopied('shop.sales."order"')
+    await row('main.customers').click()
+    await row('full name').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Copy Name', exact: true }).click()
+    await expectCopied('"full name"')
+    await row('main.customers').click()
+  })
+
+  // DuckDB will not guess whether shop.items means the schema shop or the database, nor system.logs the schema or DuckDB's own.
+  it('have their database where their schema has the name of one, and run so', async () => {
+    await run(
+      'create schema memory.shop; create table memory.shop.items(id integer); ' +
+        'create schema memory."system"; create table memory."system".logs(id integer)'
+    )
+    for (const [label, name] of [
+      ['shop.items', 'memory.shop.items'],
+      ['system.logs', 'memory.system.logs']
+    ]) {
+      await row(label).click({ button: 'right' })
+      await page.getByRole('menuitem', { name: 'Copy Name', exact: true }).click()
+      await expectCopied(name)
+      await run(`select count(*) from ${name}`)
+    }
+    await run('drop schema memory.shop cascade; drop schema memory."system" cascade')
+    await row('shop.items').waitFor({ state: 'detached' })
+  })
+
+  it('are copied with Ctrl+C, also with text selected in the editor, but not in place of a message', async () => {
+    await run('select 1 as one')
+    await page.locator('.monaco-editor').first().click()
+    await page.keyboard.press('ControlOrMeta+A')
+    await row('main.adults').click()
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied('adults')
+    // Edit > Copy, which arrives without a key press.
+    await row('main.people').focus()
+    await page.evaluate(() => document.activeElement!.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true })))
+    await expectCopied('people')
+    await page.getByRole('tab', { name: 'Messages' }).click()
+    await page.locator('.messages-body').evaluate((element) => {
+      getSelection()!.selectAllChildren(element)
+      document.querySelector<HTMLElement>('.tree-row')!.focus()
+    })
+    const taken = await row('main.people').evaluate((element) => {
+      ;(element as HTMLElement).focus()
+      return !element.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', ctrlKey: true, bubbles: true, cancelable: true }))
+    })
+    expect(taken).toBe(false)
+    await page.evaluate(() => getSelection()!.removeAllRanges())
+    await row('main.pets').focus()
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied('pets')
+  })
+
+  // The editor takes the text dropped on it, where it is dropped.
+  it('are dragged into the script with the mouse', async () => {
+    await writeScript('select * from ')
+    const from = (await row('main.My Table').boundingBox())!
+    const editor = (await page.locator('.monaco-editor').first().boundingBox())!
+    await page.mouse.move(from.x + 60, from.y + from.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(from.x + 90, from.y + from.height / 2 + 4, { steps: 3 })
+    // On the first line, past its end, so that it lands there.
+    await page.mouse.move(editor.x + 500, editor.y + 10, { steps: 8 })
+    await page.mouse.up()
+    await expect.poll(editorText).toBe('select * from "My Table"')
+  })
+})
+
+describe('what is open in the tree', () => {
+  it('is as it was after a relaunch', async () => {
+    await writeScript('')
+    await row('main.customers').click()
+    await row('full name').waitFor()
+    // The first is the one of the database memory, which is empty when the app starts again.
+    await page.locator('.tree-row', { hasText: 'Views' }).first().click()
+    const views = (): Promise<(string | null)[]> =>
+      page.locator('.tree-row', { hasText: 'Views' }).evaluateAll((rows) => rows.map((each) => each.getAttribute('aria-expanded')))
+    await expect.poll(views).toEqual(['false', 'true'])
+    // What is in the storage is written to disk by and by, and all of it as the app closes.
+    await closeForRelaunch(app)
+    await launch()
+    await row('full name').waitFor()
+    expect(await views()).toEqual(['false', 'true'])
+    expect(await row('main.customers').getAttribute('aria-expanded')).toBe('true')
+  })
+})

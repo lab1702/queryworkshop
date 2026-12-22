@@ -1,0 +1,184 @@
+// The value viewer: how it tells numbers, text and JSON apart in a value and inside one, and the keys that close it.
+/// <reference path="../src/renderer/src/env.d.ts" />
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it } from 'vitest'
+import type { CellValue, ColumnInfo, NumberShape } from '../src/shared/protocol'
+import { ValueViewer, closesViewer, memberShape, parseJsonTree, readJsonMember } from '../src/renderer/src/components/ValueViewer'
+
+/** The texts in `html` that are shown as that kind of value. */
+const spans = (html: string, kind: string): string[] =>
+  [...html.matchAll(new RegExp(`<span class="${kind}">([^<]*)</span>`, 'g'))].map((match) => match[1].replaceAll('&quot;', '"'))
+
+describe('the value viewer', () => {
+  const scalars = (value: CellValue): string[] => {
+    const viewed = { column: { name: 'v', type: 'DOUBLE[]', align: 'left' as const }, row: 0, value }
+    const html = renderToStaticMarkup(createElement(ValueViewer, { viewed, onClose: () => {} }))
+    return [...html.matchAll(/<span class="value-scalar">([^<]*)<\/span>/g)].map((match) => match[1])
+  }
+
+  it('keeps the sign of a negative zero inside a list or struct', () => {
+    expect(scalars([-0, 0, 1.5])).toEqual(['-0.0', '0', '1.5'])
+    expect(scalars({ z: -0, inner: [-0], ok: true })).toEqual(['-0.0', '-0.0', 'true'])
+  })
+
+  const shaped = (value: CellValue, numbers: ColumnInfo['numbers'], type = 'STRUCT'): string =>
+    renderToStaticMarkup(
+      createElement(ValueViewer, { viewed: { column: { name: 'v', type, align: 'left', numbers }, row: 0, value }, onClose: () => {} })
+    )
+
+  it('shows a large integer or decimal inside a struct as a number, and other text as text', () => {
+    const html = shaped({ id: '9007199254740993', name: '7', price: '2.50' }, { struct: { id: 'number', price: 'number' } })
+    expect(spans(html, 'value-scalar')).toEqual(['9007199254740993', '2.50'])
+    expect(spans(html, 'value-string')).toEqual(['"7"'])
+  })
+
+  it('follows the shape into lists, maps and unions', () => {
+    expect(spans(shaped(['1', '2'], { list: 'number' }, 'BIGINT[]'), 'value-scalar')).toEqual(['1', '2'])
+    const map = shaped([{ key: 'a', value: '10' }], { map: { value: 'number' } }, 'MAP(VARCHAR, HUGEINT)')
+    expect(spans(map, 'value-scalar')).toEqual(['10'])
+    expect(spans(map, 'value-string')).toEqual(['"a"'])
+    const union = shaped({ tag: 'n', value: '5' }, { union: { n: 'number' } }, 'UNION(n BIGINT, s VARCHAR)')
+    expect(spans(union, 'value-scalar')).toEqual(['5'])
+    expect(spans(union, 'value-string')).toEqual(['"n"'])
+    // A member the union does not list is text.
+    expect(spans(shaped({ tag: 's', value: '5' }, { union: { n: 'number' } }), 'value-string')).toEqual(['"s"', '"5"'])
+  })
+})
+
+describe('the value viewer, for text', () => {
+  const view = (value: CellValue, type: string, numbers?: ColumnInfo['numbers']): string =>
+    renderToStaticMarkup(
+      createElement(ValueViewer, { viewed: { column: { name: 'v', type, align: 'left', numbers }, row: 0, value }, onClose: () => {} })
+    )
+
+  it('shows text in a JSON column in quotes, apart from numbers and true or false, and empty text as ""', () => {
+    const html = view('{"id":"42","n":42,"flag":"true","ok":true,"e":""}', 'JSON')
+    expect(spans(html, 'value-string')).toEqual(['"42"', '"true"', '""'])
+    expect(spans(html, 'value-scalar')).toEqual(['42', 'true'])
+  })
+
+  it('shows text in a list, struct or map in quotes too', () => {
+    expect(spans(view(['42', ''], 'VARCHAR[]'), 'value-string')).toEqual(['"42"', '""'])
+    expect(spans(view({ s: 'true', b: true }, 'STRUCT(s VARCHAR, b BOOLEAN)'), 'value-string')).toEqual(['"true"'])
+    const map = view([{ key: 'k', value: '' }], 'MAP(VARCHAR, VARCHAR)')
+    expect(spans(map, 'value-string')).toEqual(['"k"', '""'])
+  })
+
+  it('writes a quote or a line break in text as JSON does', () => {
+    expect(spans(view(['say "hi"\nbye'], 'VARCHAR[]'), 'value-string')).toEqual(['"say \\"hi\\"\\nbye"'])
+  })
+
+  it('shows a number too large for JavaScript in a JSON column as a number, not as text', () => {
+    const html = view('{"big":12345678901234567890,"list":[0.1000000000000000000001,"7"]}', 'JSON')
+    expect(spans(html, 'value-scalar')).toEqual(['12345678901234567890', '0.1000000000000000000001'])
+    expect(spans(html, 'value-string')).toEqual(['"7"'])
+  })
+
+  it('shows a JSON member of a struct as its JSON, not as text', () => {
+    // One that holds an object or a list opens as a tree instead, as below.
+    expect(spans(view({ j: '"a"' }, 'STRUCT(j JSON)', { struct: { j: 'json' } }), 'value-scalar')).toEqual(['"a"'])
+  })
+})
+
+describe('JSON inside a list, struct or map in the value viewer', () => {
+  const view = (value: CellValue, type: string, numbers: NumberShape | undefined): string => {
+    const column: ColumnInfo = { name: 's', type, align: 'left', numbers }
+    return renderToStaticMarkup(createElement(ValueViewer, { viewed: { column, row: 0, value }, onClose: () => {} }))
+  }
+
+  it('is a tree that opens and closes, as a JSON column is', () => {
+    const html = view({ payload: '{"items":[1,2,3],"meta":{"k":"v"}}' }, 'STRUCT(payload JSON)', { struct: { payload: 'json' } })
+    expect(html).toContain('aria-label="Collapse payload"')
+    expect(html).toContain('aria-label="Expand items"')
+    expect(html).toContain('aria-label="Expand meta"')
+  })
+
+  it('is a tree in a list too', () => {
+    const html = view(['{"a":{"b":1}}'], 'JSON[]', { list: 'json' })
+    expect(html).toContain('aria-label="Collapse 0"')
+    expect(html).toContain('aria-label="Expand a"')
+  })
+
+  it('keeps a number too large for JavaScript as it was written', () => {
+    const read = readJsonMember('{"n":12345678901234567890}', 'json')
+    expect(read.value).toEqual({ n: '12345678901234567890' })
+    expect(read.shape).toEqual({ struct: { n: 'number' } })
+  })
+
+  it('is a tree also when DuckDB wrote NaN or Infinity in it, or ended a list with a comma', () => {
+    // JavaScript's own parser refuses both; DuckDB's to_json writes the one and its JSON type takes the other.
+    expect(readJsonMember('{"k":NaN,"l":[1.5,-Infinity,]}', 'json').value).toEqual({ k: 'NaN', l: [1.5, '-Infinity'] })
+    const html = view('[1,2,]', 'JSON', undefined)
+    expect(html).toContain('aria-label="Collapse')
+  })
+
+  it('is shown as it is when it holds no object or array, or is not JSON', () => {
+    expect(readJsonMember('42', 'json')).toEqual({ value: '42', shape: 'json' })
+    expect(readJsonMember('{not json', 'json')).toEqual({ value: '{not json', shape: 'json' })
+    // Text that is not JSON is never read as JSON, whatever it holds.
+    expect(readJsonMember('{"a":1}', undefined)).toEqual({ value: '{"a":1}', shape: undefined })
+    const html = view({ payload: '42' }, 'STRUCT(payload JSON)', { struct: { payload: 'json' } })
+    expect(html).not.toContain('Collapse payload')
+    expect(html).toContain('<span class="value-scalar">42</span>')
+  })
+})
+
+describe('memberShape', () => {
+  it('reads a member of a list, a struct, an unnamed struct, a map and a union', () => {
+    expect(memberShape(['1'], { list: 'number' }, '0')).toBe('number')
+    expect(memberShape({ a: '1', b: '2' }, { struct: { a: 'number' } }, 'a')).toBe('number')
+    expect(memberShape({ a: '1', b: '2' }, { struct: { a: 'number' } }, 'b')).toBeUndefined()
+    expect(memberShape(['x', '1'], { struct: { 1: 'number' } }, '1')).toBe('number')
+    expect(memberShape([{ key: 'a', value: '1' }], { map: { value: 'number' } }, '0')).toEqual({ struct: { value: 'number' } })
+    expect(memberShape({ tag: 'n', value: '1' }, { union: { n: 'number' } }, 'value')).toBe('number')
+    expect(memberShape({ tag: 'n', value: '1' }, { union: { n: 'number' } }, 'tag')).toBeUndefined()
+  })
+
+  it('reads nothing from a key an object has of its own', () => {
+    expect(memberShape({ toString: '1' }, { struct: {} }, 'toString')).toBeUndefined()
+    expect(memberShape({ tag: 'constructor', value: '1' }, { union: {} }, 'value')).toBeUndefined()
+  })
+})
+
+describe('parseJsonTree', () => {
+  it('marks the numbers kept as written, by their place in lists and objects', () => {
+    const { tree, shape } = parseJsonTree('{"a":[1,12345678901234567890],"b":{"c":1e400},"d":"x"}')
+    expect(tree).toEqual({ a: [1, '12345678901234567890'], b: { c: '1e400' }, d: 'x' })
+    expect(shape).toEqual({ struct: { a: { struct: { 1: 'number' } }, b: { struct: { c: 'number' } } } })
+  })
+
+  it('has no shape when every number fits', () => {
+    expect(parseJsonTree('{"a":[1,2.5],"b":"12345678901234567890"}').shape).toBeUndefined()
+  })
+
+  it('treats a member named __proto__ as any other', () => {
+    const { shape } = parseJsonTree('{"__proto__":12345678901234567890}')
+    expect(shape !== undefined && typeof shape === 'object' && 'struct' in shape && Object.hasOwn(shape.struct, '__proto__')).toBe(true)
+  })
+})
+
+describe('closesViewer', () => {
+  const key = (key: string, more: Partial<{ repeat: boolean; ctrlKey: boolean; metaKey: boolean; altKey: boolean }> = {}) => ({
+    key,
+    repeat: false,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    ...more
+  })
+
+  it('closes on Enter wherever the keyboard is, except on a button, which Enter presses', () => {
+    expect(closesViewer(key('Enter'), false)).toBe(true)
+    expect(closesViewer(key('Enter'), true)).toBe(false)
+  })
+
+  it('does not close on the Enter that opened it and is still held down', () => {
+    expect(closesViewer(key('Enter', { repeat: true }), false)).toBe(false)
+  })
+
+  it('leaves the keys that scroll the value alone', () => {
+    for (const name of ['ArrowDown', 'PageDown', ' ', 'Home', 'End']) expect(closesViewer(key(name), false)).toBe(false)
+    expect(closesViewer(key('Enter', { ctrlKey: true }), false)).toBe(false)
+  })
+})

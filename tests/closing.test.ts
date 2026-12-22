@@ -1,12 +1,17 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+// What closing the app would lose, as the page, the engine and the question before it have it, and the engine's own end.
+import { EventEmitter } from 'node:events'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DuckDBInstance } from '@duckdb/node-api'
 import { openTransaction, shutDown } from '../src/engine/closing'
 import { EngineSession } from '../src/engine/session'
+import { askCloseRisks } from '../src/main/engineStop'
 import type { EngineEvent, RunEvent } from '../src/shared/protocol'
-import { closeWarnings, NO_RISKS, readCloseRisks, withEngineRisks } from '../src/shared/closing'
+import { closeWarnings, engineCloseRisks, NO_RISKS, readCloseRisks, withDatabases, withEngineRisks } from '../src/shared/closing'
+import { ENGINE_CLOSE_RISKS, ENGINE_CLOSE_RISKS_ANSWER } from '../src/shared/protocol'
+import { FakeProcess } from './helpers/mainEngineProcess'
 
 let session: EngineSession | undefined
 let dir: string | undefined
@@ -112,58 +117,61 @@ describe('openTransaction', () => {
   })
 })
 
+/** The page's end of a port, as the engine sees it. */
+class FakePort {
+  readonly posted: EngineEvent[] = []
+  closed = false
+  postMessage(event: EngineEvent): void {
+    this.posted.push(event)
+  }
+  on(): void {}
+  start(): void {}
+  close(): void {
+    this.closed = true
+  }
+}
+
+const parent = process as unknown as { parentPort?: unknown }
+/** Undoes what startEngine did. */
+function forgetEngine(): void {
+  delete parent.parentPort
+  vi.doUnmock('../src/engine/session')
+  vi.resetModules()
+}
+
+/**
+ * Starts the engine's entry point over a session that holds the given transactions.
+ * Returns what hands it the port of a page that has connected.
+ */
+async function startEngine(
+  tabsInTransaction: (before?: number) => Promise<string[]>,
+  tabDatabaseList: () => { tabId: string; database: string }[] = () => [],
+  askedSoFar: () => number = () => 0
+): Promise<(port: FakePort) => Promise<void>> {
+  let onMessage: (message: { data: unknown; ports: FakePort[] }) => void = () => undefined
+  parent.parentPort = { on: (_event: 'message', listener: typeof onMessage) => (onMessage = listener), postMessage: () => undefined }
+  const stub = {
+    duckdbVersion: 'v1',
+    database: 'memory',
+    cancelAll: () => undefined,
+    catalog: async () => [],
+    vocabulary: async () => ({ keywords: [], functions: [], types: [] }),
+    tabsInTransaction,
+    askedSoFar,
+    tabDatabaseList
+  }
+  vi.resetModules()
+  vi.doMock('../src/engine/session', () => ({ EngineSession: { open: async () => stub } }))
+  await import('../src/engine/index')
+  return async (port) => {
+    onMessage({ data: null, ports: [port] })
+    // Long enough for everything the engine says as a page connects.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+}
+
 describe('a page that connects to the engine', () => {
-  /** The page's end of a port, as the engine sees it. */
-  class FakePort {
-    readonly posted: EngineEvent[] = []
-    closed = false
-    postMessage(event: EngineEvent): void {
-      this.posted.push(event)
-    }
-    on(): void {}
-    start(): void {}
-    close(): void {
-      this.closed = true
-    }
-  }
-
-  const parent = process as unknown as { parentPort?: unknown }
-  afterEach(() => {
-    delete parent.parentPort
-    vi.doUnmock('../src/engine/session')
-    vi.resetModules()
-  })
-
-  /**
-   * Starts the engine's entry point over a session that holds the given transactions.
-   * Returns what hands it the port of a page that has connected.
-   */
-  async function startEngine(
-    tabsInTransaction: (before?: number) => Promise<string[]>,
-    tabDatabaseList: () => { tabId: string; database: string }[] = () => [],
-    askedSoFar: () => number = () => 0
-  ): Promise<(port: FakePort) => Promise<void>> {
-    let onMessage: (message: { data: unknown; ports: FakePort[] }) => void = () => undefined
-    parent.parentPort = { on: (_event: 'message', listener: typeof onMessage) => (onMessage = listener), postMessage: () => undefined }
-    const stub = {
-      duckdbVersion: 'v1',
-      database: 'memory',
-      cancelAll: () => undefined,
-      catalog: async () => [],
-      vocabulary: async () => ({ keywords: [], functions: [] }),
-      tabsInTransaction,
-      askedSoFar,
-      tabDatabaseList
-    }
-    vi.resetModules()
-    vi.doMock('../src/engine/session', () => ({ EngineSession: { open: async () => stub } }))
-    await import('../src/engine/index')
-    return async (port) => {
-      onMessage({ data: null, ports: [port] })
-      // Long enough for everything the engine says as a page connects.
-      await new Promise((resolve) => setTimeout(resolve, 20))
-    }
-  }
+  afterEach(forgetEngine)
 
   it('is told which query windows are inside a transaction', async () => {
     const connect = await startEngine(async () => ['tab'])
@@ -217,7 +225,7 @@ describe('a page that connects to the engine', () => {
     await connect(port)
     expect(port.posted.map((event) => event.type)).toEqual(['ready', 'catalog', 'vocabulary', 'transactions'])
     expect(port.posted.at(-1)).toEqual({ type: 'transactions', tabIds: [] })
-    expect(logged).toHaveBeenCalledWith(expect.stringContaining('inside a transaction'), expect.any(Error))
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining('inside a transaction'))
     logged.mockRestore()
   })
 
@@ -255,6 +263,37 @@ describe('a page that connects to the engine', () => {
     expect(asked).toBe(3)
     expect(third.posted.filter((event) => event.type === 'tabDatabases')).toEqual([{ type: 'tabDatabases', databases }])
     expect(third.posted.filter((event) => event.type === 'transactions')).toEqual([{ type: 'transactions', tabIds: ['tab'] }])
+  })
+})
+
+describe('a page that connects to an engine', () => {
+  afterEach(() => {
+    forgetEngine()
+    vi.restoreAllMocks()
+  })
+
+  /** Starts the engine, and connects a page to it. What the page is told. */
+  async function connect(...engine: Parameters<typeof startEngine>): Promise<EngineEvent[]> {
+    const pageConnects = await startEngine(...engine)
+    const port = new FakePort()
+    await pageConnects(port)
+    return port.posted
+  }
+
+  it('is told which query windows are inside a transaction also when none are', async () => {
+    expect(await connect(async () => [])).toContainEqual({ type: 'transactions', tabIds: [] })
+  })
+
+  it('is told every window the engine kept when it cannot tell which are in one, to ask about them', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const posted = await connect(
+      async () => {
+        throw new Error('no answer')
+      },
+      () => [{ tabId: 'kept', database: 'memory' }]
+    )
+    expect(posted.at(-1)).toEqual({ type: 'transactions', tabIds: ['kept'] })
+    expect(logged).toHaveBeenCalled()
   })
 })
 
@@ -376,5 +415,151 @@ describe('closeWarnings', () => {
     expect(closeWarnings({ ...NO_RISKS, unsaved })).toEqual([
       'Changes that are too large to keep between sessions will be lost: a.sql, b.sql, c.sql, d.sql, e.sql and 2 more. Save them to a file first.'
     ])
+  })
+})
+
+describe('closing after the page crashed or while it loads', () => {
+  /** A stand-in for the engine's UtilityProcess: what main posts to it is kept, and it answers when told. */
+  class FakeEngine extends EventEmitter {
+    posted: { type?: unknown; id?: unknown }[] = []
+    postMessage(message: unknown): void {
+      this.posted.push(message as { type?: unknown; id?: unknown })
+    }
+  }
+
+  let session: EngineSession
+  beforeEach(async () => {
+    session = await EngineSession.open(':memory:')
+  })
+  afterEach(() => session.close())
+
+  it('is told by the engine of a transaction that the page can no longer report', async () => {
+    const run = (tabId: string, sql: string): Promise<unknown> =>
+      session.run({ type: 'run', tabId, runId: `${tabId}-${sql}`, sql }, () => undefined)
+    await run('open', 'BEGIN; CREATE TABLE t AS SELECT 1 AS x;')
+    await run('idle', 'SELECT 1')
+    const tabIds = session.tabDatabaseList().map(({ tabId }) => tabId)
+    const risks = await engineCloseRisks(tabIds, new Set(), (tabId) => openTransaction(session, tabId))
+    expect(risks).toEqual({ ...NO_RISKS, transactions: 1 })
+    expect(closeWarnings(risks)).toEqual(['1 query window has an open transaction. It will be rolled back.'])
+  })
+
+  it('counts the windows with a run under way, and does not wait for them to be asked', async () => {
+    const asked: string[] = []
+    const risks = await engineCloseRisks(['busy', 'idle', 'broken'], new Set(['busy']), async (tabId) => {
+      asked.push(tabId)
+      if (tabId === 'broken') throw new Error('cannot ask')
+      return true
+    })
+    expect(asked).toEqual(['idle', 'broken'])
+    expect(risks).toEqual({ running: 1, exporting: 0, transactions: 1, unsaved: [] })
+  })
+
+  it('asks the engine over its own channel, and takes only the answer to its own question', async () => {
+    const child = new FakeEngine()
+    const answer = askCloseRisks(child, 1000)
+    const [question] = child.posted
+    expect(question.type).toBe(ENGINE_CLOSE_RISKS)
+    child.emit('message', { type: ENGINE_CLOSE_RISKS_ANSWER, id: -1, running: 5, transactions: 5 })
+    child.emit('message', { type: ENGINE_CLOSE_RISKS_ANSWER, id: question.id, running: 0, transactions: 2 })
+    expect(readCloseRisks(await answer)).toEqual({ ...NO_RISKS, transactions: 2 })
+    expect(child.listenerCount('message')).toBe(0)
+    expect(child.listenerCount('exit')).toBe(0)
+  })
+
+  it('is not known when the engine does not answer, and nothing is at risk when it ends', async () => {
+    const silent = new FakeEngine()
+    expect(await askCloseRisks(silent, 10)).toBeNull()
+    const ending = new FakeEngine()
+    const answer = askCloseRisks(ending, 1000)
+    ending.emit('exit')
+    expect(readCloseRisks(await answer)).toEqual(NO_RISKS)
+  })
+})
+
+describe('closing while the engine saves results as Parquet and the page cannot say', () => {
+  let session: EngineSession
+  let folder: string
+  beforeEach(async () => {
+    session = await EngineSession.open(':memory:')
+    folder = mkdtempSync(join(tmpdir(), 'queryworkshop-closing-'))
+  })
+  afterEach(() => {
+    session.close()
+    rmSync(folder, { recursive: true, force: true })
+  })
+
+  it('counts the save, and does not wait to ask the window that is saving', async () => {
+    // Runs for half a minute or so, and then ends: a cancel that is lost fails this test instead of
+    // holding up every one after it. On a machine fast enough to end it sooner, the time the cancel
+    // took still fails it.
+    const saving = session.exportParquet({
+      tabId: 'saving',
+      runId: 'export-1',
+      source: { sql: 'select count(*) as n from range(10000000000) t(i) where i % 7 = 3', context: 'memory.main' },
+      path: join(folder, 'out.parquet'),
+      part: join(folder, 'out.parquet.0123456789ab.part'),
+      database: 'memory'
+    })
+    const settled = saving.then(
+      () => undefined,
+      () => undefined
+    )
+    let stopping = Infinity
+    try {
+      await expect.poll(() => session.tabDatabaseList().some(({ tabId }) => tabId === 'saving')).toBe(true)
+      // As answerCloseRisks asks it: no run is under way, and one window is saving.
+      const asked: string[] = []
+      const tabIds = session.tabDatabaseList().map(({ tabId }) => tabId)
+      const risks = await engineCloseRisks(
+        tabIds,
+        new Set(),
+        (tabId) => {
+          asked.push(tabId)
+          return openTransaction(session, tabId)
+        },
+        new Set(['saving'])
+      )
+      expect(asked).toEqual([])
+      expect(risks).toEqual({ ...NO_RISKS, exporting: 1 })
+      expect(closeWarnings(risks)).toEqual(['Results are being saved to a file. The file will not be written.'])
+    } finally {
+      const cancelled = performance.now()
+      session.cancelAll()
+      await settled
+      stopping = performance.now() - cancelled
+    }
+    // The save was stopped, not left to end on its own.
+    expect(await saving).toEqual({ rows: 0, cancelled: true })
+    expect(stopping).toBeLessThan(3_000)
+  })
+})
+
+describe('the database files being opened or closed, as closing asks about them', () => {
+  it('are asked of the engine quickly, and read from its answer', async () => {
+    const child = new FakeProcess()
+    const answer = askCloseRisks(child, 1000, true)
+    expect(child.sent).toEqual([{ type: ENGINE_CLOSE_RISKS, id: expect.any(Number), quick: true }])
+    const { id } = child.sent[0] as { id: number }
+    child.say({ type: ENGINE_CLOSE_RISKS_ANSWER, id, running: 0, exporting: 0, transactions: 0, databases: 1 })
+    expect(readCloseRisks(await answer)).toEqual({ ...NO_RISKS, databases: 1 })
+  })
+
+  it('are put into what the page said, and named in the question', () => {
+    const risks = withDatabases({ ...NO_RISKS, running: 1 }, 1)
+    expect(risks).toEqual({ ...NO_RISKS, running: 1, databases: 1 })
+    expect(closeWarnings(risks)).toEqual([
+      '1 query window is running a query. It will be cancelled.',
+      'A database file is being opened or closed. Query Workshop cannot stop that part-way, so it finishes it before it quits, which can take a while.'
+    ])
+    expect(closeWarnings(withDatabases(NO_RISKS, 2))[0]).toMatch(/^2 database files are being opened or closed\./)
+    // None being opened or closed adds nothing, and the page's answer stays as it was.
+    expect(withDatabases(NO_RISKS, 0)).toBe(NO_RISKS)
+    expect(closeWarnings(withDatabases(NO_RISKS, 0))).toEqual([])
+  })
+
+  it('are kept when the engine answers for a page that could not count its transactions', () => {
+    const page = { ...NO_RISKS, transactionsUnknown: true as const }
+    expect(withEngineRisks(page, { ...NO_RISKS, databases: 1 })).toEqual({ ...NO_RISKS, databases: 1 })
   })
 })

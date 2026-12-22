@@ -1,6 +1,7 @@
 import { app, BrowserWindow, Menu, shell } from 'electron'
 import type { MenuItemConstructorOptions } from 'electron'
 import type { AppCommand } from '../shared/protocol'
+import { problemReportUrl } from './problemReport'
 
 /** Ctrl+M as in SSMS; on macOS that key minimizes the window. */
 const ACTUAL_PLAN_KEY = process.platform === 'darwin' ? 'Cmd+Shift+M' : 'Ctrl+M'
@@ -10,6 +11,14 @@ const ACTUAL_PLAN_KEY = process.platform === 'darwin' ? 'Cmd+Shift+M' : 'Ctrl+M'
  * page does not listen for Cmd+W: on macOS the menu acts on its own shortcuts.
  */
 const CLOSE_QUERY_KEY = process.platform === 'darwin' ? 'Cmd+W' : 'Ctrl+F4'
+
+/**
+ * The editor's own keys for these, which show here where to find it. On macOS Cmd+H hides the app, so replacing
+ * is Cmd+Alt+F there. Go to Line and Tab Moves Focus are on Ctrl on macOS as well: Cmd+G finds the next match.
+ */
+const REPLACE_KEY = process.platform === 'darwin' ? 'Cmd+Alt+F' : 'Ctrl+H'
+const GO_TO_LINE_KEY = 'Ctrl+G'
+const TAB_MOVES_FOCUS_KEY = 'Ctrl+Shift+M'
 
 /**
  * Electron has no accelerator name for the Break key, so the hint is part of the label.
@@ -58,6 +67,8 @@ export interface MenuState {
   actualPlan: boolean
   /** Whether View > Dark Mode is ticked. */
   dark: boolean
+  /** Whether View > Tab Moves Focus is ticked: Tab then leaves the editor instead of indenting. */
+  tabMovesFocus: boolean
 }
 
 /** Passes a command, or a recent file to open, on to the page. */
@@ -68,8 +79,9 @@ export type SetDark = (on: boolean) => void
 
 export function installMenu(
   send: SendToPage,
-  { recent, actualPlan, dark }: MenuState = { recent: [], actualPlan: false, dark: false },
-  setDark: SetDark = () => {}
+  { recent, actualPlan, dark, tabMovesFocus }: MenuState = { recent: [], actualPlan: false, dark: false, tabMovesFocus: false },
+  setDark: SetDark = () => {},
+  openLogFolder: () => void = () => {}
 ): void {
   const command = (label: string, id: AppCommand, accelerator?: string): MenuItemConstructorOptions => ({
     label,
@@ -89,6 +101,17 @@ export function installMenu(
     click: (_item, window) => {
       if (process.platform === 'darwin' && !(window ?? BrowserWindow.getFocusedWindow())) Menu.sendActionToFirstResponder(action)
       else send('app:command', id)
+    }
+  })
+
+  /**
+   * Something for the editor alone. On macOS these keys come here as well while an open or save dialog has the
+   * keyboard: the editor behind it must not begin to search then, and the dialog has no such things itself.
+   */
+  const inEditor = (label: string, id: AppCommand, accelerator: string): MenuItemConstructorOptions => ({
+    ...command(label, id, accelerator),
+    click: (_item, window) => {
+      if (process.platform !== 'darwin' || (window ?? BrowserWindow.getFocusedWindow())) send('app:command', id)
     }
   })
 
@@ -143,6 +166,12 @@ export function installMenu(
         edit('Delete', 'delete', 'delete:'),
         ...(process.platform === 'darwin' ? [] : [{ type: 'separator' } as MenuItemConstructorOptions]),
         edit('Select All', 'selectAll', 'selectAll:', 'CmdOrCtrl+A'),
+        { type: 'separator' },
+        inEditor('&Find…', 'find', 'CmdOrCtrl+F'),
+        // Not R: the items above have no letter marked, and are found by their first one, as Redo is by R.
+        inEditor('R&eplace…', 'replace', REPLACE_KEY),
+        inEditor('&Go to Line…', 'goToLine', GO_TO_LINE_KEY),
+        inEditor('&Toggle Line Comment', 'toggleComment', 'CmdOrCtrl+/'),
         ...(process.platform === 'darwin' ? MAC_EDIT_ITEMS : [])
       ]
     },
@@ -169,6 +198,15 @@ export function installMenu(
         // The same as the button at the right of the toolbar.
         { label: '&Dark Mode', type: 'checkbox', checked: dark, click: (item) => setDark(item.checked) },
         { type: 'separator' },
+        command('&Next Pane', 'nextPane', 'F6'),
+        command('&Previous Pane', 'previousPane', 'Shift+F6'),
+        // Not T, which the two Toggle items below are found by.
+        {
+          ...command('Tab &Moves Focus', 'toggleTabFocus', TAB_MOVES_FOCUS_KEY),
+          type: 'checkbox',
+          checked: tabMovesFocus
+        },
+        { type: 'separator' },
         { role: 'resetZoom' },
         { role: 'zoomIn' },
         { role: 'zoomOut' },
@@ -182,7 +220,11 @@ export function installMenu(
     {
       role: 'help',
       submenu: [
-        webLink('&Report a Problem', `${PROJECT_URL}/issues`),
+        command('&Keyboard Shortcuts', 'showShortcuts'),
+        webLink('Documen&tation', `${PROJECT_URL}/blob/main/docs/guide.md`),
+        { type: 'separator' },
+        webLink('&Report a Problem', problemReportUrl(PROJECT_URL, app.getVersion())),
+        { label: 'Open &Log Folder', click: () => openLogFolder() },
         webLink('&Downloads and Release Notes', `${PROJECT_URL}/releases`),
         { type: 'separator' },
         { label: `Query Workshop ${app.getVersion()}`, enabled: false }

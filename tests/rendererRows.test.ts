@@ -1,8 +1,10 @@
 // The rows of results, which the page keeps outside its state, and what becomes of them when a window closes.
 /// <reference path="../src/renderer/src/env.d.ts" />
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { dropRows, initialState, keepRows, reducer, rowStore } from '../src/renderer/src/state'
-import type { AppState } from '../src/renderer/src/state'
+import { reducer } from '../src/renderer/src/state/reducer'
+import { dropRows, keepRows, rowStore } from '../src/renderer/src/state/rows'
+import { initialState } from '../src/renderer/src/state/storage'
+import type { AppState } from '../src/renderer/src/state/model'
 import type { EngineEvent } from '../src/shared/protocol'
 
 beforeEach(() => {

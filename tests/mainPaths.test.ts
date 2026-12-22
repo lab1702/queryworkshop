@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -113,10 +113,22 @@ describe('saveDialogPath', () => {
 
 describe('the kinds of file Save Results As offers', () => {
   const offered = RESULT_FILTERS.flatMap((filter) => filter.extensions)
-  // Every extension formatOf tells apart, read from its own code, so a name it learns is missed here only if it is missed there.
-  const source = readFileSync(join(__dirname, '../src/shared/results.ts'), 'utf8')
-  const body = /export function formatOf\([\s\S]*?\r?\n\}\r?\n/.exec(source)?.[0] ?? ''
-  const known = [...body.matchAll(/extension === '([^']+)'/g)].map((match) => match[1])
+  const letters = [...'abcdefghijklmnopqrstuvwxyz']
+  const pairs = letters.flatMap((first) => letters.map((second) => first + second))
+  const formatOrRefused = (name: string): string => {
+    try {
+      return formatOf(name)
+    } catch {
+      return 'refused'
+    }
+  }
+  // Every extension formatOf tells apart: found by trying all of up to three letters, and the longer names of data files.
+  const known = [
+    ...letters,
+    ...pairs,
+    ...pairs.flatMap((pair) => letters.map((last) => pair + last)),
+    ...['json', 'jsonl', 'ndjson', 'jsonc', 'geojson', 'parq', 'parquet', 'text', 'xlsx', 'arrow', 'avro', 'feather', 'zstd', 'gzip', 'snappy', 'duckdb']
+  ].filter((extension) => formatOrRefused(`results.${extension}`) !== 'csv')
 
   it('finds the extensions formatOf goes by', () => {
     expect(known).toEqual(expect.arrayContaining(['gz', 'zst', 'json', 'jsonl', 'parquet', 'parq', 'tsv']))
@@ -131,13 +143,6 @@ describe('the kinds of file Save Results As offers', () => {
 
   it('offers CSV first, and each kind under the format its names are saved in', () => {
     expect(RESULT_FILTERS[0].extensions).toEqual(['csv'])
-    const formatOrRefused = (name: string): string => {
-      try {
-        return formatOf(name)
-      } catch {
-        return 'refused'
-      }
-    }
     const formats = RESULT_FILTERS.map((filter) => [...new Set(filter.extensions.map((extension) => formatOrRefused(`results.${extension}`)))])
     expect(formats).toEqual([['csv'], ['tsv'], ['json'], ['ndjson'], ['parquet'], ['refused']])
   })

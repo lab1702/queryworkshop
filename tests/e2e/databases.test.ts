@@ -68,7 +68,7 @@ const treeText = (): Promise<string> => page.locator('.explorer-tree').innerText
 const cells = (): Promise<string[]> => page.locator('.grid-row .grid-cell').allInnerTexts()
 /** The database the status bar says the query window is in, which is where the engine has put it. */
 const windowDatabase = (): Promise<string> =>
-  page.locator('.status-bar [title="Current database of this query window"]').innerText()
+  page.locator('.status-bar [title^="Current database of this query window"]').innerText()
 
 type Message = { type?: string; tabId?: string; database?: string; sql?: string }
 /** The runs the page has sent to the engine since `holdEngine` began, held or not. */

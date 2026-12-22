@@ -100,7 +100,14 @@ describe('right-click scripting', () => {
   it('offers a view everything but INSERT', async () => {
     await page.locator('.tree-row', { hasText: 'main.adults' }).first().click({ button: 'right' })
     const items = await page.getByRole('menuitem').allInnerTexts()
-    expect(items).toEqual(['Select Top 1000 Rows', 'Summarize', 'Script as CREATE', 'Script as SELECT', 'Script as DROP'])
+    expect(items).toEqual([
+      'Select Top 1000 Rows',
+      'Summarize',
+      'Script as CREATE',
+      'Script as SELECT',
+      'Script as DROP',
+      'Copy Name'
+    ])
     await page.getByRole('menuitem', { name: 'Script as DROP', exact: true }).click()
     await expect.poll(editorText).toContain('DROP VIEW memory.main.adults;')
     await neverRan()
@@ -111,7 +118,7 @@ describe('right-click scripting', () => {
     await page.locator('.tree-row', { hasText: 'Macros' }).first().waitFor()
     await page.locator('.tree-row', { hasText: 'main.first_n' }).first().click({ button: 'right' })
     const items = await page.getByRole('menuitem').allInnerTexts()
-    expect(items).toEqual(['Script as CREATE', 'Script as SELECT', 'Script as DROP'])
+    expect(items).toEqual(['Script as CREATE', 'Script as SELECT', 'Script as DROP', 'Copy Name'])
     await page.getByRole('menuitem', { name: 'Script as SELECT', exact: true }).click()
     await expect.poll(editorText).toContain('FROM memory.main.first_n(<n>);')
     await neverRan()

@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { EngineSession, macroSignatures } from '../src/engine/session'
+import { macroSignatures } from '../src/engine/macros'
+import { EngineSession } from '../src/engine/session'
 import type { MacroScriptAction, RunEvent } from '../src/shared/protocol'
 
 let session: EngineSession
@@ -50,7 +51,7 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
-  await session.close()
+  session.close()
   rmSync(folder, { recursive: true, force: true })
 })
 

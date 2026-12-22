@@ -4,7 +4,7 @@ import type { CellValue, RunEvent } from '../src/shared/protocol'
 
 let session: EngineSession
 let runCounter = 0
-const started: Promise<void>[] = []
+const started: Promise<unknown>[] = []
 
 type RunEnd = Extract<RunEvent, { type: 'runEnd' }>
 type ResultEnd = Extract<RunEvent, { type: 'resultEnd' }>
@@ -22,7 +22,7 @@ const SLOW = 'select count(*) from range(10000000000) t(i) where i % 7 = 3'
 const STREAMING = 'select * from range(1000000)'
 
 /** Starts a run without waiting for it. What it emits is in `events` once `done` resolves. */
-function start(tabId: string, runId: string, sql: string, emit?: (event: RunEvent) => void): { events: RunEvent[]; done: Promise<void> } {
+function start(tabId: string, runId: string, sql: string, emit?: (event: RunEvent) => void): { events: RunEvent[]; done: Promise<unknown> } {
   const events: RunEvent[] = []
   const done = session.run({ type: 'run', tabId, runId, sql }, (event) => {
     events.push(event)
@@ -98,7 +98,7 @@ describe('cancelling a query while its rows are arriving', () => {
 
 describe('cancelling while the rows a change returns are arriving', () => {
   /** Starts a run that is cancelled as soon as rows of it have come: more of them are then still to come. */
-  const cancelledAtItsRows = (runId: string, sql: string): { events: RunEvent[]; done: Promise<void> } => {
+  const cancelledAtItsRows = (runId: string, sql: string): { events: RunEvent[]; done: Promise<unknown> } => {
     let asked = false
     return start('tab', runId, sql, (event) => {
       if (event.type !== 'rows' || asked) return

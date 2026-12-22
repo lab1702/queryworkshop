@@ -1,0 +1,115 @@
+/**
+ * The keys of Query Workshop, as Help > Keyboard Shortcuts lists them. The keys themselves are handled in several
+ * places: the page's commands, the menu, the editor (most of whose keys are Monaco's own), the grid, Object
+ * Explorer and the plans. Whoever changes a key there changes it here too; tests press the ones they can.
+ */
+
+export type ShortcutGroup =
+  | 'Running queries'
+  | 'Editing'
+  | 'Query windows and files'
+  | 'Results'
+  | 'Moving around'
+  | 'Plans'
+
+/** In the order they are shown. */
+export const SHORTCUT_GROUPS: ShortcutGroup[] = [
+  'Running queries',
+  'Editing',
+  'Query windows and files',
+  'Results',
+  'Moving around',
+  'Plans'
+]
+
+export interface Shortcut {
+  group: ShortcutGroup
+  /** What the keys do. */
+  action: string
+  /**
+   * The keys that do it on Windows and Linux: any one of these. Keys pressed together are joined with +, and
+   * those pressed one after the other have a space between them.
+   */
+  keys: string[]
+  /** The keys on a Mac; none when only the menu or the toolbar does it there, and it is not listed. */
+  macKeys: string[]
+}
+
+/** The rows of one group. */
+const group = (name: ShortcutGroup, rows: [action: string, keys: string[], macKeys?: string[]][]): Shortcut[] =>
+  rows.map(([action, keys, macKeys]) => ({ group: name, action, keys, macKeys: macKeys ?? keys }))
+
+export const SHORTCUTS: Shortcut[] = [
+  ...group('Running queries', [
+    ['Execute the selection, or the whole script', ['F5', 'Ctrl+E'], ['F5', 'Cmd+E']],
+    // A Mac keyboard has no Break key.
+    ['Cancel the executing query', ['Alt+Break'], []],
+    ['Display the estimated execution plan', ['Ctrl+L'], ['Cmd+L']],
+    ['Include the actual execution plan', ['Ctrl+M'], ['Cmd+Shift+M']]
+  ]),
+  ...group('Editing', [
+    ['Show suggestions', ['Ctrl+Space'], ['Ctrl+Space', 'Cmd+I']],
+    ['Take the highlighted suggestion', ['Tab']],
+    ['Take a suggestion moved to with the arrow keys', ['Enter']],
+    ['Format SQL', ['Shift+Alt+F', 'Ctrl+K Ctrl+D'], ['Shift+Option+F', 'Cmd+K Cmd+D']],
+    ['Toggle comment', ['Ctrl+/'], ['Cmd+/']],
+    ['Comment lines', ['Ctrl+K Ctrl+C'], ['Cmd+K Cmd+C']],
+    ['Uncomment lines', ['Ctrl+K Ctrl+U'], ['Cmd+K Cmd+U']],
+    ['Find', ['Ctrl+F'], ['Cmd+F']],
+    ['Replace', ['Ctrl+H'], ['Cmd+Option+F']],
+    ['Next match', ['F3'], ['Cmd+G', 'F3']],
+    ['Previous match', ['Shift+F3'], ['Cmd+Shift+G', 'Shift+F3']],
+    ['Go to line', ['Ctrl+G']],
+    ['Undo', ['Ctrl+Z'], ['Cmd+Z']],
+    ['Redo', ['Ctrl+Y', 'Ctrl+Shift+Z'], ['Cmd+Shift+Z']],
+    ['Select all', ['Ctrl+A'], ['Cmd+A']],
+    ['Add the next occurrence to the selection', ['Ctrl+D'], ['Cmd+D']],
+    ['Move lines up or down', ['Alt+Up', 'Alt+Down'], ['Option+Up', 'Option+Down']],
+    ['Delete lines', ['Ctrl+Shift+K'], ['Cmd+Shift+K']],
+    ['All commands of the editor', ['F1']]
+  ]),
+  ...group('Query windows and files', [
+    ['New query', ['Ctrl+N'], ['Cmd+N']],
+    ['Open a script, data file or database', ['Ctrl+O'], ['Cmd+O']],
+    ['Save', ['Ctrl+S'], ['Cmd+S']],
+    ['Save as', ['Ctrl+Shift+S'], ['Cmd+Shift+S']],
+    ['Close the query', ['Ctrl+F4'], ['Cmd+W']],
+    ['Reopen the query closed last', ['Ctrl+Shift+T'], ['Cmd+Shift+T']],
+    ['Next query', ['Ctrl+Tab']],
+    ['Previous query', ['Ctrl+Shift+Tab']],
+    ['On the query tabs: go to another', ['Left', 'Right', 'Home', 'End']],
+    ['On the query tabs: close', ['Delete'], ['Delete', 'Backspace']]
+  ]),
+  ...group('Results', [
+    ['Show or hide the results pane', ['Ctrl+R'], ['Cmd+R']],
+    ['Copy', ['Ctrl+C'], ['Cmd+C']],
+    ['Copy with headers', ['Ctrl+Shift+C'], ['Cmd+Shift+C']],
+    ['Select all', ['Ctrl+A'], ['Cmd+A']],
+    ['View the whole value of a cell', ['Enter']],
+    ['Go to the edge of the grid', ['Ctrl+arrow keys'], ['Cmd+arrow keys']],
+    ['Go to the first or last column', ['Home', 'End']],
+    ['Go to the first or last cell', ['Ctrl+Home', 'Ctrl+End'], ['Cmd+Home', 'Cmd+End']],
+    ['Select more cells', ['Shift+arrow keys']],
+    ['Make a column narrower or wider', ['Alt+Left', 'Alt+Right'], ['Option+Left', 'Option+Right']],
+    ['On the pane’s tabs: go to another', ['Left', 'Right', 'Home', 'End']]
+  ]),
+  ...group('Moving around', [
+    ['Next pane', ['F6']],
+    ['Previous pane', ['Shift+F6']],
+    ['Let Tab leave the editor, or indent again', ['Ctrl+Shift+M']],
+    ['Open the right-click menu', ['Shift+F10', 'Menu'], ['Shift+F10']],
+    ['Filter Object Explorer, when the keyboard is in it', ['Ctrl+F'], ['Cmd+F']],
+    ['In Object Explorer: go to a name', ['Type its first letters']],
+    ['In Object Explorer: open or close a node', ['Enter', 'Right', 'Left']],
+    ['On a splitter: move it', ['Arrow keys', 'Home', 'End']],
+    ['Larger or smaller text in the whole window', ['Ctrl+Plus', 'Ctrl+-'], ['Cmd+Plus', 'Cmd+-']],
+    ['Text at its normal size', ['Ctrl+0'], ['Cmd+0']],
+    ['Full screen', ['F11'], ['Ctrl+Cmd+F']]
+  ]),
+  ...group('Plans', [
+    ['Go to the operator beside, above or below', ['Arrow keys']],
+    ['Go to the first or last operator', ['Home', 'End']],
+    ['Zoom in or out', ['Ctrl+mouse wheel'], ['Cmd+mouse wheel']],
+    ['Move the plan', ['Drag its background']]
+  ])
+]

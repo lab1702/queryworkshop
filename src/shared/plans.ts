@@ -99,9 +99,13 @@ function body(statement: string): string {
       let depth = 1
       let i = 2
       while (i < trimmed.length && depth > 0) {
-        if (trimmed.startsWith('/*', i)) (depth++, (i += 2))
-        else if (trimmed.startsWith('*/', i)) (depth--, (i += 2))
-        else i++
+        if (trimmed.startsWith('/*', i)) {
+          depth++
+          i += 2
+        } else if (trimmed.startsWith('*/', i)) {
+          depth--
+          i += 2
+        } else i++
       }
       rest = trimmed.slice(i)
     } else return trimmed
@@ -353,4 +357,11 @@ export function formatSeconds(seconds: number): string {
 /** The time spent in all operators of a plan together, which the shares are of. */
 export function operatorSeconds(root: PlanNode): number {
   return (root.seconds ?? 0) + root.children.reduce((sum, child) => sum + operatorSeconds(child), 0)
+}
+
+/** The operator that took the most time, the first of them when several did. Null for a plan without times. */
+export function slowestOperator(nodes: PlacedNode[]): PlacedNode | null {
+  let slowest: PlacedNode | null = null
+  for (const placed of nodes) if ((placed.node.seconds ?? 0) > (slowest?.node.seconds ?? 0)) slowest = placed
+  return slowest
 }

@@ -8,7 +8,7 @@ const { join } = require('node:path')
 
 const SIZE = 1024
 app.disableHardwareAcceleration()
-app.whenReady().then(async () => {
+void app.whenReady().then(async () => {
   const window = new BrowserWindow({
     width: SIZE,
     height: SIZE,

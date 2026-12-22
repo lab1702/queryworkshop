@@ -1,0 +1,119 @@
+/** Sending the rows of a result to the window as they come. */
+import { ResultReturnType } from '@duckdb/node-api'
+import type { DuckDBResult } from '@duckdb/node-api'
+import type { CellValue, ColumnInfo, ResultSource } from '../shared/protocol'
+import { cellConverter } from './cells'
+import { NUMERIC_TYPES, numberShape, typeLabel } from './columnTypes'
+import type { ActiveRun, ScriptRun } from './runs'
+import { plural } from './text'
+import { hasInstant } from './zonedCells'
+import type { ZonedCells } from './zonedCells'
+
+/** How the sending of one result ended: whole, cut off at the row limit, or left where a cancel found it. */
+export type ResultOutcome = 'whole' | 'cutOff' | 'left'
+
+/** What is known of a result beside its rows. */
+export interface ResultFacts {
+  source?: ResultSource
+  /** The time zone of the connection, for a result with a TIMESTAMPTZ in it. */
+  zone: string | null
+  /** Whether it has rows to show, and not only a count. */
+  query: boolean
+  /** Whether the statement changes data, and has done so by now. */
+  changing: boolean
+}
+
+/** Sends one result, of `rowLimit` rows at most, and resolves to how that ended. */
+export async function sendResult(
+  result: DuckDBResult,
+  { request: { tabId, runId }, run, emit, info, nextResultId: resultId }: ScriptRun,
+  { source, zone, query, changing }: ResultFacts,
+  zonedCells: ZonedCells,
+  rowLimit: number
+): Promise<ResultOutcome> {
+  const scope = { tabId, runId }
+  if (!query) {
+    if (result.returnType === ResultReturnType.CHANGED_ROWS) info(`(${plural(result.rowsChanged, 'row')} affected)`)
+    return 'whole'
+  }
+
+  const names = result.columnNames()
+  const types = result.columnTypes()
+  const columns: ColumnInfo[] = names.map((name, i) => ({
+    name,
+    // A named type such as JSON says VARCHAR of itself, also inside another; its name is what the user wrote.
+    type: typeLabel(types[i]),
+    align: NUMERIC_TYPES.has(types[i].typeId) ? 'right' : 'left',
+    numbers: numberShape(types[i])
+  }))
+  emit({ ...scope, type: 'resultStart', resultId, columns, source })
+  const instants = types.map(hasInstant)
+  const zoned = instants.includes(true)
+
+  let rowCount = 0
+  let truncated = false
+  // Whether DuckDB had no more rows to give. Not so after a cancel or an error part of the way.
+  let complete = false
+  // Set where a cancel stopped the rows of a change that it could no longer stop.
+  let left = false
+  try {
+    while (!truncated) {
+      if (run.cancelled) {
+        // There may have been more rows. For a query that is all a cancel can have stopped, and it did.
+        // A statement that changes data has made its whole change before it hands over the first row
+        // of it, and closing its result commits that: the statement was not stopped, and the script
+        // is only if more of it was still to run. Called cancelled, the change might be made twice.
+        if (changing) left = true
+        else run.stopped = true
+        break
+      }
+      const chunk = await result.fetchChunk()
+      if (!chunk || chunk.rowCount === 0) {
+        complete = true
+        break
+      }
+      // Without a zone to go by they are written in UTC, which says so of itself.
+      let rows = zoned ? await zonedCells.rows(chunk, types, instants, zone ?? 'UTC') : (chunk.convertRows(cellConverter) as CellValue[][])
+      const room = rowLimit - rowCount
+      if (rows.length > room) {
+        rows = rows.slice(0, room)
+        truncated = true
+      }
+      if (rows.length > 0) {
+        rowCount += rows.length
+        emit({ ...scope, type: 'rows', resultId, rows })
+      }
+    }
+  } finally {
+    const partial = !complete && !truncated
+    emit({ ...scope, type: 'resultEnd', resultId, rowCount, truncated, ...(partial ? { partial } : {}) })
+  }
+  if (left) return 'left'
+  if (run.stopped) return 'whole'
+  info(
+    truncated
+      ? `(first ${plural(rowCount, 'row')} shown; the result was cut off at the row limit)`
+      : `(${plural(rowCount, 'row')})`
+  )
+  return truncated ? 'cutOff' : 'whole'
+}
+
+/**
+ * Reads the rows a statement still has to give after its result was cut off at the row limit, and keeps none,
+ * where it must run to its end: see `droppable`. Left to closing the result, that would be done on this
+ * thread, where nothing else, a cancel least of all, can happen meanwhile. Resolves to how the result ended:
+ * a cancel ends this as it ends `sendResult`.
+ */
+export async function readRest(result: DuckDBResult, run: ActiveRun, changing: boolean): Promise<ResultOutcome> {
+  for (;;) {
+    if (run.cancelled) {
+      if (changing) return 'left'
+      run.stopped = true
+      return 'whole'
+    }
+    // One that is not streamed, as that of an EXECUTE or an INSERT ... RETURNING is not, has run to its end.
+    if (!result.isStreaming) return 'cutOff'
+    const chunk = await result.fetchChunk()
+    if (!chunk || chunk.rowCount === 0) return 'cutOff'
+  }
+}

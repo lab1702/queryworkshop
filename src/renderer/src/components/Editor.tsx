@@ -4,15 +4,20 @@ import * as monaco from 'monaco-editor/editor/editor.api.js'
 import 'monaco-editor/features/register.all.js'
 import 'monaco-editor/languages/definitions/sql/register.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
-import { complete } from '../../../shared/completion'
-import type { CompletionKind } from '../../../shared/completion'
-import type { CatalogDatabase, FormatResult, PieceLine, ScriptPlace, Vocabulary } from '../../../shared/protocol'
+import { complete, enterTakes, offeredUnasked } from '../../../shared/completion'
+import type { Completion, CompletionKind } from '../../../shared/completion'
+import type { AppCommand, CatalogDatabase, FormatResult, PieceLine, ScriptPlace, Vocabulary } from '../../../shared/protocol'
 import { scanSql } from '../../../shared/tokens'
 import { EDIT_EVENT, SELECT_ALL_EVENT } from '../keys'
-import type { EditCommand } from '../keys'
+import type { EditCommand, EditorCommand } from '../keys'
 import { placeNow } from '../places'
-import { keepUnkeptSql, loadSql, saveSql, stageSql, unstageSql } from '../state'
-import { currentTheme, editorTheme, onForcedColorsChange, onThemeChange } from '../theme'
+import { keepUnkeptSql, loadSql, saveSql, stageSql, unstageSql } from '../state/storage'
+import { suggestionKeys } from '../suggestionKeys'
+import { duckdbLanguage } from '../sqlLanguage'
+import { changeBetween } from '../textChange'
+import type { TextChange } from '../textChange'
+import { acceptTextDrops } from '../textDrops'
+import { EDITOR_COLOURS, currentTheme, editorTheme, onForcedColorsChange, onThemeChange } from '../theme'
 
 self.MonacoEnvironment = {
   getWorker: () => new EditorWorker()
@@ -24,6 +29,12 @@ export interface RunText {
   pieces?: PieceLine[]
   /** The whole script it is from. */
   script?: string
+  /**
+   * Set, with nothing to run, where nothing is selected because a reload of the script's file let go of what was: see
+   * `EditorHandle.replaceText`. The user may not have seen that, and F5 would run all of the script in place of the part
+   * they had selected. Said once: F5 again, or any move of the cursor, runs as usual.
+   */
+  unselected?: true
 }
 
 export interface EditorHandle {
@@ -38,6 +49,8 @@ export interface EditorHandle {
    */
   format(): void
   focus(): void
+  /** Does what the Edit or View menu asks for, in the script, which gets the keyboard first. */
+  command(id: EditorCommand): void
   /**
    * Puts the cursor at a place in the script, for the user to go on from. `script` is the text the place
    * was in, where that is known: the text may have changed since.
@@ -57,9 +70,27 @@ export interface EditorHandle {
    * opened. Does nothing, and returns false, for a tab with unsaved changes.
    */
   reload(tabId: string, text: string): boolean
+  /**
+   * Puts a newer text of the tab's file in, as one edit that Undo takes back, and with the cursor
+   * and what is in view where they were. The tab has no unsaved changes then, and has them again
+   * once it is undone. Does nothing for a tab with unsaved changes, nor for one with text selected
+   * that the new text would change, as F5 would then run what the user did not select, unless
+   * `force` says that the user chose the file's text over them: then such a selection is let go,
+   * to a cursor, and the next F5 runs nothing but says so (`RunText.unselected`).
+   * `undone` is told when Undo takes the tab back to before the new text (true), and Redo forward
+   * to it again (false).
+   */
+  replaceText(tabId: string, text: string, force?: boolean, undone?: (back: boolean) => void): Replacement
   /** Keeps every tab's text for the next launch now, without waiting for a pause in typing. */
   flushSaves(): void
 }
+
+/**
+ * What came of `replaceText`: the text was put in, also where that let go of a selection over what changed
+ * ('unselected'), or it was not, as the tab has unsaved changes (or is not one of the editor's), or as text selected in
+ * it would change.
+ */
+export type Replacement = 'replaced' | 'unselected' | 'changed' | 'selected'
 
 interface Props {
   ref: Ref<EditorHandle>
@@ -79,6 +110,10 @@ interface Props {
   onDirty(tabId: string, dirty: boolean): void
   /** Called when Tab starts or stops moving the keyboard out of the editor, which Ctrl+Shift+M switches. */
   onTabMovesFocus?(on: boolean): void
+  /** Runs the script as F5 does, for Execute on the right-click menu and in the command palette. */
+  onExecute?(): void
+  /** Does another of the app's commands, for those of `PALETTE_COMMANDS`, which the command palette then has as well. */
+  onAppCommand?(command: AppCommand): void
 }
 
 const SUGGESTION_KINDS: Record<CompletionKind, monaco.languages.CompletionItemKind> = {
@@ -99,6 +134,29 @@ const TEXT_INPUT = '.native-edit-context, .ime-text-area, .inputarea'
 
 /** Format SQL as a command of the editor's, for a key chord to be bound to. */
 const FORMAT_COMMAND = 'queryworkshop.format'
+
+/** The app's commands the command palette (F1) has besides Execute, as its menus call them. */
+const PALETTE_COMMANDS: [AppCommand, string][] = [
+  ['cancel', 'Cancel Executing Query'],
+  ['estimatedPlan', 'Display Estimated Execution Plan'],
+  ['toggleActualPlan', 'Include Actual Execution Plan'],
+  ['newQuery', 'New Query'],
+  ['openFile', 'Open…'],
+  ['saveFile', 'Save'],
+  ['saveFileAs', 'Save As…'],
+  ['saveResults', 'Save Results As…'],
+  ['toggleResults', 'Results Pane'],
+  ['openDatabase', 'Open Database…']
+]
+
+/** Monaco's own commands for those of the menus. */
+const EDITOR_COMMANDS: Record<EditorCommand, string> = {
+  find: 'actions.find',
+  replace: 'editor.action.startFindReplaceAction',
+  goToLine: 'editor.action.gotoLine',
+  toggleComment: 'editor.action.commentLine',
+  toggleTabFocus: 'editor.action.toggleTabFocusMode'
+}
 
 function modelUri(tabId: string): monaco.Uri {
   return monaco.Uri.parse(`inmemory://query/${tabId}.sql`)
@@ -242,6 +300,70 @@ export function formatTarget<T extends monaco.IRange>(selections: readonly T[]):
   return selections.filter((selection) => !empty(selection) || between(selection.startLineNumber))
 }
 
+/** What makes `text` the model's: the change, in lines ended by a line feed alone, and the line ends it gives the model. */
+interface Into {
+  change: TextChange | null
+  lines: string
+  eol: string
+}
+
+function changeInto(model: monaco.editor.ITextModel, text: string): Into {
+  // Monaco finds the line ends, and evens out a file that mixes them, as it does for a tab that is opened.
+  const read = monaco.editor.createModel(text, 'plaintext')
+  const lines = read.getValue(LF)
+  const eol = read.getLineCount() > 1 ? read.getEOL() : model.getEOL()
+  read.dispose()
+  return { change: changeBetween(model.getValue(LF), lines), lines, eol }
+}
+
+/**
+ * Makes the text `changeInto` was given the model's in one step of Undo, by an edit of no more than what differs, so that
+ * what is marked and selected elsewhere in it stays. Its line ends become the text's own.
+ */
+function editInto(model: monaco.editor.ITextModel, { change, lines, eol }: Into): void {
+  model.pushStackElement()
+  if (eol !== model.getEOL()) {
+    // Monaco keeps where an edit was by characters, counted in the line ends of the moment, and Undo and Redo count them
+    // in the line ends they find. So the whole text is replaced while its lines end in CRLF, which counts the most,
+    // with the line ends changed in the same step: whichever way Undo and Redo go they then reach the end of the text,
+    // as Monaco takes a place past it for the end. A step of its own for the line ends would let a save between the
+    // two write a mix of the texts.
+    const crlf = eol === '\r\n'
+    if (crlf) model.pushEOL(monaco.editor.EndOfLineSequence.CRLF)
+    model.pushEditOperations(null, [{ range: model.getFullModelRange(), text: lines.replaceAll('\n', model.getEOL()) }], () => null)
+    if (!crlf) model.pushEOL(monaco.editor.EndOfLineSequence.LF)
+    model.pushStackElement()
+    return
+  }
+  if (!change) return
+  const range = new monaco.Range(change.start.line, change.start.column, change.end.line, change.end.column)
+  model.pushEditOperations(null, [{ range, text: change.text }], () => null)
+  model.pushStackElement()
+}
+
+/** Whether a selection that holds text reaches a change, or only touches its edge: what it holds may be another text then. */
+function touches(selection: monaco.Selection, { start, end }: TextChange): boolean {
+  if (selection.isEmpty()) return false
+  const before = selection.getEndPosition().isBefore(new monaco.Position(start.line, start.column))
+  const after = new monaco.Position(end.line, end.column).isBefore(selection.getStartPosition())
+  return !before && !after
+}
+
+/** Where a place in the text before a change is after it, for one outside it; null for one inside it. */
+function across(change: TextChange | null, place: monaco.IPosition): monaco.Position | null {
+  const at = monaco.Position.lift(place)
+  if (!change) return at
+  const { start, end, text } = change
+  if (at.isBeforeOrEqual(new monaco.Position(start.line, start.column))) return at
+  if (at.isBefore(new monaco.Position(end.line, end.column))) return null
+  const added = text.split('\n')
+  const line = start.line + added.length - 1
+  const column = (added.length === 1 ? start.column : 1) + added[added.length - 1].length
+  return at.lineNumber === end.line
+    ? new monaco.Position(line, column + at.column - end.column)
+    : new monaco.Position(at.lineNumber + line - end.line, at.column)
+}
+
 /** One Monaco editor showing the active tab; each tab keeps its own model and scroll position. */
 export function Editor(props: Props) {
   const { ref, tabIds, activeId, formatSql, onFormatted, catalog, database, vocabulary } = props
@@ -249,11 +371,15 @@ export function Editor(props: Props) {
   dirtyRef.current = { startsDirty: props.startsDirty, onDirty: props.onDirty }
   const tabFocusRef = useRef(props.onTabMovesFocus)
   tabFocusRef.current = props.onTabMovesFocus
+  const commandRef = useRef({ onExecute: props.onExecute, onAppCommand: props.onAppCommand })
+  commandRef.current = { onExecute: props.onExecute, onAppCommand: props.onAppCommand }
   /**
    * Per tab, the version of the text that was last saved. Undoing back to that
    * version makes the tab clean again. -1 for text that was never saved as it is.
    */
   const savedVersions = useRef(new Map<string, number>())
+  /** The tabs whose selection a reload let go of, until the cursor moves or F5 has said so: see `RunText.unselected`. */
+  const unselected = useRef(new Set<string>())
   const reportDirty = (tabId: string, model: monaco.editor.ITextModel): void =>
     dirtyRef.current.onDirty(tabId, model.getAlternativeVersionId() !== savedVersions.current.get(tabId))
   const completionRef = useRef({ catalog, database, vocabulary })
@@ -277,6 +403,35 @@ export function Editor(props: Props) {
     saves.clear()
     keepUnkept()
   }
+  /** A tab's model, made from its kept text on first use. */
+  const modelOf = (tabId: string): monaco.editor.ITextModel => {
+    const existing = monaco.editor.getModel(modelUri(tabId))
+    if (existing) return existing
+    const created = monaco.editor.createModel(loadSql(tabId), 'sql', modelUri(tabId))
+    unstageSql(tabId)
+    savedVersions.current.set(tabId, dirtyRef.current.startsDirty(tabId) ? -1 : created.getAlternativeVersionId())
+    created.onDidChangeContent(() => {
+      reportDirty(tabId, created)
+      const saves = pendingSaves.current
+      clearTimeout(saves.get(tabId))
+      saves.set(
+        tabId,
+        window.setTimeout(() => {
+          saves.delete(tabId)
+          if (!created.isDisposed()) saveSql(tabId, created.getValue())
+        }, SAVE_DELAY_MS)
+      )
+    })
+    return created
+  }
+  /** Keeps a tab's text for the next launch now, as what its file holds. */
+  const keepAsSaved = (tabId: string, model: monaco.editor.ITextModel): void => {
+    savedVersions.current.set(tabId, model.getAlternativeVersionId())
+    reportDirty(tabId, model)
+    clearTimeout(pendingSaves.current.get(tabId))
+    pendingSaves.current.delete(tabId)
+    saveSql(tabId, model.getValue())
+  }
   const format = (): void => {
     const editor = editorRef.current
     if (!editor) return
@@ -296,11 +451,21 @@ export function Editor(props: Props) {
     getRunText() {
       const editor = editorRef.current
       const model = editor?.getModel()
-      return editor && model ? { ...selectedText(model, editor.getSelections() ?? []), script: model.getValue() } : { sql: '' }
+      if (!editor || !model) return { sql: '' }
+      const run = { ...selectedText(model, editor.getSelections() ?? []), script: model.getValue() }
+      const tabId = shownTab.current
+      if (tabId === null || !unselected.current.delete(tabId) || run.pieces) return run
+      return { sql: '', unselected: true }
     },
     format,
     focus() {
       editorRef.current?.focus()
+    },
+    command(id) {
+      const editor = editorRef.current
+      if (!editor) return
+      editor.focus()
+      editor.trigger('menu', EDITOR_COMMANDS[id], null)
     },
     goTo(place, script) {
       const editor = editorRef.current
@@ -339,17 +504,95 @@ export function Editor(props: Props) {
       }
       if (model.getAlternativeVersionId() !== savedVersions.current.get(tabId)) return false
       if (model.getValue() !== text) model.setValue(text)
-      savedVersions.current.set(tabId, model.getAlternativeVersionId())
-      reportDirty(tabId, model)
-      clearTimeout(pendingSaves.current.get(tabId))
-      pendingSaves.current.delete(tabId)
-      saveSql(tabId, text)
+      keepAsSaved(tabId, model)
       return true
+    },
+    replaceText(tabId, text, force = false, undone) {
+      if (!tabIds.includes(tabId)) return 'changed'
+      const model = modelOf(tabId)
+      if (!force && model.getAlternativeVersionId() !== savedVersions.current.get(tabId)) return 'changed'
+      const editor = editorRef.current
+      const shown = editor !== null && editor.getModel() === model
+      const kept = shown ? undefined : viewStates.current.get(tabId)
+      const selections = shown
+        ? (editor.getSelections() ?? [])
+        : (kept?.cursorState ?? []).map(({ selectionStart, position }) => monaco.Selection.fromPositions(selectionStart, position))
+      const edit = changeInto(model, text)
+      const { change } = edit
+      if (!force && change && selections.some((selection) => touches(selection, change))) return 'selected'
+      const before = model.getValue()
+      const was = model.getAlternativeVersionId()
+      /** Where a place in the old text is in the new one, by its line where it is in what changed. */
+      const now = ({ lineNumber, column }: monaco.IPosition): monaco.Position => {
+        const place = placeNow({ line: lineNumber, column }, before, model.getValue())
+        return model.validatePosition({ lineNumber: place.line, column: place.column })
+      }
+      /**
+       * Where a selection is in the new text. One that holds text that did not change holds the same text; one that
+       * held text that did is let go, as it would hold another, so that F5 does not run what was not selected.
+       */
+      const moved = (selection: monaco.Selection): monaco.Selection => {
+        const start = across(change, selection.getSelectionStart())
+        const end = across(change, selection.getPosition())
+        if (selection.isEmpty() || !start || !end || (change && touches(selection, change))) {
+          const at = end ? model.validatePosition(end) : now(selection.getPosition())
+          return monaco.Selection.fromPositions(at, at)
+        }
+        return monaco.Selection.fromPositions(model.validatePosition(start), model.validatePosition(end))
+      }
+      if (shown) {
+        const top = editor.getVisibleRanges()[0]?.startLineNumber ?? 1
+        const inLine = editor.getScrollTop() - editor.getTopForLineNumber(top)
+        editInto(model, edit)
+        if (selections.length > 0) editor.setSelections(selections.map(moved))
+        const line = now({ lineNumber: top, column: 1 }).lineNumber
+        editor.setScrollTop(editor.getTopForLineNumber(line) + inLine, monaco.editor.ScrollType.Immediate)
+      } else {
+        editInto(model, edit)
+        if (kept) {
+          viewStates.current.set(tabId, {
+            ...kept,
+            cursorState: selections.map(moved).map((selection) => ({
+              inSelectionMode: !selection.isEmpty(),
+              selectionStart: selection.getSelectionStart(),
+              position: selection.getPosition()
+            })),
+            viewState: { ...kept.viewState, firstPosition: now(kept.viewState.firstPosition) }
+          })
+        }
+      }
+      keepAsSaved(tabId, model)
+      // Only once the text and the cursor are in place, as putting them there moves the cursor too.
+      const letGo = change !== null && selections.some((selection) => touches(selection, change))
+      if (letGo) unselected.current.add(tabId)
+      const after = model.getAlternativeVersionId()
+      if (undone && after !== was) {
+        // Undo of the new text gives the version from before it again, and Redo the one after it. Once the text
+        // from before it is typed in, the new one cannot come back.
+        let back = false
+        const listening = model.onDidChangeContent(({ isUndoing, isRedoing, isEolChange }) => {
+          const version = model.getAlternativeVersionId()
+          if (back && version === after) {
+            back = false
+            undone(false)
+          } else if (!back && isUndoing && version === was) {
+            back = true
+            undone(true)
+          } else if (back && !isUndoing && !isRedoing && !isEolChange) {
+            listening.dispose()
+          }
+        })
+      }
+      return letGo ? 'unselected' : 'replaced'
     },
     flushSaves
   }))
 
   useEffect(() => {
+    const mac = window.queryWorkshop.platform === 'darwin'
+    for (const theme of ['light', 'dark'] as const) {
+      monaco.editor.defineTheme(editorTheme(theme, false), { ...EDITOR_COLOURS[theme], inherit: true })
+    }
     const editor = monaco.editor.create(hostRef.current!, {
       model: null,
       language: 'sql',
@@ -362,9 +605,14 @@ export function Editor(props: Props) {
       renderLineHighlight: 'line',
       // Suggestions come from the catalog, not from words that happen to be in the script.
       wordBasedSuggestions: 'off',
-      // Enter always starts a new line; Tab takes a suggestion. A short alias at the
-      // end of a line ("FROM orders o") would otherwise turn into whatever matched it.
+      // Tab takes a suggestion, and Enter starts a new line: a short alias at the end of a line
+      // ("FROM orders ord") would otherwise turn into whatever matched it. Only once the user has
+      // gone to a suggestion with the arrow keys does Enter take it: see suggestionKeys.
       acceptSuggestionOnEnter: 'off',
+      // The app does this itself: see acceptTextDrops.
+      dropIntoEditor: { enabled: false },
+      // Read out as the keyboard comes here. Tab is the editor's, so the ways out are told.
+      ariaLabel: `Query text. Press ${mac ? 'Control' : 'Ctrl'}+Shift+M to make Tab move out of the editor, or F6 to go to the next pane.`,
       // U+2028 and U+2029 are kept as the characters they are, as the file and the engine keep
       // them. Monaco would otherwise offer to remove them all, from string literals too, in a
       // dialog that names the editor's own model and not the file.
@@ -372,6 +620,11 @@ export function Editor(props: Props) {
       fixedOverflowWidgets: true
     })
     editorRef.current = editor
+    // The user has seen where the cursor is once they move it, or anything else does but the text it is in.
+    editor.onDidChangeCursorSelection(({ source }) => {
+      const tabId = shownTab.current
+      if (tabId !== null && source !== 'modelChange' && source !== 'restoreState') unselected.current.delete(tabId)
+    })
     // Nothing in the editor shows that Tab now leaves it, so the window is told and can say so.
     editor.onDidChangeConfiguration((event) => {
       const option = monaco.editor.EditorOption.tabFocusMode
@@ -384,6 +637,15 @@ export function Editor(props: Props) {
       formatSql: (sql, pieces) => formatRef.current.formatSql(sql, pieces),
       onFormatted: (outcome) => formatRef.current.onFormatted(outcome)
     }
+    // What the list that is open was made of, and where the word it is for starts, for whether Enter takes from it.
+    let offered: { completion: Completion; model: monaco.editor.ITextModel; from: number } | null = null
+    const suggesting = suggestionKeys(editor, mac, () => {
+      const model = editor.getModel()
+      const position = editor.getPosition()
+      if (!offered || offered.model !== model || !model || !position) return false
+      const typed = model.getValueInRange(monaco.Range.fromPositions(model.getPositionAt(offered.from), position))
+      return enterTakes(offered.completion, typed)
+    })
     const completion = monaco.languages.registerCompletionItemProvider('sql', {
       triggerCharacters: ['.'],
       provideCompletionItems(model, position) {
@@ -397,9 +659,11 @@ export function Editor(props: Props) {
         // "Name" the column above "nan" the function when "na" is typed.
         const typed = text.slice(result.from, offset)
         const lower = typed === typed.toLowerCase()
+        const items = suggesting.asked() ? result.items : offeredUnasked(result, typed)
+        offered = { completion: { ...result, items }, model, from: result.from }
         const range = monaco.Range.fromPositions(model.getPositionAt(result.from), model.getPositionAt(result.to))
         return {
-          suggestions: result.items.map((item) => ({
+          suggestions: items.map((item) => ({
             label: item.label,
             kind: SUGGESTION_KINDS[item.kind],
             insertText: item.insertText,
@@ -413,8 +677,11 @@ export function Editor(props: Props) {
         }
       }
     })
-    const formatters = [
+    const formatters: monaco.IDisposable[] = [
+      suggesting,
       completion,
+      // In place of the SQL Monaco comes with, which knows the words of SQL Server.
+      monaco.languages.setMonarchTokensProvider('sql', duckdbLanguage),
       monaco.languages.registerDocumentFormattingEditProvider('sql', {
         displayName: 'DuckDB',
         provideDocumentFormattingEdits: (model, _options, token) =>
@@ -442,13 +709,36 @@ export function Editor(props: Props) {
     // Monaco's key for letting Tab leave the editor is Ctrl+M on Windows and Linux, which
     // here is Include Actual Execution Plan. It gets the key Monaco gives it on macOS,
     // Ctrl+Shift+M, so the keyboard alone can still reach the rest of the window.
-    if (window.queryWorkshop.platform !== 'darwin') {
+    if (!mac) {
       formatters.push(
         monaco.editor.addKeybindingRule({
           keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyM,
           command: 'editor.action.toggleTabFocusMode'
         })
       )
+    }
+
+    // Execute in the command palette among the app's other commands, and at the top of the right-click menu by the name
+    // it has there. The key is the page's, which runs what it is pressed for before the editor hears of it: said here,
+    // it is shown beside both. Both are the one action, as Monaco shows a key beside one action only.
+    if (commandRef.current.onExecute) {
+      const run = (): void => commandRef.current.onExecute?.()
+      const keybindings = [monaco.KeyCode.F5]
+      formatters.push(editor.addAction({ id: 'queryworkshop.execute', label: 'Query Workshop: Execute', keybindings, run }))
+      // The menu's item, under the id Monaco gave the action, whose key it then shows. An action of Monaco's as a
+      // whole, which its command palette does not have, or Execute would be there twice.
+      const id = editor.getAction('queryworkshop.execute')?.id
+      if (id !== undefined) {
+        formatters.push(
+          monaco.editor.addEditorAction({ id, label: 'Execute', contextMenuGroupId: 'navigation', contextMenuOrder: 0, run })
+        )
+      }
+    }
+    if (commandRef.current.onAppCommand) {
+      for (const [command, label] of PALETTE_COMMANDS) {
+        const run = (): void => commandRef.current.onAppCommand?.(command)
+        formatters.push(editor.addAction({ id: `queryworkshop.${command}`, label: `Query Workshop: ${label}`, run }))
+      }
     }
 
     // Edit > Select All: the browser's own does not reach the editor's text. Only when the text has
@@ -479,6 +769,7 @@ export function Editor(props: Props) {
     const host = hostRef.current!
     host.addEventListener(SELECT_ALL_EVENT, onSelectAll)
     host.addEventListener(EDIT_EVENT, onEdit)
+    const stopDrops = acceptTextDrops(editor, host, TEXT_INPUT)
 
     window.addEventListener('beforeunload', flushSaves)
     // Monaco has one theme for all its editors, so it is set as a whole when the window's changes,
@@ -489,6 +780,7 @@ export function Editor(props: Props) {
     return () => {
       stopTheme()
       stopForced()
+      stopDrops()
       host.removeEventListener(SELECT_ALL_EVENT, onSelectAll)
       host.removeEventListener(EDIT_EVENT, onEdit)
       window.removeEventListener('beforeunload', flushSaves)
@@ -507,26 +799,7 @@ export function Editor(props: Props) {
     if (!editor) return
     if (shownTab.current) viewStates.current.set(shownTab.current, editor.saveViewState())
 
-    let model = monaco.editor.getModel(modelUri(activeId))
-    if (!model) {
-      model = monaco.editor.createModel(loadSql(activeId), 'sql', modelUri(activeId))
-      unstageSql(activeId)
-      const created = model
-      savedVersions.current.set(activeId, dirtyRef.current.startsDirty(activeId) ? -1 : created.getAlternativeVersionId())
-      created.onDidChangeContent(() => {
-        reportDirty(activeId, created)
-        const saves = pendingSaves.current
-        clearTimeout(saves.get(activeId))
-        saves.set(
-          activeId,
-          window.setTimeout(() => {
-            saves.delete(activeId)
-            if (!created.isDisposed()) saveSql(activeId, created.getValue())
-          }, SAVE_DELAY_MS)
-        )
-      })
-    }
-    editor.setModel(model)
+    editor.setModel(modelOf(activeId))
     const viewState = viewStates.current.get(activeId)
     if (viewState) editor.restoreViewState(viewState)
     shownTab.current = activeId

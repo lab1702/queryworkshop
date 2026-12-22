@@ -2,8 +2,9 @@
 /// <reference path="../src/renderer/src/env.d.ts" />
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_ROW_LIMIT, EngineSession } from '../src/engine/session'
-import { initialState, reducer } from '../src/renderer/src/state'
-import type { QueryTab } from '../src/renderer/src/state'
+import { reducer } from '../src/renderer/src/state/reducer'
+import { initialState } from '../src/renderer/src/state/storage'
+import type { QueryTab } from '../src/renderer/src/state/model'
 import type { CellValue } from '../src/shared/protocol'
 
 let session: EngineSession | undefined

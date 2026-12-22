@@ -314,8 +314,8 @@ describe('script files', () => {
     await type('-- mine')
     await expect.poll(activeTitle).toBe('shared.sql*')
 
-    // 1 is Cancel.
-    await answer(1)
+    // 2 is Cancel, and 1 is Reload from Disk.
+    await answer(2)
     await page.keyboard.press('ControlOrMeta+S')
     await expect.poll(asked).toBe(1)
     expect(readFileSync(file('shared.sql'), 'utf8')).toBe('select 5; -- theirs\n')
@@ -329,7 +329,7 @@ describe('script files', () => {
     expect(await asked()).toBe(1)
 
     // The file is now as this window left it, so the next save does not ask.
-    await answer(1)
+    await answer(2)
     await type('\n-- more')
     await page.keyboard.press('ControlOrMeta+S')
     await expect.poll(() => readFileSync(file('shared.sql'), 'utf8')).toBe('select 5;\n-- mine\n-- more')
@@ -347,7 +347,7 @@ describe('script files', () => {
     expect(await editorText()).not.toContain('-- mine')
 
     // What is shown is what the file holds, so saving a change to it does not ask.
-    await answer(1)
+    await answer(2)
     await type('-- after')
     await page.keyboard.press('ControlOrMeta+S')
     await expect.poll(() => readFileSync(file('shared.sql'), 'utf8')).toBe('select 77 as theirs;\n-- after')
@@ -365,7 +365,7 @@ describe('script files', () => {
     await expect.poll(editorText).toContain('-- unsaved')
     expect(await editorText()).not.toContain('select 88')
 
-    await answer(1)
+    await answer(2)
     await page.keyboard.press('ControlOrMeta+S')
     await expect.poll(asked).toBe(1)
     expect(readFileSync(file('shared.sql'), 'utf8')).toBe('select 88 as theirs;\n')
@@ -390,6 +390,41 @@ describe('script files', () => {
     await page.keyboard.press('ControlOrMeta+S')
     await expect.poll(activeTitle).toBe('kept.sql')
     expect(readFileSync(file('kept.sql'), 'utf8')).toBe('select 41 as kept;')
+  })
+
+  it('keeps its text when its file is found empty after a restart, says so, and asks when it is saved', async () => {
+    await expect.poll(activeTitle).toBe('kept.sql')
+    await closeForRelaunch(app)
+    // As a program that writes the file again leaves it for a moment.
+    writeFileSync(file('kept.sql'), '')
+    await launch()
+    await status('"kept.sql" was emptied outside Query Workshop. Its query window keeps its text. Saving asks which text to keep.')
+    await expect.poll(editorText).toContain('select 41 as kept;')
+    expect(await activeTitle()).toBe('kept.sql')
+
+    // 2 is Cancel.
+    await answer(2)
+    await page.keyboard.press('ControlOrMeta+S')
+    await expect.poll(asked).toBe(1)
+    expect(readFileSync(file('kept.sql'), 'utf8')).toBe('')
+    await expect.poll(editorText).toContain('select 41 as kept;')
+  })
+
+  it('says beside a file found empty after a restart that another one is not UTF-8', async () => {
+    writeFileSync(file('latin.sql'), 'select 1;\n')
+    await pick(file('latin.sql'))
+    await page.keyboard.press('ControlOrMeta+O')
+    await expect.poll(activeTitle).toBe('latin.sql')
+    await expectKept('select 1;')
+    await closeForRelaunch(app)
+    writeFileSync(file('latin.sql'), Buffer.from("select 'caf\u00e9';\n", 'latin1'))
+    writeFileSync(file('kept.sql'), '')
+    await launch()
+    await expect.poll(editorText).toContain("select 'café';")
+    await status(
+      '"kept.sql" was emptied outside Query Workshop. Its query window keeps its text. Saving asks which text to keep. ' +
+        '"latin.sql" is not UTF-8. It was read as Windows-1252 and will be saved as UTF-8.'
+    )
   })
 })
 
@@ -430,7 +465,7 @@ describe('the engine stopping', () => {
     await app.evaluate(({ app }) => {
       process.kill(app.getAppMetrics().find((metric) => metric.name === 'Query Workshop Engine')!.pid)
     })
-    await page.getByTestId('messages').filter({ hasText: 'The database engine stopped unexpectedly.' }).waitFor()
+    await page.getByTestId('messages').filter({ hasText: /The database engine stopped unexpectedly \(.+\)\. Run a query/ }).waitFor()
     expect(await page.getByTestId('messages').innerText()).not.toContain('transaction')
     await page.locator('.doc-tabs [role="tab"]', { hasText: title }).click()
     await page.getByTestId('messages').filter({ hasText: 'The transaction that was open in this query window was rolled back.' }).waitFor()

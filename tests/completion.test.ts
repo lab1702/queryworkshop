@@ -79,7 +79,8 @@ describe('where a table is expected', () => {
     expect(of('function')).toContain('read_csv')
     expect(of('function')).not.toContain('lower')
     expect(of('column')).toEqual([])
-    expect(of('keyword')).toEqual([])
+    // Of the keywords only LATERAL, which can come before a subquery here.
+    expect(of('keyword')).toEqual(['LATERAL'])
   })
 
   it('does so after JOIN, INTO, UPDATE, DROP TABLE, DESCRIBE and a comma in FROM', () => {
@@ -302,8 +303,8 @@ describe('in an expression', () => {
     // It hides a table of the same name, but not inside its own definition.
     expect(labels('with orders(a, b) as (select 1, 2) select | from orders', 'column')).toEqual(['a', 'b'])
     expect(labels('with orders(a, b) as (select | from orders) select 1', 'column')).toContain('total')
-    // A call in a select list is no such name.
-    expect(labels('select 1, max(id) as m from orders where |', 'alias')).toEqual([])
+    // A call in a select list is no such name: only the alias it is given there is one.
+    expect(labels('select 1, max(id) as m from orders where |', 'alias')).toEqual(['m'])
   })
 
   it('reads the spaces of pasted text as spaces', () => {
@@ -412,7 +413,7 @@ describe('where names are not wanted', () => {
     for (let offset = 0; offset <= awkward.length; offset++) {
       expect(() => complete(awkward, offset, context)).not.toThrow()
     }
-    expect(complete('', 0, { catalog: [], database: 'memory', vocabulary: { keywords: [], functions: [] } }).items).toEqual([])
+    expect(complete('', 0, { catalog: [], database: 'memory', vocabulary: { keywords: [], functions: [], types: [] } }).items).toEqual([])
   })
 })
 

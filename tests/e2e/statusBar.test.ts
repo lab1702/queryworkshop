@@ -1,0 +1,234 @@
+/** What the status bar of the real app says of a failure and of an open transaction, and F6 between the panes above it. */
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import type { ElectronApplication, Page } from 'playwright-core'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { closeAndRemove, END_OF_SCRIPT, launchApp } from './app'
+
+const root = resolve(__dirname, '../..')
+
+let app: ElectronApplication
+let page: Page
+let userData: string
+let dir: string
+/** A file with the name of a database that is none, in folders whose names alone are longer than the bar has room for. */
+let broken: string
+
+const said = () => page.locator('.status-bar .status-text')
+const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const transaction = () => page.locator('.status-bar .status-item', { hasText: 'Open transaction' })
+
+/** Whether what has the keyboard is, or is in, an element that matches. */
+const keyboardIn = (selector: string): Promise<boolean> =>
+  page.evaluate((within) => document.activeElement?.closest(within) != null, selector)
+
+async function run(sql: string): Promise<void> {
+  await page.locator('.monaco-editor').first().click()
+  await page.keyboard.press(END_OF_SCRIPT)
+  await page.keyboard.press('ControlOrMeta+A')
+  await page.keyboard.insertText(sql)
+  await page.keyboard.press('F5')
+  await status('Query executed successfully.')
+}
+
+beforeAll(async () => {
+  userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
+  dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-bar-')))
+  const deep = join(dir, 'Quarterly sales reporting for the northern region', 'Drafts that are not yet final')
+  mkdirSync(deep, { recursive: true })
+  broken = join(deep, 'broken.duckdb')
+  writeFileSync(broken, 'This is a text and not a database, and it is long enough to be looked at as one. '.repeat(100))
+  app = await launchApp({
+    args: [root],
+    cwd: root,
+    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
+  })
+  page = await app.firstWindow()
+  await page.locator('.monaco-editor').first().waitFor()
+  await status('DuckDB v')
+})
+
+afterAll(() => closeAndRemove(app, userData, dir))
+
+describe('a file that is not a database, in a folder with a long path', () => {
+  it('is said with why, all of it in view, and not with where it is', async () => {
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+    }, broken)
+    await page.keyboard.press('ControlOrMeta+O')
+    await status('Could not open "broken.duckdb"')
+    const text = await said().innerText()
+    expect(text).toMatch(/^Could not open "broken\.duckdb": .*not a valid DuckDB database file/)
+    expect(text).not.toContain('Quarterly')
+    const room = await said()
+      .locator('button')
+      .evaluate((button) => ({ shown: button.clientWidth, needed: button.scrollWidth }))
+    expect(room.needed).toBeLessThanOrEqual(room.shown)
+  })
+
+  it('has the whole message in a panel over the bar, which Escape closes', async () => {
+    await page.locator('.monaco-editor').first().click()
+    await said().locator('button').click()
+    const panel = page.locator('dialog.notice-detail')
+    await panel.waitFor()
+    expect(await panel.locator('pre').innerText()).toContain(broken)
+    const [over, bar] = await Promise.all([panel.boundingBox(), page.locator('.status-bar').boundingBox()])
+    expect(over!.y).toBeGreaterThanOrEqual(0)
+    expect(over!.y + over!.height).toBeLessThanOrEqual(bar!.y)
+    await page.keyboard.press('ControlOrMeta+A')
+    expect(await page.evaluate(() => String(window.getSelection()))).toBe(await panel.locator('pre').innerText())
+    await page.keyboard.press('Escape')
+    await panel.waitFor({ state: 'detached' })
+    // A click on the bar leaves the keyboard in the editor, and so it is there again.
+    expect(await keyboardIn('.monaco-editor')).toBe(true)
+  })
+})
+
+describe('an open transaction', () => {
+  it('is in the status bar and on the tab from BEGIN to ROLLBACK, also after a reload of the page', async () => {
+    await run('begin; create table t(a integer);')
+    await transaction().waitFor()
+    expect(await transaction().getAttribute('title')).toContain('ROLLBACK')
+    const tab = page.locator('.doc-tabs [role="tab"][aria-selected="true"]')
+    expect(await tab.getAttribute('title')).toContain('Open transaction')
+    expect(await tab.locator('.doc-tab-transaction').isVisible()).toBe(true)
+
+    await page.reload()
+    await transaction().waitFor()
+    await run('rollback;')
+    await transaction().waitFor({ state: 'detached' })
+    expect(await tab.getAttribute('title')).not.toContain('Open transaction')
+  })
+})
+
+describe('a status bar with little room', () => {
+  /** A database whose name alone is longer than the bar has room for. */
+  const LONG = 'quarterly_sales_reporting_for_the_northern_region'
+
+  /** Makes the window this size, and its text this much larger, and waits for the page to be laid out anew. */
+  async function view(width: number, height: number, zoom: number): Promise<void> {
+    await app.evaluate(
+      ({ BrowserWindow }, [w, h, z]) => {
+        const window = BrowserWindow.getAllWindows()[0]
+        window.setSize(w, h)
+        window.webContents.setZoomFactor(z)
+      },
+      [width, height, zoom]
+    )
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeLessThanOrEqual(width / zoom)
+  }
+
+  /** Where the bar's message and its items are, in the bar, and the size of its text. */
+  const measured = () =>
+    page.locator('.status-bar').evaluate((bar) => {
+      const box = bar.getBoundingClientRect()
+      const text = bar.querySelector('.status-text')!.getBoundingClientRect()
+      const items = [...bar.querySelectorAll<HTMLElement>('.status-item')]
+      return {
+        em: parseFloat(getComputedStyle(bar).fontSize),
+        bar: { left: box.left, right: box.right },
+        text: text.width,
+        button: bar.querySelector('.status-more')?.getBoundingClientRect().width ?? 0,
+        items: items.map((item) => {
+          const { left, right } = item.getBoundingClientRect()
+          // What can be seen of it: a part that is only read out is taken out of the flow of the text.
+          const shown = [...item.childNodes]
+            .filter((part) => !(part instanceof HTMLElement) || getComputedStyle(part).position !== 'absolute')
+            .map((part) => part.textContent)
+            .join('')
+          return { left, right, title: item.title, text: item.innerText, shown, cut: item.scrollWidth > item.clientWidth }
+        })
+      }
+    })
+
+  // As the other tests have it, also when this one fails.
+  afterAll(() =>
+    app.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0]
+      window.setSize(1280, 800)
+      window.webContents.setZoomFactor(1)
+    })
+  )
+
+  it('keeps the message and its button in view beside an open transaction, a long database name and a cut-off count', async () => {
+    await run(`attach ':memory:' as ${LONG}; use ${LONG};`)
+    await page.locator('.status-bar .status-item', { hasText: LONG }).waitFor()
+    await run('begin; select * from range(300000);')
+    await page.locator('.status-bar .status-item.is-cut-off').waitFor()
+    await transaction().waitFor()
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+    }, broken)
+    await page.keyboard.press('ControlOrMeta+O')
+    await status('Could not open "broken.duckdb"')
+
+    for (const [width, height, zoom] of [
+      [720, 400, 1],
+      [720, 400, 1.5],
+      [720, 400, 2],
+      [1280, 800, 2]
+    ]) {
+      await view(width, height, zoom)
+      const at = await measured()
+      const where = `${width}x${height} at ${zoom * 100}%`
+      // Room for a few words of the message, and the button they are on is as wide.
+      expect(at.text, where).toBeGreaterThanOrEqual(8 * at.em)
+      expect(at.button, where).toBeGreaterThanOrEqual(8 * at.em)
+      // Nothing is past the edge of the bar, and each item says all of itself in its tooltip.
+      for (const item of at.items) {
+        expect(item.right, `${where}: ${item.text}`).toBeLessThanOrEqual(at.bar.right + 0.5)
+        expect(item.title, `${where}: ${item.text}`).toMatch(/\S/)
+      }
+      expect(at.items.find((item) => item.title.includes(LONG))).toBeDefined()
+      // The time and the row count are given way to, not cut off. The count may be the number alone, with the + that
+      // says there are more, and has all of itself in its tooltip.
+      const timeAndCount = at.items.filter((item) => /\d\d:\d\d:|200,000\+/.test(item.text))
+      expect(timeAndCount.map((item) => [item.shown, item.cut, item.right <= at.bar.right + 0.5]), where).toEqual([
+        [expect.stringMatching(/^\d\d:\d\d:\d\d$/), false, true],
+        [expect.stringMatching(zoom === 1 ? /^200,000\+ rows$/ : /^200,000\+( rows)?$/), false, true]
+      ])
+      expect(timeAndCount[1].title, where).toMatch(/^200,000\+ rows \(cut off\)/)
+      expect(at.items.find((item) => item.title.includes('transaction'))).toBeDefined()
+      expect(await said().getAttribute('title')).toContain('Could not open "broken.duckdb"')
+      await said().locator('button').click()
+      const panel = page.locator('dialog.notice-detail')
+      await panel.waitFor()
+      expect(await panel.locator('pre').innerText()).toContain('not a valid DuckDB database file')
+      await page.keyboard.press('Escape')
+      await panel.waitFor({ state: 'detached' })
+    }
+    await view(1280, 800, 1)
+    await run('rollback;')
+    await transaction().waitFor({ state: 'detached' })
+  })
+})
+
+describe('F6', () => {
+  it('goes from inside the editor to the grid, Object Explorer and back to the editor, and Shift+F6 the other way', async () => {
+    await run('select 1 as a')
+    await page.locator('.grid').waitFor()
+    await page.locator('.monaco-editor').first().click()
+    for (const place of ['.grid', '.explorer-tree', '.monaco-editor']) {
+      await page.keyboard.press('F6')
+      expect([place, await keyboardIn(place)]).toEqual([place, true])
+    }
+    for (const place of ['.explorer-tree', '.grid', '.monaco-editor']) {
+      await page.keyboard.press('Shift+F6')
+      expect([place, await keyboardIn(place)]).toEqual([place, true])
+    }
+    // The key is not typed, nor does the editor do something of its own with it.
+    await page.keyboard.insertText('x')
+    await expect.poll(() => page.locator('.monaco-editor .view-lines').first().innerText()).toContain('x')
+  })
+
+  it('passes over the results while they are hidden', async () => {
+    await page.keyboard.press('ControlOrMeta+R')
+    await page.locator('.results-pane').waitFor({ state: 'detached' })
+    await page.keyboard.press('F6')
+    expect(await keyboardIn('.explorer-tree')).toBe(true)
+    await page.keyboard.press('F6')
+    expect(await keyboardIn('.monaco-editor')).toBe(true)
+    await page.keyboard.press('ControlOrMeta+R')
+  })
+})

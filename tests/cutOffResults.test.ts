@@ -5,8 +5,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ResultsPane, cutOffNote } from '../src/renderer/src/components/ResultsPane'
 import { StatusBar } from '../src/renderer/src/components/StatusBar'
-import { initialState } from '../src/renderer/src/state'
-import type { QueryTab, ResultSet } from '../src/renderer/src/state'
+import { initialState } from '../src/renderer/src/state/storage'
+import type { QueryTab, ResultSet } from '../src/renderer/src/state/model'
 
 const result = (key: string, rowCount: number, truncated: boolean): ResultSet => ({
   key,
@@ -50,8 +50,10 @@ describe('a result that was cut off', () => {
 
 describe('a whole result', () => {
   it('is counted as before', () => {
-    expect(bar(tabWith(result('a', 200_000, false)))).toContain('200,000 rows')
-    expect(bar(tabWith(result('a', 1, false)))).toContain('1 row<')
+    /** What the bar says, without its tooltips. */
+    const said = (html: string): string => html.replace(/<[^>]*>/g, '')
+    expect(said(bar(tabWith(result('a', 200_000, false))))).toContain('200,000 rows')
+    expect(said(bar(tabWith(result('a', 1, false))))).toMatch(/1 row(?!s)/)
     expect(bar(tabWith(result('a', 200_000, false)))).not.toContain('cut off')
     expect(pane(tabWith(result('a', 200_000, false)))).not.toContain('result-cut-off')
   })

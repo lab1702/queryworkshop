@@ -1,7 +1,8 @@
 /** Reopen Closed Query: what is kept of the query windows that were closed, and how one comes back. */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { closedQueries } from '../src/renderer/src/closedQueries'
-import { initialState, reducer } from '../src/renderer/src/state'
+import { reducer } from '../src/renderer/src/state/reducer'
+import { initialState } from '../src/renderer/src/state/storage'
 
 beforeEach(() => void vi.stubGlobal('window', { queryWorkshop: { platform: 'win32' } }))
 

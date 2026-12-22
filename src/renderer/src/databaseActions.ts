@@ -1,0 +1,156 @@
+import { fileName } from '../../shared/files'
+import { quotedName } from '../../shared/names'
+import type { AttachResult, RunStatus } from '../../shared/protocol'
+import type { DatabaseActions } from './components/ObjectExplorer'
+import type { OpenMode } from './databaseOpening'
+import type { Databases } from './databases'
+import type { Page } from './page'
+import { noteDatabase, noteRecent } from './recent'
+import type { QueryRuns } from './runs'
+import { STORAGE_FULL } from './state/notices'
+import { samePath } from './state/paths'
+
+/** What the menus of the Object Explorer do, and those of File that open a database. */
+export function databaseActions(
+  page: Page,
+  databases: Databases,
+  { openQueryWindow }: Pick<QueryRuns, 'openQueryWindow'>
+): DatabaseActions {
+  const { state, dispatch, failed, api, engine } = page
+
+  /** Asks for a database file and opens it. */
+  const openDatabase = async (mode: OpenMode): Promise<void> => {
+    const tabId = state().activeId
+    const path = await api.chooseDatabase(mode === 'create' ? 'create' : 'open')
+    if (path === null) return
+    const request = databases.openFor(tabId)
+    const { notice } = await databases.attach(path, mode, request)
+    await databases.endOpenFor(request)
+    dispatch({ type: 'notice', notice })
+  }
+
+  return {
+    open: (mode) => void openDatabase(mode),
+    refresh: () => {
+      engine.request({ type: 'refreshCatalog' }).then(
+        () => {
+          // Not over what the query window in front is busy with, which is said for as long as it is.
+          const tab = state().tabs.find(({ id }) => id === state().activeId)
+          if (tab?.status === 'running' || tab?.exporting) return
+          dispatch({ type: 'notice', notice: { text: 'Object Explorer refreshed.', error: false } })
+        },
+        (error: unknown) => failed('Could not refresh Object Explorer', error)
+      )
+    },
+    newQuery: (database) => dispatch({ type: 'newTab', id: crypto.randomUUID(), database }),
+    saveToFile: async (name) => {
+      const path = await api.chooseDatabase('create')
+      if (path === null) return
+      try {
+        const result = await engine.request<AttachResult>(() => ({
+          type: 'attach',
+          path,
+          readOnly: false,
+          create: true,
+          unavailable: databases.reserved()
+        }))
+        // Without a copy the file is an empty database, in the way of trying again under the same name.
+        const ended = async (status: RunStatus | 'stopped'): Promise<void> => {
+          const problem = (text: string, why?: string): void =>
+            dispatch({ type: 'notice', notice: { text, detail: why === undefined ? path : `${path}\n${why}`, error: true } })
+          if (status === 'ok' || status === 'stopped') noteDatabase(path, result.path, result.readOnly)
+          if (status === 'ok') return
+          if (status === 'stopped') {
+            return problem(`The database engine stopped before the copy to "${fileName(path)}" was done. The new file is still there, and may be empty.`)
+          }
+          const nothing = `Nothing was saved to "${fileName(path)}": the copy ${status === 'cancelled' ? 'was cancelled' : 'failed, as Messages says'}.`
+          try {
+            const left = await engine.request<string | null>({ type: 'detach', name: result.name, discard: result.path })
+            dispatch({ type: 'databaseDetached', name: result.name, home: state().engine.database || 'memory' })
+            problem(`${nothing} The new file ${left === null ? 'was' : 'could not be'} deleted.`, left ?? undefined)
+          } catch (error) {
+            const attached = state().catalog.some((database) => database.path !== null && samePath(database.path, result.path))
+            if (attached) noteDatabase(path, result.path, result.readOnly)
+            const why = error instanceof Error ? error.message : String(error)
+            problem(`${nothing} The new file is still there${attached ? ', and open' : ''}.`, why)
+          }
+        }
+        // What a transaction has not committed no other connection sees, and so neither does the copy.
+        const open = state().tabs.filter((tab) => tab.transaction).map((tab) => tab.title.replace(/[\r\n]/g, ' '))
+        // Run in a query window, where it can be seen and cancelled, and says what went wrong.
+        const sql =
+          '-- Copies the in-memory database to the new database file. What you change in memory after this is not in the file.\n' +
+          (open.length > 0 ? `-- Not copied: what is not committed yet in the open transaction of ${open.join(', ')}.\n` : '') +
+          `COPY FROM DATABASE ${quotedName(name)} TO ${quotedName(result.name)};\n`
+        const kept = openQueryWindow(sql, result.name, true, (status) => void ended(status))
+        if (!kept) dispatch({ type: 'notice', notice: STORAGE_FULL })
+        else if (open.length > 0) {
+          const text = 'What an open transaction has not committed is not copied. Commit it and save again to have it in a file.'
+          dispatch({ type: 'notice', notice: { text, detail: open.join('\n'), error: false, stays: true } })
+        }
+      } catch (error) {
+        failed(`Could not create "${fileName(path)}"`, error, path)
+      }
+    },
+    script: async (action, database, object) => {
+      try {
+        const sql = await engine.request<string>({
+          type: 'script',
+          action,
+          database,
+          schema: object.schema,
+          name: object.name
+        })
+        // Looking at data runs at once, as in SSMS; a script waits to be read first.
+        const kept = openQueryWindow(`${sql}\n`, database, action === 'selectTop' || action === 'summarize')
+        if (!kept) dispatch({ type: 'notice', notice: STORAGE_FULL })
+      } catch (error) {
+        failed(`Could not script "${object.schema}.${object.name}"`, error)
+      }
+    },
+    scriptMacro: async (action, database, macro) => {
+      try {
+        const { schema, name, table } = macro
+        const sql = await engine.request<string>({ type: 'scriptMacro', action, database, schema, name, table })
+        // Every script of a macro waits to be read: a call has values to fill in first.
+        const kept = openQueryWindow(`${sql}\n`, database, false)
+        if (!kept) dispatch({ type: 'notice', notice: STORAGE_FULL })
+      } catch (error) {
+        failed(`Could not script "${macro.schema}.${macro.name}"`, error)
+      }
+    },
+    detach: async (name) => {
+      try {
+        await engine.request({ type: 'detach', name })
+        dispatch({ type: 'databaseDetached', name, home: state().engine.database || 'memory' })
+        dispatch({ type: 'notice', notice: { text: `Detached "${name}". Its file is released.`, error: false } })
+      } catch (error) {
+        failed(`Could not detach "${name}"`, error)
+      }
+    },
+    retry: async (database) => {
+      try {
+        const { name, path, readOnly } = database
+        const result = await engine.request<AttachResult>({ type: 'attach', path, readOnly, create: false, alias: name })
+        const text = `Opened "${result.name}"${result.readOnly ? ' read-only' : ''}.`
+        dispatch({ type: 'notice', notice: { text, error: false } })
+      } catch (error) {
+        failed(`Could not open "${database.name}"`, error, database.path)
+      }
+    },
+    forget: (database) => databases.forget(database.path),
+    setReadOnly: async (name, readOnly) => {
+      const file = state().catalog.find((entry) => entry.name === name)?.path
+      const why = await databases.reopen(name, readOnly)
+      if (why !== null) return failed(`Could not reopen "${name}"`, why, ...(file ? [file] : []))
+      // Open Recent opens it as it was last open, and this is how it is open now.
+      const path = state().catalog.find((entry) => entry.name === name)?.path
+      if (path) {
+        noteRecent(path, 'database', readOnly)
+        databases.chooseReadOnly(path, readOnly)
+      }
+      const text = `"${name}" is now open ${readOnly ? 'read-only' : 'read-write'}.`
+      dispatch({ type: 'notice', notice: { text, error: false } })
+    }
+  }
+}

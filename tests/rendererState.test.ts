@@ -4,21 +4,21 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { StatusBar } from '../src/renderer/src/components/StatusBar'
+import { dialogsClosed } from '../src/renderer/src/dialogs'
+import { keptConnections, strayTabs } from '../src/renderer/src/state/closing'
+import { reducer } from '../src/renderer/src/state/reducer'
 import {
-  dialogsClosed,
   initialState,
   loadDatabases,
   loadSql,
-  reducer,
   saveDatabases,
   saveSql,
   saveTabs,
   sqlStorage,
   stageSql,
-  strayTabs,
   unstageSql
-} from '../src/renderer/src/state'
-import type { AppState, UnavailableDatabase } from '../src/renderer/src/state'
+} from '../src/renderer/src/state/storage'
+import type { AppState, UnavailableDatabase } from '../src/renderer/src/state/model'
 import type { CatalogDatabase, EngineEvent } from '../src/shared/protocol'
 
 const stored = new Map<string, string>()
@@ -223,6 +223,36 @@ describe('a page that connects to an engine that was already running', () => {
     const state = reducer(initialState(), { type: 'newTab', id: 'second' })
     expect(strayTabs(state.tabs, ['second', 'gone', 'first'], new Set())).toEqual(['gone'])
     expect(strayTabs(state.tabs, [], new Set())).toEqual([])
+  })
+})
+
+describe('connections left from before a reload', () => {
+  it('closes those of windows that did not come back, transaction or not', () => {
+    const state = reducer(initialState(), { type: 'newTab', id: 'restored' })
+    // 'opened' was opened and sent a run so recently that the state does not have it yet.
+    const tabIds = ['first', 'restored', 'opened', 'lost']
+    expect(strayTabs(state.tabs, tabIds, new Set(['opened']))).toEqual(['lost'])
+  })
+
+  it('looks at every connection the engine kept, not only those inside a transaction', () => {
+    // A window that only made a temporary table is in no transaction, and is named only here.
+    expect(keptConnections({ type: 'tabDatabases', databases: [{ tabId: 'lost', database: 'memory' }] })).toEqual(['lost'])
+    expect(keptConnections({ type: 'transactions', tabIds: ['lost'] })).toEqual(['lost'])
+    expect(keptConnections({ type: 'catalog', catalog: [] })).toEqual([])
+  })
+
+  it('does not close one twice when both lists name it', () => {
+    const state = initialState()
+    const addressed = new Set<string>()
+    const closed: string[] = []
+    // What the page does with each list: closing a window counts as asking the engine about it.
+    for (const tabIds of [['first', 'lost'], ['lost']]) {
+      for (const tabId of strayTabs(state.tabs, tabIds, addressed)) {
+        closed.push(tabId)
+        addressed.add(tabId)
+      }
+    }
+    expect(closed).toEqual(['lost'])
   })
 })
 

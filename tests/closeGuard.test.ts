@@ -3,8 +3,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EXIT_GRACE_MS, SHUTDOWN_TIMEOUT_MS, stopProcess } from '../src/main/engineStop'
 import type { StoppableProcess } from '../src/main/engineStop'
-import { closeRisks, forgetSql, initialState, reducer, saveSql } from '../src/renderer/src/state'
-import type { AppState, QueryTab } from '../src/renderer/src/state'
+import { closeRisks } from '../src/renderer/src/state/closing'
+import { reducer } from '../src/renderer/src/state/reducer'
+import { forgetSql, initialState, saveSql } from '../src/renderer/src/state/storage'
+import type { AppState, QueryTab } from '../src/renderer/src/state/model'
 import { ENGINE_SHUTDOWN, ENGINE_SHUTDOWN_DONE } from '../src/shared/protocol'
 
 /** An engine process that does what the test tells it to. */

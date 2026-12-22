@@ -62,7 +62,7 @@ describe('the Help menu', () => {
     const help = built.find((menu) => menu.role === 'help')!.submenu!
 
     help.find((item) => item.label === '&Report a Problem')!.click!()
-    expect(openExternal).toHaveBeenLastCalledWith('https://github.com/lab1702/queryworkshop/issues')
+    expect(openExternal.mock.lastCall![0]).toMatch(/^https:\/\/github\.com\/lab1702\/queryworkshop\/issues\/new\?body=.*1\.2\.3-beta\.4/)
     help.find((item) => item.label === '&Downloads and Release Notes')!.click!()
     expect(openExternal).toHaveBeenLastCalledWith('https://github.com/lab1702/queryworkshop/releases')
     expect(help.at(-1)).toEqual({ label: 'Query Workshop 1.2.3-beta.4', enabled: false })

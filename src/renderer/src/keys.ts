@@ -32,6 +32,32 @@ export const SELECT_ALL_EVENT = 'queryworkshop:select-all'
 /** What the Edit menu does to a text that Chromium's own commands, as Edit > Cut is, do not reach in the editor. */
 export type EditCommand = 'undo' | 'redo' | 'delete'
 
+/** What the Edit and View menus have the editor do, by its own commands. */
+export type EditorCommand = 'find' | 'replace' | 'goToLine' | 'toggleComment' | 'toggleTabFocus'
+
+const MAC_KEYS: Record<string, string> = { Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Mod: '⌘' }
+
+/**
+ * How the keys of a command are shown: `Mod+Shift+C` is Ctrl+Shift+C, and on macOS ⇧⌘C, with the signs in the order
+ * its menus have them. `Mod` is Cmd there and Ctrl elsewhere.
+ */
+export function keyHint(keys: string, mac = window.queryWorkshop.platform === 'darwin'): string {
+  const parts = keys.split('+')
+  if (!mac) return parts.map((part) => (part === 'Mod' ? 'Ctrl' : part)).join('+')
+  const signs = Object.keys(MAC_KEYS).filter((name) => parts.includes(name))
+  return signs.map((name) => MAC_KEYS[name]).join('') + parts.filter((part) => !(part in MAC_KEYS)).join('')
+}
+
+/** The keys `keyHint` shows, as `aria-keyshortcuts` has them: `Control+Shift+C`, and on macOS `Shift+Meta+C`. */
+export function ariaKeys(hint: string): string {
+  return hint
+    .replace('⌃', 'Control+')
+    .replace('⌥', 'Alt+')
+    .replace('⇧', 'Shift+')
+    .replace('⌘', 'Meta+')
+    .replace(/\bCtrl\b/, 'Control')
+}
+
 /** Whether a key press is one the Edit menu shows for Undo or Redo. */
 export function undoKey(event: KeyboardEvent): 'undo' | 'redo' | null {
   if (event.altKey || event.ctrlKey === event.metaKey) return null

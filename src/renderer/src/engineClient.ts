@@ -1,27 +1,8 @@
 import { ENGINE_PORT_MESSAGE } from '../../shared/protocol'
 import type { AdminRequest, EngineEvent, EngineRequest, FormatResult, PieceLine } from '../../shared/protocol'
+import { EngineError } from './engineErrors'
 
 type Listener = (event: EngineEvent) => void
-
-/**
- * What any request is rejected with when the engine turns it down. `untouched` says the engine
- * refused it before it changed anything, which only a reopen says of itself so far, as when the
- * database it was about was no longer attached by the time the request's turn came: a reopen that
- * fails so has not closed the file, unlike one that closed it and then could open it neither way.
- */
-export class EngineError extends Error {
-  readonly untouched: boolean
-
-  constructor(message: string, untouched = false) {
-    super(message)
-    this.untouched = untouched
-  }
-}
-
-/** Whether a request was refused before the engine changed anything: see `EngineError`. */
-export function refusedUntouched(error: unknown): boolean {
-  return error instanceof EngineError && error.untouched
-}
 
 /**
  * The renderer's end of the message port to the engine process. Requests sent
@@ -73,7 +54,7 @@ class EngineClient {
       for (const request of this.queue.splice(0)) port.postMessage(typeof request === 'function' ? request() : request)
     })
 
-    window.queryWorkshop.onEngineExited(() => {
+    window.queryWorkshop.onEngineExited((why) => {
       this.port?.close()
       this.port = null
       // A connection that was asked for is left to come: the main process answers it with a port
@@ -82,7 +63,9 @@ class EngineClient {
       // and a second start of the connection in the new engine.
       this.stopped = true
       this.queue.length = 0
-      this.emit({ type: 'fatal', text: 'The database engine stopped unexpectedly. Run a query to restart it.' })
+      // How it ended, where that is known, is for whoever is told of the problem.
+      const how = why ? ` (${why})` : ''
+      this.emit({ type: 'fatal', text: `The database engine stopped unexpectedly${how}. Run a query to restart it.` })
     })
   }
 
@@ -180,5 +163,8 @@ class EngineClient {
     for (const listener of this.listeners) listener(event)
   }
 }
+
+/** The part of the client that asks the engine for things, which is what the page's modules are given. */
+export type Engine = Pick<EngineClient, 'send' | 'request'>
 
 export const engine = new EngineClient()

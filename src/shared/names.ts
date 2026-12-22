@@ -17,3 +17,34 @@ export function sameName(a: string, b: string): boolean {
 export function quotedName(name: string): string {
   return `"${name.replaceAll('"', '""')}"`
 }
+
+/**
+ * A name as it is where SQL reads it as that name, and in double quotes otherwise. `reserved` holds the words, in
+ * lower case, that cannot stand as a name without quotes. While it is not known which those are, every name is
+ * quoted, which is always right.
+ */
+export function nameInSql(name: string, reserved: ReadonlySet<string> | null): string {
+  // GO is not a keyword to DuckDB, but a name GO left alone on its line would separate batches.
+  const plain = /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && reserved !== null && !reserved.has(name.toLowerCase()) && !/^go$/i.test(name)
+  return plain ? name : quotedName(name)
+}
+
+/** The databases DuckDB has in every session, which are not listed among those attached. */
+const BUILT_IN_DATABASES = ['system', 'temp']
+
+/**
+ * The parts of the name a table, view or macro is called by in a script that runs in the database `current`, given
+ * the names of the databases attached. Its schema is left out where it is main, and its database where it is the
+ * current one, but not where the schema has the name of a database: DuckDB will not guess whether "sales.orders"
+ * means the schema sales or the database, and refuses the name.
+ */
+export function objectNameParts(
+  object: { database: string; schema: string; name: string },
+  current: string | undefined,
+  databases: readonly string[]
+): string[] {
+  const { database, schema, name } = object
+  const ambiguous = [...databases, ...BUILT_IN_DATABASES].some((each) => sameName(each, schema))
+  if ((current !== undefined && !sameName(current, database)) || ambiguous) return [database, schema, name]
+  return sameName(schema, 'main') ? [name] : [schema, name]
+}

@@ -1,0 +1,188 @@
+/** Finding one's way in a large plan in the real app: to the slowest operator, and by zooming and dragging. */
+import { mkdtempSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import type { ElectronApplication, Page } from 'playwright-core'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { closeAndRemove, launchApp } from './app'
+
+const root = resolve(__dirname, '../..')
+
+let app: ElectronApplication
+let page: Page
+let userData: string
+
+const plan = () => page.locator('.plan')
+const diagram = () => page.locator('.plan-diagram')
+const size = (): Promise<string> => page.locator('.plan-zoom-level').innerText()
+const zoomButton = (name: string) => page.locator('.plan-zoom').getByRole('button', { name, exact: true })
+/** Whether all of an element is within the part of the diagram that shows. */
+const inView = (selector: string): Promise<boolean> =>
+  diagram().evaluate((box, find) => {
+    const view = box.getBoundingClientRect()
+    const { left, right, top, bottom } = box.querySelector(find)!.getBoundingClientRect()
+    return left >= view.left && right <= view.left + box.clientWidth && top >= view.top && bottom <= view.top + box.clientHeight
+  }, selector)
+const scrolled = (): Promise<{ left: number; top: number; more: boolean }> =>
+  diagram().evaluate((box) => ({
+    left: box.scrollLeft,
+    top: box.scrollTop,
+    more: box.scrollWidth > box.clientWidth || box.scrollHeight > box.clientHeight
+  }))
+
+async function run(sql: string): Promise<void> {
+  await page.locator('.monaco-editor').first().click()
+  await page.keyboard.press('ControlOrMeta+A')
+  await page.keyboard.insertText(sql)
+  await page.keyboard.press('F5')
+  await page.locator('.status-bar', { hasText: /Query executed successfully|Query completed with errors/ }).waitFor()
+}
+
+beforeAll(async () => {
+  userData = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-')))
+  app = await launchApp({
+    args: [root],
+    cwd: root,
+    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
+  })
+  page = await app.firstWindow()
+  await page.locator('.monaco-editor').first().waitFor()
+  await page.locator('.status-bar', { hasText: 'DuckDB v' }).waitFor()
+  await page.getByRole('button', { name: 'Actual Plan' }).click()
+  // Seven joins, which make a plan several times as wide as the window.
+  const part = (n: number): string => `join (select g, sum(id) as s${n} from big where id % 7 <> ${n} group by g) j${n} using (g)`
+  const joins = Array.from({ length: 7 }, (_each, n) => part(n))
+  await run(`create or replace temp table big as select range as id, range % 100 as g from range(300000);`)
+  await run(`select g, count(*) as n from big ${joins.join(' ')} group by g order by g`)
+  await page.getByRole('tab', { name: 'Execution Plan' }).click()
+  await plan().waitFor()
+})
+
+afterAll(() => closeAndRemove(app, userData))
+
+describe('A large execution plan', () => {
+  it('goes to the operator that took the most time', async () => {
+    const link = plan().getByRole('button', { name: /^Slowest: / })
+    const [, title, share] = /^Slowest: (.+) (\d+)%$/.exec(await link.innerText())!
+    const shares = await page.locator('.plan-node-share').allInnerTexts()
+    expect(Number(share)).toBe(Math.max(...shares.map((each) => parseInt(each, 10))))
+    // From the far end of the plan, where it is not in view.
+    await page.locator('.plan-node').first().focus()
+    await page.keyboard.press('End')
+    await link.click()
+    const slowest = page.locator('.plan-node[aria-pressed="true"]')
+    expect(await slowest.locator('.plan-node-title').innerText()).toBe(title)
+    expect(await slowest.locator('.plan-node-share').innerText()).toBe(`${share}%`)
+    expect(await slowest.evaluate((node) => node === document.activeElement)).toBe(true)
+    expect(await inView('.plan-node[aria-pressed="true"]')).toBe(true)
+    expect(await page.getByTestId('plan-details').locator('.plan-details-title').innerText()).toBe(title)
+  })
+
+  it('shows whole with Fit, and at its own size again', async () => {
+    expect((await scrolled()).more).toBe(true)
+    await zoomButton('Fit').click()
+    expect((await scrolled()).more).toBe(false)
+    for (const which of [':first-of-type', ':last-of-type']) expect(await inView(`.plan-node${which}`)).toBe(true)
+    expect(parseInt(await size(), 10)).toBeLessThan(100)
+    await page.locator('.plan-zoom-level').click()
+    expect(await size()).toBe('100%')
+    expect((await scrolled()).more).toBe(true)
+  })
+
+  it('zooms around the pointer with Ctrl and the wheel, and the window keeps its size', async () => {
+    // An operator in the middle of the plan, which can come closer without the plan's edge getting in the way.
+    const node = page.locator('.plan-node').nth(6)
+    await node.evaluate((element) => element.scrollIntoView({ block: 'center', inline: 'center' }))
+    const before = (await node.boundingBox())!
+    const windowWidth = await page.evaluate(() => innerWidth)
+    const [x, y] = [before.x + before.width / 4, before.y + before.height / 2]
+    await page.mouse.move(x, y)
+    await page.keyboard.down('Control')
+    await page.mouse.wheel(0, -100)
+    await expect.poll(size).toBe('126%')
+    await page.keyboard.up('Control')
+    const after = (await node.boundingBox())!
+    expect(after.width / before.width).toBeCloseTo(1.26, 1)
+    expect(Math.abs(after.x + after.width / 4 - x)).toBeLessThan(2)
+    expect(await page.evaluate(() => innerWidth)).toBe(windowWidth)
+    // Without Ctrl the wheel scrolls.
+    await page.mouse.wheel(-60, 0)
+    await expect.poll(async () => (await node.boundingBox())!.x).toBeGreaterThan(after.x + 20)
+    expect(await size()).toBe('126%')
+  })
+
+  it('brings the operator an arrow key goes to into view, however close', async () => {
+    while ((await zoomButton('Zoom In').getAttribute('aria-disabled')) === 'false') await zoomButton('Zoom In').click()
+    expect(await size()).toBe('200%')
+    await page.locator('.plan-node').first().focus()
+    for (const key of ['ArrowRight', 'ArrowRight', 'End', 'ArrowLeft', 'Home']) {
+      await page.keyboard.press(key)
+      expect(await inView('.plan-node[aria-pressed="true"]'), key).toBe(true)
+    }
+  })
+
+  it('moves with the pointer when its empty canvas is dragged, and is left so', async () => {
+    await page.locator('.plan-zoom-level').click()
+    await diagram().evaluate((box) => box.scrollTo(300, 0))
+    // Between two rows of operators, where there is nothing.
+    const box = (await diagram().boundingBox())!
+    const empty = await diagram().evaluate((element) => {
+      const { left, top } = element.getBoundingClientRect()
+      for (let y = element.clientHeight - 5; y > 5; y -= 5) {
+        for (let x = element.clientWidth - 5; x > 150; x -= 5) {
+          if (!document.elementFromPoint(left + x, top + y)?.closest('.plan-node')) return { x, y }
+        }
+      }
+      return null
+    })
+    const [x, y] = [box.x + empty!.x, box.y + empty!.y]
+    expect(await page.evaluate(([atX, atY]) => getComputedStyle(document.elementFromPoint(atX, atY)!).cursor, [x, y])).toBe('grab')
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x - 60, y, { steps: 4 })
+    await page.mouse.move(x - 120, y, { steps: 4 })
+    await page.mouse.up()
+    await page.mouse.move(x - 20, y, { steps: 4 })
+    expect((await scrolled()).left).toBe(420)
+    // The keyboard is on the plan.
+    expect(await page.evaluate(() => document.activeElement?.classList.contains('plan-node'))).toBe(true)
+
+    await zoomButton('Zoom Out').click()
+    const left = await scrolled()
+    await page.getByRole('tab', { name: 'Messages' }).click()
+    await page.getByRole('tab', { name: 'Execution Plan' }).click()
+    expect(await size()).toBe('90%')
+    expect(await scrolled()).toEqual(left)
+  })
+  it('answers at once with 500 operators', async () => {
+    const parts = Array.from({ length: 260 }, (_each, n) => `select count(*) as n from big where id > ${n}`)
+    await page.locator('.monaco-editor').first().click()
+    await page.keyboard.press('ControlOrMeta+A')
+    await page.keyboard.insertText(parts.join(' union all '))
+    await page.keyboard.press('ControlOrMeta+L')
+    await expect.poll(() => page.locator('.plan-node').count()).toBeGreaterThan(500)
+    // The time until what was done is on the screen, by the page's own clock.
+    const took = await page.evaluate(async () => {
+      const painted = (): Promise<void> => new Promise((done) => requestAnimationFrame(() => setTimeout(done)))
+      const timed = async (act: () => void): Promise<number> => {
+        const start = performance.now()
+        act()
+        await painted()
+        return Math.round(performance.now() - start)
+      }
+      const box = document.querySelector('.plan-diagram')!
+      const nodes = document.querySelectorAll<HTMLElement>('.plan-node')
+      const [zoomOut, , zoomIn, fit] = document.querySelectorAll<HTMLElement>('.plan-zoom button')
+      const wheel = (): void => void box.dispatchEvent(new WheelEvent('wheel', { deltaY: 50, ctrlKey: true, cancelable: true }))
+      const times: number[] = []
+      for (const act of [() => nodes[250].click(), wheel, wheel, () => zoomOut.click(), () => zoomIn.click(), () => fit.click()]) {
+        times.push(await timed(act))
+      }
+      return times
+    })
+    // Far more than it takes, for a machine that is busy with something else.
+    expect(Math.max(...took), took.join(', ')).toBeLessThan(500)
+    // This one is far too long to fit: it is made as small as a plan gets.
+    expect(await size()).toBe('5%')
+  })
+})

@@ -86,7 +86,7 @@ beforeAll(async () => {
     const state = globalThis as { copiedText?: string; copies?: number; realWriteText?: (text: string) => void }
     // Kept for the one test that touches the real clipboard, to put back what was on it.
     const realWriteText = clipboard.writeText
-    state.realWriteText = (text) => realWriteText.call(clipboard, text)
+    state.realWriteText = (text) => void realWriteText.call(clipboard, text)
     clipboard.writeText = ((text: string) => {
       state.copiedText = text
       state.copies = (state.copies ?? 0) + 1

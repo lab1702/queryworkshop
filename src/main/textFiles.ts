@@ -378,21 +378,26 @@ export function confirmSaveDetail(incomplete: boolean): string {
 
 /**
  * The question before a save writes over a file that has changed since it was opened or last
- * saved here. After a save of this app's that did not finish, as when the app was stopped in the
- * middle of it, that save may be the change: it is said, rather than blaming another program.
+ * saved here. The other way out is to take what the file holds now, and what each does with the
+ * text it does away with is said. After a save of this app's that did not finish, as when the app
+ * was stopped in the middle of it, that save may be the change: it is said, rather than blaming
+ * another program, and that the text in the query window may be the only whole copy.
  */
 export function overwriteQuestion(name: string, unfinished: boolean): { message: string; detail: string } {
+  const reload = 'Reload from Disk replaces the text in the query window with what the file holds, and Undo brings the text back.'
   return unfinished
     ? {
         message: `${name} has changed since it was last saved here.`,
         detail:
           'The last save of this file did not finish, and the file may hold only part of the text. Another program may also have ' +
-          'changed it since. Saving now replaces the file with the text in the query window.'
+          'changed it since.\n\nOverwrite replaces the file with the text in the query window. ' +
+          `${reload} The file may be incomplete, so look at it before you go on with it.`
       }
     : {
         message: `${name} was changed outside Query Workshop.`,
         detail:
-          'Another program has changed the file since it was opened or last saved here. Saving now replaces those changes with the text in the query window.'
+          'Another program has changed the file since it was opened or last saved here.\n\nOverwrite replaces those changes ' +
+          `with the text in the query window. ${reload}`
       }
 }
 

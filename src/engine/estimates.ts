@@ -1,0 +1,98 @@
+/** Estimated plans: what DuckDB would do for each statement of a script, none of which is run. */
+import { StatementType } from '@duckdb/node-api'
+import type { DuckDBConnection } from '@duckdb/node-api'
+import { scriptLine } from '../shared/batches'
+import type { Batch } from '../shared/batches'
+import { estimateOf, planFromExplain, statementPieces } from '../shared/plans'
+import type { CellValue } from '../shared/protocol'
+import { errorInScript, lineEnds, placed } from './errorPlaces'
+import type { ConnectionProfiling } from './profiling'
+import type { ScriptRun } from './runs'
+import { plural } from './text'
+
+/** Plans each statement. One that cannot be planned is reported, and the rest still are. Resolves to how that ended. */
+export async function estimatePlans(script: ScriptRun, batches: Batch[], profiling: ConnectionProfiling): Promise<'ok' | 'error'> {
+  const { request, run, connection, emit, info } = script
+  const scope = { tabId: request.tabId, runId: request.runId }
+  let status: 'ok' | 'error' = 'ok'
+  let planned = 0
+  planning: for (const batch of batches) {
+    for (const { text: statement, start } of statementPieces(batch.sql)) {
+      if (run.cancelled) {
+        run.stopped = true
+        break planning
+      }
+      const shown = statement.length > 80 ? `${statement.slice(0, 80)}…` : statement
+      const estimate = estimateOf(statement)
+      if (estimate.kind === 'use') {
+        // Without running it, what follows would be planned in the wrong database.
+        info(
+          `Stopped at: ${shown}\nThe statements after a USE, or a SET of the schema or the search path, ` +
+            'cannot be estimated without running it.'
+        )
+        break planning
+      }
+      if (estimate.kind === 'skip') {
+        info(`No plan for: ${shown}\n${estimate.word} statements have no plan to estimate.`)
+        continue
+      }
+      try {
+        const row = await explain(profiling, connection, estimate.sql)
+        if (row === null) {
+          info(
+            `No plan for: ${shown}\nIt has a PIVOT that does not list its values in IN (...). To plan one, DuckDB first runs a query for the ` +
+              'values it pivots on, and an estimated plan runs nothing.'
+          )
+          continue
+        }
+        emit({ ...scope, type: 'plan', planId: script.nextPlanId++, plan: planFromExplain(row, statement) })
+        planned++
+      } catch (error) {
+        if (run.cancelled) {
+          run.stopped = true
+          break planning
+        }
+        status = 'error'
+        // Counted from the start of the batch, as when the script is run. What is planned ends where the
+        // statement does, and is planned with a line of its own in front of it: see `explain`.
+        const from = start + statement.length - estimate.sql.length
+        const problem = placed(error, `\n${estimate.sql}`, lineEnds(batch.sql.slice(0, from)) - 1, from)
+        const where = batches.length > 1 ? `Batch starting at line ${scriptLine(batch.startLine, request.pieces)}:\n` : ''
+        const { text, place } = errorInScript(problem, batch, request.pieces, where)
+        emit({ ...scope, type: 'message', severity: 'error', text: `No plan for: ${shown}\n${text}`, place })
+      }
+    }
+  }
+  // Not "nothing was run": to plan a statement DuckDB opens the files and addresses it names.
+  info(`(${plural(planned, 'estimated plan')}; no statement was executed)`)
+  return status
+}
+
+/**
+ * The plan DuckDB gives for one statement, as JSON. The statement is not run. Null for one that DuckDB would
+ * have to run part of to plan it: a PIVOT that does not list the values it pivots on, wherever it stands in
+ * the statement, which DuckDB reads as several statements, the first of which finds those values.
+ */
+function explain(profiling: ConnectionProfiling, connection: DuckDBConnection, sql: string): Promise<string | null> {
+  // Unprofiled: under profiling_coverage = 'all' DuckDB writes a profile of an EXPLAIN too, in a file of
+  // the user's. Prepared unprofiled as well, since DuckDB settles at that point whether it is profiled.
+  return profiling.unprofiled(connection, async () => {
+    // Run as a string, anything after the first statement would be executed. So check there is one only.
+    // On a line of its own, so that an error shows the statement's lines as they are, each one further down.
+    const extracted = await connection.extractStatements(`EXPLAIN (FORMAT JSON)\n${sql}`)
+    if (extracted.count !== 1) throw new Error('This could not be read as one statement.')
+    const prepared = await extracted.prepare(0)
+    try {
+      // Known once it is prepared, which runs none of them yet.
+      if (prepared.statementType === StatementType.MULTI) return null
+      const rows = (await prepared.runAndReadAll()).getRowsJson() as CellValue[][]
+      // Which plans come back depends on the explain_output setting.
+      const row =
+        rows.find(([key]) => key === 'physical_plan') ?? rows.find(([key]) => key === 'logical_opt') ?? rows[0]
+      if (!row || typeof row[1] !== 'string') throw new Error('DuckDB did not return a plan for this statement.')
+      return row[1]
+    } finally {
+      prepared.destroySync()
+    }
+  })
+}

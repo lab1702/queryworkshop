@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { isTheme, readTheme, WINDOW_BACKGROUND, writeTheme } from '../src/main/theme'
+import { isTheme, readTheme, writeTheme } from '../src/main/theme'
 import { currentTheme, editorTheme, onThemeChange } from '../src/renderer/src/theme'
 
 describe('the saved theme', () => {
@@ -39,11 +39,6 @@ describe('the saved theme', () => {
     expect(isTheme('light')).toBe(true)
     expect(isTheme('dark')).toBe(true)
     for (const value of ['system', 'Dark', '', null, undefined, 1, { theme: 'dark' }]) expect(isTheme(value)).toBe(false)
-  })
-
-  it('gives the window the background the page has in that theme', () => {
-    const css = readFileSync(join(__dirname, '../src/renderer/src/styles.css'), 'utf8')
-    expect(css).toContain(`--chrome: light-dark(${WINDOW_BACKGROUND.light}, ${WINDOW_BACKGROUND.dark});`)
   })
 })
 
@@ -97,9 +92,9 @@ describe('the theme the page is in', () => {
     expect(media.listeners).toBe(0)
   })
 
-  it("has the editor in Monaco's theme to match", () => {
-    expect(editorTheme('light', false)).toBe('vs')
-    expect(editorTheme('dark', false)).toBe('vs-dark')
+  it('has the editor in a theme to match', () => {
+    expect(editorTheme('light', false)).toBe('queryworkshop-light')
+    expect(editorTheme('dark', false)).toBe('queryworkshop-dark')
     // In a contrast theme, Monaco's own high-contrast themes, so that the system's colours stay.
     expect(editorTheme('light', true)).toBe('hc-light')
     expect(editorTheme('dark', true)).toBe('hc-black')

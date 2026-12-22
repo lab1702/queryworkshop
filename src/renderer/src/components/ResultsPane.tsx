@@ -2,8 +2,9 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import type { KeyboardEvent as ReactKeyboardEvent, UIEvent as ReactUIEvent } from 'react'
 import { SELECT_ALL_EVENT, letterOf } from '../keys'
 import type { ScriptPlace } from '../../../shared/protocol'
-import type { GridCell, LogMessage, QueryTab, ResultPane, ResultSet } from '../state'
-import { gridViews, rowStore } from '../state'
+import type { LogMessage, QueryTab, ResultPane, ResultSet } from '../state/model'
+import type { GridCell } from '../state/rows'
+import { gridViews, rowStore } from '../state/rows'
 import { aroundLine } from '../places'
 import { Grid, naturalGridHeight } from './Grid'
 import { PlanView } from './PlanView'
@@ -218,6 +219,8 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace }: Props) 
       errorShown.add(owner)
       body.querySelector('.message.is-error')?.scrollIntoView?.({ block: 'nearest' })
     }
+    // What else changes in the window, as a row count does, is no reason to move what is being read.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [pane, tab.status, tab.messages])
 
   // The browser's own Select All starts from the whole page, most of which cannot be selected, and

@@ -1,6 +1,6 @@
 /** The files File > Open Recent lists: scripts and database files, most recent first. */
 import { MAX_RECENT_FILES, fileKind, withRecent } from '../../shared/files'
-import { samePath } from './state'
+import { samePath } from './state/paths'
 
 export interface RecentFile {
   path: string

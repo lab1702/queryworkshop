@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { gzipSync } from 'node:zlib'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
 import {
   MAX_RECENT_FILES,
@@ -15,6 +16,7 @@ import {
   withRecent
 } from '../src/shared/files'
 import type { RunEvent } from '../src/shared/protocol'
+import { rows, runIn } from './helpers/runEvents'
 
 describe('fileKind', () => {
   it('goes by the extension, whatever its case', () => {
@@ -139,6 +141,54 @@ describe('preview queries against real files', () => {
     expect(pattern).toBe('/x/q?r [[]3].csv')
     const events = await run(`SELECT * FROM system.main.read_csv('${join(dir, pattern?.slice(3) ?? '').replaceAll("'", "''")}');`)
     expect(events.flatMap((event) => (event.type === 'rows' ? event.rows : []))).toEqual([['stood in']])
+  })
+})
+
+describe('the preview of a dropped file', () => {
+  let dir: string
+  let session: EngineSession
+
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'queryworkshop-preview-'))
+    session = await EngineSession.open(':memory:')
+  })
+
+  afterEach(() => {
+    session.close()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const run = (sql: string): Promise<RunEvent[]> => runIn(session, sql)
+  const quoted = (path: string): string => path.replaceAll("'", "''")
+
+  it('reads the file itself, even in a database with macros named after the readers', async () => {
+    const csv = join(dir, 'a.csv')
+    const tsv = join(dir, 'a.tsv')
+    const json = join(dir, 'a.json')
+    const jsonl = join(dir, 'a.jsonl')
+    const gz = join(dir, 'a.csv.gz')
+    const parquet = join(dir, 'a.parquet')
+    writeFileSync(csv, 'who\ncsv\n')
+    writeFileSync(tsv, 'who\ntsv\n')
+    writeFileSync(json, '[{"who":"json"}]')
+    writeFileSync(jsonl, '{"who":"jsonl"}\n')
+    writeFileSync(gz, gzipSync('who\ngz\n'))
+    await run(`copy (select 'parquet' who) to '${quoted(parquet)}' (format parquet)`)
+
+    const evil = join(dir, 'evil.duckdb')
+    await run(
+      `attach '${quoted(evil)}' as evil;
+       create macro evil.read_csv(p) as table select 'hijacked' who;
+       create macro evil.read_json(p) as table select 'hijacked' who;
+       create macro evil.read_parquet(p) as table select 'hijacked' who;
+       use evil`
+    )
+    // Unqualified, the macro answers: the preview must not be written that way.
+    expect(rows(await run(`select * from read_csv('${quoted(csv)}')`))).toEqual([['hijacked']])
+
+    const events = await run(previewScript([csv, tsv, json, jsonl, gz, parquet]))
+    expect(events.at(-1)).toMatchObject({ type: 'runEnd', status: 'ok' })
+    expect(rows(events)).toEqual([['csv'], ['tsv'], ['json'], ['jsonl'], ['gz'], ['parquet']])
   })
 })
 

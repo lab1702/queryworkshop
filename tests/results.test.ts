@@ -10,6 +10,7 @@ import {
   indentedJson,
   isNested,
   parquetNotice,
+  pasteText,
   savedNotice,
   uniqueNames
 } from '../src/shared/results'
@@ -127,6 +128,28 @@ describe('clipboardText', () => {
   })
 })
 
+describe('a copied value with a NUL character in it', () => {
+  // Windows ends the clipboard's text at the first NUL, so none may be in what is copied.
+  const columns = [column('n\0me'), column('b')]
+  const rows: CellValue[][] = [['a\0b', 'c'], ['d\0\0', 'e']]
+
+  it('is copied whole, with a visible mark where the character was, and all that follows it', () => {
+    const all = { top: 0, bottom: 1, left: 0, right: 1 }
+    expect(clipboardText(columns, rows, all, false, '\r\n')).toBe('a␀b\tc\r\nd␀␀\te')
+    expect(clipboardText(columns, rows, all, true, '\r\n')).toBe('n␀me\tb\r\na␀b\tc\r\nd␀␀\te')
+    expect(clipboardText(columns, [], null, true, '\n')).toBe('n␀me\tb')
+  })
+
+  it('is so when it is the only cell copied', () => {
+    expect(clipboardText(columns, rows, { top: 0, bottom: 0, left: 0, right: 0 }, false, '\n')).toBe('a␀b')
+  })
+
+  it('is so in text taken from elsewhere', () => {
+    expect(pasteText('a\0b\0')).toBe('a␀b␀')
+    expect(pasteText('nothing to mark')).toBe('nothing to mark')
+  })
+})
+
 describe('export', () => {
   it('picks the format from the file name', () => {
     expect(formatOf('C:\\out\\a.CSV')).toBe('csv')
@@ -147,7 +170,7 @@ describe('export', () => {
       [2, '', 'a,b'],
       [3, 'say "hi"', 'two\nlines']
     ]
-    expect(file('csv', columns, data)).toBe(BOM + 'id,name,tags\n1,ann,\n2,"",\"a,b\"\n3,"say ""hi""","two\nlines"\n')
+    expect(file('csv', columns, data)).toBe(BOM + 'id,name,tags\n1,ann,\n2,"","a,b"\n3,"say ""hi""","two\nlines"\n')
   })
 
   it('writes nested values as JSON text in CSV', () => {

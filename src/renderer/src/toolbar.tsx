@@ -1,0 +1,152 @@
+import { useEffect, useState } from 'react'
+import type { Ref } from 'react'
+import { sameName } from '../../shared/names'
+import type { AppCommand } from '../../shared/protocol'
+import { isMac } from './platform'
+import type { QueryTab } from './state/model'
+import { currentTheme, onThemeChange } from './theme'
+
+/**
+ * The databases the database box lists, and the one it shows. The query window's own database is
+ * listed even if it is not attached (any more), so the box never lies. A name is matched as DuckDB
+ * matches it, whatever its case, and shown as the catalog spells it, which is how the box lists it.
+ */
+export function databaseChoices(attached: string[], database: string): { names: string[]; value: string } {
+  const listed = attached.find((name) => sameName(name, database))
+  return listed === undefined ? { names: [database, ...attached], value: database } : { names: attached, value: listed }
+}
+
+/**
+ * Which of the toolbar's run buttons can be pressed for the active query window. `waiting` says a
+ * run of it waits for its database switches to be over: Cancel calls that run off, as Alt+Break and
+ * Query > Cancel do, and on a Mac the toolbar and the menu are the only ways to. Execute and
+ * Estimated Plan would send nothing meanwhile, as one run at a time waits.
+ */
+export function runButtons(tab: QueryTab, waiting: boolean): { run: boolean; cancel: boolean } {
+  // Also while a result is being saved as Parquet: the engine is running its query again.
+  const busy = tab.status === 'running' || tab.exporting !== null || waiting
+  return { run: !busy, cancel: busy }
+}
+
+/**
+ * The buttons above the query windows, and the box that says which database the active one is in. `ref` is for
+ * the page to tell whether a control that has just been disabled had the keyboard.
+ */
+export function Toolbar({ ref, database, running, buttons, actualPlan, onCommand, onDatabase }: {
+  ref: Ref<HTMLDivElement>
+  /** What the database box lists and shows: see `databaseChoices`. */
+  database: { names: string[]; value: string }
+  /** Whether the active query window is busy. */
+  running: boolean
+  /** Which of the run buttons can be pressed: see `runButtons`. */
+  buttons: { run: boolean; cancel: boolean }
+  /** Whether executing also shows each query's plan. */
+  actualPlan: boolean
+  onCommand(command: AppCommand): void
+  onDatabase(name: string): void
+}) {
+  // Set by the main process, from this button or View > Dark Mode; heard here as the window changes.
+  const [theme, setTheme] = useState(currentTheme)
+  useEffect(() => onThemeChange(setTheme), [])
+  return (
+    <div
+      className="toolbar"
+      role="toolbar"
+      ref={ref}
+      // A click on a button leaves the keyboard where it is, in the editor or the results, as F5
+      // does. The dropdown takes it, as its list is gone through with the keys too.
+      onMouseDown={(e) => {
+        if (!(e.target as Element).closest('select')) e.preventDefault()
+      }}
+      // A disabled button, as the second click of a double click on Execute finds it, is told of no
+      // mouse button, and the click takes the keyboard away all the same: it is given back.
+      onPointerDown={(e) => {
+        const held = document.activeElement
+        if ((e.target as Element).closest('button:disabled') && held instanceof HTMLElement) setTimeout(() => held.focus())
+      }}
+    >
+      <button
+        className="tool-button"
+        onClick={() => onCommand('newQuery')}
+        title={`New Query (${isMac() ? '⌘' : 'Ctrl+'}N)`}
+      >
+        <span className="tool-glyph glyph-new" aria-hidden="true" />
+        New Query
+      </button>
+      <span className="toolbar-separator" />
+      <select
+        className="database-box"
+        title="Current database of this query window"
+        aria-label="Current database"
+        value={database.value}
+        // Only while the window is busy, and not while a switch is pending: a box that is disabled
+        // loses the keyboard, and the next arrow key would not choose the next database. The
+        // switches are made in the order they were chosen. Nor while a run waits for them: it
+        // waits for a database chosen meanwhile too, and runs there.
+        disabled={running}
+        onChange={(e) => onDatabase(e.target.value)}
+      >
+        {database.names.map((name) => (
+          <option key={name} value={name}>
+            {name}
+          </option>
+        ))}
+      </select>
+      <button
+        className="tool-button"
+        disabled={!buttons.run}
+        onClick={() => onCommand('execute')}
+        title="Execute (F5)"
+      >
+        <span className="tool-glyph glyph-run" aria-hidden="true" />
+        Execute
+      </button>
+      <button
+        className="tool-button"
+        disabled={!buttons.cancel}
+        onClick={() => onCommand('cancel')}
+        title={isMac() ? 'Cancel Executing Query' : 'Cancel Executing Query (Alt+Break)'}
+        aria-label="Cancel Executing Query"
+      >
+        <span className="tool-glyph glyph-stop" aria-hidden="true" />
+      </button>
+      <span className="toolbar-separator" />
+      <button
+        className="tool-button"
+        disabled={!buttons.run}
+        onClick={() => onCommand('estimatedPlan')}
+        title={`Display Estimated Execution Plan (${isMac() ? '⌘' : 'Ctrl+'}L). The statements are not executed.`}
+      >
+        <span className="tool-glyph glyph-plan" aria-hidden="true" />
+        Estimated Plan
+      </button>
+      <button
+        className={'tool-button' + (actualPlan ? ' is-on' : '')}
+        aria-pressed={actualPlan}
+        onClick={() => onCommand('toggleActualPlan')}
+        title={`Include Actual Execution Plan (${isMac() ? '⇧⌘' : 'Ctrl+'}M). Each query you execute also shows its plan.`}
+      >
+        <span className="tool-glyph glyph-plan" aria-hidden="true" />
+        Actual Plan
+      </button>
+      <span className="toolbar-separator" />
+      <button
+        className="tool-button"
+        onClick={() => onCommand('format')}
+        title="Format SQL (Shift+Alt+F), using DuckDB's own formatter"
+      >
+        Format
+      </button>
+      <span className="toolbar-spacer" />
+      <button
+        className={'tool-button' + (theme === 'dark' ? ' is-on' : '')}
+        aria-pressed={theme === 'dark'}
+        aria-label="Dark Mode"
+        onClick={() => window.queryWorkshop.setTheme(theme === 'dark' ? 'light' : 'dark')}
+        title={theme === 'dark' ? 'Dark Mode is on. Switch to the light theme.' : 'Dark Mode. Switch to the dark theme.'}
+      >
+        <span className="tool-glyph glyph-theme" aria-hidden="true" />
+      </button>
+    </div>
+  )
+}

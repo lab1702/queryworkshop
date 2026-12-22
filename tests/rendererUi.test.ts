@@ -1,63 +1,55 @@
 // The query tabs, the splitters and the database box: what they tell a screen reader and do with keys.
 /// <reference path="../src/renderer/src/env.d.ts" />
-// The page module brings in the editor, which loads its worker as Vite does.
-/// <reference types="vite/client" />
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { beforeAll, describe, expect, it, vi } from 'vitest'
-import type { QueryTab } from '../src/renderer/src/state'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Splitter, maxExplorerWidth, maxResultsHeight, splitterSize } from '../src/renderer/src/splitter'
+import type { QueryTab } from '../src/renderer/src/state/model'
+import { QueryTabs, queryTabKey, tabKeysDone } from '../src/renderer/src/tabStrip'
+import { databaseChoices } from '../src/renderer/src/toolbar'
+import { tagsWith } from './helpers/markup'
 
-// The editor needs Monaco, which needs a real page; what is tried here needs no editor.
-vi.mock('../src/renderer/src/components/Editor', () => ({ Editor: () => null }))
+// The tabs look at the platform as they are drawn.
+const onPlatform = (platform: string): void => void vi.stubGlobal('window', { queryWorkshop: { platform } })
+beforeEach(() => onPlatform('win32'))
+afterEach(() => void vi.unstubAllGlobals())
 
-type App = typeof import('../src/renderer/src/App')
-let app: App
-beforeAll(async () => {
-  // The page module looks at the platform, and the engine client listens for its port, as they load.
-  vi.stubGlobal('window', {
-    queryWorkshop: { platform: 'win32', onEngineExited: () => undefined },
-    addEventListener: () => undefined
-  })
-  app = await import('../src/renderer/src/App')
-})
-
-/** The opening tags in `html` that carry `text`, an attribute or a class name. */
-const tagsWith = (html: string, text: string): string[] => (html.match(/<[a-z][^>]*>/g) ?? []).filter((tag) => tag.includes(text))
+const tabs = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }]
 
 describe('the database box', () => {
   it('shows the catalog spelling of the database a query window is in, whatever its case', () => {
     // A box whose value matched none of its options would show the first of them instead.
-    expect(app.databaseChoices(['memory', 'Sales'], 'sales')).toEqual({ names: ['memory', 'Sales'], value: 'Sales' })
-    expect(app.databaseChoices(['memory', 'Sales'], 'Sales')).toEqual({ names: ['memory', 'Sales'], value: 'Sales' })
+    expect(databaseChoices(['memory', 'Sales'], 'sales')).toEqual({ names: ['memory', 'Sales'], value: 'Sales' })
+    expect(databaseChoices(['memory', 'Sales'], 'Sales')).toEqual({ names: ['memory', 'Sales'], value: 'Sales' })
   })
 
   it('lists a database that is not attached first, as the query window spells it', () => {
-    expect(app.databaseChoices(['memory'], 'gone')).toEqual({ names: ['gone', 'memory'], value: 'gone' })
-    expect(app.databaseChoices([], 'memory')).toEqual({ names: ['memory'], value: 'memory' })
+    expect(databaseChoices(['memory'], 'gone')).toEqual({ names: ['gone', 'memory'], value: 'gone' })
+    expect(databaseChoices([], 'memory')).toEqual({ names: ['memory'], value: 'memory' })
   })
 })
 
 describe('moving a splitter with the keyboard', () => {
   it('moves the one beside Object Explorer the way the arrow points, within the limits a drag has', () => {
-    expect(app.splitterSize('vertical', 1, 'ArrowRight', 260, 120, 600)).toBe(270)
-    expect(app.splitterSize('vertical', 1, 'ArrowLeft', 260, 120, 600)).toBe(250)
-    expect(app.splitterSize('vertical', 1, 'ArrowLeft', 125, 120, 600)).toBe(120)
-    expect(app.splitterSize('vertical', 1, 'ArrowRight', 595, 120, 600)).toBe(600)
+    expect(splitterSize('vertical', 1, 'ArrowRight', 260, 120, 600)).toBe(270)
+    expect(splitterSize('vertical', 1, 'ArrowLeft', 260, 120, 600)).toBe(250)
+    expect(splitterSize('vertical', 1, 'ArrowLeft', 125, 120, 600)).toBe(120)
+    expect(splitterSize('vertical', 1, 'ArrowRight', 595, 120, 600)).toBe(600)
     // Up and down are not its way.
-    expect(app.splitterSize('vertical', 1, 'ArrowUp', 260, 120, 600)).toBeNull()
+    expect(splitterSize('vertical', 1, 'ArrowUp', 260, 120, 600)).toBeNull()
   })
 
   it('makes the results taller when the one above them moves up', () => {
-    expect(app.splitterSize('horizontal', -1, 'ArrowUp', 300, 60, 500)).toBe(310)
-    expect(app.splitterSize('horizontal', -1, 'ArrowDown', 300, 60, 500)).toBe(290)
-    expect(app.splitterSize('horizontal', -1, 'ArrowDown', 65, 60, 500)).toBe(60)
-    expect(app.splitterSize('horizontal', -1, 'ArrowLeft', 300, 60, 500)).toBeNull()
+    expect(splitterSize('horizontal', -1, 'ArrowUp', 300, 60, 500)).toBe(310)
+    expect(splitterSize('horizontal', -1, 'ArrowDown', 300, 60, 500)).toBe(290)
+    expect(splitterSize('horizontal', -1, 'ArrowDown', 65, 60, 500)).toBe(60)
+    expect(splitterSize('horizontal', -1, 'ArrowLeft', 300, 60, 500)).toBeNull()
   })
 
   it('makes the pane as small as it can be with Home, and as large with End', () => {
-    expect(app.splitterSize('vertical', 1, 'Home', 260, 120, 600)).toBe(120)
-    expect(app.splitterSize('horizontal', -1, 'End', 300, 60, 500)).toBe(500)
-    expect(app.splitterSize('horizontal', -1, 'Enter', 300, 60, 500)).toBeNull()
+    expect(splitterSize('vertical', 1, 'Home', 260, 120, 600)).toBe(120)
+    expect(splitterSize('horizontal', -1, 'End', 300, 60, 500)).toBe(500)
+    expect(splitterSize('horizontal', -1, 'Enter', 300, 60, 500)).toBeNull()
   })
 
   it('tells a screen reader its limits from the numbers it is given, without measuring the window', () => {
@@ -65,7 +57,7 @@ describe('moving a splitter with the keyboard', () => {
     // is given its largest size as a number, and a pane sized for a larger window shows as no
     // larger than that.
     const html = renderToStaticMarkup(
-      createElement(app.Splitter, {
+      createElement(Splitter, {
         direction: 'horizontal',
         label: 'Results height',
         grows: -1,
@@ -83,12 +75,12 @@ describe('moving a splitter with the keyboard', () => {
 
   it('works out the largest each pane can be from the size of the window and the document column', () => {
     // Tabs, the least of the editor, the splitter and the status bar take 112 pixels.
-    expect(app.maxResultsHeight(800)).toBe(688)
-    expect(app.maxResultsHeight(100)).toBe(60)
+    expect(maxResultsHeight(800)).toBe(688)
+    expect(maxResultsHeight(100)).toBe(60)
     // The document keeps 260 pixels, and the Object Explorer is never wider than 600.
-    expect(app.maxExplorerWidth(700)).toBe(440)
-    expect(app.maxExplorerWidth(1920)).toBe(600)
-    expect(app.maxExplorerWidth(300)).toBe(120)
+    expect(maxExplorerWidth(700)).toBe(440)
+    expect(maxExplorerWidth(1920)).toBe(600)
+    expect(maxExplorerWidth(300)).toBe(120)
   })
 })
 
@@ -117,7 +109,7 @@ describe('the query tabs', () => {
   const three = [tab('a', 'SQLQuery1.sql'), tab('b', 'SQLQuery2.sql'), tab('c', 'SQLQuery3.sql')]
   const html = (tabs: QueryTab[] = three): string =>
     renderToStaticMarkup(
-      createElement(app.QueryTabs, {
+      createElement(QueryTabs, {
         tabs,
         activeId: 'b',
         panelId: 'editor-panel',
@@ -173,20 +165,87 @@ describe('the query tabs', () => {
   })
 })
 
+describe('the keys in the query tab strip', () => {
+  it('close the tab that has the keyboard, not the one that is showing', () => {
+    // A right-click on the first tab puts the keyboard there while the third is showing.
+    expect(queryTabKey(tabs, 'a', 'Delete', false)).toEqual({ close: 'a' })
+    expect(queryTabKey(tabs, 'c', 'Delete', false)).toEqual({ close: 'c' })
+  })
+
+  it('go on from the tab that has the keyboard', () => {
+    expect(queryTabKey(tabs, 'a', 'ArrowRight', false)).toEqual({ activate: 1 })
+    expect(queryTabKey(tabs, 'a', 'ArrowLeft', false)).toEqual({ activate: 3 })
+    expect(queryTabKey(tabs, 'b', 'Home', false)).toEqual({ activate: 0 })
+    expect(queryTabKey(tabs, 'b', 'End', false)).toEqual({ activate: 3 })
+    expect(queryTabKey(tabs, 'b', 'x', false)).toBeNull()
+  })
+
+  it('do nothing from a tab that is gone', () => {
+    expect(queryTabKey(tabs, 'gone', 'Delete', false)).toBeNull()
+    expect(queryTabKey(tabs, 'gone', 'ArrowRight', false)).toBeNull()
+  })
+
+  it('tell each tab apart, so the keys can find the one that has the keyboard', () => {
+    onPlatform('win32')
+    const html = renderToStaticMarkup(
+      createElement(QueryTabs, {
+        tabs: tabs.map((tab) => ({ id: tab.id, title: tab.id }) as QueryTab),
+        activeId: 'c',
+        panelId: 'panel',
+        tabIdOf: (id: string) => `tab-${id}`,
+        onActivate: () => undefined,
+        onClose: () => undefined
+      })
+    )
+    const marked = (html.match(/<button[^>]*role="tab"[^>]*>/g) ?? []).map((tag) => /data-tab-id="(\w+)"/.exec(tag)?.[1])
+    expect(marked).toEqual(['a', 'b', 'c', 'd'])
+  })
+})
+
+describe('the delete key of a Mac on a query tab', () => {
+  it('closes the tab, as Delete does, since that key sends Backspace', () => {
+    expect(queryTabKey(tabs, 'b', 'Backspace', true)).toEqual({ close: 'b' })
+    expect(queryTabKey(tabs, 'b', 'Delete', true)).toEqual({ close: 'b' })
+  })
+
+  it('does nothing elsewhere, where Backspace is not that key', () => {
+    expect(queryTabKey(tabs, 'b', 'Backspace', false)).toBeNull()
+  })
+
+  it('is what a screen reader is told closes a tab on a Mac', () => {
+    const shortcut = (platform: string): string | undefined => {
+      onPlatform(platform)
+      const html = renderToStaticMarkup(
+        createElement(QueryTabs, {
+          tabs: [{ id: 'a', title: 'a' } as QueryTab],
+          activeId: 'a',
+          panelId: 'panel',
+          tabIdOf: (id: string) => `tab-${id}`,
+          onActivate: () => undefined,
+          onClose: () => undefined
+        })
+      )
+      return /aria-keyshortcuts="([^"]*)"/.exec(html)?.[1]
+    }
+    expect(shortcut('darwin')).toBe('Delete Backspace')
+    expect(shortcut('win32')).toBe('Delete')
+  })
+})
+
 describe('the keyboard after a tab is gone to or closed with the keys', () => {
   const tabs = [{ id: 'a' }, { id: 'b' }]
 
   it('goes back to the strip once the tab gone to is showing, which the editor would otherwise take it for', () => {
-    expect(app.tabKeysDone({ activated: 'b' }, 'b', tabs)).toBe(true)
-    expect(app.tabKeysDone({ activated: 'b' }, 'a', tabs)).toBe(false)
+    expect(tabKeysDone({ activated: 'b' }, 'b', tabs)).toBe(true)
+    expect(tabKeysDone({ activated: 'b' }, 'a', tabs)).toBe(false)
   })
 
   it('goes back to the strip once the tab closed is gone, and not while it is still there', () => {
-    expect(app.tabKeysDone({ closed: 'c' }, 'a', tabs)).toBe(true)
-    expect(app.tabKeysDone({ closed: 'b' }, 'a', tabs)).toBe(false)
+    expect(tabKeysDone({ closed: 'c' }, 'a', tabs)).toBe(true)
+    expect(tabKeysDone({ closed: 'b' }, 'a', tabs)).toBe(false)
   })
 
   it('stays where it is when nothing was done with the keys', () => {
-    expect(app.tabKeysDone(null, 'a', tabs)).toBe(false)
+    expect(tabKeysDone(null, 'a', tabs)).toBe(false)
   })
 })

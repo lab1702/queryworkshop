@@ -18,6 +18,7 @@ const READERS: Record<Exclude<FileKind, 'database' | 'sql'>, string> = {
 }
 
 const EXTENSIONS: Record<string, FileKind> = {
+  sql: 'sql',
   csv: 'csv',
   tsv: 'csv',
   parquet: 'parquet',
@@ -25,14 +26,20 @@ const EXTENSIONS: Record<string, FileKind> = {
   json: 'json',
   jsonl: 'json',
   ndjson: 'json',
-  sql: 'sql',
   duckdb: 'database',
   db: 'database',
   ddb: 'database'
 }
 
 /** Compressed text files DuckDB reads directly. Parquet compresses internally instead. */
-const COMPRESSED = /\.(gz|zst)$/
+const COMPRESSORS = ['gz', 'zst']
+const COMPRESSED = new RegExp(`\\.(${COMPRESSORS.join('|')})$`)
+
+/**
+ * What the Open dialog shows by default: every kind of file fileKind knows. A dialog filter
+ * matches only the last extension, so compressed data files are shown by theirs.
+ */
+export const OPENABLE_EXTENSIONS: readonly string[] = [...Object.keys(EXTENSIONS), ...COMPRESSORS]
 
 /** The last part of a path, whichever kind of slash it uses. */
 export function fileName(path: string): string {

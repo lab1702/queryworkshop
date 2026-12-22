@@ -1,0 +1,686 @@
+/** The editor in the real app: suggestions and Enter, text dropped in it, its menus and commands, its colours, and a newer text of its file. */
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import type { CDPSession, ElectronApplication, Page } from 'playwright-core'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import type { EditorHandle } from '../../src/renderer/src/components/Editor'
+import { END_OF_SCRIPT, START_OF_SCRIPT, closeAndRemove, launchApp } from './app'
+
+const root = resolve(__dirname, '../..')
+
+let app: ElectronApplication
+let page: Page
+let cdp: CDPSession
+let userData: string
+let dir: string
+const problems: string[] = []
+
+const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const widget = () => page.locator('.suggest-widget.visible')
+const activeTitle = (): Promise<string> => page.locator('.doc-tabs [role="tab"][aria-selected="true"]').innerText()
+
+/** Calls what the page has the editor do, on the handle React gave the page. */
+async function editor<K extends keyof EditorHandle>(method: K, ...args: Parameters<EditorHandle[K]>): Promise<ReturnType<EditorHandle[K]>> {
+  return page.evaluate(
+    ([name, given]) => {
+      const host = document.querySelector('.editor-host')!
+      let fiber = (host as any)[Object.keys(host).find((key) => key.startsWith('__reactFiber$'))!]
+      while (!fiber.memoizedProps?.ref?.current?.getRunText) fiber = fiber.return
+      return fiber.memoizedProps.ref.current[name](...given)
+    },
+    [method, args] as [string, any[]]
+  )
+}
+/** The id of the query window in front, which its tab is named by. */
+const activeId = async (): Promise<string> =>
+  (await page.locator('.doc-tabs [role="tab"][aria-selected="true"]').getAttribute('id'))!.split('-tab-')[1]
+/** The whole script, with the line ends it has: those of the system in a window that began empty. */
+const written = async (): Promise<string> => (await editor('snapshot', await activeId())).text
+const script = async (): Promise<string> => (await written()).replaceAll('\r\n', '\n')
+
+/** Puts a script in the editor at once, without the list of suggestions. */
+async function put(sql: string): Promise<void> {
+  await page.keyboard.press('Escape')
+  await page.locator('.monaco-editor .view-lines').first().click()
+  await page.keyboard.press('ControlOrMeta+A')
+  await page.keyboard.press('Delete')
+  if (sql !== '') await page.keyboard.insertText(sql)
+}
+/** Types it, as a user would. */
+async function type(sql: string): Promise<void> {
+  await put('')
+  await page.keyboard.type(sql, { delay: 15 })
+}
+/** Waits for as long as a list that opens by itself takes to do so, twice over. */
+const noList = async (): Promise<void> => {
+  await page.waitForTimeout(500)
+  expect(await widget().count()).toBe(0)
+}
+const highlighted = (): Promise<string> => widget().locator('.monaco-list-row.focused .label-name').innerText()
+
+/** Where a piece of the script is on screen: the middle of its line, at its start or its end. */
+async function pointAt(text: string, end = false): Promise<{ x: number; y: number }> {
+  // The text is in the editor before it has drawn it.
+  await expect
+    .poll(async () => (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' '))
+    .toContain(text)
+  return page.evaluate(
+    ([wanted, atEnd]) => {
+      const lines = [...document.querySelectorAll('.monaco-editor .view-line')]
+      const walker = document.createTreeWalker(lines.find((line) => line.textContent!.replaceAll('\u00a0', ' ').includes(wanted))!, NodeFilter.SHOW_TEXT)
+      const nodes: Text[] = []
+      while (walker.nextNode()) nodes.push(walker.currentNode as Text)
+      let index = nodes.map((node) => node.data).join('').replaceAll('\u00a0', ' ').indexOf(wanted) + (atEnd ? wanted.length : 0)
+      const node = nodes.find((each) => index <= each.data.length || ((index -= each.data.length), false))!
+      const range = document.createRange()
+      range.setStart(node, index)
+      range.setEnd(node, index)
+      const { x, y, height } = range.getBoundingClientRect()
+      return { x, y: y + height / 2 }
+    },
+    [text, end] as const
+  )
+}
+
+async function dropText(text: string, at: { x: number; y: number }, letGo = true): Promise<void> {
+  const data = { items: [{ mimeType: 'text/plain', data: text }], files: [], dragOperationsMask: 1 }
+  for (const step of letGo ? (['dragEnter', 'dragOver', 'drop'] as const) : (['dragEnter', 'dragOver'] as const)) {
+    await cdp.send('Input.dispatchDragEvent', { type: step, ...at, data })
+  }
+}
+
+beforeAll(async () => {
+  userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-editor-'))
+  app = await launchApp({
+    args: [root],
+    cwd: root,
+    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
+  })
+  page = await app.firstWindow()
+  page.on('pageerror', (error) => problems.push(String(error)))
+  page.on('console', (message) => {
+    if (message.type() === 'error') problems.push(message.text())
+  })
+  cdp = await page.context().newCDPSession(page)
+  await page.locator('.monaco-editor').first().waitFor()
+  await status('DuckDB v')
+  await put('create table orders(id integer, total integer); create table orgs(id integer, name varchar)')
+  await page.keyboard.press('F5')
+  await status('Query executed successfully.')
+  await page.locator('.tree-row', { hasText: 'main.orgs' }).waitFor()
+})
+
+afterAll(() => closeAndRemove(app, userData, dir))
+
+describe('Enter in the list of suggestions', () => {
+  beforeEach(() => type('select * from or'))
+
+  it('starts a new line while the highlight is where the list put it', async () => {
+    await widget().locator('.monaco-list-row').nth(1).waitFor()
+    await page.keyboard.press('Enter')
+    await expect.poll(script).toBe('select * from or\n')
+  })
+
+  it.each(['ArrowDown', 'ArrowUp', 'PageDown'])('takes the suggestion the user has gone to with %s', async (key) => {
+    await widget().locator('.monaco-list-row').nth(1).waitFor()
+    const first = await highlighted()
+    await page.keyboard.press(key)
+    await expect.poll(highlighted).not.toBe(first)
+    const wanted = await highlighted()
+    await page.keyboard.press('Enter')
+    await expect.poll(script).toMatch(new RegExp(`^select \\* from "?${wanted}`))
+    expect(await script()).not.toContain('\n')
+  })
+
+  it('starts a new line again once more is typed', async () => {
+    await widget().locator('.monaco-list-row').nth(1).waitFor()
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.type('g')
+    await expect.poll(highlighted).toBe('orgs')
+    await page.keyboard.press('Enter')
+    await expect.poll(script).toBe('select * from org\n')
+  })
+
+  it('starts a new line in a list opened anew', async () => {
+    await widget().locator('.monaco-list-row').nth(1).waitFor()
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Escape')
+    await widget().waitFor({ state: 'hidden' })
+    await page.keyboard.press('Control+Space')
+    await widget().locator('.monaco-list-row').nth(1).waitFor()
+    await page.keyboard.press('Enter')
+    await expect.poll(script).toBe('select * from or\n')
+  })
+})
+
+describe('an alias typed right after a table', () => {
+  it('opens no list, so that Down and Enter are for the script', async () => {
+    await put('\nwhere total > 1')
+    await page.keyboard.press(START_OF_SCRIPT)
+    await page.keyboard.type('select * from orders o', { delay: 15 })
+    await noList()
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Enter')
+    await expect.poll(script).toMatch(/^select \* from orders o\nwhere total > 1\n$/)
+  })
+
+  it('has the list with Ctrl+Space, and by itself for WHERE and JOIN', async () => {
+    await type('select * from orders o')
+    await noList()
+    await page.keyboard.press('Control+Space')
+    await widget().locator('.monaco-list-row').first().waitFor()
+    await type('select * from orders wh')
+    await expect.poll(highlighted).toBe('where')
+    await page.keyboard.press('Tab')
+    await expect.poll(script).toBe('select * from orders where')
+  })
+})
+
+describe('Down and Enter in a list that opened by itself', () => {
+  it.each(['select sum(total) to', 'select sum(total) s', 'select id i'])(
+    'are for the script after an expression of the SELECT list, which may be getting its alias: %s',
+    async (typed) => {
+      await put('\nfrom orders')
+      await page.keyboard.press(START_OF_SCRIPT)
+      await page.keyboard.type(typed, { delay: 15 })
+      await noList()
+      await page.keyboard.press('ArrowDown')
+      await page.keyboard.press('Enter')
+      await expect.poll(script).toBe(`${typed}\nfrom orders\n`)
+    }
+  )
+
+  it.each([
+    'select distinct on (id) id i',
+    'select distinct on (id) id t',
+    'select id is distinct from 1 t',
+    'select id is not distinct from 1 t',
+    'select now()::timestamp with time zone t',
+    'select * t',
+    'select * from orders pivot (sum(total) for id in (1)) t',
+    "select interval '1 day' t",
+    'select * from range(3) with ordinality t'
+  ])('are for the script where an alias may be begun after words that also start clauses, a star or a bracket: %s', async (typed) => {
+    await put(typed.slice(0, -1))
+    await page.keyboard.type(typed.slice(-1))
+    await noList()
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Enter')
+    await expect.poll(script).toBe(`${typed}\n`)
+  })
+
+  it.each([
+    'select list_transform([1], lambda t',
+    'create table t (s struct(a int, t',
+    'create table s2 (id integer, constraint t',
+    'unpivot orders on total into name n',
+    'unpivot orders on total into name n value t',
+    'select * from orders unpivot (t',
+    'select * from range(3) with ordinality as r(t',
+    'select struct_pack(t',
+    'create type u2 as union(a int, t'
+  ])('start a new line where a name is being made up, though the list opened: %s', async (typed) => {
+    await put(typed.slice(0, -1))
+    await page.keyboard.type(typed.slice(-1))
+    await widget().locator('.monaco-list-row').nth(1).waitFor()
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Enter')
+    // The new line has the brackets the editor closed by itself.
+    await expect.poll(script).toContain('\n')
+    expect((await script()).split('\n')).toEqual([typed, expect.stringMatching(/^\)*$/)])
+  })
+
+  it('take the column of the first expression after DISTINCT ON (...)', async () => {
+    await put('\nfrom orders')
+    await page.keyboard.press(START_OF_SCRIPT)
+    await page.keyboard.type('select distinct on (id) tot', { delay: 15 })
+    await expect.poll(highlighted).toBe('total')
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ArrowUp')
+    await page.keyboard.press('Enter')
+    await expect.poll(script).toBe('select distinct on (id) total\nfrom orders')
+  })
+
+  it('take ZONE of TIMESTAMP WITH TIME ZONE', async () => {
+    await type('select now()::timestamp with time zo')
+    await expect.poll(highlighted).toBe('zone')
+    await page.keyboard.press('Tab')
+    await expect.poll(script).toBe('select now()::timestamp with time zone')
+  })
+
+  it('start a new line where a name is being made, though the list opened', async () => {
+    await type('create table or')
+    await widget().locator('.monaco-list-row').nth(1).waitFor()
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Enter')
+    await expect.poll(script).toBe('create table or\n')
+  })
+
+  it('start a new line after a name typed out whole', async () => {
+    await put('create table orders_old(id integer)')
+    await page.keyboard.press('F5')
+    await status('Query executed successfully.')
+    await type('select * from orders')
+    await widget().locator('.monaco-list-row').nth(1).waitFor()
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Enter')
+    await expect.poll(script).toBe('select * from orders\n')
+  })
+})
+
+describe('text dropped in the editor', () => {
+  it('goes in as it is where it is dropped, and Undo takes it out in one step', async () => {
+    await put('select * from ;\nselect 2')
+    await dropText('"Order Details" $0', await pointAt(';'))
+    await expect.poll(script).toBe('select * from "Order Details" $0;\nselect 2')
+    // The keyboard is in the script, after what was dropped, with nothing selected.
+    await page.keyboard.type(' x')
+    await expect.poll(script).toBe('select * from "Order Details" $0 x;\nselect 2')
+    await page.keyboard.press('ControlOrMeta+Z')
+    await page.keyboard.press('ControlOrMeta+Z')
+    await expect.poll(script).toBe('select * from ;\nselect 2')
+  })
+
+  it('shows where it would go until the drag is over', async () => {
+    await put('select 1')
+    const at = await pointAt('1')
+    await dropText('x', at, false)
+    await page.locator('.monaco-editor .dnd-target').waitFor({ state: 'attached' })
+    await cdp.send('Input.dispatchDragEvent', { type: 'dragCancel', ...at, data: { items: [], files: [], dragOperationsMask: 1 } })
+    await page.locator('.monaco-editor .dnd-target').waitFor({ state: 'detached' })
+    expect(await script()).toBe('select 1')
+  })
+
+  it('leaves a selection dragged within the editor to be moved', async () => {
+    await put('select a, b from t')
+    const from = await pointAt('a, ')
+    const until = await pointAt('a, ', true)
+    await page.mouse.move(from.x, from.y)
+    await page.mouse.down()
+    await page.mouse.move(until.x, until.y, { steps: 5 })
+    await page.mouse.up()
+    const to = await pointAt(' from')
+    await page.mouse.move(from.x + 4, from.y)
+    await page.mouse.down()
+    await page.mouse.move(to.x, to.y, { steps: 10 })
+    await page.mouse.up()
+    await expect.poll(script).toBe('select ba,  from t')
+    await page.keyboard.press('ControlOrMeta+Z')
+    await expect.poll(script).toBe('select a, b from t')
+  })
+})
+
+describe('Execute in the editor', () => {
+  it('is at the top of the right-click menu with its key, and runs the script', async () => {
+    await put("select 'from the menu' as said")
+    await page.locator('.monaco-editor .view-lines').first().click({ button: 'right' })
+    const items = page.locator('.monaco-menu .action-item:not(.disabled) .action-menu-item')
+    await items.first().waitFor()
+    expect(await items.first().locator('.action-label').innerText()).toBe('Execute')
+    expect(await items.first().locator('.keybinding').innerText()).toBe('F5')
+    // Monaco takes no click in the first moment, in which it may still be that of the right button.
+    await page.waitForTimeout(300)
+    await items.first().click()
+    await page.locator('.grid-cell', { hasText: 'from the menu' }).waitFor()
+    await status('Query executed successfully.')
+    // And from the keyboard, which the menu starts with no item for.
+    await put("select 'from the keys' as said")
+    await page.keyboard.press('Shift+F10')
+    await items.first().waitFor()
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Enter')
+    await page.locator('.grid-cell', { hasText: 'from the keys' }).waitFor()
+  })
+
+  it('is in the command palette with others of the app', async () => {
+    await put("select 'from the palette' as said")
+    await page.keyboard.press('F1')
+    await page.locator('.quick-input-widget').waitFor()
+    await page.keyboard.type('Query Workshop: ')
+    const rows = page.locator('.quick-input-widget .monaco-list-row')
+    await expect.poll(async () => (await rows.allInnerTexts()).join('\n')).toContain('Query Workshop: New Query')
+    await page.keyboard.type('Execute')
+    await expect.poll(() => rows.first().innerText()).toContain('Query Workshop: Execute')
+    expect(await rows.first().locator('.monaco-keybinding').innerText()).toBe('F5')
+    await page.keyboard.press('Enter')
+    await page.locator('.grid-cell', { hasText: 'from the palette' }).waitFor()
+  })
+})
+
+describe('the commands of the menus', () => {
+  it('open Find, Replace and Go to Line', async () => {
+    await put('select 1')
+    await editor('command', 'find')
+    await page.locator('.find-widget.visible').waitFor()
+    expect(await page.locator('.find-widget.visible.replaceToggled').count()).toBe(0)
+    await editor('command', 'replace')
+    await page.locator('.find-widget.visible.replaceToggled').waitFor()
+    await page.keyboard.press('Escape')
+    await page.locator('.find-widget.visible').waitFor({ state: 'detached' })
+    await editor('command', 'goToLine')
+    await page.locator('.quick-input-widget').waitFor()
+    await page.keyboard.press('Escape')
+  })
+
+  it('work in the script from wherever the keyboard is', async () => {
+    await put('select 1')
+    await page.getByLabel('Current database').focus()
+    await editor('command', 'toggleComment')
+    await expect.poll(script).toBe('-- select 1')
+    await editor('command', 'toggleComment')
+    await expect.poll(script).toBe('select 1')
+    await editor('command', 'toggleTabFocus')
+    await status(/Tab moves/i)
+    await page.keyboard.press('Tab')
+    expect(await page.evaluate(() => document.activeElement!.closest('.monaco-editor') === null)).toBe(true)
+    await editor('command', 'toggleTabFocus')
+    await expect.poll(() => page.locator('.status-bar').innerText()).not.toMatch(/Tab moves/i)
+  })
+})
+
+describe('the keys the menus show for the editor', () => {
+  const FIND = 'ControlOrMeta+F'
+  const REPLACE = process.platform === 'darwin' ? 'Meta+Alt+F' : 'Control+H'
+  const GO_TO_LINE = 'Control+G'
+  const COMMENT = 'ControlOrMeta+/'
+  const TAB_FOCUS = 'Control+Shift+M'
+  const keyboardIn = (selector: string): Promise<boolean> =>
+    page.evaluate((within) => document.activeElement?.closest(within) != null, selector)
+  const tabMoves = (): Promise<boolean> => page.locator('.status-bar .status-item', { hasText: 'Tab moves focus' }).isVisible()
+
+  it('work from a grid, a tab of the results, Object Explorer and a splitter, as the menu items do', async () => {
+    await put('select 1 as a')
+    await page.keyboard.press('F5')
+    await page.locator('.grid').waitFor()
+
+    await page.locator('.grid').focus()
+    await page.keyboard.press(FIND)
+    await page.locator('.find-widget.visible').waitFor()
+    expect(await keyboardIn('.find-widget')).toBe(true)
+    // In the find box it is the editor's own key still.
+    await page.keyboard.press(FIND)
+    expect(await keyboardIn('.find-widget')).toBe(true)
+    await page.keyboard.press('Escape')
+    await page.locator('.find-widget.visible').waitFor({ state: 'detached' })
+
+    await page.locator('.pane-tab').first().focus()
+    await page.keyboard.press(REPLACE)
+    await page.locator('.find-widget.visible.replaceToggled').waitFor()
+    await page.keyboard.press('Escape')
+    await page.locator('.find-widget.visible').waitFor({ state: 'detached' })
+
+    await page.locator('.tree-row').first().focus()
+    await page.keyboard.press(GO_TO_LINE)
+    await page.locator('.quick-input-widget').waitFor()
+    // Its box is the editor's, where the keys are the editor's own.
+    expect(await keyboardIn('.monaco-editor .quick-input-widget')).toBe(true)
+    await page.keyboard.press('Escape')
+    await page.locator('.quick-input-widget').waitFor({ state: 'hidden' })
+
+    await page.getByRole('separator', { name: 'Results height' }).focus()
+    await page.keyboard.press(COMMENT)
+    await expect.poll(script).toBe('-- select 1 as a')
+    expect(await keyboardIn('.monaco-editor')).toBe(true)
+
+    // In Object Explorer the key to find goes to its filter.
+    await page.locator('.tree-row').first().focus()
+    await page.keyboard.press(FIND)
+    expect(await keyboardIn('.explorer input')).toBe(true)
+    expect(await page.locator('.find-widget.visible').count()).toBe(0)
+  })
+
+  it('make Tab indent again from wherever it has moved the keyboard to', async () => {
+    await page.locator('.grid').focus()
+    await page.keyboard.press(TAB_FOCUS)
+    await expect.poll(tabMoves).toBe(true)
+    await page.locator('.monaco-editor .view-lines').first().click()
+    await page.keyboard.press('Tab')
+    expect(await keyboardIn('.monaco-editor')).toBe(false)
+    await page.keyboard.press(TAB_FOCUS)
+    await expect.poll(tabMoves).toBe(false)
+  })
+
+  it('are done once in the editor, which has them itself', async () => {
+    await put('select 1 as a')
+    await page.keyboard.press(COMMENT)
+    await expect.poll(script).toBe('-- select 1 as a')
+    await page.keyboard.press(TAB_FOCUS)
+    await expect.poll(tabMoves).toBe(true)
+    await page.keyboard.press(TAB_FOCUS)
+    await expect.poll(tabMoves).toBe(false)
+  })
+
+  it('do the same in the editor and out of it, where the slash of the number pad does nothing', async () => {
+    await put('select 1 as a')
+    await page.keyboard.press('F5')
+    await page.locator('.grid').waitFor()
+    // Each is followed by the key that does comment: had the first done so too, the line would be as it was.
+    await page.locator('.monaco-editor .view-lines').first().click()
+    await page.keyboard.press('ControlOrMeta+NumpadDivide')
+    await page.keyboard.press(COMMENT)
+    await expect.poll(script).toBe('-- select 1 as a')
+    await page.locator('.grid').focus()
+    await page.keyboard.press('ControlOrMeta+NumpadDivide')
+    await page.keyboard.press(COMMENT)
+    await expect.poll(script).toBe('select 1 as a')
+  })
+})
+
+describe('View > Tab Moves Focus', () => {
+  /** Whether the item is ticked. */
+  const ticked = (): Promise<boolean> =>
+    app.evaluate(({ Menu }) => {
+      const view = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === 'View')!
+      return view.submenu!.items.find((item) => item.label.replace('&', '') === 'Tab Moves Focus')!.checked
+    })
+  /** Clicks an item of a menu of the app, as the mouse does. */
+  const choose = (menu: string, label: string): Promise<void> =>
+    app.evaluate(
+      ({ Menu, BrowserWindow }, [menuLabel, itemLabel]) => {
+        const items = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === menuLabel)!.submenu!.items
+        items.find((item) => item.label.replace('&', '') === itemLabel)!.click(undefined, BrowserWindow.getAllWindows()[0], undefined)
+      },
+      [menu, label]
+    )
+  const shown = (): Promise<boolean> => page.locator('.status-bar .status-item', { hasText: 'Tab moves focus' }).isVisible()
+
+  it('is ticked as Tab is, also when it is chosen while a dialog is in front', async () => {
+    expect([await ticked(), await shown()]).toEqual([false, false])
+    await choose('Help', 'Keyboard Shortcuts')
+    await page.locator('dialog.shortcuts').waitFor()
+    await choose('View', 'Tab Moves Focus')
+    await page.keyboard.press('Escape')
+    await page.locator('dialog.shortcuts').waitFor({ state: 'detached' })
+    await expect.poll(shown).toBe(true)
+    expect(await ticked()).toBe(true)
+    await page.locator('.monaco-editor .view-lines').first().click()
+    await page.keyboard.press('Tab')
+    expect(await page.evaluate(() => document.activeElement!.closest('.monaco-editor') === null)).toBe(true)
+
+    await choose('View', 'Tab Moves Focus')
+    await expect.poll(shown).toBe(false)
+    expect(await ticked()).toBe(false)
+  })
+})
+
+describe('to a screen reader', () => {
+  it('the editor says how the keyboard gets out of it', async () => {
+    await page.locator('.monaco-editor .view-lines').first().click()
+    const label = await page.evaluate(() => document.activeElement!.getAttribute('aria-label'))
+    expect(label).toMatch(/^Query text\. Press (Ctrl|Control)\+Shift\+M to make Tab move out of the editor, or F6 to go to the next pane\./)
+  })
+
+  it("the grid's menu has its keys apart from the names of its items", async () => {
+    await put('select 1 as one')
+    await page.keyboard.press('F5')
+    await page.locator('.grid-cell').first().click({ button: 'right' })
+    const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
+    const copy = page.getByRole('menuitem', { name: 'Copy', exact: true })
+    expect(await copy.getAttribute('aria-keyshortcuts')).toBe(`${mod}+C`)
+    const shown = await copy.locator('.context-menu-shortcut').evaluate((element) => getComputedStyle(element, '::after').content)
+    expect(shown).toBe(process.platform === 'darwin' ? '"⌘C"' : '"Ctrl+C"')
+    expect(await page.getByRole('menuitem', { name: 'Select All', exact: true }).getAttribute('aria-keyshortcuts')).toBe(`${mod}+A`)
+    await page.keyboard.press('Escape')
+  })
+})
+
+describe('the colours of a script', () => {
+  const colourOf = (text: string): Promise<string> =>
+    page.evaluate((wanted) => {
+      const spans = [...document.querySelectorAll('.monaco-editor .view-line span span')]
+      return getComputedStyle(spans.find((span) => span.textContent!.replaceAll('\u00a0', ' ').trim() === wanted)!).color
+    }, text)
+  // Another colour for each kind, in either theme.
+  const script = "select day from t\nqualify a ilike 'red' -- said"
+
+  it('are those of the theme, for the words of DuckDB', async () => {
+    await put(script)
+    await expect.poll(() => colourOf('qualify')).toBe('rgb(0, 0, 255)')
+    expect(await colourOf('ilike')).toBe('rgb(79, 91, 103)')
+    expect(await colourOf("'red'")).toBe('rgb(184, 0, 0)')
+    expect(await colourOf('-- said')).toBe('rgb(0, 100, 0)')
+    expect(await colourOf('day')).toBe('rgb(0, 0, 0)')
+    const toggle = page.getByRole('button', { name: 'Dark Mode' })
+    await toggle.click()
+    await expect.poll(() => colourOf('qualify')).toBe('rgb(101, 172, 228)')
+    expect(await colourOf("'red'")).toBe('rgb(214, 157, 133)')
+    await toggle.click()
+    await expect.poll(() => colourOf('qualify')).toBe('rgb(0, 0, 255)')
+  })
+})
+
+describe('a newer text of a file', () => {
+  const lines = (from: number, to: number): string[] => Array.from({ length: to - from + 1 }, (_, k) => `select ${from + k};`)
+
+  let files = 0
+  /** Opens a new file with a text in a query window of its own, and gives the window's id. */
+  async function opened(text: string): Promise<string> {
+    const name = `script${++files}.sql`
+    writeFileSync(join(dir, name), text)
+    const data = { items: [], files: [join(dir, name)], dragOperationsMask: 1 }
+    for (const step of ['dragEnter', 'dragOver', 'drop'] as const) {
+      await cdp.send('Input.dispatchDragEvent', { type: step, x: 600, y: 200, data })
+    }
+    await expect.poll(activeTitle).toBe(name)
+    await expect.poll(written).toBe(text)
+    return activeId()
+  }
+
+  it('is put in with the cursor and the view where they were, and Undo takes it back', async () => {
+    const id = await opened(lines(1, 90).join('\n'))
+    await editor('goTo', { line: 60, column: 4 }, undefined)
+    const y = (await pointAt('select 60;')).y
+    const newer = ['-- new', '-- and more', ...lines(1, 90)].join('\n')
+    expect(await editor('replaceText', id, newer)).toBe('replaced')
+    expect(await script()).toBe(newer)
+    expect(await activeTitle()).not.toContain('*')
+    await expect.poll(async () => (await pointAt('select 60;')).y).toBeCloseTo(y, 0)
+    // The cursor is in the line it was in.
+    await page.keyboard.type('X')
+    await expect.poll(script).toContain('selXect 60;')
+    await expect.poll(activeTitle).toContain('*')
+    await page.keyboard.press('ControlOrMeta+Z')
+    await expect.poll(activeTitle).not.toContain('*')
+    await page.keyboard.press('ControlOrMeta+Z')
+    await expect.poll(script).toBe(lines(1, 90).join('\n'))
+    // The file holds the newer text: the tab has something to save again.
+    await expect.poll(activeTitle).toContain('*')
+  })
+
+  it('leaves unsaved changes alone, unless it is to go over them', async () => {
+    const id = await opened('select 1')
+    await page.keyboard.press(END_OF_SCRIPT)
+    await page.keyboard.type('2')
+    await expect.poll(activeTitle).toContain('*')
+    expect(await editor('replaceText', id, 'select 3')).toBe('changed')
+    expect(await script()).toBe('select 12')
+    expect(await editor('replaceText', id, 'select 3', true)).toBe('replaced')
+    expect(await script()).toBe('select 3')
+    await expect.poll(activeTitle).not.toContain('*')
+    await page.keyboard.press('ControlOrMeta+Z')
+    await expect.poll(script).toBe('select 12')
+    await expect.poll(activeTitle).toContain('*')
+  })
+
+  it('is not put in where it would change the text selected, which F5 runs, and keeps a selection it leaves as it was', async () => {
+    const id = await opened('select 1;\nselect 2;\nselect 3;')
+    await editor('goTo', { line: 2, column: 1 }, undefined)
+    await page.keyboard.press('Shift+End')
+    expect((await editor('getRunText')).sql).toBe('select 2;')
+    expect(await editor('replaceText', id, 'select 1;\ndelete from t;\nselect 3;')).toBe('selected')
+    expect(await script()).toBe('select 1;\nselect 2;\nselect 3;')
+    expect(await editor('replaceText', id, 'select 1;\nselect 2;\nselect 33;')).toBe('replaced')
+    expect((await editor('getRunText')).sql).toBe('select 2;')
+    expect(await editor('replaceText', id, '-- new\nselect 1;\nselect 2;\nselect 33;')).toBe('replaced')
+    expect((await editor('getRunText')).sql).toBe('select 2;')
+    // Chosen over the selection, the newer text lets it go, also where the change is all inside it: F5 then runs
+    // nothing once, as the user may not have seen that, and the whole script after that.
+    expect(await editor('replaceText', id, '-- new\nselect 1;\nselect 22;\nselect 33;', true)).toBe('unselected')
+    expect(await editor('getRunText')).toEqual({ sql: '', unselected: true })
+    expect((await editor('getRunText')).sql).toBe('-- new\nselect 1;\nselect 22;\nselect 33;')
+    await editor('goTo', { line: 3, column: 1 }, undefined)
+    await page.keyboard.press('Shift+End')
+    expect(await editor('replaceText', id, 'select 1;\ndelete from t;', true)).toBe('unselected')
+    // Once the cursor has been moved, the user has seen where it is.
+    await page.keyboard.press('ArrowLeft')
+    expect((await editor('getRunText')).sql).toBe('select 1;\ndelete from t;')
+  })
+
+  it('brings its own line ends', async () => {
+    const id = await opened('select 1;\nselect 2;\nselect 3;')
+    expect(await editor('replaceText', id, 'select 1;\r\nselect 22;\r\nselect 3;')).toBe('replaced')
+    expect(await written()).toBe('select 1;\r\nselect 22;\r\nselect 3;')
+    expect(await editor('replaceText', id, 'select 0;\nselect 1;\nselect 22;\nselect 3;')).toBe('replaced')
+    expect(await written()).toBe('select 0;\nselect 1;\nselect 22;\nselect 3;')
+    // Each newer text is one step of Undo, its line ends with it, so that no step has a mix of the two.
+    await page.keyboard.press('ControlOrMeta+Z')
+    await expect.poll(written).toBe('select 1;\r\nselect 22;\r\nselect 3;')
+    await page.keyboard.press('ControlOrMeta+Z')
+    await expect.poll(written).toBe('select 1;\nselect 2;\nselect 3;')
+    await page.keyboard.press('ControlOrMeta+Shift+Z')
+    await expect.poll(written).toBe('select 1;\r\nselect 22;\r\nselect 3;')
+    await page.keyboard.press('ControlOrMeta+Shift+Z')
+    await expect.poll(written).toBe('select 0;\nselect 1;\nselect 22;\nselect 3;')
+  })
+
+  it('goes in a query window that is not the one in front, or has not been shown yet', async () => {
+    const id = await opened(lines(1, 90).join('\n'))
+    await editor('goTo', { line: 70, column: 4 }, undefined)
+    const name = await activeTitle()
+    await page.keyboard.press('ControlOrMeta+N')
+    await expect.poll(activeId).not.toBe(id)
+    const behind = ['-- new', ...lines(1, 90)].join('\n')
+    expect(await editor('replaceText', id, behind)).toBe('replaced')
+    const show = (): Promise<void> => page.locator('.doc-tabs [role="tab"]', { hasText: name }).click()
+    await show()
+    await expect.poll(script).toBe(behind)
+    await page.keyboard.type('X')
+    await expect.poll(script).toContain('selXect 70;')
+    await page.keyboard.press('ControlOrMeta+Z')
+    await page.keyboard.press('ControlOrMeta+Z')
+    await expect.poll(script).toBe(lines(1, 90).join('\n'))
+    await editor('markSaved', id, null)
+    await expect.poll(activeTitle).not.toContain('*')
+
+    // After a reload only the window in front has its text in the editor.
+    await page.locator('.doc-tabs [role="tab"]').first().click()
+    await expect.poll(activeId).not.toBe(id)
+    await editor('flushSaves')
+    await page.reload()
+    await page.locator('.monaco-editor').first().waitFor()
+    await status('DuckDB v')
+    expect(await editor('replaceText', id, behind)).toBe('replaced')
+    await show()
+    await expect.poll(script).toBe(behind)
+    await expect.poll(activeTitle).not.toContain('*')
+    await page.keyboard.press('ControlOrMeta+Z')
+    await expect.poll(script).toBe(lines(1, 90).join('\n'))
+    await expect.poll(activeTitle).toContain('*')
+  })
+})
+
+it('has nothing to complain about', () => {
+  expect(problems).toEqual([])
+})

@@ -1,0 +1,296 @@
+// @vitest-environment happy-dom
+// Finding one's way in a large plan: to the slowest operator, closer and further away, and by dragging it; and a
+// plan of hundreds of operators, of which choosing one draws only two again. Also the keys that move through one.
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import type { Root } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PlanView, fittedZoom, planTarget, steppedZoom, wheeledZoom } from '../src/renderer/src/components/PlanView'
+import { layoutPlan, operatorSubject, slowestOperator } from '../src/shared/plans'
+import type { PlanNode, QueryPlan } from '../src/shared/protocol'
+import { tagsWith } from './helpers/markup'
+
+vi.mock('../src/shared/plans', async (original) => {
+  const plans = await original<typeof import('../src/shared/plans')>()
+  // Asked for once each time an operator's box is drawn.
+  return { ...plans, operatorSubject: vi.fn(plans.operatorSubject) }
+})
+const drawn = vi.mocked(operatorSubject)
+
+const operator = (name: string, seconds: number | null, ...children: PlanNode[]): PlanNode => ({
+  name,
+  details: [],
+  estimatedRows: 10,
+  rows: seconds === null ? null : 10,
+  seconds,
+  children
+})
+const planOf = (root: PlanNode): QueryPlan & { id: number } => ({ id: 1, actual: root.seconds !== null, sql: 'select 1', seconds: null, root })
+const joined = (): PlanNode =>
+  operator('PROJECTION', 0.01, operator('HASH_JOIN', 0.47, operator('SEQ_SCAN', 0.4), operator('FILTER', 0.02, operator('SEQ_SCAN', 0.1))))
+/** A join of joins with `count` operators. */
+function joins(count: number): PlanNode {
+  let root = operator('SEQ_SCAN', 0.001)
+  for (let made = 1; made + 2 <= count; made += 2) root = operator('HASH_JOIN', 0.001, root, operator('SEQ_SCAN', 0.001))
+  return root
+}
+
+let root: Root
+let host: HTMLElement
+const show = (...plans: (QueryPlan & { id: number })[]): void => act(() => root.render(createElement(PlanView, { plans })))
+const one = (selector: string): HTMLElement => host.querySelector<HTMLElement>(selector)!
+const button = (name: string): HTMLElement => {
+  const found = [...host.querySelectorAll('button')].find((each) => each.getAttribute('aria-label') === name || each.textContent === name)
+  if (!found) throw new Error(`no button ${name}`)
+  return found
+}
+const press = (target: HTMLElement): void => act(() => target.click())
+const size = (): string => one('.plan-zoom-level').textContent!
+const chosen = (): (string | null)[] =>
+  [...host.querySelectorAll('.plan-node[aria-pressed="true"] .plan-node-title')].map((each) => each.textContent)
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  vi.unstubAllGlobals()
+})
+
+describe('the slowest operator of a plan', () => {
+  it('is the one that took the most time, and none in a plan without times', () => {
+    expect(slowestOperator(layoutPlan(joined()).nodes)?.node.name).toBe('HASH_JOIN')
+    expect(slowestOperator(layoutPlan(operator('PROJECTION', null, operator('SEQ_SCAN', null))).nodes)).toBeNull()
+    expect(slowestOperator(layoutPlan(operator('PROJECTION', 0)).nodes)).toBeNull()
+  })
+
+  it('is named in the header, and gone to from there', () => {
+    show(planOf(joined()))
+    expect(chosen()).toEqual(['Projection'])
+    const shown = vi.fn()
+    host.querySelectorAll('.plan-node')[1].scrollIntoView = shown
+    const link = one('.plan-slowest')
+    expect(link.textContent).toBe('Slowest: Hash Join 47%')
+    press(link)
+    expect(chosen()).toEqual(['Hash Join'])
+    expect(one('.plan-details-title').textContent).toBe('Hash Join')
+    expect(document.activeElement).toBe(host.querySelectorAll('.plan-node')[1])
+    expect(shown).toHaveBeenCalledWith({ block: 'center', inline: 'center' })
+  })
+
+  it('is not there in an estimated plan', () => {
+    show(planOf(operator('PROJECTION', null, operator('SEQ_SCAN', null))))
+    expect(one('.plan-slowest')).toBeNull()
+  })
+})
+
+describe('the size a plan is drawn at', () => {
+  it('goes in steps from 25% to 200%, and back', () => {
+    expect(steppedZoom(1, 1)).toBe(1.1)
+    expect(steppedZoom(1, -1)).toBe(0.9)
+    expect(steppedZoom(1.02, -1)).toBe(1)
+    expect(steppedZoom(2, 1)).toBe(2)
+    expect(steppedZoom(0.25, -1)).toBe(0.25)
+    // Smaller than that only by Fit, from which there is a way back but none further.
+    expect(steppedZoom(0.1, -1)).toBe(0.1)
+    expect(steppedZoom(0.1, 1)).toBe(0.25)
+  })
+
+  it('follows the wheel, and comes back to where it was', () => {
+    expect(wheeledZoom(1, -100)).toBeGreaterThan(1.1)
+    expect(wheeledZoom(wheeledZoom(1, -100), 100)).toBe(1)
+    expect(wheeledZoom(1.9, -100)).toBe(2)
+    expect(wheeledZoom(0.3, 5000)).toBe(0.25)
+    expect(wheeledZoom(0.1, 100)).toBe(0.1)
+    expect(wheeledZoom(0.1, -100)).toBeLessThan(0.25)
+  })
+
+  it('fits the width and the height, and never enlarges', () => {
+    expect(fittedZoom({ width: 1000, height: 100 }, { width: 500, height: 500 })).toBe(0.5)
+    expect(fittedZoom({ width: 100, height: 1000 }, { width: 500, height: 333.3 })).toBe(0.333)
+    expect(fittedZoom({ width: 100, height: 100 }, { width: 500, height: 500 })).toBe(1)
+    expect(fittedZoom({ width: 1e6, height: 100 }, { width: 500, height: 500 })).toBe(0.05)
+  })
+
+  it('is changed by the buttons, with room for the scrollbars to go by', () => {
+    show(planOf(joined()))
+    const width = parseFloat(one('.plan-sizer').style.width)
+    press(button('Zoom In'))
+    expect(size()).toBe('110%')
+    expect(one('.plan-canvas').style.transform).toBe('scale(1.1)')
+    expect(parseFloat(one('.plan-canvas').style.width)).toBe(width)
+    expect(parseFloat(one('.plan-sizer').style.width)).toBeCloseTo(width * 1.1)
+    press(button('Zoom Out'))
+    press(button('Zoom Out'))
+    expect(size()).toBe('90%')
+    press(one('.plan-zoom-level'))
+    expect(size()).toBe('100%')
+    for (let i = 0; i < 9; i++) press(button('Zoom Out'))
+    expect(size()).toBe('25%')
+    // Still there for the keyboard.
+    expect(button('Zoom Out').getAttribute('aria-disabled')).toBe('true')
+    expect(button('Zoom In').getAttribute('aria-disabled')).toBe('false')
+  })
+
+  it('is changed by the wheel with Ctrl or Cmd, around the pointer, and the page is not', () => {
+    show(planOf(joined()))
+    const diagram = one('.plan-diagram')
+    const wheel = (more: WheelEventInit): WheelEvent => {
+      // happy-dom's own has neither the keys held nor the place of the pointer.
+      const event = Object.assign(new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true, ...more }), {
+        clientX: 200,
+        clientY: 50,
+        ctrlKey: more.ctrlKey ?? false,
+        metaKey: more.metaKey ?? false
+      })
+      act(() => void diagram.dispatchEvent(event))
+      return event
+    }
+    expect(wheel({}).defaultPrevented).toBe(false)
+    expect(size()).toBe('100%')
+    diagram.scrollLeft = 100
+    diagram.scrollTop = 30
+    expect(wheel({ ctrlKey: true }).defaultPrevented).toBe(true)
+    expect(size()).toBe('126%')
+    const zoom = parseFloat(one('.plan-canvas').style.getPropertyValue('--plan-zoom'))
+    expect(diagram.scrollLeft).toBeCloseTo(300 * zoom - 200, 0)
+    expect(diagram.scrollTop).toBeCloseTo(80 * zoom - 50, 0)
+    wheel({ metaKey: true, deltaY: 100 })
+    expect(size()).toBe('100%')
+    expect(diagram.scrollLeft).toBeCloseTo(100, 0)
+  })
+
+  it('makes the whole plan fit', () => {
+    show(planOf(joined()))
+    const diagram = one('.plan-diagram')
+    Object.defineProperties(diagram, { offsetWidth: { value: 400 }, offsetHeight: { value: 300 } })
+    press(button('Fit'))
+    const sizer = one('.plan-sizer').style
+    expect(parseFloat(sizer.width)).toBeLessThanOrEqual(400)
+    expect(parseFloat(sizer.width)).toBeGreaterThan(395)
+    expect(parseFloat(sizer.height)).toBeLessThanOrEqual(300)
+  })
+
+  it('is as it was when the user comes back to the plan', () => {
+    const plan = planOf(joined())
+    show(plan)
+    press(button('Zoom In'))
+    press(host.querySelectorAll<HTMLElement>('.plan-node')[2])
+    const diagram = one('.plan-diagram')
+    diagram.scrollLeft = 70
+    act(() => void diagram.dispatchEvent(new Event('scroll')))
+    act(() => root.render(null))
+    show(plan)
+    expect(size()).toBe('110%')
+    expect(chosen()).toEqual(['Seq Scan'])
+    expect(one('.plan-diagram').scrollLeft).toBe(70)
+    // Another plan starts anew.
+    show({ ...planOf(joined()), id: 2 })
+    expect(size()).toBe('100%')
+  })
+})
+
+describe('dragging a plan', () => {
+  const drag = (from: Element, by: [number, number][]): void => {
+    const held = { bubbles: true, cancelable: true, pointerId: 1, buttons: 1 }
+    const at = (x: number, y: number): PointerEventInit => ({ ...held, clientX: 100 + x, clientY: 100 + y })
+    act(() => void from.dispatchEvent(new PointerEvent('pointerdown', at(0, 0))))
+    for (const [x, y] of by) act(() => void one('.plan-diagram').dispatchEvent(new PointerEvent('pointermove', at(x, y))))
+  }
+  const release = (): void =>
+    act(() => void one('.plan-diagram').dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1 })))
+  beforeEach(() => {
+    show(planOf(joined()))
+    const diagram = one('.plan-diagram')
+    Object.defineProperties(diagram, { clientWidth: { value: 300 }, clientHeight: { value: 200 } })
+    diagram.setPointerCapture = vi.fn()
+    diagram.scrollLeft = 80
+    diagram.scrollTop = 40
+  })
+
+  it('moves it with the pointer, once that has gone some way', () => {
+    const diagram = one('.plan-diagram')
+    drag(one('.plan-canvas'), [[2, 1]])
+    expect(diagram.scrollLeft).toBe(80)
+    expect(diagram.setPointerCapture).not.toHaveBeenCalled()
+    release()
+    drag(one('.plan-canvas'), [[2, 1], [-30, 10]])
+    expect([diagram.scrollLeft, diagram.scrollTop]).toEqual([110, 30])
+    expect(diagram.setPointerCapture).toHaveBeenCalledWith(1)
+    expect(diagram.classList.contains('is-panning')).toBe(true)
+    release()
+    expect(diagram.classList.contains('is-panning')).toBe(false)
+  })
+
+  it('does not begin on an operator', () => {
+    drag(one('.plan-node-title'), [[-30, 10]])
+    expect(one('.plan-diagram').scrollLeft).toBe(80)
+  })
+})
+
+describe('moving through a plan with the keyboard', () => {
+  const operator = (name: string, ...children: PlanNode[]): PlanNode => ({
+    name,
+    details: [],
+    estimatedRows: null,
+    rows: null,
+    seconds: null,
+    children
+  })
+  // 0 PROJECTION, 1 HASH_JOIN, 2 FILTER, 3 SCAN a, 4 SCAN b: the join's inputs one above the other.
+  const root = operator('PROJECTION', operator('HASH_JOIN', operator('FILTER', operator('SEQ_SCAN')), operator('SEQ_SCAN')))
+  const { nodes } = layoutPlan(root)
+
+  it('goes right to the first input and left to what an operator feeds, as the lines run', () => {
+    expect(planTarget(nodes, 0, 'ArrowRight')).toBe(1)
+    expect(planTarget(nodes, 1, 'ArrowRight')).toBe(2)
+    expect(planTarget(nodes, 3, 'ArrowRight')).toBe(-1)
+    expect(planTarget(nodes, 4, 'ArrowLeft')).toBe(1)
+    expect(planTarget(nodes, 0, 'ArrowLeft')).toBe(-1)
+  })
+
+  it('goes up and down in a column, to the nearest operator there', () => {
+    expect(planTarget(nodes, 2, 'ArrowDown')).toBe(4)
+    expect(planTarget(nodes, 4, 'ArrowUp')).toBe(2)
+    expect(planTarget(nodes, 4, 'ArrowDown')).toBe(-1)
+    expect(planTarget(nodes, 0, 'ArrowUp')).toBe(-1)
+  })
+
+  it('goes to the first and the last operator, and leaves the other keys alone', () => {
+    expect(planTarget(nodes, 3, 'Home')).toBe(0)
+    expect(planTarget(nodes, 0, 'End')).toBe(4)
+    expect(planTarget(nodes, 0, 'Home')).toBe(-1)
+    expect(planTarget(nodes, 0, 'Enter')).toBe(-1)
+  })
+
+  it('stops Tab once in a plan, at the chosen operator', () => {
+    const html = renderToStaticMarkup(
+      createElement(PlanView, { plans: [{ id: 1, actual: false, sql: 'select 1', seconds: null, root }] })
+    )
+    const operators = tagsWith(html, 'plan-node').filter((tag) => tag.startsWith('<button'))
+    expect(operators).toHaveLength(5)
+    expect(operators.filter((tag) => tag.includes('tabindex="0"'))).toHaveLength(1)
+    expect(operators[0]).toContain('tabindex="0"')
+  })
+})
+
+describe('a plan of 500 operators', () => {
+  it('draws only the two operators again when another is chosen, and none when it is zoomed', () => {
+    show(planOf(joins(501)))
+    const nodes = host.querySelectorAll<HTMLElement>('.plan-node')
+    expect(nodes).toHaveLength(501)
+    expect(nodes[2].getAttribute('aria-label')).toMatch(/input 1 of 2 to Hash Join$/)
+    drawn.mockClear()
+    press(nodes[300])
+    expect(chosen()).toHaveLength(1)
+    expect(drawn).toHaveBeenCalledTimes(2)
+    drawn.mockClear()
+    press(button('Zoom In'))
+    expect(size()).toBe('110%')
+    expect(drawn).not.toHaveBeenCalled()
+  })
+})

@@ -40,7 +40,7 @@ const QUERY_WORDS = words('select with from values pivot unpivot describe summar
 const FOLLOWING_WORDS = words(
   'from where group order having limit offset join left right inner full cross natural asof on using and or not ' +
     'in is like ilike between as asc desc nulls union intersect except qualify window over select with values returning ' +
-    'pivot unpivot into'
+    'pivot unpivot into at'
 )
 
 /** Words an expression can start with. */
@@ -99,7 +99,19 @@ const NEXT_WORDS = new Map<string, ReadonlySet<string>>([
   ['primary', words('key')],
   ['foreign', words('key')],
   ['delete', words('from')],
-  ['case', words('when')]
+  ['case', words('when')],
+  ['at', words('time')],
+  // UNPIVOT t ON a, b INTO NAME n VALUE v; INSERT INTO and MERGE INTO are followed by a table, and suggest no keywords.
+  ['into', words('name')]
+])
+
+/**
+ * Words that can follow one that is finished without them: DOUBLE PRECISION and the ZONE of TIME ZONE. Unlike
+ * those above, the first word may end what it is part of, as in CAST(x AS DOUBLE) or a column of type TIME.
+ */
+const COMPLETING_WORDS = new Map<string, ReadonlySet<string>>([
+  ['double', words('precision')],
+  ['time', words('zone')]
 ])
 
 /** Words that end an expression, though they are keywords. */
@@ -160,7 +172,7 @@ export function finishes(word: string): boolean {
 
 /** Where a keyword goes among the suggestions for a position. */
 export function keywordRank(word: string, { place, previous, first, inCase }: Position): number {
-  if (NEXT_WORDS.get(previous)?.has(word)) return RANK.expected
+  if (NEXT_WORDS.get(previous)?.has(word) || COMPLETING_WORDS.get(previous)?.has(word)) return RANK.expected
   if (place === 'statement' && STATEMENT_WORDS.has(word)) return RANK.expected
   if (place === 'query' && QUERY_WORDS.has(word)) return RANK.expected
   if (place === 'definition' && DEFINITION_WORDS.has(word)) return RANK.expected

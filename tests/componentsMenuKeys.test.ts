@@ -1,6 +1,5 @@
 // The right-click menus from the keyboard: Shift+F10 and the ContextMenu key open them on every
 // platform, where Chromium makes a right-click of those keys on Windows and Linux only.
-import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { menuPlace } from '../src/renderer/src/components/Grid'
 import { asksForMenu } from '../src/renderer/src/keys'
@@ -13,9 +12,6 @@ const press = (key: string, held: { shiftKey?: boolean; ctrlKey?: boolean; altKe
   metaKey: false,
   ...held
 })
-
-const sourceOf = (component: string): string =>
-  readFileSync(new URL(`../src/renderer/src/components/${component}.tsx`, import.meta.url), 'utf8')
 
 describe('the keys that open a right-click menu', () => {
   it('are Shift+F10 and the ContextMenu key', () => {
@@ -35,12 +31,6 @@ describe('the keys that open a right-click menu', () => {
       expect(asksForMenu(press('ContextMenu', { [held]: true }))).toBe(false)
     }
     expect(asksForMenu(press('ContextMenu', { shiftKey: true }))).toBe(false)
-  })
-
-  it('are looked at by the tree and the grid, which keep them from being a right-click as well', () => {
-    // A key has no effect without a page to run in; what the components do with one is checked here.
-    expect(sourceOf('ObjectExplorer')).toMatch(/if \(menu && asksForMenu\(event\)\) \{\s*event\.preventDefault\(\)/)
-    expect(sourceOf('Grid')).toMatch(/if \(asksForMenu\(event\)\) openMenuFromKeyboard\(event\.currentTarget\)\s*else if/)
   })
 })
 

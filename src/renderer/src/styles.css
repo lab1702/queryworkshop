@@ -223,7 +223,9 @@ button {
 }
 
 .context-menu-item {
-  display: block;
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
   width: 100%;
   padding: 4px 22px 4px 12px;
   text-align: left;
@@ -241,6 +243,22 @@ button {
 
 .context-menu-item[aria-current] {
   font-weight: 600;
+}
+
+.context-menu-shortcut {
+  margin-right: -10px;
+  font-weight: normal;
+  color: var(--text-dim);
+}
+
+.context-menu-shortcut::after {
+  content: attr(data-keys);
+}
+
+/* The muted colour is too light for the background of the item that is pointed at. */
+.context-menu-item:hover .context-menu-shortcut,
+.context-menu-item:focus-visible .context-menu-shortcut {
+  color: inherit;
 }
 
 .context-menu-separator {
@@ -349,6 +367,120 @@ button {
 
 .icon-button:hover {
   background: var(--hover);
+}
+
+/* What the tree is filtered by, with the button that clears it inside the box, at its end. */
+.explorer-filter {
+  position: relative;
+  flex: none;
+  padding: 4px 4px 0;
+}
+
+.explorer-filter input {
+  display: block;
+  width: 100%;
+  height: 22px;
+  padding: 0 22px 0 6px;
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.explorer-filter input::placeholder {
+  color: var(--text-dim);
+  opacity: 1;
+}
+
+.explorer-filter input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.explorer-filter .icon-button {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  color: var(--glyph);
+}
+
+.explorer-found {
+  flex: none;
+  padding: 3px 8px 0;
+  color: var(--text-dim);
+}
+
+.explorer-found:empty {
+  padding: 0;
+}
+
+/* Said above the tree when it may not be what the databases hold now. */
+.explorer-problem {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 4px 6px 4px 8px;
+  background: var(--status-error);
+  border: solid var(--status-error-border);
+  border-width: 1px 0;
+}
+
+.explorer-problem-text {
+  flex: 1;
+  min-width: 0;
+  /* DuckDB can have a lot to say, all of which is in the tooltip. */
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.explorer-again {
+  flex: none;
+  padding: 0 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  cursor: default;
+}
+
+.explorer-again:hover {
+  background: var(--hover);
+  border-color: var(--hover-border);
+}
+
+.explorer-again:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+/* Something is wrong here. A character in a ring, so that it is there in Windows' contrast themes too. */
+.problem-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  margin-top: 1px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--error);
+  border: 1px solid;
+  border-radius: 50%;
+}
+
+.problem-mark::before {
+  content: '!';
+}
+
+.tree-row .problem-mark {
+  margin-top: 0;
 }
 
 .explorer-tree {
@@ -537,6 +669,28 @@ button {
   border-bottom: 4px solid transparent;
 }
 
+/* An open transaction: a ring, which neither the triangle of a run nor the star of a change is taken for. */
+.doc-tab-title.is-in-transaction {
+  padding-right: 17px;
+}
+
+.doc-tab-title.is-in-transaction.is-changed {
+  padding-right: 23px;
+}
+
+.doc-tab-transaction {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin: 0 -13px 0 5px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+}
+
+.doc-tab-title.is-changed .doc-tab-transaction {
+  margin: 0 -19px 0 11px;
+}
+
 .doc-tab-list {
   flex: none;
   width: 24px;
@@ -705,7 +859,9 @@ button {
 .plan-head {
   flex: none;
   display: flex;
-  gap: 12px;
+  /* In a narrow pane the buttons go under the title. */
+  flex-wrap: wrap;
+  gap: 2px 12px;
   align-items: baseline;
   padding: 4px 10px;
   background: var(--grid-header);
@@ -718,6 +874,7 @@ button {
 }
 
 .plan-head-sql {
+  flex: 1 1 8em;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -725,6 +882,52 @@ button {
   color: var(--text-dim);
   font-family: Consolas, 'Cascadia Mono', Menlo, 'DejaVu Sans Mono', monospace;
   font-size: 12px;
+}
+
+.plan-slowest {
+  flex: none;
+  padding: 0;
+  background: transparent;
+  border: none;
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.plan-zoom {
+  flex: none;
+  display: flex;
+  gap: 2px;
+}
+
+.plan-zoom button {
+  min-width: 22px;
+  padding: 0 6px;
+  line-height: 16px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  cursor: default;
+}
+
+.plan-zoom button:hover:not([aria-disabled='true']) {
+  background: var(--hover);
+  border-color: var(--hover-border);
+}
+
+.plan-zoom button[aria-disabled='true'] {
+  opacity: 0.45;
+}
+
+/* As wide for 90% as for 125%, so that the buttons beside it stay under the pointer. */
+.plan-zoom .plan-zoom-level {
+  min-width: 48px;
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-slowest:focus-visible,
+.plan-zoom button:focus-visible {
+  outline: 2px solid var(--accent);
 }
 
 .plan-body {
@@ -738,14 +941,34 @@ button {
   min-width: 0;
   overflow: auto;
   max-height: 420px;
+  container-type: scroll-state;
 }
 
 .plan:only-child .plan-diagram {
   max-height: none;
 }
 
+/* Fills the diagram, so that all of its empty canvas shows that the plan can be dragged; only when there is more to see. */
+.plan-sizer {
+  min-width: 100%;
+  min-height: 100%;
+
+  @container scroll-state((scrollable: x) or (scrollable: y)) {
+    cursor: grab;
+  }
+}
+
+.plan-diagram.is-panning .plan-sizer {
+  cursor: grabbing;
+}
+
+/*
+ * What says where the operators are, their edges, lines and focus ring, is made thicker by as much
+ * as the plan is made smaller, or it would fade away.
+ */
 .plan-canvas {
   position: relative;
+  transform-origin: 0 0;
 }
 
 .plan-lines {
@@ -757,6 +980,7 @@ button {
 .plan-lines path {
   fill: none;
   stroke: var(--plan-line);
+  stroke-width: max(var(--plan-line-width, 1px), calc(0.7px / var(--plan-zoom)));
   stroke-linejoin: round;
 }
 
@@ -778,9 +1002,11 @@ button {
   color: var(--text);
   /* The surface when the operator took none of the time, towards orange as it took more. */
   background: color-mix(in srgb, var(--plan-heat-color) calc(var(--plan-heat, 0) * 70%), var(--surface));
-  border: 1px solid var(--border);
+  border: max(1px, calc(0.5px / var(--plan-zoom))) solid var(--border);
   border-radius: 3px;
   cursor: default;
+  /* Gone to with the keys, it does not end up right at the edge of the view. */
+  scroll-margin: 10px;
 }
 
 .plan-node:hover {
@@ -789,12 +1015,12 @@ button {
 
 .plan-node.is-selected {
   border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
+  box-shadow: 0 0 0 calc(1px / var(--plan-zoom)) var(--accent);
 }
 
 .plan-node:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline: calc(2px / var(--plan-zoom)) solid var(--accent);
+  outline-offset: calc(1px / var(--plan-zoom));
 }
 
 .plan-node-title {
@@ -1154,13 +1380,124 @@ button {
   padding: 3px 12px;
 }
 
+/* --- keyboard shortcuts --- */
+.shortcuts {
+  /* Room for two groups side by side. */
+  width: min(980px, 92vw);
+  height: min(720px, 84vh);
+  padding: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 30px var(--shadow-deep);
+}
+
+.shortcuts[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.shortcuts::backdrop {
+  background: var(--backdrop);
+}
+
+.shortcuts-title {
+  flex: none;
+  margin: 0;
+  padding: 7px 12px;
+  font-size: inherit;
+  font-weight: 600;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--border);
+}
+
+.shortcuts-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 14px;
+  user-select: text;
+}
+
+.shortcuts-body:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Apart from the body: the columns of what scrolls would go on to the side, and not down. */
+.shortcuts-columns {
+  columns: 2 340px;
+  column-gap: 28px;
+}
+
+.shortcuts-group {
+  width: 100%;
+  margin-bottom: 16px;
+  break-inside: avoid;
+  border-collapse: collapse;
+}
+
+.shortcuts-group caption {
+  padding-bottom: 3px;
+  text-align: left;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.shortcuts-group tr {
+  break-inside: avoid;
+  border-top: 1px solid var(--border-soft);
+}
+
+.shortcuts-group th,
+.shortcuts-group td {
+  padding: 3px 0;
+  vertical-align: baseline;
+  font-weight: normal;
+  text-align: left;
+}
+
+.shortcuts-group td {
+  padding-left: 12px;
+  text-align: right;
+  color: var(--text-dim);
+}
+
+.shortcuts-group kbd {
+  display: inline-block;
+  padding: 0 5px;
+  font: inherit;
+  line-height: 17px;
+  white-space: nowrap;
+  color: var(--text);
+  background: var(--chrome);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+}
+
+.shortcuts-foot {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.shortcuts-foot button {
+  min-width: 76px;
+  padding: 3px 12px;
+}
+
 /* --- status bar --- */
 .status-bar {
+  /* Its own width, and not the window's, says how much room the items have: Object Explorer takes some. */
+  container: status-bar / inline-size;
   display: flex;
   align-items: center;
   flex: none;
   height: 22px;
   padding: 0 8px;
+  overflow: hidden;
   background: var(--status);
   border-top: 1px solid var(--status-border);
   white-space: nowrap;
@@ -1175,20 +1512,189 @@ button {
   border-top-color: var(--status-error-border);
 }
 
+/*
+ * What is said, which may be why something failed: never less than room for a few words, and the button on them,
+ * however many items there are. It has all the room the items leave, and they give way to it first.
+ */
 .status-text {
+  flex: 1 0 max(8em, 25%);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.status-spacer {
-  flex: 1;
+/* What is said, when there is more to it than the bar has room for: pressed, it shows all of it. */
+.status-more {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  /* As high as the bar, or the line under it would be cut off. */
+  line-height: 20px;
+  text-align: left;
+  color: inherit;
+  background: transparent;
+  border: none;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  cursor: pointer;
 }
 
-.status-item {
+.status-more:hover {
+  text-decoration-style: solid;
+}
+
+.status-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.notice-detail {
+  position: fixed;
+  margin: 0;
+  inset: auto;
+  padding: 0;
+  max-height: 60vh;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 3px 10px var(--shadow);
+}
+
+.notice-detail[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.notice-detail::backdrop {
+  background: transparent;
+}
+
+.notice-detail-text {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  font: inherit;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.notice-detail-text:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.notice-detail-foot {
   flex: none;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.notice-detail-foot button {
+  min-width: 76px;
+  padding: 3px 12px;
+}
+
+.status-item.is-transaction {
+  font-weight: 600;
+}
+
+/*
+ * Each item says all of itself in its tooltip, so the long or less needed ones are cut off first where there is
+ * no room: the name of the database and the version most, the time only where nothing else is left, and the row
+ * count not at all, as it would be read as a smaller number. Where the bar is narrowest it says less instead.
+ */
+.status-item {
+  position: relative;
+  flex: 0 2 auto;
+  min-width: 0;
   padding: 0 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   border-left: 1px solid var(--status-divider);
+}
+
+.status-item.is-database {
+  max-width: 20em;
+  flex-shrink: 8;
+}
+
+.status-item.is-version {
+  flex-shrink: 8;
+}
+
+.status-item.is-clock,
+.status-item.is-rows {
+  flex-shrink: 0;
+}
+
+/* Where the bar is narrow, as in the smallest window or at a large zoom, the items say less. */
+@container status-bar (width < 45em) {
+  .status-item {
+    padding: 0 6px;
+  }
+
+  .status-item.is-database {
+    max-width: 12em;
+  }
+
+  /* Still read out, and in the tooltip, but not shown. */
+  .status-shortened {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  /* An open transaction is then the ring its tab has. */
+  .status-item.is-transaction {
+    flex-shrink: 0;
+  }
+
+  .status-item.is-transaction::before {
+    content: '';
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    vertical-align: -1px;
+    border: 2px solid var(--accent);
+    border-radius: 50%;
+  }
+}
+
+/*
+ * Where it is narrower still, as in the smallest window at 150% zoom and more, the message keeps its few words and
+ * the items give way to it: the database and the version, which the toolbar and Object Explorer also show, go, and
+ * the row count is the number alone. A count cut short would read as a smaller number, without the + that says
+ * there are more.
+ */
+@container status-bar (width < 26em) {
+  .status-item.is-database,
+  .status-item.is-version {
+    display: none;
+  }
+
+  /* Then, with nothing else left to give way, the time does before the row count would be cut off. */
+  .status-item.is-clock {
+    flex-shrink: 1;
+  }
+
+  .status-shortest {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
 }
 
 .status-item.is-cut-off {
@@ -1261,6 +1767,10 @@ button {
     border-left-color: HighlightText;
   }
 
+  .doc-tab.is-active .doc-tab-transaction {
+    border-color: HighlightText;
+  }
+
   .doc-tab-list::before {
     border-color: CanvasText transparent transparent;
   }
@@ -1308,13 +1818,13 @@ button {
   .plan-node.is-selected {
     border-color: Highlight;
     box-shadow: none;
-    outline: 2px solid Highlight;
+    outline: calc(2px / var(--plan-zoom)) solid Highlight;
     outline-offset: 0;
   }
 
   .plan-node:focus-visible {
-    outline: 2px solid CanvasText;
-    outline-offset: 2px;
+    outline: calc(2px / var(--plan-zoom)) solid CanvasText;
+    outline-offset: calc(2px / var(--plan-zoom));
   }
 
   /* The splitters are drawn by their colour alone, which the theme would make the window's own. */
