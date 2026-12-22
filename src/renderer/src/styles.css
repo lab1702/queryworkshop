@@ -1901,12 +1901,25 @@ button {
   flex-shrink: 0;
 }
 
+/* The word after the row count where the count of one result is not said before it. */
+.status-alone {
+  display: none;
+}
+
 /*
  * Where the bar is narrow, as in the smallest window or at a large zoom, the items say less. How narrow is in ch, the
  * width of a figure: what the items say is mostly figures, and a wide font, as Linux and macOS have, needs more room
  * for them.
  */
 @container status-bar (width < 81ch) {
+  .status-own {
+    display: none;
+  }
+
+  .status-alone {
+    display: inline;
+  }
+
   .status-item {
     padding: 0 6px;
   }

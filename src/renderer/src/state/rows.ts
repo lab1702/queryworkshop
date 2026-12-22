@@ -51,8 +51,26 @@ export function watchSelections(told: () => void): () => void {
   return () => selectionWatchers.delete(told)
 }
 
+let usedGrid = ''
+const gridWatchers = new Set<() => void>()
+
 /** The result whose grid was used last, which is the one File > Save Results As saves. */
-export const activeGrid = { key: '' }
+export const activeGrid = {
+  get key(): string {
+    return usedGrid
+  },
+  set key(key: string) {
+    if (key === usedGrid) return
+    usedGrid = key
+    for (const told of gridWatchers) told()
+  }
+}
+
+/** Calls `told` whenever another grid is used, until what is given back is called. */
+export function watchActiveGrid(told: () => void): () => void {
+  gridWatchers.add(told)
+  return () => gridWatchers.delete(told)
+}
 
 /** Scroll position and column widths per result, so a grid comes back as it was left. */
 export const gridViews = new Map<string, GridView>()

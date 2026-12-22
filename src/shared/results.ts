@@ -3,7 +3,7 @@
  * writes. Works on the values the grid holds, so what is copied or saved is
  * what the grid shows.
  */
-import type { CellValue, ColumnInfo, ExportResult, NumberShape } from './protocol'
+import type { CellValue, ColumnInfo, ExportResult, NumberShape, ResultNumber } from './protocol'
 
 /** The formats written as text, from the rows in the grid. `ndjson` is JSON with one row to a line and nothing around them. */
 export type TextFormat = 'csv' | 'tsv' | 'json' | 'ndjson'
@@ -407,27 +407,33 @@ export function exportEnd(format: TextFormat): string {
  * What the status bar says once rows from the grid are in a file. A result
  * that is not all there is said to be so: `truncated` when it was cut off at
  * the row limit, `partial` when its query was stopped while rows were arriving.
+ * `which` names it where there were several.
  */
-export function savedNotice(rowCount: number, path: string, short?: 'truncated' | 'partial'): string {
+export function savedNotice(rowCount: number, path: string, short?: 'truncated' | 'partial', which?: string): string {
+  const of = which ? ` of ${which}` : ''
   const count = `${rowCount.toLocaleString('en-US')} ${rowCount === 1 ? 'row' : 'rows'}`
   if (short === 'truncated') {
-    return `Saved the first ${count} to ${path}. The result was cut off there, so the file is not all of it.`
+    return `Saved the first ${count}${of} to ${path}. The result was cut off there, so the file is not all of it.`
   }
   if (short === 'partial') {
-    return `Saved the ${count} that had arrived to ${path}. The query was stopped before the rest came, so the file is not all of its result.`
+    return `Saved the ${count}${of} that had arrived to ${path}. The query was stopped before the rest came, so the file is not all of its result.`
   }
-  return `Saved ${count} to ${path}.`
+  return `Saved ${which ? `${which} (${count})` : count} to ${path}.`
 }
+
+/** The name of one of several results in a text: "result 2 of 3", or "result 2" while there may be more to come. */
+export const resultText = ({ number, count }: ResultNumber): string => `result ${number}${count === undefined ? '' : ` of ${count}`}`
 
 /**
  * What the status bar says once DuckDB has written a result to a Parquet file.
  * A column of a type Parquet lacks is in the file as the nearest type it has,
  * which is said, since whoever reads the file gets that type and not the result's.
+ * `which` is as in `savedNotice`.
  */
-export function parquetNotice(saved: ExportResult, path: string): string {
-  if (saved.cancelled) return 'Saving the results was cancelled.'
+export function parquetNotice(saved: ExportResult, path: string, which?: string): string {
+  if (saved.cancelled) return `Saving ${which ?? 'the results'} was cancelled.`
   const count = `${saved.rows.toLocaleString('en-US')} ${saved.rows === 1 ? 'row' : 'rows'}`
-  const text = `Ran the query again and saved ${count} to ${path}.`
+  const text = `Ran the query again and saved ${which ? `${which} (${count})` : count} to ${path}.`
   if (!saved.retyped || saved.retyped.length === 0) return text
   const retyped = saved.retyped.map(({ column, from, to }) => `${column} ${from} as ${to}`).join(', ')
   return `${text} Saved as another type, which Parquet lacks: ${retyped}.`

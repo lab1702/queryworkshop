@@ -349,6 +349,17 @@ describe('savedNotice', () => {
   })
 })
 
+describe('the notice of one result of several', () => {
+  it('names it, with whatever else there is to say', () => {
+    const which = 'result 2 of 3'
+    expect(savedNotice(7, 'out.csv', undefined, which)).toBe('Saved result 2 of 3 (7 rows) to out.csv.')
+    expect(savedNotice(7, 'out.csv', 'truncated', which)).toMatch(/^Saved the first 7 rows of result 2 of 3 to out\.csv\. /)
+    expect(savedNotice(7, 'out.csv', 'partial', which)).toMatch(/^Saved the 7 rows of result 2 of 3 that had arrived to out\.csv\. /)
+    expect(parquetNotice({ rows: 7, cancelled: false }, 'out.parquet', which)).toBe('Ran the query again and saved result 2 of 3 (7 rows) to out.parquet.')
+    expect(parquetNotice({ rows: 0, cancelled: true }, 'out.parquet', which)).toBe('Saving result 2 of 3 was cancelled.')
+  })
+})
+
 describe('parquetNotice', () => {
   it('says how many rows went where, or that it was cancelled', () => {
     expect(parquetNotice({ rows: 1, cancelled: false }, 'out.parquet')).toBe('Ran the query again and saved 1 row to out.parquet.')

@@ -1,8 +1,9 @@
 import { fileName } from '../../shared/files'
 import { sameName } from '../../shared/names'
 import type { ExportResult } from '../../shared/protocol'
-import { exportEnd, exportRows, exportStart, formatOf, parquetNotice, savedNotice } from '../../shared/results'
+import { exportEnd, exportRows, exportStart, formatOf, parquetNotice, resultText, savedNotice } from '../../shared/results'
 import type { Page } from './page'
+import { resultNumber } from './resultNames'
 import type { Notice, QueryTab, ResultSet } from './state/model'
 import { rowStore } from './state/rows'
 
@@ -17,8 +18,9 @@ export function resultExports(page: Page) {
    * Parquet is written by DuckDB, which runs the query again for it. That saves
    * all rows, also those past the row limit, and each column with its type; a
    * type Parquet lacks is written as the nearest one, which the notice then says.
+   * `which` names the result where there are several.
    */
-  const saveParquet = async (result: ResultSet, path: string, part: string): Promise<void> => {
+  const saveParquet = async (result: ResultSet, path: string, part: string, which: string | undefined): Promise<void> => {
     const problem = (text: string): void => dispatch({ type: 'notice', notice: { text, error: true } })
     const found = (): QueryTab | undefined =>
       state().tabs.find((candidate) => candidate.results.some((other) => other.key === result.key))
@@ -40,7 +42,7 @@ export function resultExports(page: Page) {
       return problem('This query window is busy. Save the results as Parquet when it has finished.')
     }
     const runId = crypto.randomUUID()
-    dispatch({ type: 'exporting', tabId: tab.id, runId })
+    dispatch({ type: 'exporting', tabId: tab.id, runId, now: Date.now() })
     try {
       const saved = await engine.request<ExportResult>({
         type: 'exportParquet',
@@ -56,11 +58,11 @@ export function resultExports(page: Page) {
       // has room for the warning, and stays until the next action so that it is not missed.
       const warns = !saved.cancelled && (saved.retyped?.length ?? 0) > 0
       const notice: Notice = warns
-        ? { text: parquetNotice(saved, fileName(path)), detail: path, error: false, stays: true }
-        : { text: parquetNotice(saved, path), error: false }
+        ? { text: parquetNotice(saved, fileName(path), which), detail: path, error: false, stays: true }
+        : { text: parquetNotice(saved, path, which), error: false }
       dispatch({ type: 'notice', notice })
     } catch (error) {
-      failed(`Could not save the results to "${fileName(path)}"`, error, path, part)
+      failed(`Could not save ${which ?? 'the results'} to "${fileName(path)}"`, error, path, part)
     } finally {
       dispatch({ type: 'exporting', tabId: tab.id, runId: null })
     }
@@ -78,11 +80,14 @@ export function resultExports(page: Page) {
     }
     // Held on to here, so the rows stay the same if the query window runs something else meanwhile.
     const rows = rowStore.get(result.key) ?? []
+    const tab = state().tabs.find(({ results }) => results.some(({ key }) => key === result.key))
+    const number = tab && resultNumber(tab.results.findIndex(({ key }) => key === result.key), tab.results.length, tab.status === 'running')
+    const which = number && resultText(number)
     let target: { id: number | null; path: string; part?: string } | null
     try {
-      target = await api.startExport('results.csv')
+      target = await api.startExport('results.csv', number)
     } catch (error) {
-      failed('Could not save the results', error)
+      failed(`Could not save ${which ?? 'the results'}`, error)
       return
     }
     if (!target) return
@@ -91,7 +96,7 @@ export function resultExports(page: Page) {
     if (format === 'parquet' || id === null) {
       const part = target.part ?? `${target.path}.part`
       try {
-        await saveParquet(result, target.path, part)
+        await saveParquet(result, target.path, part, which)
       } finally {
         api.parquetDone(part)
       }
@@ -107,14 +112,14 @@ export function resultExports(page: Page) {
       await api.endExport(id, true)
     } catch (error) {
       await api.endExport(id, false).catch(() => {})
-      failed(`Could not save the results to "${fileName(target.path)}"`, error, target.path)
+      failed(`Could not save ${which ?? 'the results'} to "${fileName(target.path)}"`, error, target.path)
       return
     }
     const short = result.truncated ? 'truncated' : result.partial ? 'partial' : undefined
     // One that warns is told as in `saveParquet`.
     const notice: Notice = short
-      ? { text: savedNotice(rows.length, fileName(target.path), short), detail: target.path, error: false, stays: true }
-      : { text: savedNotice(rows.length, target.path), error: false }
+      ? { text: savedNotice(rows.length, fileName(target.path), short, which), detail: target.path, error: false, stays: true }
+      : { text: savedNotice(rows.length, target.path, undefined, which), error: false }
     dispatch({ type: 'notice', notice })
   }
 

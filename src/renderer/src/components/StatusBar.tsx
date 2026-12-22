@@ -1,6 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { EngineInfo, Notice, QueryTab } from '../state/model'
+import { resultNumber } from '../resultNames'
 import { clock, runSummary, timeTaken } from '../runSummary'
+import { isBusy, isCancelling } from '../state/model'
+import { activeGrid, watchActiveGrid } from '../state/rows'
 import { NoticeDetail } from './NoticeDetail'
 
 interface Props {
@@ -19,6 +22,7 @@ interface Props {
 }
 
 function statusText(engine: EngineInfo, tab: QueryTab): string {
+  if (isCancelling(tab)) return 'Cancelling query…'
   if (tab.exporting) return 'Running the query again to save its result as Parquet…'
   switch (tab.status) {
     case 'running':
@@ -39,26 +43,45 @@ function statusText(engine: EngineInfo, tab: QueryTab): string {
   }
 }
 
+/** How far DuckDB is, which goes after what is said of a run: of one statement of several, with which that is. */
+function progressText(tab: QueryTab): string {
+  if (!tab.progress || !isBusy(tab) || isCancelling(tab)) return ''
+  const { percent, line } = tab.progress
+  return ` ${percent}%${line === undefined ? '' : ` of the statement at line ${line}`}`
+}
+
+const rowsWord = (count: number, cutOff: boolean): string => (count === 1 && !cutOff ? 'row' : 'rows')
+const figure = (count: number, cutOff: boolean): string => `${count.toLocaleString('en-US')}${cutOff ? '+' : ''}`
+
+const usedGrid = (): string => activeGrid.key
+
 /** The yellow SSMS-style bar under the query window. */
 export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKeyboardLost }: Props) {
-  const running = tab.status === 'running'
+  // A save as Parquet runs its query again, and has a time of its own; the last run's is there again after it.
+  const running = isBusy(tab)
+  const startedAt = tab.status === 'running' ? tab.startedAt : tab.exportStartedAt
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!running) return
     setNow(Date.now())
     const timer = setInterval(() => setNow(Date.now()), 500)
     return () => clearInterval(timer)
-  }, [running])
+  }, [running, startedAt])
 
-  const elapsed = running && tab.startedAt !== null ? Math.max(0, now - tab.startedAt) : tab.elapsedMs
+  const elapsed = running && startedAt != null ? Math.max(0, now - startedAt) : tab.elapsedMs
   // The clock counts the seconds, which most queries take less than one of: once a run has ended it says how long it took.
   const time = running || elapsed === null ? clock(elapsed ?? 0) : timeTaken(elapsed)
   const rows = tab.results.reduce((sum, result) => sum + result.rowCount, 0)
   // The count is then of the rows in the grids, and not of the rows the queries have.
   const cutOff = tab.results.some((result) => result.truncated)
-  const count = `${rows.toLocaleString('en-US')}${cutOff ? '+' : ''}`
-  const rowWord = rows === 1 && !cutOff ? 'row' : 'rows'
-  const rowCount = `${count} ${rowWord}`
+  const count = figure(rows, cutOff)
+  const rowWord = rowsWord(rows, cutOff)
+  // Of several results, the one whose grid was used last has its own count said too, which no grid shows.
+  const usedKey = useSyncExternalStore(watchActiveGrid, usedGrid, usedGrid)
+  const usedIndex = tab.results.findIndex((result) => result.key === usedKey)
+  const used = resultNumber(usedIndex, tab.results.length, false) && tab.results[usedIndex]
+  const own = used && `Result ${usedIndex + 1}: ${figure(used.rowCount, used.truncated)} ${rowsWord(used.rowCount, used.truncated)}`
+  const rowCount = own ? `${own}, ${count} in all` : `${count} ${rowWord}`
   // A run that waits is said for as long as it waits, over news that is only for a moment. A
   // problem, such as a switch before the last one failing, is said over it until the next action.
   const shown = notice?.error || waitingFor === undefined ? notice : null
@@ -69,10 +92,12 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
     : waitingFor !== undefined
       ? `Waiting for this query window to switch to "${waitingFor}".`
       : statusText(engine, tab)
+  // Seen and not announced: it changes too often.
+  const progress = shown || waitingFor !== undefined ? '' : progressText(tab)
 
   // A run that has ended is told of all at once, with why it failed or how many rows it gave, which are elsewhere on
   // the page: a screen reader would otherwise say no more than that it ended.
-  const summary = shown || waitingFor !== undefined || running || tab.exporting ? null : runSummary(tab, text)
+  const summary = shown || waitingFor !== undefined || running ? null : runSummary(tab, text)
   // Only once: when other news has been said since and goes away, an old error read out again would sound like a new one.
   const run = `${tab.id} ${tab.runId}`
   const said = useRef<{ run: string; summary: string; replaced: boolean } | null>(null)
@@ -88,14 +113,18 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
   const [read, setRead] = useState<{ text: string; at: { left: number; bottom: number } } | null>(null)
   const barRef = useRef<HTMLDivElement>(null)
 
+  // The colour of a run that is over is only for what is said of that run: other news on the red of one that failed would
+  // read as a failure itself. One under way keeps its colour, as its time does, or nothing would show that it goes on.
+  const colour = notice?.error ? 'error' : running ? 'running' : shown || waitingFor !== undefined ? 'news' : tab.status
+
   return (
-    <div className={`status-bar status-${notice?.error ? 'error' : tab.status}`} ref={barRef}>
+    <div className={`status-bar status-${colour}`} ref={barRef}>
       {/* Only this is a live region: the clock and row count change too often to announce. */}
       <span className="status-announced" role="status">
         {announced}
       </span>
       {/* The bar may have room for only a few words of it, so all of it is in the tooltip. */}
-      <span className="status-text" title={whole ?? text}>
+      <span className="status-text" title={whole ?? text + progress}>
         {whole !== undefined && whole !== text ? (
           <button
             className="status-more"
@@ -111,7 +140,7 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
             {text}
           </button>
         ) : (
-          text
+          text + progress
         )}
       </span>
       {read && (
@@ -177,9 +206,11 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
               : rowCount
           }
         >
+          {own && <span className="status-own">{own}, </span>}
           {count}
           {/* Where the bar is narrowest the number, and the + that says there are more, is all that is shown. */}
-          <span className="status-shortest"> {rowWord}</span>
+          {own && <span className="status-own"> in all</span>}
+          <span className={'status-shortest' + (own ? ' status-alone' : '')}> {rowWord}</span>
           {cutOff && <span className="status-shortened"> (cut off)</span>}
         </span>
       )}

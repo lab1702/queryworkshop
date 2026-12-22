@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, UIEvent as ReactUIEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { FIND_EVENT, GO_TO_CELL_EVENT, SELECT_ALL_EVENT, keyHint, letterOf } from '../keys'
 import type { ScriptPlace } from '../../../shared/protocol'
+import { resultText } from '../../../shared/results'
 import type { LogMessage, QueryTab, ResultPane, ResultSet } from '../state/model'
 import type { GridCell } from '../state/rows'
 import { gridViews, rowStore } from '../state/rows'
 import { aroundLine } from '../places'
 import { FindBar } from './FindBar'
 import type { FindRequest } from './FindBar'
+import { resultNumber } from '../resultNames'
 import { timeTaken } from '../runSummary'
 import { Grid, naturalGridHeight } from './Grid'
 import { PlanView } from './PlanView'
@@ -128,21 +130,25 @@ export function cutOffNote(result: Pick<ResultSet, 'rowCount' | 'source'>): stri
   return result.source && !result.source.changes ? `${rows} To save all of them, use Save Results As with a name that ends in .parquet, which runs the query again.` : rows
 }
 
-/**
- * What a screen reader calls a grid. How many there will be is known once the run is over: until then it would be
- * another number for every one of them with each that comes.
- */
+/** What a screen reader calls a grid. */
 export function resultName(index: number, count: number, running: boolean): string {
-  if (count === 1) return 'Query result'
-  return running ? `Result ${index + 1}` : `Result ${index + 1} of ${count}`
+  const number = resultNumber(index, count, running)
+  return number ? resultText(number).replace('r', 'R') : 'Query result'
 }
 
-/** One message. An error whose place is known goes there from its "LINE 3", or by a double click as in SSMS. */
-function Message({ message, onPlace }: { message: LogMessage; onPlace?(place: ScriptPlace): void }) {
-  const { text, place } = message
+/**
+ * One message. An error whose place is known goes there from its "LINE 3", or by a double click as in SSMS. So does the
+ * count of a statement's rows, from the line of the statement that is put after it, where there is more than one count:
+ * `counted` is then which it is. Of those only the first is a stop of the Tab key, and the arrows go between them, as a
+ * script may have hundreds.
+ */
+const Message = memo(function Message({ message, counted, onPlace }: { message: LogMessage; counted?: 'first' | 'later'; onPlace?(place: ScriptPlace): void }) {
+  const { text } = message
+  const isCount = message.severity === 'info'
+  const place = isCount && !counted ? undefined : message.place
   const className = 'message' + (message.severity === 'error' ? ' is-error' : '')
   if (!place || !onPlace) return <pre className={className}>{text}</pre>
-  const [before, line, after] = aroundLine(text, place)
+  const [before, line, after] = isCount ? [`${text} `, `line ${place.line}`, ''] : aroundLine(text, place)
   return (
     <pre className={className} onDoubleClick={() => onPlace(place)}>
       {before}
@@ -151,10 +157,11 @@ function Message({ message, onPlace }: { message: LogMessage; onPlace?(place: Sc
         <span
           className="message-place"
           role="link"
-          tabIndex={0}
+          tabIndex={counted === 'later' ? -1 : 0}
           title="Go to this place in the query"
           onClick={() => onPlace(place)}
           onKeyDown={(event) => {
+            if (counted && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) return toNextCount(event)
             if (event.key !== 'Enter') return
             event.preventDefault()
             onPlace(place)
@@ -166,6 +173,15 @@ function Message({ message, onPlace }: { message: LogMessage; onPlace?(place: Sc
       {after}
     </pre>
   )
+})
+
+/** Goes from the line of one count to that of the next or the one before, if there is one. */
+function toNextCount(event: ReactKeyboardEvent<HTMLElement>): void {
+  const lines = [...(event.currentTarget.closest('.messages-body')?.querySelectorAll<HTMLElement>('.message:not(.is-error) .message-place') ?? [])]
+  const next = lines[lines.indexOf(event.currentTarget) + (event.key === 'ArrowDown' ? 1 : -1)]
+  if (!next) return
+  event.preventDefault()
+  next.focus()
 }
 
 /** How to begin, in a query window with nothing to execute. */
@@ -247,8 +263,8 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
   const heights = single ? [] : stackedHeights(tab.results, room)
 
   // The grids are memoised, so what they call must stay the same from one render to the next.
-  const latest = useRef({ tab, onSave, onProblem })
-  latest.current = { tab, onSave, onProblem }
+  const latest = useRef({ tab, onSave, onProblem, onPlace })
+  latest.current = { tab, onSave, onProblem, onPlace }
   const view = useCallback((key: string, { row, column }: GridCell) => {
     const result = latest.current.tab.results.find((candidate) => candidate.key === key)
     const value = rowStore.get(key)?.[row]?.[column]
@@ -262,6 +278,10 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
     if (latest.current.onProblem) latest.current.onProblem(text)
     else console.error(text)
   }, [])
+
+  const goToPlace = useCallback((place: ScriptPlace) => latest.current.onPlace?.(place), [])
+  // The messages that are the count of a statement in a script with other counts.
+  const counts = pane === 'messages' ? tab.messages.filter(({ severity, place }) => severity === 'info' && place) : []
 
   const rootRef = useRef<HTMLDivElement>(null)
   const messagesRef = useRef<HTMLDivElement>(null)
@@ -468,7 +488,12 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
           {...panel}
         >
           {tab.messages.map((message, index) => (
-            <Message message={message} onPlace={onPlace} key={index} />
+            <Message
+              message={message}
+              counted={counts.length < 2 ? undefined : message === counts[0] ? 'first' : 'later'}
+              onPlace={onPlace && goToPlace}
+              key={index}
+            />
           ))}
           {/* Not one of the messages, which are the engine's: the page has the time, for the status bar. */}
           {tab.elapsedMs !== null && tab.messages.length > 0 && tab.status !== 'running' && !tab.planOnly && (

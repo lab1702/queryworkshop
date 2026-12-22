@@ -131,6 +131,12 @@ export interface QueryTab {
   results: ResultSet[]
   /** Set while a result of this tab is being saved by the engine: the id to cancel it by. */
   exporting: string | null
+  /** When that save began. */
+  exportStartedAt?: number
+  /** The run or save that was last asked to stop. It may take DuckDB a while to: see `isCancelling`. */
+  cancelling?: string
+  /** How far the statement under way is, or the save, where DuckDB can tell; `line` is where in a script of several it is. */
+  progress?: { percent: number; line?: number }
   /** True when the last run left a transaction open: work that closing the window would roll back. */
   transaction: boolean
   /** True when DuckDB has aborted that transaction for an error: its changes are lost, and only ROLLBACK can be run. */
@@ -148,6 +154,13 @@ export interface QueryTab {
   elapsedMs: number | null
   pane: ResultPane
 }
+
+/** Whether the engine is running something for a query window: a script, or the query of a result again to save it. */
+export const isBusy = (tab: Pick<QueryTab, 'status' | 'exporting'>): boolean => tab.status === 'running' || tab.exporting !== null
+
+/** Whether what a query window is busy with has been asked to stop: by its id, so that it never holds for what comes after. */
+export const isCancelling = (tab: Pick<QueryTab, 'status' | 'exporting' | 'runId' | 'cancelling'>): boolean =>
+  tab.cancelling !== undefined && tab.cancelling === (tab.status === 'running' ? tab.runId : tab.exporting)
 
 export interface EngineInfo {
   state: 'connecting' | 'ready' | 'failed'

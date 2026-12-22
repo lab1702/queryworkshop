@@ -16,7 +16,11 @@ export type Action =
   | { type: 'reopenTab'; id: string; closed: Pick<QueryTab, 'title' | 'previewOf' | 'database' | 'databaseFile' | 'dirty'> }
   | { type: 'tabFile'; tabId: string; file: TabFile }
   | { type: 'tabDirty'; tabId: string; dirty: boolean }
-  | { type: 'exporting'; tabId: string; runId: string | null }
+  | { type: 'exporting'; tabId: string; runId: string; now: number }
+  /** The save is over. */
+  | { type: 'exporting'; tabId: string; runId: null }
+  /** The run or save `runId` was asked to stop. */
+  | { type: 'cancelling'; tabId: string; runId: string }
   /** `file` is the file of `database`, as `QueryTab.databaseFile` has it. */
   | { type: 'setTabDatabase'; tabId: string; database: string; file?: string | null }
   /** A database that is gone for good, its file with it: its query windows go home. The windows of one that can be opened again stay in it, and this is not sent. */
@@ -188,6 +192,16 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
           }
         })
       }
+  }
+
+  // Of a save as Parquet too, which is no run of the page's and leaves the last one as it was.
+  if (event.type === 'progress') {
+    const { runId, percent, line } = event
+    return updateTab(state, event.tabId, (tab) =>
+      runId === (tab.status === 'running' ? tab.runId : tab.exporting)
+        ? { ...tab, progress: percent === null ? undefined : { percent, ...(line === undefined ? {} : { line }) } }
+        : tab
+    )
   }
 
   // Everything else belongs to one run; ignore events from a run the tab no longer shows.
@@ -367,9 +381,20 @@ export function reducer(state: AppState, action: Action): AppState {
       return updateTab(state, action.id, (tab) => (tab.file ? tab : { ...tab, title: action.title, previewOf: undefined }))
     case 'exporting':
       return {
-        ...updateTab(state, action.tabId, (tab) => ({ ...tab, exporting: action.runId })),
+        ...updateTab(state, action.tabId, (tab) => ({
+          ...tab,
+          exporting: action.runId,
+          exportStartedAt: action.runId === null ? undefined : action.now,
+          progress: undefined
+        })),
         // As when a run starts: what the status bar said before would hide that this is going on.
         notice: action.runId !== null ? afterAction(state.notice) : state.notice
+      }
+    case 'cancelling':
+      return {
+        ...updateTab(state, action.tabId, (tab) => ({ ...tab, cancelling: action.runId })),
+        // What it said before would hide that the cancel was heard.
+        notice: afterAction(state.notice)
       }
     case 'tabDirty':
       // Reported on every edit, so nothing changes unless the answer did.
@@ -394,6 +419,7 @@ export function reducer(state: AppState, action: Action): AppState {
           messages: [],
           script: action.script,
           startedAt: action.now,
+          progress: undefined,
           elapsedMs: null
         })),
         notice: untilRun(afterAction(state.notice), action.runId),

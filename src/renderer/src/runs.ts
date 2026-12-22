@@ -107,9 +107,12 @@ export function queryRuns(
 
   /** Cancels what a query window is running, or calls off the run that waits in it. */
   const cancel = (tab: QueryTab): void => {
-    if (tab.status === 'running' && tab.runId) engine.send({ type: 'cancel', tabId: tab.id, runId: tab.runId })
-    else if (tab.exporting) engine.send({ type: 'cancel', tabId: tab.id, runId: tab.exporting })
-    else if (waitingRuns.has(tab.id)) {
+    const runId = tab.status === 'running' ? tab.runId : tab.exporting
+    if (runId) {
+      // Said at once: DuckDB may take seconds to stop. It can be asked again, should it not have heard.
+      dispatch({ type: 'cancelling', tabId: tab.id, runId })
+      engine.send({ type: 'cancel', tabId: tab.id, runId })
+    } else if (waitingRuns.has(tab.id)) {
       setWaitingRun(tab.id, null)
       const text = 'The query was not run. It was waiting for this query window to switch databases.'
       dispatch({ type: 'notice', notice: { text, error: false } })

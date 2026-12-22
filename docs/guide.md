@@ -178,7 +178,15 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   DuckDB makes of it, and the script stops there. The results, the messages and the plans come back
   scrolled as they were left when you have looked at another tab of the pane or at another query
   window
-- Cancel a running query (toolbar, Query menu, or Alt+Break)
+- Cancel a running query (toolbar, Query menu, or Alt+Break). The status bar says "Cancelling query…"
+  from then until it has stopped, which takes DuckDB some seconds in a few operations
+- The status bar says how far a query is once it has run for a second, as `42%`, where DuckDB can
+  tell; in a script of several statements it is of the one under way, which is named by its line.
+  DuckDB goes by how much of the data it has read, so what comes after that, such as a sort, can
+  take longer than the number suggests. It shows none for queries it cannot judge
+- In a script of several statements each row count in Messages is followed by the line its statement
+  starts at. Click that to go there, as from an error; with the keyboard, Tab goes to the first of
+  them, the up and down arrows between them, and Enter to the statement
 - Messages tab with row counts and DuckDB's error text. It follows a running script, and shows the
   first error when it fails, from its first line where it is longer than the pane, unless you have
   scrolled it yourself. The last line is the time the run took. The status bar has that time too: it
@@ -191,7 +199,7 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - Query tabs, each with its own connection (temporary tables stay per tab). Long queries in several
   windows do not keep another window, or Object Explorer, waiting to begin. A `*` after a tab's name
   marks changes that are not saved in its file, and a green triangle before it a query that is
-  running. When a query ends while you are in another window, its tab has a mark until you go to it:
+  running, also when it runs again to be saved as Parquet. When a query ends while you are in another window, its tab has a mark until you go to it:
   a tick when it was executed, and an exclamation mark in a red disc when it had errors. A query you
   cancelled leaves none. The status bar says "Open transaction" for as long as the window has one,
   or where it is narrow shows the ring the tab has (its tooltip says what it is). When an error or a
@@ -258,6 +266,9 @@ differences met first:
   very long value only the first 1,000 characters are searched, which is what the grid has of it
 - Double-click a cell (or press Enter) to see its whole value: lists, structs, maps and JSON as a
   tree you can open and close, with the text in them in quotes, long text in full
+- When a script gives several results, the status bar has the row count of the one whose grid you used
+  last beside that of all of them: `Result 2: 7 rows, 260 in all`. Where it is narrow it shows only
+  the count of all, and its tooltip has both
 - Results are capped at 200,000 rows per result set for now; a line under the grid, the row count in
   the status bar (a + after the number, which is all the bar shows where it is narrowest) and the
   Messages tab say so when a result is cut off. The rest of a query is then
@@ -272,6 +283,9 @@ differences met first:
 - Save Results As (right-click a grid, or the File menu) writes the grid to CSV, tab-separated text
   or JSON, going by the file name you give: `.json` is one array of objects, `.jsonl` or `.ndjson`
   one object per line, `.tsv`, `.tab` or `.txt` tab-separated, and any other name CSV.
+- Of several results the one whose grid you used last is saved, or the first. The title of the dialog
+  says which, as in "Save Results As - result 2 of 3" (on macOS, a line in the dialog), and so does
+  the status bar once it is saved
 - A CSV file starts with the mark that tells Excel it is UTF-8, except where the name of its first
   column has to be in quotes, as `round(x, 2)` has, since DuckDB would then read the columns wrong.
   A name or value with a `#` in it is put in quotes, as DuckDB does, so that it is not read as a
@@ -295,7 +309,8 @@ differences met first:
 - Saving over a file that is there keeps who may read and change it, and where the name is a link,
   the file it leads to is written. A file that is read-only, or that another program has open and
   does not share, as Excel does, is refused before any work is done
-- Saving as Parquet runs the query again and saves all of it.
+- Saving as Parquet runs the query again and saves all of it. Meanwhile the status bar shows the time
+  and the progress of that, as for any query, and Cancel stops it.
 - That is refused once the query window is in another time zone than when the query ran, which could
   change the instants, dates and hours. It is also refused once temporary tables, views or macros
   have been made, replaced or dropped in the window since the query ran, because DuckDB looks in
