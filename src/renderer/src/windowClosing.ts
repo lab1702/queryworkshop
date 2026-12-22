@@ -1,10 +1,11 @@
+import type { CloseAnswer } from '../../shared/protocol'
 import { trimBlanks } from '../../shared/tokens'
 import type { ClosedQueries } from './closedQueries'
 import type { Databases } from './databases'
 import type { Page } from './page'
 import type { QueryRuns } from './runs'
 import type { ScriptFiles } from './scriptFiles'
-import { tabCloseWarnings } from './state/closing'
+import { TRANSACTION_WARNING, mayCommit, tabCloseWarnings } from './state/closing'
 import { databaseFileOf } from './state/databaseLists'
 import type { QueryTab } from './state/model'
 import { dropRows, forgetWidths } from './state/rows'
@@ -26,9 +27,14 @@ export type SaveResult = false | 'saved' | 'changedSince'
 
 /** The questions closing a query window asks, and how saving its text goes: see `askToCloseTab`. */
 export interface CloseQuestions {
-  confirmClose(name: string, warnings: string[]): Promise<boolean>
+  confirmClose(name: string, warnings: string[], mayCommit: boolean): Promise<CloseAnswer>
   confirmSave(name: string, incomplete: boolean): Promise<'save' | 'discard' | 'cancel'>
   save(): Promise<SaveResult>
+  /**
+   * Commits the window's transaction. As for a save: false when that failed, and else whether the text was changed
+   * meanwhile. From then on `find` gives the window without the transaction.
+   */
+  commit(): Promise<SaveResult>
 }
 
 /**
@@ -42,31 +48,66 @@ export interface CloseQuestions {
  * and asked about again if it has changed again or has something new to lose. Whether it has
  * changed again is the save's word: `find` may not have caught up with the save yet, and would
  * still say it has the changes that were just saved.
+ *
+ * A transaction the user would have committed is committed last, once nothing more can call the closing off: after a
+ * Cancel of the question about the text it is still open. If it cannot be, the window stays. The answer is for the
+ * transaction as it was: where something has been run in the window since, it is asked about again.
  */
 export async function askToCloseTab(find: () => QueryTab | undefined, heard: boolean, ask: CloseQuestions): Promise<boolean> {
   // What the user has agreed to lose already, which is not asked about twice.
   const agreed = new Set<string>()
   // How the last save here went; none has been made yet.
   let saved: SaveResult | null = null
+  // The window's last run as the user chose to have its transaction committed, while that is still to be done.
+  let committing: { runId: string | null } | null = null
+  let discarded = false
+  /** Commits, if that was chosen. Whether the window can go now, is to be looked at again, or is to stay. */
+  const finish = async (): Promise<'close' | 'again' | 'stay'> => {
+    if (committing === null) return 'close'
+    const tab = find()
+    // Something has been run in it since it was looked at last.
+    if (!tab || tab.runId !== committing.runId || !mayCommit(tab)) return tab ? 'again' : 'stay'
+    committing = null
+    const committed = await ask.commit()
+    if (!committed) return 'stay'
+    if (committed === 'saved' || !tab.file || discarded) return 'close'
+    saved = 'changedSince'
+    return 'again'
+  }
   for (;;) {
     const known = find()
     if (!known) return false
     // Its running query, export and open transaction go with its connection, as when the app is
     // closed, and are asked about as they are then.
+    if (committing !== null && !(committing.runId === known.runId && mayCommit(known))) {
+      // Lost with the engine before it could be committed, which Messages says: the window does not go with it.
+      if (committing.runId === known.runId && !known.transaction) return false
+      committing = null
+      agreed.delete(TRANSACTION_WARNING)
+    }
     const warnings = tabCloseWarnings(known, heard)
     if (warnings.some((warning) => !agreed.has(warning))) {
-      if (!(await ask.confirmClose(known.title, warnings))) return false
+      const answer = await ask.confirmClose(known.title, warnings, mayCommit(known))
+      if (answer === 'cancel') return false
+      committing = answer === 'commit' ? { runId: known.runId } : null
       for (const warning of warnings) agreed.add(warning)
     }
     // A query that was never a file is closed without asking: Reopen Closed Query brings it back.
     const asked = find()
     if (!asked) return false
-    if (!asked.file || !(saved === null ? asked.dirty : saved === 'changedSince')) return true
+    if (discarded || !asked.file || !(saved === null ? asked.dirty : saved === 'changedSince')) {
+      const end = await finish()
+      if (end === 'again') continue
+      return end === 'close'
+    }
     // A file a failed save left incomplete stays so if the changes are not saved, and the question
     // says so. One saved here since is whole.
     const answer = await ask.confirmSave(asked.title, saved === null && asked.file.incomplete === true)
     if (answer === 'cancel') return false
-    if (answer === 'discard') return true
+    if (answer === 'discard') {
+      discarded = true
+      continue
+    }
     saved = await ask.save()
     if (!saved) return false
   }
@@ -82,7 +123,7 @@ export function windowClosing(
   { closed, startingTabIds, runs, databases, scripts }: {
     closed: ClosedQueries
     startingTabIds: ReadonlySet<string>
-    runs: Pick<QueryRuns, 'forget'>
+    runs: Pick<QueryRuns, 'forget' | 'commit'>
     databases: Pick<Databases, 'forgetWindow'>
     scripts: Pick<ScriptFiles, 'save' | 'forget'>
   }
@@ -113,17 +154,51 @@ export function windowClosing(
           transactionsWaiting.push(heard)
         })
 
+  /** The commits that went through of query windows that are being closed. */
+  const committed = new Set<string>()
+  /** A query window as it is now, which until the page is drawn again may still show the commit it has just had. */
+  const windowNow = (tabId: string): QueryTab | undefined => {
+    const tab = state().tabs.find((t) => t.id === tabId)
+    return tab?.runId && committed.has(tab.runId) ? { ...tab, status: 'ok', transaction: false } : tab
+  }
+
+  /** Commits the transaction of a query window that is being closed, or goes to that window and says why it could not. */
+  const commit = async (tab: QueryTab, name: string): Promise<SaveResult> => {
+    const textNow = (): string | undefined => page.editor()?.snapshot(tab.id).text
+    const before = textNow()
+    const { runId, status, why, open } = await runs.commit(tab)
+    if (status === 'ok') {
+      committed.add(runId)
+      return textNow() === before ? 'saved' : 'changedSince'
+    }
+    // Its Messages have all of it. It may not be the window in front, as when it is closed with the button on its tab.
+    dispatch({ type: 'activate', id: tab.id })
+    if (status === 'cancelled') {
+      const now = `Its transaction ${open ? 'is still open' : 'was rolled back'}.`
+      const text = `${name} was not closed: the commit was cancelled. ${now}`
+      dispatch({ type: 'notice', notice: { text, error: true } })
+    } else if (status === 'stopped') page.failed(`${name} was not closed, as its transaction may not have been committed`, why ?? '')
+    else {
+      // Without what is said before it already: the status bar has one line.
+      const reason = (why ?? '').replace(/^TransactionContext Error: Failed to commit:\s*/, '')
+      page.failed(`${name} was not closed: the commit failed${open ? '' : ' and the changes were rolled back'}`, reason)
+    }
+    return false
+  }
+
   const closing = new Set<string>()
   /**
    * Closes a query window, once what it would lose has been asked about. `onClosed` is called as it is closed. Resolves
    * to false when it stays open. `many` counts those closed together with it that can be brought back.
-   * `names` has what the windows are called in the questions.
+   * `names` has what the windows are called in the questions, and `alone` says that it is the only one that is closed:
+   * then its transaction can be committed first.
    */
   const close = async (
     tabId: string,
     onClosed?: () => void,
     many = { kept: 0, scratch: false },
-    names = shownNames(state().tabs)
+    names = shownNames(state().tabs),
+    alone = true
   ): Promise<boolean> => {
     const tab = state().tabs.find((t) => t.id === tabId)
     if (!tab || closing.has(tabId)) return false
@@ -137,10 +212,14 @@ export function windowClosing(
       const heard = tab.runId !== null || !startingTabIds.has(tabId) || (await transactionsHeard())
       // Not heard in time, the user is told that it may have a transaction, rather than kept
       // waiting or told nothing. Asked about until nothing new has come up while it was saved.
-      const close = await askToCloseTab(() => state().tabs.find((t) => t.id === tabId), heard, {
-        confirmClose: (title, warnings) => api.confirmClose(names.get(tabId) ?? title, warnings),
+      const close = await askToCloseTab(() => windowNow(tabId), heard, {
+        confirmClose: (title, warnings, mayCommit) => api.confirmClose(names.get(tabId) ?? title, warnings, alone && mayCommit),
         confirmSave: (title, incomplete) => api.confirmSave(names.get(tabId) ?? title, incomplete),
-        save: () => scripts.save(tabId, false)
+        save: () => scripts.save(tabId, false),
+        commit: () => {
+          const now = windowNow(tabId)
+          return now ? commit(now, names.get(tabId) ?? now.title) : Promise.resolve(false)
+        }
       })
       if (!close) return false
     } finally {
@@ -193,7 +272,7 @@ export function windowClosing(
     const names = shownNames(tabs)
     const many = { kept: 0, scratch: false }
     for (const tabId of [...tabIds.filter((id) => id !== activeId), ...tabIds.filter((id) => id === activeId)]) {
-      if (!(await close(tabId, undefined, many, names))) return
+      if (!(await close(tabId, undefined, many, names, false))) return
     }
   }
 

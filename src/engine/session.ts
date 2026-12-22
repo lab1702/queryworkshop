@@ -42,7 +42,7 @@ import {
 } from './databases'
 import type { AttachedDatabase, DatabaseIdentity } from './databases'
 import { errorInScript, whereabouts } from './errorPlaces'
-import { errorText, logFailure, movedMeanwhile, notAttached, replacedMeanwhile, untouched } from './errors'
+import { errorText, inTransactions, logFailure, movedMeanwhile, notAttached, replacedMeanwhile, untouched } from './errors'
 import { estimatePlans } from './estimates'
 import { formatScript } from './formatting'
 import { copyOfHome, HomeSaved } from './homeSaved'
@@ -765,7 +765,7 @@ export class EngineSession {
         )
       }
       await this.requireQuiet(database.name).catch((error: unknown) => {
-        throw untouched(errorText(error))
+        throw untouched(error instanceof Error ? error : errorText(error))
       })
       const moved = await this.moveTabsOff(name)
       try {
@@ -1786,7 +1786,8 @@ export class EngineSession {
   /**
    * Throws unless it is safe to close a database's file: a running script may
    * be using it, and an open transaction keeps the file open inside DuckDB
-   * even after DETACH, so that it could not be opened again.
+   * even after DETACH, so that it could not be opened again. Which files a transaction has touched is
+   * not known, so one is in the way whatever database its window is in. All that are in the way are told of.
    */
   private async requireQuiet(name: string): Promise<void> {
     // A tab being asked whether it is in a transaction is not running anything, and is done in a moment.
@@ -1794,7 +1795,8 @@ export class EngineSession {
     if (this.runs.size > 0) {
       throw new Error(`A query is running. Cancel it or wait for it to finish before closing "${name}".`)
     }
-    for (const tab of this.tabs.values()) {
+    const inOne: string[] = []
+    for (const [tabId, tab] of this.tabs) {
       const { connection } = tab
       // A tab whose database a script detached answers nothing, which would look
       // like a failed transaction. Its connection is sent home to be asked, but its
@@ -1807,12 +1809,9 @@ export class EngineSession {
           () => undefined
         )
       }
-      if (await this.inTransaction(connection)) {
-        throw new Error(
-          `A query window has an open transaction. Commit it or roll it back before closing "${name}".`
-        )
-      }
+      if (await this.inTransaction(connection)) inOne.push(tabId)
     }
+    if (inOne.length > 0) throw inTransactions(name, inOne)
   }
 
   /**

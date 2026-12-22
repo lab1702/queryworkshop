@@ -17,6 +17,38 @@ const read = (text: string, more: Partial<TextFile> = {}): TextFile => ({
   ...more
 })
 
+describe('a data file in the page', () => {
+  const csv = 'C:\\data\\big.csv'
+  const recentOf = (app: StartedPage): { path: string; kind: string }[] => JSON.parse(app.kept.get('queryworkshop.recent') ?? '[]')
+
+  it('is on the recent list once it is opened or dropped, and is shown again from there', async () => {
+    const app = await startPage({ main: { chooseFiles: async () => [csv] } })
+    await app.command('openFile')
+    expect(recentOf(app)).toEqual([{ path: csv, kind: 'data' }])
+    const first = app.runs().at(-1)!
+    await app.end()
+    await app.drop('C:\\data\\a.parquet', 'C:\\data\\notes.log')
+    expect(recentOf(app).map(({ path }) => path)).toEqual(['C:\\data\\a.parquet', csv])
+    await app.end()
+    app.told.open!(csv, false)
+    await settle()
+    expect(app.runs()).toHaveLength(3)
+    expect(app.runs().at(-1)!.sql).toBe(first.sql)
+    expect(app.tabs().at(-1)).toMatchObject({ title: 'big.csv (2)', active: true })
+    expect(recentOf(app).map(({ path }) => path)).toEqual([csv, 'C:\\data\\a.parquet'])
+  })
+
+  it('is taken off the list where it is gone, which is said, and nothing is run', async () => {
+    const stored = { 'queryworkshop.recent': JSON.stringify([{ path: csv, kind: 'data' }]) }
+    const app = await startPage({ stored, main: { fileIsGone: async () => true } })
+    app.told.open!(csv, false)
+    await settle()
+    expect(app.notice()).toEqual({ text: '"big.csv" is no longer there. It has been taken off the recent list.', detail: csv, error: true })
+    expect(app.runs()).toEqual([])
+    expect(recentOf(app)).toEqual([])
+  })
+})
+
 describe('a script in the page', () => {
   const real = '\\\\server\\home\\me\\report.sql'
   const mapped = 'H:\\report.sql'

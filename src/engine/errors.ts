@@ -73,9 +73,26 @@ export function replacedMeanwhile(database: string, saving = false): Error {
   )
 }
 
+/**
+ * For a database file that cannot be closed for the transactions open in the query windows `tabIds`. The page, which
+ * knows what those are called, says it with their names; this is for where it cannot.
+ */
+export function inTransactions(name: string, tabIds: string[]): Error {
+  const text =
+    tabIds.length === 1
+      ? `A query window has an open transaction. Commit it or roll it back before closing "${name}".`
+      : `${tabIds.length} query windows have open transactions. Commit them or roll them back before closing "${name}".`
+  return Object.assign(new Error(text), { transactions: tabIds })
+}
+
+/** The query windows whose transactions an error says are in the way, if it says so. */
+export function transactionsInTheWay(error: unknown): string[] | undefined {
+  return error instanceof Error ? (error as { transactions?: string[] }).transactions : undefined
+}
+
 /** Marks an error as said of a request that was turned down before it changed anything. See `wasUntouched`. */
-export function untouched(message: string): Error {
-  return Object.assign(new Error(message), { untouched: true as const })
+export function untouched(error: string | Error): Error {
+  return Object.assign(typeof error === 'string' ? new Error(error) : error, { untouched: true as const })
 }
 
 /** Whether an error says the request it failed was turned down before it changed anything. */

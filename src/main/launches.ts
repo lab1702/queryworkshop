@@ -33,7 +33,7 @@ export function createLaunches(parts: LaunchParts): Launches {
   /**
    * Opens the script and database files the app was started with, or given later on its command
    * line, through "Open with" or from the Finder. The page takes them as it takes a file from
-   * File > Open Recent, which opens either kind by its path, but on a channel of their own: a
+   * File > Open Recent, which opens any kind by its path, but on a channel of their own: a
    * database given this way is opened read-write, whether or not it was read-only when it was
    * last open. Only Open Recent opens one again as it was.
    */

@@ -1,10 +1,10 @@
-import { fileKind, fileName, otherWayToRead, previewName, previewScript } from '../../shared/files'
+import { fileKind, fileName, isDataFile, otherWayToRead, previewName, previewScript } from '../../shared/files'
 import { sameName } from '../../shared/names'
 import { recentAttachMode } from './databaseOpening'
 import type { Databases } from './databases'
 import { dialogOpen, dialogsClosed } from './dialogs'
 import type { Page } from './page'
-import { forgetRecent, recentKind, recentReadOnly } from './recent'
+import { forgetRecent, noteRecent, recentKind, recentReadOnly } from './recent'
 import type { QueryRuns } from './runs'
 import type { ScriptFiles } from './scriptFiles'
 import type { Notice } from './state/model'
@@ -20,6 +20,29 @@ export function fileOpening(
   scripts: Pick<ScriptFiles, 'open'>
 ) {
   const { state, dispatch, api, switches } = page
+
+  /**
+   * Opens a query window with a preview query for each data file among `paths`, and runs it, if there are any. It is in
+   * `attached`, the database opened with them, or else in that of the window in front. Resolves to whether its text was kept.
+   */
+  const preview = async (paths: string[], attached?: string): Promise<boolean> => {
+    const words = state().vocabulary.keywords
+    const reserved = words.length === 0 ? null : new Set(words.filter((word) => word.reserved).map((word) => word.name))
+    const sql = previewScript(paths, reserved)
+    if (sql === '') return true
+    // The preview's window starts in the database of the active one, which a switch of it that
+    // is under way decides: it is waited for, and the database it left the window in is taken,
+    // which the state may not have yet.
+    const activeId = state().activeId
+    const moved = switches.pending(activeId) ? (await switches.settled(activeId)).name : undefined
+    const current = state()
+    const active = moved ?? current.tabs.find((tab) => tab.id === activeId)?.database
+    // The preview needs no particular database, so one that is not attached must not stop it.
+    const usable = active !== undefined && current.catalog.some((entry) => sameName(entry.name, active))
+    const database = attached ?? (usable ? active : current.engine.database || 'memory')
+    for (const path of paths.filter(isDataFile)) noteRecent(path, 'data')
+    return openQueryWindow(sql, database, true, undefined, previewName(paths))
+  }
 
   /**
    * Opens files dropped on the window or picked in the Open dialog: a database
@@ -49,23 +72,8 @@ export function fileOpening(
       if (notice) scriptNotices.push(notice)
     }
 
-    const words = state().vocabulary.keywords
-    const reserved = words.length === 0 ? null : new Set(words.filter((word) => word.reserved).map((word) => word.name))
-    const sql = previewScript(paths, reserved)
-    if (sql !== '') {
-      // The preview's window starts in the database of the active one, which a switch of it that
-      // is under way decides: it is waited for, and the database it left the window in is taken,
-      // which the state may not have yet.
-      const activeId = state().activeId
-      const moved = switches.pending(activeId) ? (await switches.settled(activeId)).name : undefined
-      const current = state()
-      const active = moved ?? current.tabs.find((tab) => tab.id === activeId)?.database
-      // The preview needs no particular database, so one that is not attached must not stop it.
-      const usable = active !== undefined && current.catalog.some((entry) => sameName(entry.name, active))
-      const database = attached ?? (usable ? active : current.engine.database || 'memory')
-      // Among the notices of the drop, or the one about a database opened with it would take its place.
-      if (!openQueryWindow(sql, database, true, undefined, previewName(paths))) notices.push(STORAGE_FULL)
-    }
+    // Among the notices of the drop, or the one about a database opened with it would take its place.
+    if (!(await preview(paths, attached))) notices.push(STORAGE_FULL)
 
     const unknown = paths.filter((path) => fileKind(path) === null)
     if (unknown.length > 0) {
@@ -105,12 +113,13 @@ export function fileOpening(
       // "Open with" is opened once the dialog is closed, and those after it in their order.
       await dialogsClosed(dialogOpen)
       // A script that is open in a window is gone to, whatever has become of its file.
-      const shown = tabOnFile(state().tabs, path) !== undefined
+      const shown = kind !== 'data' && tabOnFile(state().tabs, path) !== undefined
       if (!shown && (await api.fileIsGone(path).catch(() => false))) {
         forgetRecent(path)
         const text = `"${fileName(path)}" is no longer there. It has been taken off the recent list.`
         return { text, detail: path, error: true }
       }
+      if (kind === 'data') return (await preview([path])) ? null : STORAGE_FULL
       return request
         ? (await databases.attach(path, recentAttachMode(launched, recentReadOnly(path)), request, launched)).notice
         : await scripts.open(path)

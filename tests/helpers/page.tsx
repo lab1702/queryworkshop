@@ -291,7 +291,7 @@ export async function startPage({ stored = {}, session = {}, room, main = {}, tr
     writeTextFile: async () => ({ written: true, stamp: { mtimeMs: 2, size: 1 } }),
     confirmOverwrite: async () => 'cancel',
     confirmSave: async () => 'discard',
-    confirmClose: async () => true,
+    confirmClose: async () => 'close',
     setActualPlan: vi.fn(),
     setTabMovesFocus: vi.fn(),
     setTheme: vi.fn(),

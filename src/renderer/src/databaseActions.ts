@@ -4,6 +4,7 @@ import type { AttachResult, RunStatus } from '../../shared/protocol'
 import type { DatabaseActions } from './components/ObjectExplorer'
 import type { OpenMode } from './databaseOpening'
 import type { Databases } from './databases'
+import { whyNotClosed } from './openTransactions'
 import type { Page } from './page'
 import { noteDatabase, noteRecent } from './recent'
 import type { QueryRuns } from './runs'
@@ -82,7 +83,7 @@ export function databaseActions(
           } catch (error) {
             const attached = state().catalog.some((database) => database.path !== null && samePath(database.path, result.path))
             if (attached) noteDatabase(path, result.path, result.readOnly)
-            const why = error instanceof Error ? error.message : String(error)
+            const why = whyNotClosed(error, state().tabs, 'detaching', result.name)
             problem(`${nothing} The new file is still there${attached ? ', and open' : ''}.`, why)
           }
         }
@@ -135,7 +136,7 @@ export function databaseActions(
         const left = state().tabs.filter((tab) => sameName(tab.database, name)).length
         dispatch({ type: 'notice', notice: detachedNotice(name, left) })
       } catch (error) {
-        failed(`Could not detach "${name}"`, error)
+        failed(`Could not detach "${name}"`, whyNotClosed(error, state().tabs, 'detaching', name))
       }
     },
     retry: async (database) => {

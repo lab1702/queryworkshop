@@ -127,15 +127,20 @@ export async function engineCloseRisks(
   return { running: running.size, exporting: exporting.size, transactions: asked.filter(Boolean).length, unsaved: [] }
 }
 
-const windows = (count: number): string => (count === 1 ? '1 query window' : `${count} query windows`)
+/** Said of results that are being saved, whether the app or their query window is closed. */
+export const EXPORT_WARNING = 'Results are being saved to a file. The file will not be written.'
 
 /** One line for each thing closing would lose; none when nothing is at risk. */
 export function closeWarnings(risks: CloseRisks): string[] {
   const lines: string[] = []
   if (risks.running > 0) {
-    lines.push(`${windows(risks.running)} ${risks.running === 1 ? 'is' : 'are'} running a query. It will be cancelled.`)
+    lines.push(
+      risks.running === 1
+        ? '1 query window is running a query. It will be cancelled.'
+        : `${risks.running} query windows are running a query. The queries will be cancelled.`
+    )
   }
-  if (risks.exporting > 0) lines.push('Results are being saved to a file. The file will not be written.')
+  if (risks.exporting > 0) lines.push(EXPORT_WARNING)
   const databases = risks.databases ?? 0
   if (databases > 0) {
     lines.push(
@@ -145,7 +150,9 @@ export function closeWarnings(risks: CloseRisks): string[] {
   }
   if (risks.transactions > 0) {
     lines.push(
-      `${windows(risks.transactions)} ${risks.transactions === 1 ? 'has' : 'have'} an open transaction. It will be rolled back.`
+      risks.transactions === 1
+        ? '1 query window has an open transaction. It will be rolled back.'
+        : `${risks.transactions} query windows have open transactions. They will be rolled back.`
     )
   }
   const tables = risks.memoryTables ?? 0

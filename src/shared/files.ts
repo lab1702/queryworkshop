@@ -51,15 +51,24 @@ export function fileName(path: string): string {
   return path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1)
 }
 
-/** How many files File > Open Recent lists. */
+/** How many scripts and database files File > Open Recent lists. */
 export const MAX_RECENT_FILES = 10
+/** How many data files it lists beside those: counted apart, a day of looking at CSV files pushes no script out. */
+export const MAX_RECENT_DATA_FILES = 5
+
+/** The files of a recent list there is room for: the first of each of the two kinds that are counted apart. */
+export function mostRecent<T extends { kind: string }>(list: T[]): T[] {
+  let data = 0
+  let others = 0
+  return list.filter(({ kind }) => (kind === 'data' ? ++data <= MAX_RECENT_DATA_FILES : ++others <= MAX_RECENT_FILES))
+}
 
 /**
  * The recent list with `path` put first. A file is listed once, however often
  * it is opened; `same` says whether two paths are the same file.
  */
-export function withRecent<T extends { path: string }>(list: T[], file: T, same: (a: string, b: string) => boolean): T[] {
-  return [file, ...list.filter((entry) => !same(entry.path, file.path))].slice(0, MAX_RECENT_FILES)
+export function withRecent<T extends { path: string; kind: string }>(list: T[], file: T, same: (a: string, b: string) => boolean): T[] {
+  return mostRecent([file, ...list.filter((entry) => !same(entry.path, file.path))])
 }
 
 /** Decides by the file's extension; null for a file Query Workshop does not know how to open. */
@@ -87,6 +96,9 @@ function readerCall(path: string): string | null {
   if (kind === null || kind === 'database' || kind === 'sql') return null
   return `${READERS[kind]}('${literalPattern(path).replaceAll("'", "''")}')`
 }
+
+/** Whether a file is one whose rows are shown by a query, going by its name. */
+export const isDataFile = (path: string): boolean => readerCall(path) !== null
 
 /** A query showing the first rows of a data file, or null if the file is not a data file. */
 export function previewStatement(path: string): string | null {
@@ -146,7 +158,7 @@ export function previewScript(paths: string[], reserved: ReadonlySet<string> | n
  * tells the window from one for another file of the same name. The window is not on the file, and is never saved to it.
  */
 export function previewName(paths: string[]): { title: string; previewOf?: string } {
-  const files = paths.filter((path) => readerCall(path) !== null)
+  const files = paths.filter(isDataFile)
   const title = onOneLine(fileName(files[0] ?? ''))
   return files.length === 1 ? { title, previewOf: files[0] } : { title: `${title} and ${files.length - 1} more` }
 }
@@ -158,6 +170,15 @@ export function previewName(paths: string[]): { title: string; previewOf?: strin
 export function scriptFileName(title: string): string {
   const name = title.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_')
   return /\.sql$/i.test(name) ? name : `${nameWithoutKind(name)}.sql`
+}
+
+/**
+ * The name Save to Database File suggests for the file of the database `name`. DuckDB takes any name for a database: what
+ * cannot be in the name of a file on every system is left out, and so is what Windows takes for a device, as `con`.
+ */
+export function databaseFileName(name: string): string {
+  const legal = name.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_')
+  return `${/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)|^\.|^$/i.test(legal) ? '_' : ''}${Array.from(legal).slice(0, 100).join('')}.duckdb`
 }
 
 /** A statement to try on a file Query Workshop does not open, going by its name: most are text of some kind. */

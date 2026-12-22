@@ -2,7 +2,7 @@
 // The page while the engine has not yet made a query window's switch to another database: what the dropdown and
 // the status bar show, and where what is run, saved, opened or closed meanwhile ends up.
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ResultSource } from '../src/shared/protocol'
+import type { CloseAnswer, ResultSource } from '../src/shared/protocol'
 import { attached, pathOf, settle, startPage, stopPage } from './helpers/page'
 import type { Options } from './helpers/page'
 
@@ -126,7 +126,7 @@ describe('F5 or Ctrl+L just after a database is chosen', () => {
   })
 
   it('does not run in a window that is being closed, which is said', async () => {
-    const questions: ((close: boolean) => void)[] = []
+    const questions: ((answer: CloseAnswer) => void)[] = []
     const app = await start({ main: { confirmClose: () => new Promise((resolve) => questions.push(resolve)) } })
     const id = app.active()
     // A transaction to be asked about, which keeps the question open.
@@ -143,7 +143,7 @@ describe('F5 or Ctrl+L just after a database is chosen', () => {
       error: true
     })
     // Called off, the window is as it was.
-    questions[0](false)
+    questions[0]('cancel')
     await settle()
     expect(app.active()).toBe(id)
     await app.command('execute')

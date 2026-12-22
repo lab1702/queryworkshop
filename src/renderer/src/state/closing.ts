@@ -1,5 +1,5 @@
 /** What closing a query window or the app would lose, and which connections are to be closed. */
-import { closeWarnings } from '../../../shared/closing'
+import { EXPORT_WARNING } from '../../../shared/closing'
 import type { CloseRisks } from '../../../shared/closing'
 import type { EngineEvent } from '../../../shared/protocol'
 import type { AppState, QueryTab } from './model'
@@ -41,16 +41,35 @@ export function pageCloseRisks(state: AppState): CloseRisks {
 export const UNKNOWN_TRANSACTION_WARNING =
   'The database engine has not yet said whether this query window has an open transaction. If it has, it will be rolled back.'
 
+/** Said of a query window with an open transaction that is closed: see `mayCommit`. */
+export const TRANSACTION_WARNING = 'This query window has an open transaction. Closing rolls it back.'
+
 /**
- * What closing one query window now would lose, in the words used when the
- * app is closed: its running query or the work in its open transaction, which
+ * Whether closing a query window can be asked about with a commit as one of the answers: it has a transaction that can
+ * be committed, and does nothing else that would have to end first.
+ */
+export const mayCommit = (tab: QueryTab): boolean =>
+  tab.transaction && tab.transactionFailed !== true && tab.status !== 'running' && tab.exporting === null
+
+/**
+ * What closing one query window now would lose: its running query or the work in its open transaction, which
  * go with its connection. Its text is not on the list: closing a window that
  * is not on a file does not ask, as Reopen Closed Query brings it back. `transactionsKnown`
  * false says that the engine has not yet said which windows it kept a transaction
  * for, as just after a reload.
  */
 export function tabCloseWarnings(tab: QueryTab, transactionsKnown = true): string[] {
-  const warnings = closeWarnings({ ...closeRisks([tab]), unsaved: [] })
+  const warnings: string[] = []
+  // As in `closeRisks`: what a running script leaves open is not known yet.
+  if (tab.status === 'running') warnings.push('This query window is running a query. Closing cancels it.')
+  else if (tab.transaction) {
+    warnings.push(
+      tab.transactionFailed
+        ? 'The transaction in this query window has failed. Its changes are lost, whether you close the window or not.'
+        : TRANSACTION_WARNING
+    )
+  }
+  if (tab.exporting !== null) warnings.push(EXPORT_WARNING)
   // A window that has run something here was told at the end of that run, and one that is
   // running is warned of already.
   if (!transactionsKnown && !tab.transaction && tab.runId === null) warnings.push(UNKNOWN_TRANSACTION_WARNING)

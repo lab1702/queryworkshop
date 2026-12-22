@@ -406,9 +406,13 @@ describe('closeWarnings', () => {
     expect(closeWarnings({ running: 1, exporting: 1, transactions: 2, unsaved: ['big.sql'] })).toEqual([
       '1 query window is running a query. It will be cancelled.',
       'Results are being saved to a file. The file will not be written.',
-      '2 query windows have an open transaction. It will be rolled back.',
+      '2 query windows have open transactions. They will be rolled back.',
       'Changes that are too large to keep between sessions will be lost: big.sql. Save them to a file first.'
     ])
+  })
+
+  it('says of several queries that all are cancelled', () => {
+    expect(closeWarnings({ ...NO_RISKS, running: 2 })).toEqual(['2 query windows are running a query. The queries will be cancelled.'])
   })
 
   it('names only the first few query windows', () => {

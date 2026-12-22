@@ -150,7 +150,7 @@ class EngineClient {
       const pending = this.replies.get(event.requestId)
       this.replies.delete(event.requestId)
       if (event.ok) pending?.resolve(event.value)
-      else pending?.reject(new EngineError(event.error, event.untouched === true))
+      else pending?.reject(new EngineError(event.error, event.untouched === true, event.transactions))
       return
     }
     if (event.type === 'fatal') {
