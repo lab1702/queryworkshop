@@ -23,12 +23,11 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   which copies it to a new database file and says so in the status bar: the query window it opens
   for that is in the file, and your other windows are still in `memory`. The name suggested for the
   file is `memory.duckdb`, which is open as `memory_2` while there is a `memory`. It always makes a
-  new file.
-  To add a table to one you saved before, open that file and run `CREATE TABLE saved.t AS FROM
-  memory.t`, with the name Object Explorer shows for the file and that of the table. What an open
-  transaction has not committed is not copied. DuckDB cannot copy some databases, such as one with a
-  table whose rows refer to others of the same table: then nothing is saved, and Query Workshop says
-  so
+  new file. To add a table to one you saved before, open that file and run
+  `CREATE TABLE saved.t AS FROM memory.t`, with the name Object Explorer shows for the file and that
+  of the table. What an open transaction has not committed is not copied. DuckDB cannot copy some
+  databases, such as one with a table whose rows refer to others of the same table: then nothing is
+  saved, and Query Workshop says so
 - Open Database, Open Database Read-Only and New Database, from the File menu or by right-clicking
   in Object Explorer; several files can be open side by side. Open Database Read-Only on a file that
   is open read-write already reopens it read-only, or says why it could not. New Database does not
@@ -532,7 +531,7 @@ differences met first:
   first 1,000 rows at most, as the comment above it says: take out `LIMIT 1000` to read all of the
   file. Under it is a `CREATE TABLE ... AS` for all of its rows, as a comment: select it from
   `CREATE` to the end of the line and press F5 to keep the file as a table. With only comments
-  selected, F5 says that nothing was executed. A CSV file that Excel or another Windows program has
+  selected, F5 says that nothing was run. A CSV file that Excel or another Windows program has
   not written in UTF-8 cannot be read until its encoding is given, as in `read_csv('people.csv',
   encoding = 'latin-1')`; the error says which one to give. The window is named after the file but
   is not on it: Save asks for the name of a `.sql` file. `.txt` and `.tab` files are read as CSV,
@@ -578,11 +577,12 @@ differences met first:
   grid, or of the query tab the keyboard is on, on macOS too. When that row goes, as after Detach,
   the keyboard moves to the row next to it, or the one it was under.
 - On macOS the shortcuts above are pressed with Cmd where they say Ctrl (Cmd+O, Cmd+L, Cmd+K Cmd+D
-  and so on), with these exceptions: Ctrl+Tab and Ctrl+Shift+Tab stay as they are, and so does
-  Ctrl+Shift+M; Include Actual Execution Plan is Cmd+Shift+M, because Cmd+M minimizes the window;
-  Close Query is Cmd+W; Word Wrap has no key; on the query tabs the key labelled delete closes the
-  one that has the keyboard, as Delete does; and since a Mac keyboard has no Break key, a query is
-  cancelled from the toolbar or the Query menu.
+  and so on), and with Option where they say Alt, with these exceptions: Ctrl+Tab and Ctrl+Shift+Tab
+  stay as they are, and so do Ctrl+Shift+M and Ctrl+Space, which is Cmd+I too; Include Actual
+  Execution Plan is Cmd+Shift+M, because Cmd+M minimizes the window; Close Query is Cmd+W; Word Wrap
+  has no key; on the query tabs the key labelled delete closes the one that has the keyboard, as
+  Delete does; and since a Mac keyboard has no Break key, a query is cancelled from the toolbar or
+  the Query menu.
 - In a narrow window, as at a large zoom, the buttons of the toolbar are icons alone: first New Query
   and Format, then the two plan buttons, and Execute last. Each still has its name in its tooltip.
   The plan button with the small triangle is Include Actual Execution Plan, which has a blue edge

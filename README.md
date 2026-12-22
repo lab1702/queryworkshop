@@ -33,8 +33,8 @@ blocked), then choose Open Anyway under System Settings > Privacy & Security.
    a table, select from `CREATE` to the end of the line under its query and press F5.
 3. Write a query and press F5. With something selected, only that is run.
 4. Double-click a cell to see all of its value, or right-click the grid to copy it or save it to a file.
-5. What you make in `memory` is gone when you close the app, which asks first if there are tables in it. To keep it, right-click `memory` in
-   Object Explorer and choose Save to Database File.
+5. What you make in `memory` is gone when you close the app, which asks first if there are tables in
+   it. To keep it, right-click `memory` in Object Explorer and choose Save to Database File.
 
 ## What it does
 

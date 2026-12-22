@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { Ref } from 'react'
 import { sameName } from '../../shared/names'
 import type { AppCommand } from '../../shared/protocol'
+import { keyHint } from './keys'
 import { isMac } from './platform'
 import type { QueryTab } from './state/model'
 import { currentTheme, onThemeChange } from './theme'
@@ -134,7 +135,7 @@ export function Toolbar({ ref, database, running, buttons, actualPlan, onCommand
       <button
         className="tool-button"
         onClick={() => onCommand('format')}
-        title="Format SQL (Shift+Alt+F), using DuckDB's own formatter"
+        title={`Format SQL (${keyHint('Shift+Alt+F')}), using DuckDB's own formatter`}
       >
         <span className="tool-glyph glyph-format" aria-hidden="true" />
         <span className="tool-label is-plain">Format</span>

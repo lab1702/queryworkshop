@@ -1,6 +1,12 @@
 /** The keys shown beside the items of a menu, and as a screen reader is told of them. */
-import { describe, expect, it } from 'vitest'
+/// <reference path="../src/renderer/src/env.d.ts" />
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ariaKeys, keyHint } from '../src/renderer/src/keys'
+import { Toolbar } from '../src/renderer/src/toolbar'
+
+afterEach(() => void vi.unstubAllGlobals())
 
 describe('the keys of a menu item', () => {
   it.each([
@@ -16,4 +22,18 @@ describe('the keys of a menu item', () => {
     expect(keyHint(keys, true)).toBe(shownOnMac)
     expect(ariaKeys(shownOnMac)).toBe(spokenOnMac)
   })
+})
+
+it.each([
+  ['win32', 'Format SQL (Shift+Alt+F)'],
+  ['darwin', 'Format SQL (⌥⇧F)']
+])('the tooltip of Format has its keys as %s has them', (platform, said) => {
+  vi.stubGlobal('window', { queryWorkshop: { platform } })
+  const nothing = (): void => {}
+  const database = { names: ['memory'], value: 'memory' }
+  const buttons = { run: true, cancel: false }
+  const html = renderToStaticMarkup(
+    createElement(Toolbar, { ref: null, database, running: false, buttons, actualPlan: false, onCommand: nothing, onDatabase: nothing })
+  )
+  expect(html).toContain(`title="${said}`)
 })
