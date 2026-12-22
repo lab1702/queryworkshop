@@ -62,6 +62,40 @@ describe('the columns of a grid', () => {
     expect(await width(2)).toBe(wide)
   })
 
+  it('start wide enough for capitals, Chinese and Japanese, in the values and in the name', async () => {
+    await run("select * from (values (1, '東京都', 'AMOUNT', 'MMMMWWWW'), (2, '名古屋市', 'M', 'W')) t(CUSTOMER_COMPANY_NAME, city, UOM, w)")
+    await expect.poll(() => header(0).textContent()).toBe('CUSTOMER_COMPANY_NAME')
+    expect(await whole(header(0).locator('.grid-hcell-text'))).toBe(true)
+    for (const [row, column] of [[0, 1], [1, 1], [0, 2], [0, 3]]) expect(await whole(cell(row, column))).toBe(true)
+    // A long one is still cut short.
+    await run(`select repeat('WM ', 100) as long`)
+    await expect.poll(() => header(0).textContent()).toBe('long')
+    expect(await whole(cell(0, 0))).toBe(false)
+    expect(await width(0)).toBeLessThan(500)
+  })
+
+  it('have the name of a number column over its numbers, clear of the edge that sizes it', async () => {
+    await run('select 1000000 as a_much_longer_numeric_column_name, 2 as n')
+    await expect.poll(() => header(1).textContent()).toBe('n')
+    for (const column of [0, 1]) {
+      const at = await header(column).evaluate((element) => {
+        const range = document.createRange()
+        range.selectNodeContents(element.querySelector('.grid-hcell-text')!)
+        return {
+          text: range.getBoundingClientRect().right,
+          resizer: element.querySelector('.grid-resizer')!.getBoundingClientRect().left
+        }
+      })
+      expect(at.text).toBeLessThanOrEqual(at.resizer)
+      const value = await cell(0, column).evaluate((element) => {
+        const range = document.createRange()
+        range.selectNodeContents(element)
+        return range.getBoundingClientRect().right
+      })
+      expect(Math.abs(at.text - value)).toBeLessThanOrEqual(1.5)
+    }
+  })
+
   it('show a value that is cut short as its tooltip, and none for one that is not', async () => {
     await run(`select repeat('long ', 40) as a, 'short' as b`)
     await cell(0, 0).hover()
@@ -71,7 +105,7 @@ describe('the columns of a grid', () => {
   })
 
   it('are fitted by a double click on the edge and from the menu, and keep a width set by hand in the next run', async () => {
-    const sql = `select repeat('WM', 20) as a, 'b' as b`
+    const sql = `select repeat('WM', 24) as a, 'b' as b`
     await run(sql)
     expect(await whole(cell(0, 0))).toBe(false)
     await header(0).locator('.grid-resizer').dblclick()

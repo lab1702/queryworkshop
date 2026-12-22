@@ -4,7 +4,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { CellValue, ColumnInfo, NumberShape } from '../src/shared/protocol'
-import { ValueViewer, closesViewer, memberShape, parseJsonTree, readJsonMember } from '../src/renderer/src/components/ValueViewer'
+import { ValueViewer, closesViewer, memberShape, parseJsonTree, readJsonMember, sizeText } from '../src/renderer/src/components/ValueViewer'
 
 /** The texts in `html` that are shown as that kind of value. */
 const spans = (html: string, kind: string): string[] =>
@@ -78,6 +78,37 @@ describe('the value viewer, for text', () => {
   it('shows a JSON member of a struct as its JSON, not as text', () => {
     // One that holds an object or a list opens as a tree instead, as below.
     expect(spans(view({ j: '"a"' }, 'STRUCT(j JSON)', { struct: { j: 'json' } }), 'value-scalar')).toEqual(['"a"'])
+  })
+})
+
+describe('the size of a value, and one that is empty', () => {
+  const view = (value: CellValue, type: string): string =>
+    renderToStaticMarkup(createElement(ValueViewer, { viewed: { column: { name: 'v', type, align: 'left' }, row: 0, value }, onClose: () => {} }))
+
+  it('counts characters as length() in DuckDB does', () => {
+    expect(sizeText('', 'VARCHAR')).toBe('0 characters')
+    expect(sizeText(' ', 'VARCHAR')).toBe('1 character')
+    expect(sizeText('x'.repeat(1234), 'VARCHAR')).toBe('1,234 characters')
+    expect(sizeText('東京👍🏽e\u0301', 'VARCHAR')).toBe('6 characters')
+  })
+
+  it('counts the bytes of a BLOB, which arrives with some written as four characters', () => {
+    expect(sizeText('ab\\x00\\x5Cc', 'BLOB')).toBe('5 bytes')
+    expect(sizeText('a', 'BLOB')).toBe('1 byte')
+  })
+
+  it('has none for any other value', () => {
+    expect(sizeText('12345678901234567890', 'HUGEINT')).toBeNull()
+    expect(sizeText(null, 'VARCHAR')).toBeNull()
+    expect(sizeText(['a'], 'VARCHAR[]')).toBeNull()
+  })
+
+  it('is beside the type, and empty text is said to be', () => {
+    expect(view('', 'VARCHAR')).toContain('>VARCHAR, 0 characters<')
+    expect(view('', 'VARCHAR')).toContain('<div class="value-text value-empty">(empty text)</div>')
+    expect(view('', 'BLOB')).toContain('>(empty)<')
+    expect(view('  ', 'VARCHAR')).toContain('<pre class="value-text">  </pre>')
+    expect(view(1, 'INTEGER')).toContain('>INTEGER<')
   })
 })
 

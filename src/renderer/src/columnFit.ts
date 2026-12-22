@@ -1,10 +1,15 @@
 /**
- * How wide text is drawn, for Fit Column. It goes over every row that is there, up to 200,000 of them, so each
- * character is measured once and the text added up from that, which is quick enough to be done at once.
+ * How wide text is drawn, for the widths the columns of a grid start with and grow to, and for Fit Column. That goes
+ * over every row that is there, up to 200,000 of them, so each character is measured once and the text added up from
+ * that, which is quick enough to be done at once.
  */
 
 /** The widest Fit Column makes a column: a long text would otherwise push everything else out of view. */
 export const MAX_FIT_WIDTH = 800
+/** The widest a column starts or grows by itself: about 60 characters. */
+export const MAX_AUTO_WIDTH = 456
+/** The narrowest a column starts, so that a short name is not all there is to click on. */
+export const MIN_AUTO_WIDTH = 47
 /** What a cell has beside its text: the padding on both sides, its line, and a little for a slanted NULL. */
 const CELL_EXTRA = 12 + 1 + 2
 /** What a character is taken to be where there is nothing to measure it with. */
@@ -12,6 +17,12 @@ const USUAL_CHARACTER = 7.3
 
 /** A tab is drawn up to the next stop, of which there is one every so many spaces: what `tab-size` is in CSS. */
 const TAB_SPACES = 8
+
+/**
+ * What takes no room of its own: accents and other marks drawn over the character before them, the skin tone of an
+ * emoji, and characters that are not drawn at all. Measured by itself, a mark can be as wide as a letter.
+ */
+const NO_WIDTH = /^[\p{Mn}\p{Me}\p{Emoji_Modifier}\p{Default_Ignorable_Code_Point}]$/u
 
 /** The width of a character in `font`, as CSS writes it. All figures are as wide as the 0, as the grid draws them. */
 export function characterWidths(font: string): (character: string) => number {
@@ -21,16 +32,33 @@ export function characterWidths(font: string): (character: string) => number {
   return (character) => {
     let width = known.get(character)
     if (width === undefined) {
-      width = context ? context.measureText(character >= '0' && character <= '9' ? '0' : character).width : USUAL_CHARACTER
+      if (NO_WIDTH.test(character)) width = 0
+      else width = context ? context.measureText(character >= '0' && character <= '9' ? '0' : character).width : USUAL_CHARACTER
       known.set(character, width)
     }
     return width
   }
 }
 
-/** The width that shows all of each of the `texts`, but no more than `MAX_FIT_WIDTH`. */
-export function fittingWidth(texts: Iterable<string>, widthOf: (character: string) => number): number {
-  const room = MAX_FIT_WIDTH - CELL_EXTRA
+let inGridFont: { font: string; widthOf: (character: string) => number } | undefined
+
+/**
+ * The width of a character in the grids, in the cells and the column names alike. They have the font of the page, which
+ * is asked instead of a grid: a column has a width before its grid is in the page. Kept from one grid to the next.
+ */
+export function gridCharacterWidths(): (character: string) => number {
+  // A test may draw a grid without a page.
+  if (typeof document === 'undefined') return () => USUAL_CHARACTER
+  // Not its `font`, which is empty in a grid, where the figures are set to be of one width.
+  const { fontSize, fontFamily } = getComputedStyle(document.body)
+  const font = `${fontSize} ${fontFamily}`
+  if (inGridFont?.font !== font) inGridFont = { font, widthOf: characterWidths(font) }
+  return inGridFont.widthOf
+}
+
+/** The width that shows all of each of the `texts`, but no more than `most`. */
+export function fittingWidth(texts: Iterable<string>, widthOf: (character: string) => number, most = MAX_FIT_WIDTH): number {
+  const room = most - CELL_EXTRA
   const space = widthOf(' ')
   const stop = TAB_SPACES * space
   let widest = 0
@@ -40,7 +68,7 @@ export function fittingWidth(texts: Iterable<string>, widthOf: (character: strin
       // A stop less than half a space away is passed over for the next one, as CSS has it.
       if (character === '\t') width = (Math.floor((width + space / 2) / stop) + 1) * stop
       else width += widthOf(character)
-      if (width >= room) return MAX_FIT_WIDTH
+      if (width >= room) return most
     }
     widest = Math.max(widest, width)
   }

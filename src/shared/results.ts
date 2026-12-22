@@ -158,38 +158,47 @@ export function pasteText(text: string): string {
   return text.replaceAll('\0', '\u2400')
 }
 
+/** One range for each of the rows or columns the ranges are of, by where it starts. */
+function distinct(ranges: readonly CellRange[], start: 'top' | 'left'): CellRange[] {
+  return [...new Map(ranges.map((range) => [range[start], range])).values()]
+}
+
 /**
- * The cells of `range` as tab-separated lines, the way a spreadsheet pastes
- * them. One cell on its own is copied as it is; in a block, a value that would
+ * The cells of `selected` as tab-separated lines, the way a spreadsheet pastes
+ * them. Several ranges are whole rows, or whole columns, in the order of the
+ * grid and none overlapping: their rows come one after the other, and their
+ * columns side by side. One cell on its own is copied as it is; in a block, a value that would
  * break the layout is put in double quotes. NUL characters are replaced in both
  * (see pasteText).
  */
 export function clipboardText(
   columns: ColumnInfo[],
   rows: CellValue[][],
-  range: CellRange | null,
+  selected: CellRange | readonly CellRange[] | null,
   headers: boolean,
   eol: string
 ): string {
-  const left = range ? range.left : 0
-  const right = range ? range.right : columns.length - 1
+  const ranges: readonly CellRange[] = selected === null ? [] : 'top' in selected ? [selected] : selected
+  const across = selected === null ? [{ left: 0, right: columns.length - 1 }] : distinct(ranges, 'left')
   const lines: string[] = []
-  const single = range !== null && !headers && range.top === range.bottom && left === right
-  if (single) return pasteText(cellText(rows[range.top]?.[left] ?? null, columns[left]?.numbers))
+  const [range] = ranges
+  const single = ranges.length === 1 && !headers && range.top === range.bottom && range.left === range.right
+  if (single) return pasteText(cellText(rows[range.top]?.[range.left] ?? null, columns[range.left]?.numbers))
 
   const field = (text: string): string =>
     /[\t\r\n]/.test(text) || text.startsWith('"') ? '"' + text.replaceAll('"', '""') + '"' : text
   if (headers) {
     const names: string[] = []
-    for (let c = left; c <= right; c++) names.push(field(columns[c].name))
+    for (const { left, right } of across) for (let c = left; c <= right; c++) names.push(field(columns[c].name))
     lines.push(names.join('\t'))
   }
-  if (range) {
-    const bottom = Math.min(range.bottom, rows.length - 1)
-    for (let r = range.top; r <= bottom; r++) {
+  for (const { top, bottom } of distinct(ranges, 'top')) {
+    for (let r = top; r <= Math.min(bottom, rows.length - 1); r++) {
       const row = rows[r]
       const fields: string[] = []
-      for (let c = left; c <= right; c++) fields.push(field(cellText(row[c], columns[c].numbers)))
+      for (const { left, right } of across) {
+        for (let c = left; c <= right; c++) fields.push(field(cellText(row[c], columns[c].numbers)))
+      }
       lines.push(fields.join('\t'))
     }
   }

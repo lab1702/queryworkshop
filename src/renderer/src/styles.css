@@ -1380,6 +1380,11 @@ button {
   border-right: 1px solid var(--border-soft);
 }
 
+/* Over its numbers. The padding keeps it clear of the resize handle, which reaches less far in. */
+.grid-hcell.is-right {
+  justify-content: flex-end;
+}
+
 .grid-hcell-text {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1523,6 +1528,7 @@ button {
   padding: 7px 12px;
   background: var(--chrome);
   border-bottom: 1px solid var(--border);
+  user-select: none;
 }
 
 .value-viewer-name {
@@ -1600,8 +1606,16 @@ button {
 }
 
 .value-summary,
-.value-null {
+.value-null,
+.value-empty {
   color: var(--text-dim);
+}
+
+/* Said by the viewer, and not a part of the value: Select All and a drag leave them out. */
+.value-empty,
+.value-toggle,
+.value-more {
+  user-select: none;
 }
 
 .value-null {
@@ -1624,6 +1638,7 @@ button {
   gap: 8px;
   padding: 8px 12px;
   border-top: 1px solid var(--border);
+  user-select: none;
 }
 
 .value-viewer-foot button {

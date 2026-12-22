@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { CellValue, ColumnInfo } from '../src/shared/protocol'
 import { Grid, autoColumnWidth, columnWindow, copyCells, formatCell, keyedColumnWidth } from '../src/renderer/src/components/Grid'
+import { MAX_AUTO_WIDTH, MIN_AUTO_WIDTH } from '../src/renderer/src/columnFit'
 import { gridViews } from '../src/renderer/src/state/rows'
 import type { GridSelection } from '../src/renderer/src/state/rows'
 import { tagsWith } from './helpers/markup'
@@ -120,20 +121,23 @@ describe('autoColumnWidth', () => {
   it('measures a nested value as its cell shows it, with its numbers unquoted', () => {
     const numbers: ColumnInfo = { name: 'v', type: 'BIGINT[]', align: 'left', numbers: { list: 'number' } }
     const value = ['1000000000000', '2000000000000', '3000000000000', '4000000000000'] as CellValue
-    expect(autoColumnWidth(numbers, 0, [[value]])).toBe(Math.round(formatCell(value, numbers.numbers).length * 7.3 + 18))
+    expect(autoColumnWidth(numbers, 0, [[value]])).toBe(
+      Math.ceil(formatCell(value, numbers.numbers).length * 7.3) + 15
+    )
     expect(formatCell(value, numbers.numbers)).not.toContain('"')
   })
 
   it('makes room for the name and for the values in the first rows', () => {
-    expect(autoColumnWidth(column('customer'), 0, [])).toBe(Math.round(8 * 7.3 + 18))
-    expect(autoColumnWidth(column('id'), 1, [[1, 'a longer value']])).toBe(Math.round(14 * 7.3 + 18))
-    expect(autoColumnWidth(column('id'), 0, [])).toBe(Math.round(4 * 7.3 + 18))
+    expect(autoColumnWidth(column('customer'), 0, [])).toBe(Math.ceil(8 * 7.3) + 15)
+    expect(autoColumnWidth(column('id'), 1, [[1, 'a longer value']])).toBe(Math.ceil(14 * 7.3) + 15)
+    // A short name leaves some room to click on.
+    expect(autoColumnWidth(column('id'), 0, [])).toBe(MIN_AUTO_WIDTH)
   })
 
   it('asks for no more for a long name than for a long value', () => {
     // An expression without an alias is named after its text, which can be any length.
     const widest = autoColumnWidth(column('v'), 0, [['x'.repeat(400)]])
-    expect(widest).toBe(Math.round(60 * 7.3 + 18))
+    expect(widest).toBe(MAX_AUTO_WIDTH)
     expect(autoColumnWidth(column('case when ' + 'x'.repeat(400) + ' end'), 0, [])).toBe(widest)
   })
 })

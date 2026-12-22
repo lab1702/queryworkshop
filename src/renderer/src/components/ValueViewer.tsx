@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CellValue, ColumnInfo, NumberShape } from '../../../shared/protocol'
 import { cellText, indentedJson, isNested, pasteText, strictJson } from '../../../shared/results'
+import { SELECT_ALL_EVENT, letterOf } from '../keys'
 
 /** How many members of a list or struct are shown before "Show more". */
 const PAGE = 200
@@ -187,6 +188,25 @@ export function closesViewer(
 }
 
 /**
+ * How long a text or a BLOB is, for beside its type: a text of only spaces does not show it. Characters are counted as
+ * length() in DuckDB counts them, so an emoji put together from others is more than one, and bytes as octet_length()
+ * does. Null for a value of any other type.
+ */
+export function sizeText(value: CellValue, type: string): string | null {
+  if (typeof value !== 'string' || (type !== 'VARCHAR' && type !== 'BLOB')) return null
+  let count = value.length
+  for (let at = 0; at < value.length; at++) {
+    const code = value.charCodeAt(at)
+    // A BLOB arrives as DuckDB writes it, where a byte that is not a plain character is \xNN, a backslash included.
+    if (type === 'BLOB') count -= code === 0x5c ? 3 : 0
+    // The first half of a character that takes two places in a JavaScript string.
+    else if (code >= 0xd800 && code <= 0xdbff) count--
+  }
+  const unit = type === 'BLOB' ? 'byte' : 'character'
+  return `${count.toLocaleString('en-US')} ${unit}${count === 1 ? '' : 's'}`
+}
+
+/**
  * Shows one cell's whole value: a list, struct or map as a tree that opens and
  * closes, anything else as text that is not cut off.
  */
@@ -194,6 +214,17 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
   const ref = useRef<HTMLDialogElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const { column, row, value } = viewed
+
+  // Only the value: the browser's own Select All takes the page's text, and with it what is around the value.
+  const selectAll = (event: { preventDefault(): void }): void => {
+    event.preventDefault()
+    if (bodyRef.current) window.getSelection()?.selectAllChildren(bodyRef.current)
+  }
+  useEffect(() => {
+    const dialog = ref.current!
+    dialog.addEventListener(SELECT_ALL_EVENT, selectAll)
+    return () => dialog.removeEventListener(SELECT_ALL_EVENT, selectAll)
+  }, [])
 
   useEffect(() => {
     const dialog = ref.current!
@@ -222,12 +253,16 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
   const copy = (): void =>
     window.queryWorkshop.copyText(pasteText(isNested(value) ? indentedJson(value, column.numbers) : cellText(value, column.numbers)))
 
+  const size = useMemo(() => sizeText(value, column.type), [value, column.type])
+
   return (
     <dialog
       className="value-viewer"
       ref={ref}
       onClose={onClose}
       onKeyDown={(event) => {
+        const held = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
+        if (held && letterOf(event.nativeEvent) === 'a') return selectAll(event)
         if (!closesViewer(event, (event.target as HTMLElement).closest('button') !== null)) return
         event.preventDefault()
         ref.current?.close()
@@ -236,7 +271,7 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
     >
       <div className="value-viewer-head">
         <span className="value-viewer-name">{column.name}</span>
-        <span className="value-viewer-type">{column.type}</span>
+        <span className="value-viewer-type">{size === null ? column.type : `${column.type}, ${size}`}</span>
         <span className="value-viewer-row">Row {(row + 1).toLocaleString('en-US')}</span>
       </div>
       <div className="value-viewer-body" ref={bodyRef} tabIndex={0}>
@@ -246,6 +281,9 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
           </div>
         ) : value === null ? (
           <div className="value-text value-null">NULL</div>
+        ) : value === '' ? (
+          // Not the value, so it is not selected with it: there is nothing to copy.
+          <div className="value-text value-empty">{column.type === 'BLOB' ? '(empty)' : '(empty text)'}</div>
         ) : (
           <pre className="value-text">{cellText(value, column.numbers)}</pre>
         )}
