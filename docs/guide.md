@@ -94,8 +94,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - Drag a database, schema, table, view, column, index, sequence or macro into a query to write its
   name there, in quotes where it needs them, and with its database where its schema has the name of
   a database, which DuckDB would not know it by otherwise. Copy Name on the right-click menu, or
-  Ctrl+C on the row, copies it. A database file, also one that is not available, has Copy Full
-  Path and Open Containing Folder there too
+  Ctrl+C on the row, copies it. A database file, also one that is not available, has Copy Full Path
+  and Open Containing Folder there too
 - Right-click a table or view in Object Explorer: Select Top 1000 Rows and Summarize run in a new
   query window; Script as CREATE, SELECT or DROP, and for a table Script as INSERT, writes the
   statement there for you to read first. To change a view, use Script as CREATE OR REPLACE, which
@@ -225,14 +225,15 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - Query tabs, each with its own connection (temporary tables stay per tab). Long queries in several
   windows do not keep another window, or Object Explorer, waiting to begin. A `*` after a tab's name
   marks changes that are not saved in its file, and a green triangle before it a query that is
-  running, also when it runs again to be saved as Parquet. When a query ends while you are in another window, its tab has a mark until you go to it:
-  a tick when it was executed, and an exclamation mark in a red disc when it had errors. A query you
-  cancelled leaves none. The status bar says "Open transaction" for as long as the window has one,
-  or where it is narrow shows the ring the tab has (its tooltip says what it is). When an error or a
-  cancel has made DuckDB abort the transaction, it says "Failed transaction" instead, in red, and
-  Messages says so too: the changes made in it are lost, and nothing but `ROLLBACK` runs until it is
-  ended. When there are more tabs than fit, the row scrolls, and the arrow at its end lists all of
-  them, each with its first line of SQL that is not a comment and its database
+  running, also when it runs again to be saved as Parquet. When a query ends while you are in
+  another window, its tab has a mark until you go to it: a tick when it was executed, and an
+  exclamation mark in a red disc when it had errors. A query you cancelled leaves none. The status
+  bar says "Open transaction" for as long as the window has one, or where it is narrow shows the
+  ring the tab has (its tooltip says what it is). When an error or a cancel has made DuckDB abort
+  the transaction, it says "Failed transaction" instead, in red, and Messages says so too: the
+  changes made in it are lost, and nothing but `ROLLBACK` runs until it is ended. When there are
+  more tabs than fit, the row scrolls, and the arrow at its end lists all of them, each with its
+  first line of SQL that is not a comment and its database
 - If the database engine stops, Messages says how it ended, and so does the log (Help > Open Log
   Folder). When it stops, the query window you are in, those that were running and those that had a
   transaction open say so in Messages, and that the open transaction was rolled back, or, in one
@@ -286,13 +287,13 @@ differences met first:
   on a cell selects only that cell
 - A column starts as wide as its name and first values need, and grows, up to 456 pixels (about 60
   characters), when longer values arrive or are scrolled into view. The name of a column of numbers
-  is on the right, over the numbers. Rest the pointer on a value that is cut short to
-  see it. Drag the edge of a column header to size the column, or double-click the edge to fit it to
-  its name and all the values in the grid, up to 800 pixels; Fit Column on the header's right-click
-  menu, and Alt+Enter for the column of the active cell, do the same. A column you have sized by
-  hand keeps its width, also when you run the query again and it gives the same columns in the same
-  place. One that was fitted keeps its width too, but grows, up to the same 800 pixels, when longer
-  values arrive or are scrolled into view
+  is on the right, over the numbers. Rest the pointer on a value that is cut short to see it. Drag
+  the edge of a column header to size the column, or double-click the edge to fit it to its name and
+  all the values in the grid, up to 800 pixels; Fit Column on the header's right-click menu, and
+  Alt+Enter for the column of the active cell, do the same. A column you have sized by hand keeps
+  its width, also when you run the query again and it gives the same columns in the same place. One
+  that was fitted keeps its width too, but grows, up to the same 800 pixels, when longer values
+  arrive or are scrolled into view
 - Ctrl+F in a grid opens Find in Results beside the pane's tabs. It searches the column names and
   the cells for what you type, as the grid shows them and whatever the case, and takes the active
   cell to the match: Enter or F3 goes to the next one, with Shift to the one before, and Escape
@@ -374,10 +375,10 @@ differences met first:
   it.
 - For tuning a query, run after run: a run started while Execution Plan is showing shows its plan
   there when it is done, and until then the plan from before. One that gives no plan, or fails, goes
-  to Results or Messages as usual. The next plans of a query window have the size you chose last. After
-  Fit they are fitted too, though no smaller than half size, at which they can still be read. A plan
-  of the same shape as the one before keeps the operator you chose, and of several plans the one you
-  were looking at stays in view.
+  to Results or Messages as usual. The next plans of a query window have the size you chose last.
+  After Fit they are fitted too, though no smaller than half size, at which they can still be read.
+  A plan of the same shape as the one before keeps the operator you chose, and of several plans the
+  one you were looking at stays in view.
 - The right-click menu of a plan, or Shift+F10 on an operator, has Copy Plan as Text: the query and
   all operators, indented, with their rows, times and details, to send to someone or keep with a
   ticket. Copy Operator Details, or Ctrl+C on an operator, copies what the panel says of that one.
