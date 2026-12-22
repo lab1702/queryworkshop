@@ -161,6 +161,19 @@ describe('the columns of USING (', () => {
     expect(first('select * from orders join (select order_id, 1 as z from payments) p using (|')).toBe('order_id')
   })
 
+  it('are the same in a join that is itself in brackets', () => {
+    const both = ['customer_id', 'city', 'first_name', 'order_date', 'order_id']
+    expect(shown('select * from (customers c join orders o using (|', true)).toEqual(both)
+    expect(shown('select * from (customers c join orders o using (|))', true)).toEqual(both)
+    expect(shown('select * from (customers c join orders o using (|)) j', true)).toEqual(both)
+    expect(shown('select * from payments join (customers c join orders o using (|', true)).toEqual(both)
+    expect(first('select * from ((customers c join orders o using (customer_id)) join payments p using (|')).toBe('order_id')
+    expect(first('select * from payments p join (customers c join orders o using (customer_id)) using (|')).toBe('order_id')
+    // The table of a subquery is none of the join's.
+    const sub = shown('select * from (customers c join (select customer_id from orders) o using (|', true)
+    expect(sub).toEqual(['customer_id', 'city', 'first_name'])
+  })
+
   it('are not offered in a USING that names a table or a query', () => {
     expect(labels('delete from orders using (|', 'keyword').length).toBeGreaterThan(0)
     expect(labels('merge into orders using (|', 'keyword').length).toBeGreaterThan(0)
@@ -175,6 +188,11 @@ describe('a select list whose FROM is not written yet', () => {
     }
     // Asked for, the functions of that name are there.
     expect(shown('select count|', true)[0]).toBe('count')
+  })
+
+  it('is no longer that once a file is read, whose columns are not known either', () => {
+    expect(shown("select customer_id from 'x.csv' group by all having count|")[0]).toBe('count')
+    expect(shown("select count| from 'x.csv'")[0]).toBe('count')
   })
 
   it('offers only what starts with what is typed', () => {

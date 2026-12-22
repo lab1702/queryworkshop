@@ -71,6 +71,22 @@ describe('the parameters of a function', () => {
     await hint().waitFor({ state: 'hidden' })
   })
 
+  it.each(["select date_trunc('month', cust", 'select trim(low'])('are above the list on the first line: %s', async (sql) => {
+    await type(sql)
+    await list().locator('.monaco-list-row.focused').waitFor()
+    await hint().waitFor()
+    const gap = async (): Promise<number> => {
+      const [above, below] = await Promise.all([hint().boundingBox(), list().boundingBox()])
+      return above && below ? below.y - (above.y + above.height) : -1
+    }
+    await expect.poll(gap).toBeGreaterThanOrEqual(0)
+    // What the function does is there again once no name is being typed.
+    await page.keyboard.press('Escape')
+    await list().waitFor({ state: 'hidden' })
+    await page.keyboard.type(' ')
+    await expect.poll(() => hint().locator('.docs').innerText()).not.toBe('')
+  })
+
   it('page through the ways to call it, and leave the list its keys', async () => {
     await type('select trim(')
     const count = hint().locator('.overloads')

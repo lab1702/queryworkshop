@@ -246,7 +246,10 @@ export function nameHelp(sql: string, offset: number, context: CompletionContext
   // A word that cannot be a name without quotes is one of the statement's own, but for a name after a dot.
   if (token.kind === 'word' && chain.parts.length === 1 && suggestions.reservedWords.has(token.word)) return null
   const { start, end } = statementAround(tokens, at)
-  const { references, ctes, tableCommas } = readStatement(tokens, inside, start, end, suggestions.reservedWords, undefined)
+  const { references: all, ctes, tableCommas } = readStatement(tokens, inside, start, end, suggestions.reservedWords, undefined)
+  // The row ON CONFLICT DO UPDATE could not insert: written nowhere as a table, and known by its name alone.
+  const excluded = all.find((reference) => reference.alias === 'excluded' && tokens[reference.at - 1]?.word === 'do')
+  const references = all.filter((reference) => reference !== excluded)
   const queries = new QueryColumns(tokens, inside, start, end, references, ctes, (parts) => suggestions.resolve(parts))
   const before = chain.first - 1
 
@@ -297,19 +300,22 @@ export function nameHelp(sql: string, offset: number, context: CompletionContext
     const text = referenced(aliased, true)
     return text === null ? null : help(text)
   }
-  if (tokens[before]?.word === 'as') return null
+  if (tokens[before]?.word === 'as' || isVariable(tokens, start, chain.first)) return null
 
   const scope = scopeAt(tokens, inside, start, before, new Set(ctes.map(({ open }) => open)))
   // INSERT INTO t SELECT a FROM u: the columns of the query are those of u.
   const clause = clauseBefore(tokens, inside, start, before)
   const selecting = clause !== -1 && tokens.slice(start, at).some((each, k) => each.word === 'select' && inside[start + k] === inside[at])
-  const seen = references.filter(
-    (reference) => scope.sees(reference) && !(selecting && tokens[reference.at - 1]?.word === 'into' && inside[reference.at] === inside[at])
-  )
+  const filled = filledAt(tokens, inside, references, at)
+  const seen = references.filter((reference) => {
+    // Beside the table that INSERT fills, those its query reads have no columns there.
+    if (filled && inside[reference.at] === inside[filled.at]) return reference === filled
+    return scope.sees(reference) && !(selecting && tokens[reference.at - 1]?.word === 'into' && inside[reference.at] === inside[at])
+  })
   const byName = (name: string): TableReference | undefined => {
     const aliases = seen.filter(({ alias }) => alias !== null && sameName(alias, name))
     const names = seen.filter(({ alias, parts }) => alias === null && parts !== null && sameName(parts.at(-1)!, name))
-    return scope.nearest([...aliases, ...names])
+    return scope.nearest([...aliases, ...names]) ?? (excluded && sameName(name, 'excluded') ? excluded : undefined)
   }
   const column = (reference: TableReference, name: string): string | null => {
     const known = queries.of(reference)
@@ -362,4 +368,91 @@ function givesAlias(tokens: Token[], inside: Int32Array, reference: TableReferen
   // Up to the end of the brackets of a query or of a call, which are all inside one of the same level.
   while (k < at && (inside[k] !== inside[reference.at] || isPunct(tokens[k], '(') || isPunct(tokens[k], ')') || tokens[k].word === 'as')) k++
   return k === at
+}
+
+/**
+ * The table that INSERT fills, where the name at token `at` can only be a column of that one: in the list of columns
+ * after its name, in ON CONFLICT and in RETURNING. What the query of the INSERT reads is not seen there.
+ */
+function filledAt(tokens: Token[], inside: Int32Array, references: TableReference[], at: number): TableReference | undefined {
+  const around = new Set([-1])
+  for (let open = inside[at]; open !== -1; open = inside[open]) around.add(open)
+  const filled = references.findLast(
+    (reference) =>
+      reference.at < at &&
+      around.has(inside[reference.at]) &&
+      tokens[reference.at - 1]?.word === 'into' &&
+      tokens[reference.at - 2]?.word !== 'merge'
+  )
+  if (!filled?.parts) return undefined
+  let after = filled.at + 2 * filled.parts.length - 1
+  // INSERT INTO t AS x (a, b).
+  if (tokens[after]?.word === 'as') after += 2
+  // INSERT INTO t (SELECT ...) has a query in its brackets.
+  if (inside[at] === after && !QUERY_STARTS.has(tokens[after + 1].word)) return filled
+  for (let k = after; k < at; k++) {
+    if (inside[k] !== inside[filled.at]) continue
+    if (tokens[k].word === 'returning' || (tokens[k].word === 'conflict' && tokens[k - 1].word === 'on')) return filled
+  }
+  return undefined
+}
+
+/** The names separated by commas from token `from` on, and the index after them. */
+function namesFrom(tokens: Token[], from: number): { names: string[]; end: number } {
+  const names: string[] = []
+  let end = from
+  while (isName(tokens[end])) {
+    names.push(tokens[end++].value)
+    if (!isPunct(tokens[end], ',')) break
+    end++
+  }
+  return { names, end }
+}
+
+/**
+ * Whether the name at token `at` is a value of its own, which hides a column of the same name: a parameter of a lambda
+ * around it, as in LAMBDA x, i: x + i, or what [x + 1 FOR x IN l IF x > 1] goes through the list by. An arrow makes no
+ * lambda here: DuckDB takes one only where a setting says so, and otherwise it reads a field of JSON.
+ */
+function isVariable(tokens: Token[], start: number, at: number): boolean {
+  const has = (names: string[]): boolean => names.some((name) => sameName(name, tokens[at].value))
+  // Back through the brackets around the name, of every kind, passing over those that are closed before it.
+  let closed = 0
+  // The last comma before it in the brackets looked at, which ends a lambda.
+  let comma = -1
+  for (let k = at - 1; k >= start; k--) {
+    if (isPunct(tokens[k], ')') || isPunct(tokens[k], ']') || isPunct(tokens[k], '}')) closed++
+    else if (isPunct(tokens[k], '(') || isPunct(tokens[k], '[') || isPunct(tokens[k], '{')) {
+      if (closed > 0) closed--
+      else if (isPunct(tokens[k], '[') && has(comprehended(tokens, k, at))) return true
+      else comma = -1
+    } else if (closed > 0) continue
+    else if (isPunct(tokens[k], ',')) comma = Math.max(comma, k)
+    else if (tokens[k].word === 'lambda') {
+      const { names, end } = namesFrom(tokens, k + 1)
+      if (comma < end && has(names)) return true
+    }
+  }
+  return false
+}
+
+/** The names that the list comprehension in the bracket at `open` has at token `at`; none in the list it goes through. */
+function comprehended(tokens: Token[], open: number, at: number): string[] {
+  let names: string[] = []
+  // Where the list it goes through starts, once that is found.
+  let list = -1
+  let depth = 0
+  for (let k = open + 1; k < tokens.length && !isPunct(tokens[k], ';'); k++) {
+    const token = tokens[k]
+    if (isPunct(token, '(') || isPunct(token, '[') || isPunct(token, '{')) depth++
+    else if (isPunct(token, ')') || isPunct(token, ']') || isPunct(token, '}')) {
+      if (depth-- === 0) break
+    } else if (depth > 0) continue
+    else if (list === -1 && token.word === 'for') {
+      const given = namesFrom(tokens, k + 1)
+      names = given.names
+      list = given.end
+    } else if (list !== -1 && token.word === 'if' && k < at) return names
+  }
+  return at < list ? names : []
 }
