@@ -352,6 +352,8 @@ export function sqlServerHint(error: string, sql: string, at: number): string | 
 
 const NO_DBO = /^Catalog Error: (?:Table with name "[^\n]*" does not exist because schema "dbo" does not exist\.|Schema with name dbo does not exist!)/i
 const NOT_UTF8 = /\nInvalid unicode \(byte sequence mismatch\) detected\. This file is not utf-8 encoded\.(?=\n)/
+/** Of a file read as latin-1, as the hint for one that is not in UTF-8 says to. It names neither the file nor a line. */
+const NOT_LATIN1 = /^Invalid Input Error: File is not latin-1 encoded/
 
 /**
  * Whether the CSV file that an error is of is in UTF-16, as Windows programs write it for "Unicode": any of it can be read
@@ -382,10 +384,16 @@ function inUtf16(error: string): 'little' | 'other' | null {
 /** The hint for an error that says by itself what is wrong, also where it names no place in the script. */
 export function hintOfText(error: string): string | null {
   if (NO_DBO.test(error)) return 'DuckDB has no schema dbo: its own is called main, and can be left out.'
+  if (NOT_LATIN1.test(error)) {
+    return (
+      "the file has characters that latin-1 has not, such as € or curly quotes: read_csv('...', encoding = 'windows-1252'). " +
+      'DuckDB downloads an extension for that encoding the first time.'
+    )
+  }
   if (!error.startsWith('Invalid Input Error: CSV Error') || !NOT_UTF8.test(error)) return null
   const wide = inUtf16(error)
   if (wide === 'other') return null
   if (wide === 'little') return "this file is in UTF-16: give its encoding, as in read_csv('...', encoding = 'utf-16')."
-  // Not windows-1252, for which DuckDB has to download an extension.
+  // Not windows-1252, for which DuckDB has to download an extension: it is said where latin-1 turns out not to do.
   return "if the file comes from Excel or another Windows program, give its encoding: read_csv('...', encoding = 'latin-1')."
 }

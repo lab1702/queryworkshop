@@ -534,15 +534,17 @@ differences met first:
   `CREATE` to the end of the line and press F5 to keep the file as a table. With only comments
   selected, F5 says that nothing was executed. A CSV file that Excel or another Windows program has
   not written in UTF-8 cannot be read until its encoding is given, as in `read_csv('people.csv',
-  encoding = 'latin-1')`; the error says which one to give. The window is named after the file but
-  is not on it: Save asks for the name of a `.sql` file. `.txt` and `.tab` files are read as CSV,
-  and DuckDB finds out what separates their columns. Where the rows of a CSV file do not all have
-  the same number of values, DuckDB may read all of it as one column: the status bar then says so,
-  and a click there has a query that splits it, with `null_padding = true`. For a file of another
-  kind, click what the status bar says for a query to try. Open in New Query puts it in a query
-  window, where you can read it before you run it. Old Excel workbooks (`.xls`) cannot be read: save
-  them as `.xlsx` or `.csv`. Line-delimited JSON (`.jsonl`, `.ndjson`) and `.parq` count too, and so
-  do CSV, TSV and JSON files compressed with gzip or zstd (`.csv.gz`, `.json.zst`)
+  encoding = 'latin-1')`; the error says which one to give. Where the file has characters that
+  latin-1 has not, such as € or curly quotes, that is `windows-1252`, for which DuckDB downloads an
+  extension the first time. The window is named after the file but is not on it: Save asks for the
+  name of a `.sql` file. `.txt` and `.tab` files are read as CSV, and DuckDB finds out what
+  separates their columns. Where the rows of a CSV file do not all have the same number of values,
+  DuckDB may read all of it as one column: the status bar then says so, and a click there has a
+  query that splits it, with `null_padding = true`. For a file of another kind, click what the
+  status bar says for a query to try. Open in New Query puts it in a query window, where you can
+  read it before you run it. Old Excel workbooks (`.xls`) cannot be read: save them as `.xlsx` or
+  `.csv`. Line-delimited JSON (`.jsonl`, `.ndjson`) and `.parq` count too, and so do CSV, TSV and
+  JSON files compressed with gzip or zstd (`.csv.gz`, `.json.zst`)
 - `.sql`, data and database files given on the command line, or through "Open with", are opened,
   also when Query Workshop is already running; the rows of a data file are shown as when you drop it
   on the window. A database opened this way, or with a double-click, is opened read-write, even if
