@@ -39,10 +39,16 @@ const openMenu = async (app: StartedPage, id: string): Promise<void> => {
 const choose = async (app: StartedPage, item: string): Promise<void> => {
   await app.click([...app.host.querySelectorAll('[role="menuitem"]')].find((each) => each.textContent === item)!)
 }
-const doubleClick = async (app: StartedPage, id: string): Promise<void> => {
-  tabOf(app, id).dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
-  await settle()
+/** A double-click on the name of a tab, whose second click is on `second` when the first has moved the tab. */
+const doubleClick = async (app: StartedPage, id: string, second?: Element): Promise<void> => {
+  for (const [detail, target] of [[1, tabOf(app, id)], [2, second ?? tabOf(app, id)]] as const) {
+    for (const type of ['mousedown', 'click', ...(detail === 2 ? ['dblclick'] : [])]) {
+      target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail }))
+    }
+    await settle()
+  }
 }
+const closeButton = (app: StartedPage, id: string): Element => tabOf(app, id).parentElement!.querySelector('.doc-tab-close')!
 const renameBox = (app: StartedPage): HTMLInputElement | null => app.host.querySelector('.doc-tab-rename')
 
 describe('the right-click menu of a query tab', () => {
@@ -106,6 +112,21 @@ describe('closing several queries', () => {
     expect(app.active()).toBe('a')
   })
 
+  it('asks by the names the tabs had, also once the other window of that name is gone', async () => {
+    const confirmSave = vi.fn(async (_name: string) => 'discard' as const)
+    const confirmClose = vi.fn(async (_name: string) => true)
+    const report = (id: string): Kept => ({ id, title: 'r.sql', path: `C:\\${id}\\r.sql`, sql: 'x', dirty: true })
+    const app = await withTabs([...scratch('a'), report('n'), report('s')], { confirmSave, confirmClose })
+    await app.goTo('s')
+    await app.command('execute')
+    await app.goTo('a')
+    await openMenu(app, 'a')
+    await choose(app, 'Close All')
+    await settle()
+    expect(confirmSave.mock.calls.map(([name]) => name)).toEqual(['r.sql (n)', 'r.sql (s)'])
+    expect(confirmClose.mock.calls.map(([name]) => name)).toEqual(['r.sql (s)'])
+  })
+
   it('leaves an empty query when all are closed', async () => {
     const app = await withTabs(scratch('a', 'b'))
     await openMenu(app, 'a')
@@ -144,6 +165,54 @@ describe('renaming a query', () => {
     app.editor.handle.focus()
     await settle()
     expect(titles(app)).toEqual(['c', 'b.sql'])
+  })
+
+  it('begins also when the first click has put the close button under the pointer, which closes nothing then', async () => {
+    const app = await withTabs([...scratch('a', 'b'), { id: 'c', title: 'c.sql', path: 'C:\\c.sql' }])
+    await doubleClick(app, 'b', closeButton(app, 'b'))
+    expect(renameBox(app)?.value).toBe('b.sql')
+    await app.press('Escape')
+    // One on a file is not renamed, nor closed.
+    await doubleClick(app, 'c', closeButton(app, 'c'))
+    expect(renameBox(app)).toBeNull()
+    expect(titles(app)).toEqual(['a.sql', 'b.sql', 'c.sql'])
+  })
+
+  it('does not keep quick clicks on the close buttons from closing one query after the other', async () => {
+    const app = await withTabs(scratch('a', 'b', 'c'))
+    for (const [id, detail] of [['a', 1], ['b', 2]] as const) {
+      const button = closeButton(app, id)
+      for (const type of ['mousedown', 'click']) button.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail }))
+      await settle()
+    }
+    expect(titles(app)).toEqual(['c.sql'])
+  })
+
+  it('takes the name as it is typed when the query is saved, and the keyboard is in the editor after that', async () => {
+    const chooseSavePath = vi.fn(async (_suggested: string) => 'C:\\monthly.sql')
+    const writeTextFile = vi.fn(async () => ({ written: true as const, stamp: { mtimeMs: 2, size: 1 } }))
+    const app = await withTabs(scratch('a'), { chooseSavePath, writeTextFile })
+    await doubleClick(app, 'a')
+    renameBox(app)!.value = 'monthly'
+    await app.command('saveFile')
+    expect(chooseSavePath).toHaveBeenCalledWith('monthly.sql')
+    expect(titles(app)).toEqual(['monthly.sql'])
+    expect(document.activeElement?.className).toBe('fake-editor')
+  })
+
+  it('ends when a save that was under way gives the query a file, with the keyboard in the editor', async () => {
+    let choose = (_path: string): void => undefined
+    const chooseSavePath = (): Promise<string> => new Promise((resolve) => (choose = resolve))
+    const writeTextFile = vi.fn(async () => ({ written: true as const, stamp: { mtimeMs: 2, size: 1 } }))
+    const app = await withTabs(scratch('a'), { chooseSavePath, writeTextFile })
+    await app.command('saveFile')
+    await doubleClick(app, 'a')
+    expect(document.activeElement).toBe(renameBox(app))
+    choose('C:\\monthly.sql')
+    await settle()
+    expect(titles(app)).toEqual(['monthly.sql'])
+    expect(renameBox(app)).toBeNull()
+    expect(document.activeElement?.className).toBe('fake-editor')
   })
 
   it('begins with F2 too, after which the keyboard is on the tab again', async () => {
@@ -239,6 +308,25 @@ describe('the name of a preview', () => {
     // No number is used up by them.
     await app.command('newQuery')
     expect(titles(app).at(-1)).toBe('SQLQuery2.sql')
+  })
+
+  it('has a number where no folder tells two apart: for several files, and for one opened again', async () => {
+    const app = await startPage()
+    await app.drop('C:\\n\\orders.csv', 'C:\\n\\b.csv')
+    await app.end()
+    await app.drop('C:\\s\\orders.csv', 'C:\\s\\b.csv')
+    await app.end()
+    expect(titles(app).slice(1)).toEqual(['orders.csv and 1 more', 'orders.csv and 1 more (2)'])
+    for (let each = 0; each < 2; each++) {
+      await app.drop('C:\\n\\orders.csv')
+      await app.end()
+    }
+    // The second of the two is closed, its name is given to another, and it comes back.
+    await app.command('closeQuery')
+    await app.drop('C:\\n\\orders.csv')
+    await app.end()
+    await app.command('reopenQuery')
+    expect(titles(app).slice(3)).toEqual(['orders.csv', 'orders.csv (2)', 'orders.csv (3)'])
   })
 
   it('is not the name of a file it is saved to, nor that of the window once it is saved or renamed', async () => {

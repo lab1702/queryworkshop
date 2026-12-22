@@ -9,6 +9,7 @@ import { databaseFileOf } from './state/databaseLists'
 import type { QueryTab } from './state/model'
 import { dropRows, forgetWidths } from './state/rows'
 import { forgetSql } from './state/storage'
+import { shownNames } from './tabNames'
 
 /**
  * How long closing a query window waits for the engine to say whether it is inside a transaction,
@@ -116,8 +117,14 @@ export function windowClosing(
   /**
    * Closes a query window, once what it would lose has been asked about. `onClosed` is called as it is closed. Resolves
    * to false when it stays open. `many` counts those closed together with it that can be brought back.
+   * `names` has what the windows are called in the questions.
    */
-  const close = async (tabId: string, onClosed?: () => void, many = { kept: 0, scratch: false }): Promise<boolean> => {
+  const close = async (
+    tabId: string,
+    onClosed?: () => void,
+    many = { kept: 0, scratch: false },
+    names = shownNames(state().tabs)
+  ): Promise<boolean> => {
     const tab = state().tabs.find((t) => t.id === tabId)
     if (!tab || closing.has(tabId)) return false
     // Asked about once, however many times closing is tried while a question is open.
@@ -131,8 +138,8 @@ export function windowClosing(
       // Not heard in time, the user is told that it may have a transaction, rather than kept
       // waiting or told nothing. Asked about until nothing new has come up while it was saved.
       const close = await askToCloseTab(() => state().tabs.find((t) => t.id === tabId), heard, {
-        confirmClose: (name, warnings) => api.confirmClose(name, warnings),
-        confirmSave: (name, incomplete) => api.confirmSave(name, incomplete),
+        confirmClose: (title, warnings) => api.confirmClose(names.get(tabId) ?? title, warnings),
+        confirmSave: (title, incomplete) => api.confirmSave(names.get(tabId) ?? title, incomplete),
         save: () => scripts.save(tabId, false)
       })
       if (!close) return false
@@ -181,10 +188,12 @@ export function windowClosing(
    * would come in front, and would count as seen.
    */
   const closeAll = async (tabIds: string[]): Promise<void> => {
-    const { activeId } = state()
+    const { activeId, tabs } = state()
+    // As the tabs had them when this was asked for: the last of two that are called the same would lose its folder.
+    const names = shownNames(tabs)
     const many = { kept: 0, scratch: false }
     for (const tabId of [...tabIds.filter((id) => id !== activeId), ...tabIds.filter((id) => id === activeId)]) {
-      if (!(await close(tabId, undefined, many))) return
+      if (!(await close(tabId, undefined, many, names))) return
     }
   }
 
