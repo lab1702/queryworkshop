@@ -246,6 +246,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   scrolled it yourself. The last line is the time the run took. The status bar has that time too: it
   counts in seconds while a query runs, and then says `28 ms`, `1.96 s` or, from a minute on,
   `00:01:05`
+- Right-click in Messages to copy what is selected or all of it, to select all, and on a message that
+  names a line to go there
 - Running, or asking for a plan, closes the list of suggestions
 - Under an error that a habit from SQL Server makes, such as `TOP 10`, `[name]`, `GETDATE()` or no
   semicolon between two statements, a line that starts with "Hint:" says how DuckDB has it, or may
@@ -583,7 +585,7 @@ differences met first:
   height, whatever the size of the window. In a grid, Alt+Right and Alt+Left widen and narrow the
   column of the active cell, and Alt+Enter fits it to its values. Shift+F10 or the Menu key opens
   the right-click menu of the row the keyboard is on in Object Explorer, of the active cell in a
-  grid, or of the query tab the keyboard is on, on macOS too. When that row goes, as after Detach,
+  grid, of the messages, or of the query tab the keyboard is on, on macOS too. When that row goes, as after Detach,
   the keyboard moves to the row next to it, or the one it was under.
 - On macOS the shortcuts above are pressed with Cmd where they say Ctrl (Cmd+O, Cmd+L, Cmd+K Cmd+D
   and so on), and with Option where they say Alt, with these exceptions: Ctrl+Tab and Ctrl+Shift+Tab
