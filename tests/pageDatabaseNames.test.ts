@@ -30,7 +30,7 @@ describe('database names that differ only in the case of a letter other than A t
     expect(databaseChoices(['memory', 'Äpfel'], 'äpfel')).toEqual({ names: ['äpfel', 'memory', 'Äpfel'], value: 'äpfel' })
   })
 
-  it('are two databases when one is detached: only the windows in it are moved', () => {
+  it('are two databases when one is gone for good: only the windows in it are moved', () => {
     let state = initialState()
     state = reducer(state, { type: 'newTab', id: 'upper', database: 'Äpfel' })
     state = reducer(state, { type: 'newTab', id: 'shouted', database: 'ÄPFEL' })

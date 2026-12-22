@@ -21,7 +21,7 @@ export interface CommandParts {
   closing: { close(tabId: string): Promise<void> }
   scripts: Pick<ScriptFiles, 'save' | 'reopenClosed'>
   files: { openFiles(paths: string[], tabId: string): Promise<void> }
-  databases: Pick<DatabaseActions, 'open'>
+  databases: Pick<DatabaseActions, 'open' | 'refresh'>
   exports: { save(result: ResultSet | undefined): Promise<void> }
   /** What goes away when the results pane is hidden, or null while it is. */
   resultsPart(): Element | null
@@ -43,7 +43,9 @@ export function pageCommands(page: Page, parts: CommandParts) {
   /** Whether executing also shows each query's plan. */
   let actualPlan = false
   let lastShortcut: { command: AppCommand; source: CommandSource; at: number } | null = null
-  const run = (command: AppCommand, source: CommandSource): void => {
+  const run = (asked: AppCommand, source: CommandSource): void => {
+    // The same key press, whichever of the two names it comes under: the menu's item is Execute.
+    const command = asked === 'executeOrRefresh' ? 'execute' : asked
     // On some platforms a shortcut reaches both the key listener and the menu; act on the first only.
     if (source !== 'button') {
       const now = performance.now()
@@ -91,6 +93,11 @@ export function pageCommands(page: Page, parts: CommandParts) {
     if (!tab) return
     switch (command) {
       case 'execute':
+        // As in SSMS, F5 is for what has the keyboard: run from the tree, a script could change data a second time.
+        if (asked === 'executeOrRefresh' && parts.panes().explorer?.contains(document.activeElement)) {
+          databases.refresh()
+          break
+        }
         runs.execute(tab, actualPlan ? 'actual' : undefined)
         break
       case 'estimatedPlan':

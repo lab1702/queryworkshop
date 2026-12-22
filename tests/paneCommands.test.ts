@@ -104,6 +104,52 @@ describe('the keyboard, when a run disables the toolbar control that has it', ()
   })
 })
 
+describe('F5', () => {
+  const refreshes = (app: Awaited<ReturnType<typeof startPage>>): number => app.sent.filter(({ type }) => type === 'refreshCatalog').length
+
+  it.each(['.tree-row', '.explorer input', '.explorer [aria-label="Refresh Object Explorer"]'])('refreshes Object Explorer from %s, and runs nothing', async (place) => {
+    const app = await startPage()
+    app.one<HTMLElement>(place).focus()
+    expect(await app.press('F5')).toBe(false)
+    expect(app.runs()).toEqual([])
+    expect(refreshes(app)).toBe(1)
+    await app.answer('refreshCatalog')
+    expect(app.notice()?.text).toBe('Object Explorer refreshed.')
+  })
+
+  it('executes from anywhere else, and Ctrl+E also from the tree', async () => {
+    const app = await startPage()
+    app.editor.handle.focus()
+    await app.press('F5')
+    await app.end()
+    app.one<HTMLElement>('.pane-tab').focus()
+    await app.press('F5')
+    await app.end()
+    app.one<HTMLElement>('.tree-row').focus()
+    await app.press('e', { ctrlKey: true })
+    expect(app.runs()).toHaveLength(3)
+    expect(refreshes(app)).toBe(0)
+  })
+
+  // On macOS the menu hears of the key too, as the item Execute, whichever of the two names it sends it by.
+  it.each(['executeOrRefresh', 'execute'] as const)('is done once where the menu passes it on as %s as well', async (name) => {
+    const app = await startPage({ main: { platform: 'darwin' } })
+    app.one<HTMLElement>('.tree-row').focus()
+    await app.press('F5')
+    await app.command(name)
+    expect([refreshes(app), app.runs().length]).toEqual([1, 0])
+  })
+
+  it('refreshes where only the menu hears of the key, and Execute chosen there runs', async () => {
+    const app = await startPage({ main: { platform: 'darwin' } })
+    app.one<HTMLElement>('.tree-row').focus()
+    await app.command('executeOrRefresh')
+    expect([refreshes(app), app.runs().length]).toEqual([1, 0])
+    await app.command('execute')
+    expect([refreshes(app), app.runs().length]).toEqual([1, 1])
+  })
+})
+
 describe('the commands for the editor', () => {
   it('go to it, but not while a dialog is in front', async () => {
     const app = await startPage()

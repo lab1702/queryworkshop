@@ -1303,7 +1303,8 @@ describe('EngineSession.catalog', () => {
           }
         ],
         // DuckDB's own macros are not the user's, and are not listed.
-        macros: []
+        macros: [],
+        schemas: ['s']
       }
     ])
   })

@@ -1,5 +1,5 @@
 import { fileName } from '../../shared/files'
-import { quotedName } from '../../shared/names'
+import { quotedName, sameName } from '../../shared/names'
 import type { AttachResult, RunStatus } from '../../shared/protocol'
 import type { DatabaseActions } from './components/ObjectExplorer'
 import type { OpenMode } from './databaseOpening'
@@ -7,7 +7,7 @@ import type { Databases } from './databases'
 import type { Page } from './page'
 import { noteDatabase, noteRecent } from './recent'
 import type { QueryRuns } from './runs'
-import { STORAGE_FULL } from './state/notices'
+import { STORAGE_FULL, detachedNotice, savedMemoryNotice } from './state/notices'
 import { samePath } from './state/paths'
 
 /** What the menus of the Object Explorer do, and those of File that open a database. */
@@ -44,8 +44,10 @@ export function databaseActions(
     },
     newQuery: (database) => dispatch({ type: 'newTab', id: crypto.randomUUID(), database }),
     saveToFile: async (name) => {
-      const path = await api.chooseDatabase('create')
+      const path = await api.chooseMemoryFile(name)
       if (path === null) return
+      // What a transaction has not committed no other connection sees, and so neither does the copy.
+      const open = state().tabs.filter((tab) => tab.transaction).map((tab) => tab.title.replace(/[\r\n]/g, ' '))
       try {
         const result = await engine.request<AttachResult>(() => ({
           type: 'attach',
@@ -59,7 +61,14 @@ export function databaseActions(
           const problem = (text: string, why?: string): void =>
             dispatch({ type: 'notice', notice: { text, detail: why === undefined ? path : `${path}\n${why}`, error: true } })
           if (status === 'ok' || status === 'stopped') noteDatabase(path, result.path, result.readOnly)
-          if (status === 'ok') return
+          if (status === 'ok') {
+            const { tabs, activeId } = state()
+            const left = tabs.filter((tab) => sameName(tab.database, name)).length
+            const front = tabs.find(({ id }) => id === activeId)
+            const busy = front?.status === 'running' || (front?.exporting ?? null) !== null
+            dispatch({ type: 'notice', notice: savedMemoryNotice({ name, path, left, open }, !busy) })
+            return
+          }
           if (status === 'stopped') {
             return problem(`The database engine stopped before the copy to "${fileName(path)}" was done. The new file is still there, and may be empty.`)
           }
@@ -75,8 +84,6 @@ export function databaseActions(
             problem(`${nothing} The new file is still there${attached ? ', and open' : ''}.`, why)
           }
         }
-        // What a transaction has not committed no other connection sees, and so neither does the copy.
-        const open = state().tabs.filter((tab) => tab.transaction).map((tab) => tab.title.replace(/[\r\n]/g, ' '))
         // Run in a query window, where it can be seen and cancelled, and says what went wrong.
         const sql =
           '-- Copies the in-memory database to the new database file. What you change in memory after this is not in the file.\n' +
@@ -122,8 +129,9 @@ export function databaseActions(
     detach: async (name) => {
       try {
         await engine.request({ type: 'detach', name })
-        dispatch({ type: 'databaseDetached', name, home: state().engine.database || 'memory' })
-        dispatch({ type: 'notice', notice: { text: `Detached "${name}". Its file is released.`, error: false } })
+        // The query windows in it stay in it, and run nothing until it is back or they are given another database.
+        const left = state().tabs.filter((tab) => sameName(tab.database, name)).length
+        dispatch({ type: 'notice', notice: detachedNotice(name, left) })
       } catch (error) {
         failed(`Could not detach "${name}"`, error)
       }

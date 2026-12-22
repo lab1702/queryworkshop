@@ -508,6 +508,22 @@ button {
   background: var(--hover);
 }
 
+/* The row clicked or gone to last, with less colour while neither the tree nor the row's menu has the keyboard. */
+.tree-row[aria-selected='true'] {
+  background: var(--selected-dim);
+}
+
+.explorer-tree:focus-within .tree-row[aria-selected='true'],
+.explorer:has(> .context-menu) .tree-row[aria-selected='true'] {
+  background: var(--selected);
+}
+
+/* The muted colour is too faint on it. */
+.tree-row[aria-selected='true'] .tree-detail,
+.tree-row[aria-selected='true'] .tree-caret {
+  color: inherit;
+}
+
 .tree-row:focus-visible,
 .messages-body:focus-visible,
 .doc-tab-title:focus-visible {
@@ -558,6 +574,21 @@ button {
 /* A table macro is square, as a table is; one used in an expression is round. */
 .icon-macro {
   border-radius: 50%;
+}
+
+/* Neither has a colour of a table or a macro, and each has a shape of its own. */
+.icon-index {
+  background: #b0803a;
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+}
+
+.icon-sequence {
+  background: #3d9a8b;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+
+.icon-schema {
+  border: 2px solid #7d8aa5;
 }
 
 .icon-column {
@@ -1742,6 +1773,9 @@ button {
 @media (forced-colors: active) {
   .context-menu-item:hover,
   .context-menu-item:focus-visible,
+  .tree-row[aria-selected='true'],
+  .explorer-tree:focus-within .tree-row[aria-selected='true'],
+  .explorer:has(> .context-menu) .tree-row[aria-selected='true'],
   .grid .grid-cell.is-selected,
   .grid:focus .grid-cell.is-selected.is-selected,
   .grid-hcell.is-selected,
@@ -1787,6 +1821,18 @@ button {
   /* Monaco draws the edge of its menus this wide, but never says how wide, and then draws none. */
   .editor-host {
     --vscode-strokeThickness: 1px;
+  }
+
+  /* Shown by the outline alone while the keyboard is elsewhere, and inside the highlight while it is here. */
+  .explorer:not(:has(> .context-menu)) .explorer-tree:not(:focus-within) .tree-row[aria-selected='true'] {
+    background: Canvas;
+    color: CanvasText;
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+
+  .tree-row[aria-selected='true']:focus-visible {
+    outline-color: HighlightText;
   }
 
   .grid-cell.is-focus,

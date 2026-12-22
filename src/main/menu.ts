@@ -178,7 +178,13 @@ export function installMenu(
     {
       label: '&Query',
       submenu: [
-        command('E&xecute', 'execute', 'F5'),
+        {
+          ...command('E&xecute', 'execute', 'F5'),
+          // On macOS the menu acts on F5 itself, which is for Object Explorer while that has the keyboard. Electron
+          // does not tell the key from choosing the item with the keyboard, which then refreshes there as well.
+          click: (_item, _window, event) =>
+            send('app:command', process.platform === 'darwin' && event?.triggeredByAccelerator ? 'executeOrRefresh' : 'execute')
+        },
         command(CANCEL_LABEL, 'cancel'),
         { type: 'separator' },
         command('Display &Estimated Execution Plan', 'estimatedPlan', 'CmdOrCtrl+L'),

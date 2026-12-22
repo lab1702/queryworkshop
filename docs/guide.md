@@ -19,7 +19,10 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - In-memory DuckDB session on launch, no connect dialog. What you make in the `memory` database is
   gone when Query Workshop closes, which asks first when there are tables in it, and Object Explorer
   says "not saved" beside it. To keep it, right-click `memory` and choose Save to Database File, which copies it to a new
-  database file. What an open transaction has not committed is not copied. DuckDB cannot copy some
+  database file and says so in the status bar: the query window it opens for that is in the file, and
+  your other windows are still in `memory`. It always makes a new file. To add a table to one you
+  saved before, open that file and run `CREATE TABLE saved.t AS FROM memory.t`, with the names of the
+  file and the table. What an open transaction has not committed is not copied. DuckDB cannot copy some
   databases, such as one with a table whose rows refer to others of the same table: then nothing is
   saved, and Query Workshop says so
 - Open Database, Open Database Read-Only and New Database, from the File menu or by right-clicking
@@ -32,7 +35,10 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - A database dropdown per query window, as in SSMS; `USE` in a script moves it too. A new query
   window, and one for a script you open, starts in the database of the window you were in
 - Right-click a database to reopen it read-only or read-write, or to detach it, which releases the
-  file so other programs can open it. A database that a script attached with an encryption key or
+  file so other programs can open it. Query windows that are in a database you detach stay in it, and
+  the status bar says how many there are: they run nothing until you open the file again or pick
+  another database for them. It is not opened again at the next launch. A database that a script
+  attached with an encryption key or
   other `ATTACH` options is not reopened this way, since the app cannot repeat them: it is left as
   it is, and you are told to `DETACH` and `ATTACH` it again in a query window. If the file cannot be
   opened again either way, as when a network drive has dropped, the database stays listed as "not
@@ -54,14 +60,23 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 ## Object Explorer
 
 - Object Explorer lists databases, tables, views, columns and macros, and is refreshed after each
-  run. A database that cannot be read, as when another program has it locked, says so in its place
-  and does not keep the others from being shown
+  run. F5 refreshes it while the keyboard is in it, as in SSMS, to show what another program has
+  changed; Ctrl+E runs the script from there too. A database that cannot be read, as when another
+  program has it locked, says so in its place
+  and does not keep the others from being shown; until it can be read, new keys and indexes of the
+  others are not shown
+- A column says whether it is in the primary key (PK), which table a foreign key of it is to
+  (`FK -> sales.customer`), and whether it is generated, and then its type. A table's indexes are in a
+  folder after its columns. A database that has sequences, or schemas besides `main`, has a folder for
+  each, so that a schema with nothing in it yet is seen as well. What `COMMENT ON` says of a table, column,
+  view, macro, index or sequence is in the tooltip of its row
 - The box at the top of Object Explorer shows only what has the text you type in its name; Ctrl+F in
-  the tree goes to it. Typing letters in the tree goes to the next row that starts with them. What
+  the tree goes to it. A table is also found by its columns and indexes. The row you clicked or went
+  to last stays marked, more faintly while the keyboard is elsewhere. Typing letters in the tree goes to the next row that starts with them. What
   you open and close is remembered for the next launch, and a Tables folder that has more than 100
   tables when its first tables show starts closed; it is not closed or opened for you as tables are
   made or dropped
-- Drag a database, table, view, column or macro into a query to write its name there, in quotes
+- Drag a database, schema, table, view, column, index, sequence or macro into a query to write its name there, in quotes
   where it needs them, and with its database where its schema has the name of a database, which
   DuckDB would not know it by otherwise. Copy Name on the right-click menu, or Ctrl+C on the row,
   copies it
@@ -116,7 +131,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 
 ## Running queries
 
-- F5 or Ctrl+E runs the selection, or the whole script when nothing is selected. Running or
+- F5 or Ctrl+E runs the selection, or the whole script when nothing is selected. In Object Explorer
+  F5 refreshes that instead. Running or
   cancelling from the toolbar leaves the keyboard in the editor
 - Multi-statement scripts with one grid per result set, which share the height of the pane; `GO` is
   accepted as a batch separator. The `LINE` of an error is the line of the script, whichever batch
@@ -291,7 +307,7 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   with the keyboard press Ctrl+Shift+M: Tab and Shift+Tab then move to the rest of the window, and
   the status bar says so, until Ctrl+Shift+M is pressed again. Ctrl+Shift+M, and the keys of Find,
   Replace, Go to Line and Toggle Line Comment, work from wherever the keyboard is, and take it to the
-  editor; but Ctrl+F in Object Explorer goes to its filter. On the query tabs themselves the
+  editor; but Ctrl+F in Object Explorer goes to its filter, and F5 there refreshes it. On the query tabs themselves the
   arrow keys, Home and End move to another tab, and Delete closes the one that has the keyboard. The
   splitters beside Object Explorer and above the results take the keyboard too: the arrow keys move
   them, and Home and End make the pane as small or as large as it goes. In a grid, Alt+Right and

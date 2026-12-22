@@ -99,6 +99,7 @@ export const SHORTCUTS: Shortcut[] = [
     ['Let Tab leave the editor, or indent again', ['Ctrl+Shift+M']],
     ['Open the right-click menu', ['Shift+F10', 'Menu'], ['Shift+F10']],
     ['Filter Object Explorer, when the keyboard is in it', ['Ctrl+F'], ['Cmd+F']],
+    ['Refresh Object Explorer, when the keyboard is in it', ['F5']],
     ['In Object Explorer: go to a name', ['Type its first letters']],
     ['In Object Explorer: open or close a node', ['Enter', 'Right', 'Left']],
     ['On a splitter: move it', ['Arrow keys', 'Home', 'End']],

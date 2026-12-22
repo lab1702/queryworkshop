@@ -43,7 +43,9 @@ function withoutQuoted(line: string): string {
   return `${line.slice(0, start)}(...)${same.length % 2 === 0 ? line.slice(same.at(-1)!.index + 1) : ''}`
 }
 
-export function notAttached(database: string): Error {
+/** `saving` is for a save as Parquet, which runs the query of the result again. */
+export function notAttached(database: string, saving = false): Error {
+  if (saving) return new Error(`Database "${database}" is not attached, so nothing was saved. Open it again, and run the query again before saving it as Parquet.`)
   return new Error(
     `Database "${database}" is not attached, so nothing was run. ` +
       'Open it again, or pick another database for this query window.'

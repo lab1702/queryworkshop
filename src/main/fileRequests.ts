@@ -1,8 +1,9 @@
 /** The dialogs the page asks for, and the script files it has read and written. */
 import { stat } from 'node:fs/promises'
-import { basename, dirname } from 'node:path'
+import { basename, dirname, parse } from 'node:path'
 import type { Dialog } from 'electron'
 import { OPENABLE_EXTENSIONS } from '../shared/files'
+import { quotedName } from '../shared/names'
 import type { FileStamp, TextFile, WriteOutcome } from '../shared/protocol'
 import { notAllowed } from './fromPage'
 import type { FromPage } from './fromPage'
@@ -64,6 +65,32 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
       filters: DATABASE_FILTERS
     })
     return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]
+  })
+
+  page.answer<string | null>('dialog:memoryFile', none, async (window, name) => {
+    const database = typeof name === 'string' ? name : 'memory'
+    const result = await dialog.showSaveDialog(window, {
+      title: `Save ${database} to Database File`,
+      buttonLabel: 'Save',
+      defaultPath: 'database.duckdb',
+      filters: DATABASE_FILTERS
+    })
+    if (result.canceled || !result.filePath) return null
+    if ((await fileStamp(result.filePath)) === null) return result.filePath
+    // Not replaced, for the reason New Database does not. Whoever saves for a second time is told how to go on.
+    const file = basename(result.filePath)
+    const table = (of: string): string => `${/^[A-Za-z_][A-Za-z0-9_]*$/.test(of) ? of : quotedName(of)}.t`
+    await dialog.showMessageBox(window, {
+      type: 'warning',
+      message: `${file} already exists.`,
+      detail:
+        'Save to Database File always makes a new file, and nothing was changed. Give it a name that is not taken.\n\n' +
+        `To add a table to this file instead, use Open Database to open it, and run CREATE TABLE ${table(parse(file).name)} AS FROM ${table(database)} ` +
+        'with the name of the table in place of t.',
+      buttons: ['OK'],
+      noLink: true
+    })
+    return null
   })
 
   page.answer<string[]>(

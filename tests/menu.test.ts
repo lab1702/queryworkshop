@@ -10,7 +10,7 @@ interface Item {
   accelerator?: string
   registerAccelerator?: boolean
   submenu?: Item[]
-  click?: (item?: Item, window?: object) => void
+  click?: (item?: Item, window?: object, event?: { triggeredByAccelerator?: boolean }) => void
 }
 
 const platform = process.platform
@@ -125,6 +125,18 @@ describe('the Edit menu', () => {
     for (const label of ['Select All', 'Undo', 'Redo', 'Delete']) items.find((item) => item.label === label)?.click?.()
     expect(sentToFirst.mock.calls).toEqual([['selectAll:'], ['undo:'], ['redo:'], ['delete:']])
     expect(sent).toEqual([])
+  })
+})
+
+describe('Execute in the Query menu', () => {
+  it.each(platforms)('says on macOS whether it was its key, which is for Object Explorer while the keyboard is there (%s)', async (on) => {
+    const { menu, sent } = await menuOn(on)
+    const execute = item(named(menu, 'Query'), 'Execute')
+    expect(execute).toMatchObject({ accelerator: 'F5', registerAccelerator: false })
+    execute.click!(undefined, {}, { triggeredByAccelerator: true })
+    execute.click!(undefined, {}, { triggeredByAccelerator: false })
+    execute.click!()
+    expect(sent).toEqual([on === 'darwin' ? 'executeOrRefresh' : 'execute', 'execute', 'execute'])
   })
 })
 

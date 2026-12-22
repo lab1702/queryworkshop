@@ -99,6 +99,18 @@ export function attachedDatabases(page: Page, waits: (tabId: string) => boolean)
   const reserved = () => reservedDatabases(state().unavailable, [...reopening], forgotten)
 
   /**
+   * The name query windows still have the database file `path` by, where it was detached from under them: opened
+   * again it is to have that name, which need not be the one of the file, or they would not find it again. None for a
+   * file in `known`, which are the names above: the engine takes one name for a file, and the second for another's.
+   */
+  const detachedNames = (path: string, known: { path: string }[]): { name: string; path: string }[] => {
+    if (known.some((entry) => samePath(entry.path, path))) return []
+    const { tabs, catalog } = state()
+    const tab = tabs.find(({ database, databaseFile }) => databaseFile && samePath(databaseFile, path) && databaseFileOf(catalog, database) === undefined)
+    return tab ? [{ name: tab.database, path }] : []
+  }
+
+  /**
    * Makes `database` the current database of a tab. Resolves to its name, or to the reason it failed.
    * Every move of a window's database goes through here, the dropdown's and that of a database file
    * just opened, and is pending until the engine has answered: after the window's switches before
@@ -214,7 +226,7 @@ export function attachedDatabases(page: Page, waits: (tabId: string) => boolean)
         // mapped folder the path here goes through.
         // Made up as it is sent: if it starts the engine, the databases reopened as the
         // connection opens are sent first, and their names are reserved by then.
-        unavailable: reserved()
+        unavailable: [...reserved(), ...detachedNames(path, reserved())]
       }))
       request.opened = true
       let opened = result

@@ -203,6 +203,74 @@ describe('names', () => {
   })
 })
 
+describe('F5', () => {
+  it('refreshes from the tree and leaves the script alone, which it runs from the editor', async () => {
+    // Run twice, it fails.
+    await writeScript('create table run_once(a integer)')
+    await row('main.people').click()
+    await page.keyboard.press('F5')
+    await status('Object Explorer refreshed.')
+    expect(await focused()).toBe('main.people')
+    await page.locator('.monaco-editor').first().click()
+    await runToEnd(page)
+    await status('Query executed successfully.')
+    await row('main.run_once').waitFor()
+    await run('drop table run_once')
+    await row('main.run_once').waitFor({ state: 'detached' })
+  })
+})
+
+describe('the current row', () => {
+  const background = (label: string): Promise<string> => row(label).evaluate((element) => getComputedStyle(element).backgroundColor)
+
+  it('is marked after a click, while its menu is open, and more faintly once the keyboard is in the editor', async () => {
+    await row('main.people').click()
+    // Off the row, whose colour would otherwise be that of the pointer.
+    await page.locator('.explorer-title').hover()
+    const plain = await background('main.pets')
+    const marked = await background('main.people')
+    expect(marked).not.toBe(plain)
+    await row('main.pets').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Copy Name', exact: true }).hover()
+    expect(await background('main.pets')).toBe(marked)
+    expect(await background('main.people')).toBe(plain)
+    await page.keyboard.press('Escape')
+    await page.getByRole('menu').waitFor({ state: 'detached' })
+    await page.locator('.monaco-editor').first().click()
+    const faint = await background('main.pets')
+    expect(faint).not.toBe(plain)
+    expect(faint).not.toBe(marked)
+    expect(await row('main.pets').getAttribute('aria-selected')).toBe('true')
+  })
+})
+
+describe('keys, indexes, comments, schemas and sequences', () => {
+  it('are shown as they are made', async () => {
+    const detail = (label: string): Promise<string> => row(label).locator('.tree-detail').innerText()
+    await run(
+      'create table buyers(id integer primary key); create table bills(bill integer primary key, buyer integer references buyers(id), ' +
+        'net double, tax double generated always as (net * 0.2)); create index bills_by_buyer on bills(buyer); ' +
+        "comment on table bills is 'What was sold'; create schema brand_new; create sequence bill_numbers"
+    )
+    await row('main.bill_numbers').waitFor()
+    await row('brand_new').waitFor()
+    expect(await row('main.bills').getAttribute('title')).toBe('What was sold')
+    await row('main.bills').click()
+    await row('bills_by_buyer').waitFor()
+    expect(await detail('bill')).toBe('PK, INTEGER, not null')
+    expect(await detail('buyer')).toBe('FK -> main.buyers, INTEGER, null')
+    expect(await detail('tax')).toBe('generated, DOUBLE, null')
+    expect(await detail('bills_by_buyer')).toBe('on buyer')
+
+    await box().fill('by_buyer')
+    await expect.poll(labels).toEqual([expect.stringMatching(/^Local/), 'memory', 'Tables', 'main.bills', 'Indexes', 'bills_by_buyer'])
+    await box().fill('')
+    await row('main.people').waitFor()
+    await run('drop table bills; drop table buyers; drop schema brand_new; drop sequence bill_numbers')
+    await row('main.bill_numbers').waitFor({ state: 'detached' })
+  })
+})
+
 describe('what is open in the tree', () => {
   it('is as it was after a relaunch', async () => {
     await writeScript('')

@@ -1,6 +1,8 @@
 /** What is in the databases, as Object Explorer shows it. */
 import type { DuckDBConnection } from '@duckdb/node-api'
 import type { CatalogDatabase, CatalogMacro, CatalogObject, CellValue } from '../shared/protocol'
+import { addKeys, commented, readKeys, readSchemas } from './catalogDetails'
+import type { KeyRows } from './catalogDetails'
 import { REOPENABLE_TYPES, unrepeatable } from './databases'
 import type { AttachedDatabase } from './databases'
 import { errorText, logFailure } from './errors'
@@ -35,6 +37,9 @@ export class CatalogReader {
    * come to once; and the catalog is read after every run.
    */
   private readonly unreadable = new Map<string, { problem: string; until: number }>()
+
+  /** The keys and indexes as they were last read, by DuckDB's number for the database each is in. */
+  private keys: KeyRows = { keys: [], indexes: [] }
 
   /**
    * The databases with their tables, views and columns, and their macros. `asking` says which of those that have
@@ -102,6 +107,16 @@ export class CatalogReader {
       }
       if (read.size === 0) throw new Error(this.unreadable.get(databases[0].oid)?.problem)
     }
+    // DuckDB has no list of the keys and indexes of some databases only: while one cannot be read, those of the
+    // others are as they were, and a table made meanwhile has its keys shown once all can be read again.
+    if (databases.every((database) => read.has(database.oid))) {
+      try {
+        this.keys = await readKeys(connection)
+      } catch (error) {
+        logFailure('Could not read the keys and indexes', error)
+      }
+    }
+    addKeys(this.keys, read)
     return databases.map(
       (database) => read.get(database.oid) ?? { ...emptyEntry(database), problem: this.unreadable.get(database.oid)!.problem }
     )
@@ -136,36 +151,47 @@ async function readContents(connection: DuckDBConnection, databases: AttachedDat
   // is given up after one wait and not two.
   const columns = await query(
     connection,
-    `SELECT database_name, schema_name, table_name, column_name, data_type, is_nullable
+    `SELECT database_name, schema_name, table_name, column_name, data_type, is_nullable, is_generated, comment
      FROM system.main.duckdb_columns() WHERE ${where}
      ORDER BY database_name ASC, schema_name ASC, table_name ASC, column_index ASC`
   )
   const objects = await query(
     connection,
-    `SELECT database_name, schema_name, table_name, 'table' FROM system.main.duckdb_tables() WHERE ${where}
+    `SELECT database_name, schema_name, table_name, 'table', comment FROM system.main.duckdb_tables() WHERE ${where}
      UNION ALL
-     SELECT database_name, schema_name, view_name, 'view' FROM system.main.duckdb_views() WHERE ${where}
+     SELECT database_name, schema_name, view_name, 'view', comment FROM system.main.duckdb_views() WHERE ${where}
      ORDER BY 1 ASC, 2 ASC, 3 ASC`
   )
 
   const byDatabase = new Map(databases.map((database) => [database.name, emptyEntry(database)]))
   const byObject = new Map<string, CatalogObject>()
-  for (const [database, schema, name, kind] of objects) {
+  for (const [database, schema, name, kind, comment] of objects) {
     const object: CatalogObject = {
       kind: kind === 'view' ? 'view' : 'table',
       schema: String(schema),
       name: String(name),
-      columns: []
+      columns: [],
+      ...commented(comment)
     }
     byDatabase.get(String(database))?.objects.push(object)
     byObject.set(key(database, schema, name), object)
   }
-  for (const [database, schema, table, column, type, nullable] of columns) {
+  for (const [database, schema, table, column, type, nullable, generated, comment] of columns) {
     byObject.get(key(database, schema, table))?.columns.push({
       name: String(column),
       type: String(type),
-      nullable: nullable === true
+      nullable: nullable === true,
+      ...(generated === true ? { generated } : {}),
+      ...commented(comment)
     })
+  }
+  try {
+    await readSchemas(connection, byDatabase, named)
+  } catch (error) {
+    // Read together, each database is then read by itself. One that has only these lists fail, as another program's
+    // kind of database may, has its tables shown all the same.
+    if (databases.length > 1) throw error
+    logFailure('Could not read the schemas of a database', error)
   }
   return [...byDatabase.values()]
 }
@@ -175,17 +201,17 @@ async function readMacros(connection: DuckDBConnection, entries: CatalogDatabase
   // An overload is a row of its own. DuckDB lists them in no order of its own: fewest parameters first.
   const macros = await query(
     connection,
-    `SELECT database_name, schema_name, function_name, function_type = 'table_macro', parameters, parameter_types
+    `SELECT database_name, schema_name, function_name, function_type = 'table_macro', parameters, parameter_types, comment
      FROM system.main.duckdb_functions() WHERE ${condition(named)} AND function_type IN ('macro', 'table_macro')
      ORDER BY 1 ASC, 2 ASC, 3 ASC, 4 ASC, system.main.len(parameters) ASC, system.main.array_to_string(parameters, ',') ASC`
   )
   const byDatabase = new Map(entries.map((entry) => [entry.name, entry]))
   const byMacro = new Map<string, CatalogMacro>()
-  for (const [database, schema, name, table, parameters, types] of macros) {
+  for (const [database, schema, name, table, parameters, types, comment] of macros) {
     const id = key(database, schema, name, table)
     let macro = byMacro.get(id)
     if (!macro) {
-      macro = { schema: String(schema), name: String(name), table: table === true, overloads: [] }
+      macro = { schema: String(schema), name: String(name), table: table === true, overloads: [], ...commented(comment) }
       byMacro.set(id, macro)
       byDatabase.get(String(database))?.macros.push(macro)
     }

@@ -183,7 +183,8 @@ describe('the keyboard in Object Explorer', () => {
     await row('main.a_table').focus()
     await page.keyboard.press('Shift+F10')
     await page.getByRole('menu').waitFor()
-    await runToEnd(page)
+    // Not F5, which refreshes Object Explorer from there.
+    await runToEnd(page, () => page.keyboard.press('ControlOrMeta+E'))
     await row('main.a_table').waitFor({ state: 'detached' })
     await page.keyboard.press('Escape')
     await expect.poll(() => page.getByRole('menu').count()).toBe(0)

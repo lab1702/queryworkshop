@@ -113,7 +113,7 @@ describe("profiling_coverage = 'all'", () => {
     expect(profiled(mine)).toBe('select 42 as marker')
     expect(rowsOf(await run("select current_setting('search_path')"))).toEqual([['memory.main']])
 
-    // The window is in d3, which the detach moves it out of.
+    // The window is in d3, which the detach moves its connection out of.
     expect(end(await run('use d3')).status).toBe('ok')
     expect(end(await run('select 43 as marker')).status).toBe('ok')
     expect(profiled(mine)).toBe('select 43 as marker')
@@ -123,7 +123,8 @@ describe("profiling_coverage = 'all'", () => {
     // And reopening a database read-only moves the window off it and back, with its search path.
     const path = join(dir, 'file.duckdb')
     await session.attach({ path, readOnly: false, create: true, alias: 'f' })
-    expect(end(await run("use f; set search_path = 'f.main,memory.main'")).status).toBe('ok')
+    expect(await session.useDatabase('tab', 'f')).toBe('f')
+    expect(end(await run("set search_path = 'f.main,memory.main'")).status).toBe('ok')
     expect(end(await run('select 44 as marker')).status).toBe('ok')
     expect(profiled(mine)).toBe('select 44 as marker')
     await session.setReadOnly('f', true)

@@ -37,7 +37,7 @@ blocked), then choose Open Anyway under System Settings > Privacy & Security.
 
 ## What it does
 
-- **Object Explorer** with databases, tables, views, columns and macros, a filter, and scripts on the right-click menu
+- **Object Explorer** with databases, tables, views, columns, keys, indexes and macros, a filter, and scripts on the right-click menu
 - **Query windows** in tabs, each with its own connection and database, `USE` and `GO` as in SSMS
 - **Completion** that knows your tables, columns, macros and DuckDB's functions, and a SQL formatter
 - **Errors** that give the line of the script, and go there when clicked
@@ -76,6 +76,7 @@ The [guide](docs/guide.md) has all of it in detail.
 | Next pane | `F6` | `F6` |
 | Let Tab leave the editor, or indent again | `Ctrl+Shift+M` | `Ctrl+Shift+M` |
 | Filter Object Explorer, when the keyboard is in it | `Ctrl+F` | `Cmd+F` |
+| Refresh Object Explorer, when the keyboard is in it | `F5` | `F5` |
 
 Help > Keyboard Shortcuts lists all of them.
 
