@@ -12,6 +12,8 @@
   --chrome: light-dark(#eeeef2, #2b2b2f);
   --chrome-dark: light-dark(#cfd6e5, #3d4049);
   --border: light-dark(#c2c6d0, #4c4f58);
+  /* The edge of what is typed or chosen in, or pressed, which has to be seen: --border is only for lines between things. */
+  --control-border: light-dark(#7f8591, #7d818c);
   --border-soft: light-dark(#dcdfe6, #3a3c43);
   --surface: light-dark(#ffffff, #1e1e1e);
   --text: light-dark(#1e1e1e, #e2e2e4);
@@ -84,6 +86,7 @@ button {
 
 /* --- toolbar --- */
 .toolbar {
+  container: toolbar / inline-size;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -95,6 +98,7 @@ button {
 }
 
 .tool-button {
+  position: relative;
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -150,9 +154,11 @@ button {
   background: var(--surface);
 }
 
-.tool-button.is-on {
+/* By its edge as much as by its fill, which is faint; also under the pointer, where it would look like the others. */
+.tool-button.is-on,
+.tool-button.is-on:hover:not(:disabled) {
   background: var(--selected);
-  border-color: var(--hover-border);
+  border-color: var(--accent);
 }
 
 /* Two boxes feeding one: a small plan. */
@@ -167,6 +173,34 @@ button {
     linear-gradient(var(--glyph), var(--glyph)) 4px 5px / 2px 1px no-repeat,
     linear-gradient(var(--glyph), var(--glyph)) 5px 2px / 3px 1px no-repeat,
     linear-gradient(var(--glyph), var(--glyph)) 5px 8px / 3px 1px no-repeat;
+}
+
+/* The plan of a query that is executed as well: with the triangle of Execute, as the two are told apart by it alone in
+   a narrow window. */
+.glyph-plan.is-actual {
+  position: relative;
+  margin-right: 7px;
+}
+
+.glyph-plan.is-actual::after {
+  content: '';
+  position: absolute;
+  top: 1px;
+  left: 14px;
+  border-left: 5px solid var(--glyph-run);
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+}
+
+/* Lines of a query, set in under its first. */
+.glyph-format {
+  width: 12px;
+  height: 11px;
+  background:
+    linear-gradient(var(--glyph), var(--glyph)) 0 0 / 8px 2px no-repeat,
+    linear-gradient(var(--glyph), var(--glyph)) 4px 3px / 8px 2px no-repeat,
+    linear-gradient(var(--glyph), var(--glyph)) 4px 6px / 6px 2px no-repeat,
+    linear-gradient(var(--glyph), var(--glyph)) 0 9px / 8px 2px no-repeat;
 }
 
 /* Pushes what follows it to the right-hand end of the toolbar. */
@@ -190,7 +224,7 @@ button {
   background: var(--border);
 }
 
-/* The one thing in the toolbar that gives up width when the window is narrow. */
+/* What gives up width first when the window is narrow. */
 .database-box {
   flex: 0 1 auto;
   min-width: 90px;
@@ -200,13 +234,60 @@ button {
   font: inherit;
   color: inherit;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 0;
 }
 
 .database-box:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -1px;
+}
+
+/*
+ * In a narrow window, as at a large zoom, the labels go before a button would be out of it, and the icons are left. A
+ * label is still what a screen reader says, and the tooltip begins with it. What goes first is what its icon says best;
+ * Execute keeps its label the longest. How narrow is in ch as well as in pixels, as a wide font has wider labels.
+ */
+@container toolbar (width < calc(45ch + 394px)) {
+  .tool-label.is-plain {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
+@container toolbar (width < calc(30ch + 384px)) {
+  .tool-label.is-plan {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
+@container toolbar (width < calc(8ch + 374px)) {
+  .tool-label.is-execute {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .tool-button {
+    padding: 0 5px;
+  }
+
+  .toolbar-separator {
+    margin: 0;
+  }
+
+  .database-box {
+    min-width: 60px;
+  }
 }
 
 /* --- right-click menu --- */
@@ -365,9 +446,26 @@ button {
 }
 
 .splitter {
+  position: relative;
+  /* Over the scrollbars and the lines of the editor beside it, and under what the editor opens over its text. */
+  z-index: 12;
   flex: none;
   background: var(--chrome-dark);
   touch-action: none;
+}
+
+/*
+ * The line is thin, but is taken hold of a few pixels beside it too. No more than that: what is there, the scrollbar of
+ * Object Explorer or of the editor and the tabs of the results, keeps by far the most of its own width.
+ */
+.splitter::before {
+  content: '';
+  position: absolute;
+  inset: 0 -3px;
+}
+
+.splitter-horizontal::before {
+  inset: -2px 0 -3px;
 }
 
 .splitter-vertical {
@@ -411,9 +509,24 @@ button {
   flex: none;
 }
 
+/* What the title says is cut short before its buttons would go out of a narrow pane. */
+.explorer-title > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.explorer-title > :last-child {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+
 .icon-button {
-  width: 20px;
-  height: 20px;
+  position: relative;
+  width: 22px;
+  height: 22px;
   padding: 0;
   line-height: 1;
   background: transparent;
@@ -424,6 +537,13 @@ button {
 
 .icon-button:hover {
   background: var(--hover);
+}
+
+/* It is pressed a pixel beside it too, where another one begins right after. */
+.icon-button::before {
+  content: '';
+  position: absolute;
+  inset: -2px;
 }
 
 /* What the tree is filtered by, with the button that clears it inside the box, at its end. */
@@ -437,11 +557,11 @@ button {
   display: block;
   width: 100%;
   height: 22px;
-  padding: 0 22px 0 6px;
+  padding: 0 24px 0 6px;
   font: inherit;
   color: inherit;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 0;
 }
 
@@ -459,6 +579,7 @@ button {
   position: absolute;
   top: 5px;
   right: 5px;
+  height: 20px;
   color: var(--glyph);
 }
 
@@ -496,21 +617,39 @@ button {
   -webkit-line-clamp: 3;
 }
 
-.explorer-again {
+/* The buttons with an edge of their own: this one, and those at the foot of the dialogs. */
+.explorer-again,
+.dialog-button {
   flex: none;
   padding: 0 6px;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 2px;
   cursor: default;
 }
 
-.explorer-again:hover {
-  background: var(--hover);
-  border-color: var(--hover-border);
+.dialog-button {
+  min-width: 76px;
+  padding: 3px 12px;
 }
 
-.explorer-again:focus-visible {
+.explorer-again:hover:not(:disabled),
+.dialog-button:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.explorer-again:active:not(:disabled),
+.dialog-button:active:not(:disabled) {
+  background: var(--selected);
+  border-color: var(--accent);
+}
+
+.dialog-button:disabled {
+  opacity: 0.4;
+}
+
+.explorer-again:focus-visible,
+.dialog-button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -1px;
 }
@@ -694,8 +833,7 @@ button {
   flex: 0 1 auto;
   min-width: calc-size(max-content, max(84px, min(size, 240px)));
   align-items: center;
-  gap: 2px;
-  padding: 0 4px 0 0;
+  padding: 0 2px 0 0;
   background: var(--chrome-dark);
   border-radius: 2px 2px 0 0;
   margin-right: 1px;
@@ -723,7 +861,7 @@ button {
 .doc-tab-rename {
   width: 170px;
   height: 20px;
-  margin: 0 2px 0 4px;
+  margin: 0 4px;
   padding: 0 5px;
   font: inherit;
   color: var(--text);
@@ -862,10 +1000,10 @@ button {
 
 .doc-tab-close {
   flex: none;
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   padding: 0;
-  line-height: 14px;
+  line-height: 18px;
   background: transparent;
   border: none;
   border-radius: 2px;
@@ -929,7 +1067,7 @@ button {
   font: inherit;
   color: inherit;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 0;
 }
 
@@ -1146,7 +1284,15 @@ button {
   gap: 2px;
 }
 
+/* As large to press as the buttons elsewhere, in a line of text that is not. */
+.plan-zoom button::before {
+  content: '';
+  position: absolute;
+  inset: -4px -2px;
+}
+
 .plan-zoom button {
+  position: relative;
   min-width: 22px;
   padding: 0 6px;
   line-height: 16px;
@@ -1573,6 +1719,7 @@ button {
 }
 
 .value-toggle {
+  position: relative;
   flex: none;
   width: 12px;
   padding: 0;
@@ -1580,6 +1727,18 @@ button {
   border: none;
   color: var(--text-dim);
   cursor: default;
+}
+
+/* The arrow is small, and is pressed in the empty room beside it too. */
+.value-toggle::before {
+  content: '';
+  position: absolute;
+  inset: 0 -6px;
+}
+
+.value-toggle:focus-visible,
+.value-more:focus-visible {
+  outline: 2px solid var(--accent);
 }
 
 .value-key {
@@ -1624,11 +1783,6 @@ button {
   gap: 8px;
   padding: 8px 12px;
   border-top: 1px solid var(--border);
-}
-
-.value-viewer-foot button {
-  min-width: 76px;
-  padding: 3px 12px;
 }
 
 /* --- keyboard shortcuts --- */
@@ -1732,11 +1886,6 @@ button {
   justify-content: flex-end;
   padding: 8px 12px;
   border-top: 1px solid var(--border);
-}
-
-.shortcuts-foot button {
-  min-width: 76px;
-  padding: 3px 12px;
 }
 
 /* --- status bar --- */
@@ -1857,11 +2006,6 @@ button {
   gap: 8px;
   padding: 8px 12px;
   border-top: 1px solid var(--border);
-}
-
-.notice-detail-foot button {
-  min-width: 76px;
-  padding: 3px 12px;
 }
 
 .status-item.is-transaction {
@@ -2102,7 +2246,8 @@ button {
   }
 
   /* The theme has a colour for what cannot be pressed, which need not be made fainter as well. */
-  .tool-button:disabled {
+  .tool-button:disabled,
+  .dialog-button:disabled {
     opacity: 1;
     color: GrayText;
   }
@@ -2168,7 +2313,8 @@ button {
     outline-color: HighlightText;
   }
 
-  .tool-button.is-on {
+  .tool-button.is-on,
+  .tool-button.is-on:hover:not(:disabled) {
     border-color: Highlight;
   }
 

@@ -69,7 +69,7 @@ export function ShortcutsDialog({ onClose }: { onClose(): void }) {
         </div>
       </div>
       <div className="shortcuts-foot">
-        <button onClick={() => ref.current?.close()}>Close</button>
+        <button className="dialog-button" onClick={() => ref.current?.close()}>Close</button>
       </div>
     </dialog>
   )

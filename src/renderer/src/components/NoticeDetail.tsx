@@ -65,8 +65,8 @@ export function NoticeDetail({ text, at, onClose }: Props) {
         {text}
       </pre>
       <div className="notice-detail-foot">
-        <button onClick={() => window.queryWorkshop.copyText(text)}>Copy</button>
-        <button onClick={() => ref.current?.close()}>Close</button>
+        <button className="dialog-button" onClick={() => window.queryWorkshop.copyText(text)}>Copy</button>
+        <button className="dialog-button" onClick={() => ref.current?.close()}>Close</button>
       </div>
     </dialog>
   )

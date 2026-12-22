@@ -428,7 +428,8 @@ differences met first:
   move to another tab, Alt+Left and Alt+Right move the tab itself, F2 renames a query without a
   file, and Delete closes the one that has the keyboard. The splitters beside Object Explorer and
   above the results take the keyboard too: the arrow keys move them, and Home and End make the pane
-  as small or as large as it goes. The sizes you give the two panes are kept for the next launch;
+  as small or as large as it goes. With the mouse, take hold of one on its line or a few pixels
+  beside it. The sizes you give the two panes are kept for the next launch;
   until you size the results, they take a little less than half of the height, whatever the size of
   the window. In a grid, Alt+Right and Alt+Left widen and narrow the column of the active cell, and
   Alt+Enter fits it to its values. Shift+F10 or the Menu key opens the right-click menu of the row
@@ -441,6 +442,10 @@ differences met first:
   Close Query is Cmd+W; on the query tabs the key labelled delete closes the one that has the
   keyboard, as Delete does; and since a Mac keyboard has no Break key, a query is cancelled from the
   toolbar or the Query menu.
+- In a narrow window, as at a large zoom, the buttons of the toolbar are icons alone: first New Query
+  and Format, then the two plan buttons, and Execute last. Each still has its name in its tooltip.
+  The plan button with the small triangle is Include Actual Execution Plan, which has a blue edge
+  while it is on
 - What went wrong is said in the status bar, with the reason first. Click it to read all of it, and
   to copy it
 - Dark mode: the button at the right-hand end of the toolbar, or View > Dark Mode, switches the

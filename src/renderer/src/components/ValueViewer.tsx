@@ -251,8 +251,8 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
         )}
       </div>
       <div className="value-viewer-foot">
-        <button onClick={copy}>Copy</button>
-        <button onClick={() => ref.current?.close()}>
+        <button className="dialog-button" onClick={copy}>Copy</button>
+        <button className="dialog-button" onClick={() => ref.current?.close()}>
           Close
         </button>
       </div>
