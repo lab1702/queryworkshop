@@ -602,7 +602,8 @@ differences met first:
 - The title of the window, which the taskbar and Alt+Tab show, is the query tab in front and its
   database, as in `report.sql* - sales - Query Workshop`, with the `*` of unsaved changes
 - What went wrong is said in the status bar, with the reason first. Click it to read all of it, and
-  to copy it
+  to copy it. With the keyboard, F6 to the results and then Tab goes there, and Enter opens it;
+  Ctrl+Shift+M leaves it there too
 - Dark mode: the button at the right-hand end of the toolbar, or View > Dark Mode, switches the
   whole window to dark and back: the editor, grids, plans, the right-click menus and the value
   viewer. Open, Save and the other dialogs the system draws go with it on macOS; on Windows and
