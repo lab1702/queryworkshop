@@ -71,6 +71,16 @@ describe('text that could not be put on the clipboard', () => {
     expect(app.notice()).toEqual({ text, error: true })
     await tell(null)
     expect(app.notice()).toBeNull()
+    // In the value viewer too, which the status bar is behind.
+    await app.result([['ann']])
+    app.one('.grid-cell').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    await settle()
+    await tell('another program is using the clipboard')
+    expect(app.one('.value-viewer [role="status"]').textContent).toBe('Nothing was copied: another program is using the clipboard.')
+    await tell(null)
+    expect(app.one('.value-viewer [role="status"]').textContent).toBe('')
+    app.host.querySelectorAll<HTMLElement>('.value-viewer .dialog-button')[1].click()
+    await settle()
     // Other news is left where it is.
     await app.command('reopenQuery')
     await tell(null)

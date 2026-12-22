@@ -97,6 +97,7 @@ export const SHORTCUTS: Shortcut[] = [
     ['Copy with headers', ['Ctrl+Shift+C'], ['Cmd+Shift+C']],
     ['Select all', ['Ctrl+A'], ['Cmd+A']],
     ['View the whole value of a cell', ['Enter']],
+    ['On the corner of the value viewer: size it', ['Arrow keys']],
     ['Go to the edge of the grid', ['Ctrl+arrow keys'], ['Cmd+arrow keys']],
     ['Go to the first or last column', ['Home', 'End']],
     ['Go to the first or last cell', ['Ctrl+Home', 'Ctrl+End'], ['Cmd+Home', 'Cmd+End']],

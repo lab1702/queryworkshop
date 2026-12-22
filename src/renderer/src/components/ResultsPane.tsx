@@ -277,10 +277,12 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
   // The grids are memoised, so what they call must stay the same from one render to the next.
   const latest = useRef({ tab, onSave, onProblem, onPlace })
   latest.current = { tab, onSave, onProblem, onPlace }
+  const searching = useRef<{ key: string; text: string } | null>(null)
   const view = useCallback((key: string, { row, column }: GridCell) => {
+    const wanted = searching.current?.key === key ? searching.current.text : undefined
     const result = latest.current.tab.results.find((candidate) => candidate.key === key)
     const value = rowStore.get(key)?.[row]?.[column]
-    if (result && value !== undefined) setViewed({ column: result.columns[column], row, value })
+    if (result && value !== undefined) setViewed({ column: result.columns[column], row, value, wanted })
   }, [])
   const save = useCallback((key: string) => {
     const result = latest.current.tab.results.find((candidate) => candidate.key === key)
@@ -372,6 +374,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
   const [finding, setFinding] = useState<{ key: string; asked: FindRequest } | null>(null)
   const [findText, setFindText] = useState(() => findTextOf(tab.id))
   const found = pane === 'results' && finding ? tab.results.find((result) => result.key === finding.key) : undefined
+  searching.current = found ? { key: found.key, text: findText } : null
   /** The grid that shows a result. */
   const gridOf = (key: string): HTMLElement | null => {
     const slots = [...(rootRef.current?.querySelectorAll<HTMLElement>('.result-slot') ?? [])]

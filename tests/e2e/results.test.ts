@@ -727,6 +727,106 @@ describe('the value viewer', () => {
     expect(await page.locator('.doc-tabs [role="tab"]').count()).toBe(tabs)
   })
 
+  const closed = async (): Promise<void> => {
+    await page.keyboard.press('Escape')
+    await dialog().waitFor({ state: 'detached' })
+  }
+  const size = async (): Promise<{ width: number; height: number }> => {
+    const { width, height } = (await dialog().boundingBox())!
+    return { width: Math.round(width), height: Math.round(height) }
+  }
+
+  it('copies the value with the key as with the button, and only a part when a part is selected', async () => {
+    const person = '{"name":"ann","tags":["a","b","c"],"home":{"city":"Oslo"}}'
+    await cell(0, 0).dblclick()
+    await dialog().waitFor()
+    const all = async (): Promise<void> => {
+      await expect.poll(async () => JSON.stringify(JSON.parse((await copied()) ?? 'null'))).toBe(person)
+      await app.evaluate(() => delete (globalThis as { copiedText?: string }).copiedText)
+    }
+    await page.keyboard.press('ControlOrMeta+C')
+    await all()
+    // What is closed is in it too.
+    await dialog().getByRole('button', { name: 'Collapse tags' }).click()
+    await page.keyboard.press('ControlOrMeta+A')
+    await page.keyboard.press('ControlOrMeta+C')
+    await all()
+    // The browser copies a part, as it is drawn: nothing keeps it from that.
+    const kept = await dialog().evaluate((element) => {
+      window.getSelection()!.selectAllChildren(element.querySelector('.value-string')!)
+      return document.activeElement!.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true }))
+    })
+    expect(kept).toBe(true)
+    await closed()
+  })
+
+  it('has room for the name and the row beside a long type', async () => {
+    await run(`select {${Array.from({ length: 30 }, (_, i) => `'field_${i}': ${i}`).join(', ')}} as wide`)
+    await cell(0, 0).dblclick()
+    await dialog().waitFor()
+    const row = dialog().locator('.value-viewer-row')
+    expect(await dialog().evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0)
+    const [box, all] = [(await row.boundingBox())!, (await dialog().boundingBox())!]
+    expect(box.x + box.width).toBeLessThanOrEqual(all.x + all.width)
+    expect(await dialog().locator('.value-viewer-name').innerText()).toBe('wide')
+    expect(await dialog().locator('.value-viewer-type').getAttribute('title')).toContain('"field_29" INTEGER')
+    await closed()
+    await run(sql)
+  })
+
+  it('is sized by its corner, with the pointer and with the keys, and is as large the next time', async () => {
+    await cell(0, 1).dblclick()
+    await dialog().waitFor()
+    const usual = await size()
+    const corner = dialog().getByRole('separator', { name: 'Size of the value viewer' })
+    const at = (await corner.boundingBox())!
+    await page.mouse.move(at.x + 8, at.y + 8)
+    await page.mouse.down()
+    await page.mouse.move(at.x - 42, at.y - 22)
+    await page.mouse.up()
+    // It stays in the middle, so it is smaller by as much on the other side.
+    const near = (value: number, wanted: number): boolean => Math.abs(value - wanted) <= 3
+    await expect.poll(async () => near((await size()).width, usual.width - 100) && near((await size()).height, usual.height - 60)).toBe(true)
+    const dragged = await size()
+    await corner.press('ArrowRight')
+    await expect.poll(async () => near((await size()).width, dragged.width + 40)).toBe(true)
+    const keyed = await size()
+    await closed()
+    await cell(0, 0).dblclick()
+    await dialog().waitFor()
+    await expect.poll(size).toEqual(keyed)
+    await corner.dblclick()
+    await expect.poll(size).toEqual(usual)
+    await closed()
+  })
+
+  it('wraps long lines or not, as it was last asked to, and never those of a plan to begin with', async () => {
+    const wrap = dialog().getByRole('checkbox', { name: 'Wrap' })
+    const goesOn = (): Promise<boolean> => dialog().locator('.value-viewer-body').evaluate((element) => element.scrollWidth > element.clientWidth)
+    await cell(0, 1).dblclick()
+    await dialog().waitFor()
+    expect([await wrap.isChecked(), await goesOn()]).toEqual([true, false])
+    await wrap.uncheck()
+    await expect.poll(goesOn).toBe(true)
+    await closed()
+    await cell(0, 1).dblclick()
+    await dialog().waitFor()
+    expect(await wrap.isChecked()).toBe(false)
+    await wrap.check()
+    await closed()
+    // A tree has nothing to choose.
+    await cell(0, 0).dblclick()
+    await dialog().waitFor()
+    expect(await wrap.count()).toBe(0)
+    await closed()
+    await run('explain select 1')
+    await cell(0, 1).dblclick()
+    await dialog().waitFor()
+    expect(await wrap.isChecked()).toBe(false)
+    await closed()
+    await run(sql)
+  })
+
   it('shows a long list a page at a time', async () => {
     await cell(0, 4).dblclick()
     await dialog().waitFor()

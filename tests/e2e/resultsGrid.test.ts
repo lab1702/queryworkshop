@@ -283,6 +283,34 @@ describe('Find in Results', () => {
       return at.width > 0 && at.left > box.left && at.right < box.right
     })
     expect(inCell).toBe(true)
+    // And so does the viewer, opened from there: in a text, and far into a tree, which is opened as far as there.
+    const viewer = page.locator('dialog.value-viewer')
+    const marked = (): Promise<{ text: string; inView: boolean } | null> =>
+      viewer.evaluate((element) => {
+        const [range] = (CSS.highlights.get('value-found') ?? []) as Iterable<Range>
+        if (!range) return null
+        const [at, body] = [range.getBoundingClientRect(), element.querySelector('.value-viewer-body')!.getBoundingClientRect()]
+        return { text: range.toString(), inView: at.top >= body.top && at.bottom <= body.bottom }
+      })
+    await mark.dblclick()
+    await viewer.waitFor()
+    await expect.poll(marked).toEqual({ text: 'needle5', inView: true })
+    await page.keyboard.press('Escape')
+    await viewer.waitFor({ state: 'detached' })
+    expect(await page.evaluate(() => CSS.highlights.has('value-found'))).toBe(false)
+    await page.keyboard.press('Escape')
+    await bar().waitFor({ state: 'detached' })
+    await run(`select {a: range(500), b: {c: {d: map(['key'], [['x', 'the needle5']])}}} as deep`)
+    await cell(0, 0).click()
+    await page.keyboard.press('ControlOrMeta+F')
+    await page.keyboard.type('needle5')
+    await expect.poll(count, { timeout: 30_000 }).toBe('1 of 1')
+    await cell(0, 0).dblclick()
+    await viewer.waitFor()
+    await expect.poll(marked).toEqual({ text: 'needle5', inView: true })
+    await page.keyboard.press('Escape')
+    await viewer.waitFor({ state: 'detached' })
+    await page.keyboard.press('ControlOrMeta+F')
     await page.keyboard.press('Escape')
     await bar().waitFor({ state: 'detached' })
   })

@@ -353,9 +353,14 @@ differences met first:
 - Double-click a cell (or press Enter) to see its whole value: lists, structs, maps and JSON as a
   tree you can open and close, with the text in them in quotes, long text in full. The items of a
   list are numbered as SQL counts them, from 1, so the one marked 2 is `l[2]`; those of a JSON array
-  count from 0, as in `j->0`. Beside the type is how long a text is, in characters as `length()`
-  counts them, and how many bytes a BLOB has; a text with nothing in it shows as `(empty text)`.
-  Ctrl+A there selects the value and nothing else
+  count from 0, as in `j->0`; the entries of a map have their keys, so the one marked `"k1"` is
+  `m['k1']`. Opened from Find in Results, it marks the first match and scrolls to it. Beside the
+  type is how long a text is, in characters as `length()` counts them, and how many bytes a BLOB
+  has; a text with nothing in it shows as `(empty text)`. Ctrl+A there selects the value and nothing
+  else, and Ctrl+C copies the part of it you selected, or all of it as Copy does. Drag the lower
+  right corner to size the viewer, or press the arrow keys on it; a double click gives it its usual
+  size again. Wrap, below a text, breaks its long lines. Both are kept for the next launch, but a
+  plan in `explain_value` is never wrapped until you say so
 - When a script gives several results, the status bar has the row count of the one whose grid you used
   last beside that of all of them: `Result 2: 7 rows, 260 in all`. Where it is narrow it shows only
   the count of all, and its tooltip has both. Run the script again and the result in the same place
@@ -592,11 +597,11 @@ differences met first:
   height, whatever the size of the window. In a grid, Alt+Right and Alt+Left widen and narrow the
   column of the active cell, and Alt+Enter fits it to its values. Shift+F10 or the Menu key opens
   the right-click menu of the row the keyboard is on in Object Explorer, of the active cell in a
-  grid, of the messages, or of the query tab the keyboard is on, on macOS too. When that row goes, as after Detach,
-  the keyboard moves to the row next to it, or the one it was under.
+  grid, of the messages, or of the query tab the keyboard is on, on macOS too. When that row goes, as
+  after Detach, the keyboard moves to the row next to it, or the one it was under.
 - On macOS the shortcuts above are pressed with Cmd where they say Ctrl (Cmd+O, Cmd+L, Cmd+K Cmd+D
   and so on), and with Option where they say Alt, with these exceptions: Ctrl+Tab and Ctrl+Shift+Tab
-  stay as they are, and so do Ctrl+Shift+M and Ctrl+Space, which is Cmd+I too; Include Actual
+  stay as they are, and so do Ctrl+Shift+M and Ctrl+Space (or Cmd+I in a script); Include Actual
   Execution Plan is Cmd+Shift+M, because Cmd+M minimizes the window; Close Query is Cmd+W; Word Wrap
   has no key; on the query tabs the key labelled delete closes the one that has the keyboard, as
   Delete does; and since a Mac keyboard has no Break key, a query is cancelled from the toolbar or
