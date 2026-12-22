@@ -516,7 +516,8 @@ differences met first:
   five data files you opened or dropped on the window. A data file chosen there is shown in a new
   query window, as Open shows it; a database that was open read-only is opened read-only again
 - Query text is saved as you type and restored on the next launch, whether or not it is in a file; a
-  query that was never saved to a file closes without asking about its text. File > Reopen Closed
+  query that was never saved to a file closes without asking about its text. A save is a step for
+  Undo: after typing on, one Ctrl+Z goes back to what was saved. File > Reopen Closed
   Query (Ctrl+Shift+T) brings back the one closed last, and then those before it, up to 20 of them,
   and all that were closed together with Close Others or Close All, until Query Workshop closes: one
   that was never saved with the text it had, and a script from its file, or with the text it had if

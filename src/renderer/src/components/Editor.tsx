@@ -83,8 +83,11 @@ export interface EditorHandle {
    * edited. `script` is the text they were made in. With null, no error is marked any more.
    */
   markErrors(tabId: string, made: { script: string; errors: PlacedError[] } | null): void
-  /** A tab's text as it is now, and a mark for `markSaved` to say that this is what was saved. */
-  snapshot(tabId: string): { text: string; version: number | null }
+  /**
+   * A tab's text as it is now, and a mark for `markSaved` to say that this is what was saved. With `toSave`, what is
+   * typed from here on is a step of its own for Undo, which then goes back to the text as it was saved.
+   */
+  snapshot(tabId: string, toSave?: boolean): { text: string; version: number | null }
   /** Says the text `snapshot` returned is now what the tab's file holds. */
   markSaved(tabId: string, version: number | null): void
   /**
@@ -597,8 +600,9 @@ export function Editor(props: Props) {
       const now = text.getValue()
       addErrorMarks(text, errorMarks(made.errors, made.script, now))
     },
-    snapshot(tabId) {
+    snapshot(tabId, toSave = false) {
       const model = monaco.editor.getModel(modelUri(tabId))
+      if (toSave) model?.pushStackElement()
       // A tab that has not been shown since the app started has its text only where it is saved.
       return model ? { text: model.getValue(), version: model.getAlternativeVersionId() } : { text: loadSql(tabId), version: null }
     },

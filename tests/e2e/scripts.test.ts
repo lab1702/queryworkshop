@@ -116,6 +116,26 @@ describe('script files', () => {
     expect(readFileSync(file('report.sql'), 'utf8')).toBe('select 1 as one;\nselect 2 as two;')
   })
 
+  it('goes back to the text as it was saved with one Undo of what was typed since', async () => {
+    // Typed in one go before and after the save, without which it would all be one step.
+    await type('')
+    await page.keyboard.type('--abc')
+    await expect.poll(activeTitle).toBe('report.sql*')
+    await page.keyboard.press('ControlOrMeta+S')
+    await expect.poll(activeTitle).toBe('report.sql')
+    await page.keyboard.type('x')
+    await expect.poll(activeTitle).toBe('report.sql*')
+    await page.keyboard.press('ControlOrMeta+Z')
+    await expect.poll(activeTitle).toBe('report.sql')
+    await expect.poll(editorText).toMatch(/select 2 as two;--abc$/)
+    // The next goes back to the save before that, which is as the next test knows the file.
+    await page.keyboard.press('ControlOrMeta+Z')
+    await expect.poll(activeTitle).toBe('report.sql*')
+    await page.keyboard.press('ControlOrMeta+S')
+    await expect.poll(activeTitle).toBe('report.sql')
+    expect(readFileSync(file('report.sql'), 'utf8')).toBe('select 1 as one;\nselect 2 as two;')
+  })
+
   it('saves under a new name with Ctrl+Shift+S and carries on in that file', async () => {
     await pick(file('copy.sql'))
     await page.keyboard.press('ControlOrMeta+Shift+S')

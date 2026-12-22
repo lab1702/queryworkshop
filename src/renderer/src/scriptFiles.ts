@@ -99,7 +99,7 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
       const editor = page.editor()
       if (!editor) return false
       // What is written is the text as it is now; typing while the file is being written stays unsaved.
-      const { text: shown, version } = editor.snapshot(tabId)
+      const { text: shown, version } = editor.snapshot(tabId, true)
       // With the line endings the file came in, where the editor could not hold them.
       const text = savedText(shown, file.cr === true)
       // The window's text is kept as it is now, and the save is noted as under way, before the
