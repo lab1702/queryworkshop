@@ -19,6 +19,8 @@ interface Props {
   /** The places in the script that the text names after a "LINE", each of which `onPlace` goes to. */
   places?: ScriptPlace[]
   onPlace?(place: ScriptPlace): void
+  /** Opens the query the text offers in a query window of its own. Left out where it offers none. */
+  onOpenQuery?(): void
   onClose(): void
   /** Called as it closes when what had the keyboard before has gone meanwhile. */
   onKeyboardLost?(): void
@@ -29,7 +31,7 @@ interface Props {
  * for (`at`), and to be read, selected and copied. A modal dialog, so that Escape closes it, and the keyboard goes
  * back by itself to where it was.
  */
-export function NoticeDetail({ text, at, places = [], onPlace, onClose, onKeyboardLost }: Props) {
+export function NoticeDetail({ text, at, places = [], onPlace, onOpenQuery, onClose, onKeyboardLost }: Props) {
   const ref = useRef<HTMLDialogElement>(null)
   const bodyRef = useRef<HTMLPreElement>(null)
   /** Whether the mouse went down beside the dialog: text selected out of it and let go of there does not close it. */
@@ -91,6 +93,18 @@ export function NoticeDetail({ text, at, places = [], onPlace, onClose, onKeyboa
         )}
       </pre>
       <div className="notice-detail-foot">
+        {onOpenQuery && (
+          <button
+            className="dialog-button"
+            onClick={() => {
+              // First, as for a place in the script: the new query window then takes the keyboard.
+              ref.current?.close()
+              onOpenQuery()
+            }}
+          >
+            Open in New Query
+          </button>
+        )}
         <button className="dialog-button" onClick={() => window.queryWorkshop.copyText(text)}>Copy</button>
         <button className="dialog-button" onClick={() => ref.current?.close()}>Close</button>
       </div>

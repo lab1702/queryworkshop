@@ -183,6 +183,8 @@ export interface Notice {
    * query window it is of: the notice can still be there once another window is in front.
    */
   places?: { tabId: string; script: string; at: ScriptPlace[] }
+  /** Statements to try, which the whole of the notice offers to open in a query window. They are in the detail too. */
+  query?: string
   error: boolean
   /**
    * Set for news that also warns, as of a file that was saved but does not hold all of a result:

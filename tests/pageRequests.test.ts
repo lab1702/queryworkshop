@@ -111,6 +111,14 @@ describe('the New Database dialog', () => {
   })
 })
 
+describe('the Open Database dialog', () => {
+  it('gives the real path of a data file, which is opened as Open opens it', async () => {
+    writeFileSync(join(real, 'people.csv'), 'a')
+    dialogs.picked = [join(link, 'people.csv')]
+    expect(await ask('dialog:database', 'open')).toBe(join(real, 'people.csv'))
+  })
+})
+
 describe('the dialog of Save to Database File', () => {
   it('is called after the database, and says of a file that is there how to go on', async () => {
     const path = join(real, 'my shop.duckdb')

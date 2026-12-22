@@ -90,11 +90,11 @@ export function nameWithoutKind(path: string): string {
   return whole.slice(0, whole.lastIndexOf('.'))
 }
 
-/** How the rows of a data file are read in a query, or null if the file is not a data file. */
-function readerCall(path: string): string | null {
+/** How the rows of a data file are read in a query, with `options` after its path, or null if the file is not a data file. */
+function readerCall(path: string, options = ''): string | null {
   const kind = fileKind(path)
   if (kind === null || kind === 'database' || kind === 'sql') return null
-  return `${READERS[kind]}('${literalPattern(path).replaceAll("'", "''")}')`
+  return `${READERS[kind]}('${literalPattern(path).replaceAll("'", "''")}'${options})`
 }
 
 /** Whether a file is one whose rows are shown by a query, going by its name. */
@@ -105,6 +105,29 @@ export function previewStatement(path: string): string | null {
   const rows = readerCall(path)
   // On a line of its own, where the end of a long path does not put the limit out of sight.
   return rows === null ? null : `SELECT * FROM ${rows}\nLIMIT ${PREVIEW_ROWS};`
+}
+
+/** The same for a CSV file whose rows do not all have the same number of values: the short ones get NULL for the rest. */
+export const paddedStatement = (path: string): string => `SELECT * FROM ${readerCall(path, ', null_padding = true')}\nLIMIT ${PREVIEW_ROWS};`
+
+/** What can separate the columns of a CSV file. */
+const SEPARATORS = [',', ';', '\t', '|']
+
+/**
+ * Whether the preview of a CSV file has whole lines for its values. Where rows have more values than others, DuckDB
+ * takes the file for one with a single column, whose name is all of the first line. A column can have commas in it
+ * that are no separators, as one of texts or one in quotes: then most rows have none, or all have as many, which is
+ * known only where the preview has all of the file.
+ */
+export function oneColumnOnly(columns: string[], rows: unknown[][]): boolean {
+  if (columns.length !== 1) return false
+  return SEPARATORS.some((separator) => {
+    const count = (value: unknown): number => (typeof value === 'string' ? value.split(separator).length - 1 : 0)
+    const inName = count(columns[0])
+    const inRows = rows.map(([value]) => count(value))
+    if (inName === 0 || inRows.filter((times) => times > 0).length * 2 <= rows.length) return false
+    return rows.length >= PREVIEW_ROWS || inRows.some((times) => times !== inName)
+  })
 }
 
 /** What would end a line comment, or a line in the editor. A file name may hold anything, even a line break. */
@@ -181,8 +204,18 @@ export function databaseFileName(name: string): string {
   return `${/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)|^\.|^$/i.test(legal) ? '_' : ''}${Array.from(legal).slice(0, 100).join('')}.duckdb`
 }
 
-/** A statement to try on a file Query Workshop does not open, going by its name: most are text of some kind. */
-export function otherWayToRead(path: string): string {
+/** Why DuckDB cannot read a file either, and what to do about it, for the workbooks it has no reader for; null for any other file. */
+export function whyNotRead(path: string): string | null {
+  if (/\.xls$/i.test(path)) return 'Excel 97-2003 workbooks cannot be read. Save it as .xlsx or .csv.'
+  return /\.(?:xlsb|ods)$/i.test(path) ? 'Workbooks of this kind cannot be read. Save it as .xlsx or .csv.' : null
+}
+
+/**
+ * A statement to try on a file Query Workshop does not open, going by its name: most are text of some kind. Null for
+ * one that no statement reads, as `whyNotRead` says.
+ */
+export function otherWayToRead(path: string): string | null {
+  if (whyNotRead(path) !== null) return null
   const quoted = `'${literalPattern(path).replaceAll("'", "''")}'`
   if (/\.xlsx$/i.test(path)) return `SELECT * FROM read_xlsx(${quoted});`
   if (/\.sqlite3?$/i.test(path)) return `ATTACH '${path.replaceAll("'", "''")}' (TYPE sqlite);`

@@ -127,3 +127,10 @@ it('the filter of Object Explorer takes what is typed and pasted after Keyboard 
   await expect.poll(() => filter.inputValue()).toBe('nothing')
   await filter.fill('')
 })
+
+it('the clipboard works in the query window that Open in New Query opens', async () => {
+  await openNotice()
+  await dialog().getByRole('button', { name: 'Open in New Query', exact: true }).click()
+  await expect.poll(editorText).toMatch(/^SELECT \* FROM read_csv\('.*app\.log'\);$/)
+  await editsWithTheClipboard()
+})

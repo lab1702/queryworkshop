@@ -23,6 +23,8 @@ export function recentFiles(): RecentFile[] {
           // A data file is read as its name says, so one whose name does not say it could not be shown.
           (entry.kind === 'sql' || entry.kind === 'database' || (entry.kind === 'data' && isDataFile(entry.path)))
       )
+      // One picked in Open Database was once attached and listed as a database, which it is not.
+      .map((entry): RecentFile => (entry.kind === 'database' && isDataFile(entry.path) ? { path: entry.path, kind: 'data' } : entry))
       .map(({ path, kind, readOnly }) => (kind === 'database' && readOnly === true ? { path, kind, readOnly } : { path, kind }))
     return mostRecent(known)
   } catch {

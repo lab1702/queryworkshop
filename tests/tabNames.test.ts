@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import { gapAt, movedTo } from '../src/renderer/src/tabDrag'
 import { firstSqlLine, tellingFolders } from '../src/renderer/src/tabNames'
-import { fileKind, nameWithoutKind, otherWayToRead, previewName, previewScript, scriptFileName } from '../src/shared/files'
+import { fileKind, nameWithoutKind, otherWayToRead, previewName, previewScript, scriptFileName, whyNotRead } from '../src/shared/files'
 
 const on = (id: string, path: string) => ({ id, title: path.replace(/^.*[\\/]/, ''), file: { path, encoding: 'utf8' as const } })
 const folders = (...tabs: Parameters<typeof tellingFolders>[0]): Record<string, string> => Object.fromEntries(tellingFolders(tabs))
@@ -83,6 +83,12 @@ it('a file of another kind gets a statement to try, by its name', () => {
   expect(otherWayToRead("/x/it's.log")).toBe("SELECT * FROM read_csv('/x/it''s.log');")
   expect(otherWayToRead('C:\\x\\Book.XLSX')).toBe("SELECT * FROM read_xlsx('C:\\x\\Book.XLSX');")
   expect(otherWayToRead('/x/shop.sqlite')).toBe("ATTACH '/x/shop.sqlite' (TYPE sqlite);")
+})
+
+it('a workbook that DuckDB cannot read gets no statement, but what to save it as', () => {
+  expect([otherWayToRead('/x/old.xls'), whyNotRead('/x/old.xls')]).toEqual([null, 'Excel 97-2003 workbooks cannot be read. Save it as .xlsx or .csv.'])
+  expect([otherWayToRead('/x/Sheet.ODS'), whyNotRead('/x/Sheet.ODS')]).toEqual([null, 'Workbooks of this kind cannot be read. Save it as .xlsx or .csv.'])
+  expect(whyNotRead('/x/book.xlsx')).toBeNull()
 })
 
 describe('a tab that is dragged', () => {

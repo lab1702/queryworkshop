@@ -2,7 +2,7 @@
 import { stat } from 'node:fs/promises'
 import { basename, dirname, parse } from 'node:path'
 import type { Dialog } from 'electron'
-import { OPENABLE_EXTENSIONS, databaseFileName } from '../shared/files'
+import { OPENABLE_EXTENSIONS, databaseFileName, isDataFile } from '../shared/files'
 import { quotedName, sameName } from '../shared/names'
 import type { CloseAnswer, FileStamp, TextFile, WriteOutcome } from '../shared/protocol'
 import { notAllowed } from './fromPage'
@@ -64,7 +64,10 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
       properties: ['openFile'],
       filters: DATABASE_FILTERS
     })
-    return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]
+    if (result.canceled || result.filePaths.length === 0) return null
+    const [path] = result.filePaths
+    // A data file is opened as Open opens it, by its real name. A database gets that from DuckDB.
+    return isDataFile(path) ? realPath(path) : path
   })
 
   page.answer<string | null>('dialog:memoryFile', none, async (window, name) => {

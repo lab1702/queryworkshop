@@ -1,16 +1,18 @@
-import { fileKind, fileName, isDataFile, otherWayToRead, previewName, previewScript } from '../../shared/files'
+import { fileKind, fileName, isDataFile, oneColumnOnly, previewName, previewScript } from '../../shared/files'
 import { sameName } from '../../shared/names'
 import { recentAttachMode } from './databaseOpening'
 import type { Databases } from './databases'
 import { dialogOpen, dialogsClosed } from './dialogs'
 import type { Page } from './page'
 import { forgetRecent, noteRecent, recentKind, recentReadOnly } from './recent'
-import type { QueryRuns } from './runs'
+import type { QueryRuns, ShownResult } from './runs'
 import type { ScriptFiles } from './scriptFiles'
 import type { Notice } from './state/model'
-import { STORAGE_FULL, combinedNotice, noticesInTurns } from './state/notices'
+import { STORAGE_FULL, combinedNotice, noticesInTurns, oneColumnNotice, unknownFilesNotice } from './state/notices'
 import { tabOnFile } from './state/storage'
 import { inTurns } from './turns'
+
+export type FileOpening = ReturnType<typeof fileOpening>
 
 /** Opening files of any kind: those dropped on the window or picked, and those the app is given. */
 export function fileOpening(
@@ -40,8 +42,15 @@ export function fileOpening(
     // The preview needs no particular database, so one that is not attached must not stop it.
     const usable = active !== undefined && current.catalog.some((entry) => sameName(entry.name, active))
     const database = attached ?? (usable ? active : current.engine.database || 'memory')
-    for (const path of paths.filter(isDataFile)) noteRecent(path, 'data')
-    return openQueryWindow(sql, database, true, undefined, previewName(paths))
+    const shown = paths.filter(isDataFile)
+    for (const path of shown) noteRecent(path, 'data')
+    // A run that failed says what is wrong with the file itself. The results are in the order of the files.
+    const ended = (status: string, _tabId: string, results: ShownResult[]): void => {
+      if (status !== 'ok') return
+      const unsplit = shown.filter((path, index) => fileKind(path) === 'csv' && results[index] && oneColumnOnly(results[index].columns, results[index].rows))
+      if (unsplit.length > 0) dispatch({ type: 'notice', notice: oneColumnNotice(unsplit), yields: true })
+    }
+    return openQueryWindow(sql, database, true, ended, previewName(paths))
   }
 
   /**
@@ -76,14 +85,7 @@ export function fileOpening(
     if (!(await preview(paths, attached))) notices.push(STORAGE_FULL)
 
     const unknown = paths.filter((path) => fileKind(path) === null)
-    if (unknown.length > 0) {
-      const names = unknown.map(fileName)
-      const kinds =
-        'Query Workshop opens SQL, CSV, TSV, TXT, JSON, Parquet and DuckDB database files. Click here for a query to try.'
-      const text =
-        names.length === 1 ? `Cannot open "${names[0]}": ${kinds}` : `Cannot open ${names.length} of the files: ${kinds}`
-      notices.push({ text, detail: unknown.map((path) => `${path}\nTry in a query window: ${otherWayToRead(path)}`).join('\n\n'), error: true })
-    }
+    if (unknown.length > 0) notices.push(unknownFilesNotice(unknown))
 
     notices.push(...scriptNotices)
 
@@ -130,5 +132,12 @@ export function fileOpening(
     void turn.then(openNotices.end, () => openNotices.end(null))
   }
 
-  return { openFiles, openRecent }
+  /** Puts the query that a notice offers in a new query window, where it waits to be read, as New Query would open one. */
+  const openOffered = (sql: string): void => {
+    const { tabs, activeId } = state()
+    const database = switches.chosen(activeId) ?? tabs.find(({ id }) => id === activeId)?.database
+    if (!openQueryWindow(`${sql}\n`, database, false)) dispatch({ type: 'notice', notice: STORAGE_FULL })
+  }
+
+  return { openFiles, openRecent, openOffered }
 }

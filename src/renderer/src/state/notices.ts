@@ -1,4 +1,4 @@
-import { fileName } from '../../../shared/files'
+import { fileName, otherWayToRead, paddedStatement, whyNotRead } from '../../../shared/files'
 import type { FormatOutcome } from '../components/Editor'
 import type { Notice } from './model'
 
@@ -76,6 +76,42 @@ export function savedMemoryNotice({ name, path, left, open }: { name: string; pa
 }
 
 /**
+ * What is said of dropped or chosen files of kinds Query Workshop does not open, with a query to try for those that
+ * DuckDB may be able to read.
+ */
+export function unknownFilesNotice(paths: string[]): Notice {
+  const files = paths.map((path) => ({ path, why: whyNotRead(path), query: otherWayToRead(path) }))
+  const queries = files.flatMap(({ query }) => query ?? [])
+  const opens = 'Query Workshop opens SQL, CSV, TSV, TXT, JSON, Parquet and DuckDB database files.'
+  const said = files.map(({ path, why, query }) => `${path}\n${query === null ? why : `Try in a query window: ${query}`}`)
+  return {
+    text: files.length === 1 ? `Cannot open "${fileName(paths[0])}": ${files[0].why ?? opens}` : `Cannot open ${files.length} of the files: ${opens}`,
+    detail: said.join('\n\n'),
+    ...(queries.length > 0 ? { query: queries.join('\n\n') } : {}),
+    error: true
+  }
+}
+
+/**
+ * What is said of the CSV files whose preview has one column for all that is in a line, as `oneColumnOnly` tells. No
+ * problem, as the rows are there, but it stays: nobody would look for why in what a run that succeeded says.
+ */
+export function oneColumnNotice(paths: string[]): Notice {
+  const [what, whose] =
+    paths.length === 1 ? [`"${fileName(paths[0])}" was read as one column`, 'its'] : [`${paths.length} of the files were read as one column each`, 'their']
+  return {
+    text: `${what}: ${whose} rows differ in length.`,
+    detail:
+      `${paths.join('\n')}\n\nSome rows have more values than others, so DuckDB did not split them. ` +
+      'With null_padding = true in read_csv, it does, and fills the short ones with NULL. ' +
+      'With ignore_errors = true instead, it leaves out those that do not fit.',
+    query: paths.map(paddedStatement).join('\n\n'),
+    error: false,
+    stays: true
+  }
+}
+
+/**
  * What to show of several notices that came of one request: the problems if
  * there are any, and otherwise the last thing said. More than one problem is
  * told as the first, with the rest in the detail.
@@ -85,7 +121,13 @@ export function combinedNotice(notices: Notice[]): Notice | null {
   const shown = problems.length > 0 ? problems : notices.slice(-1)
   if (shown.length <= 1) return shown[0] ?? null
   const detail = shown.map((notice) => notice.detail ?? notice.text).join('\n\n')
-  return { text: `${shown[0].text} (and ${shown.length - 1} more)`, detail, error: true }
+  const queries = shown.flatMap(({ query }) => query ?? [])
+  return {
+    text: `${shown[0].text} (and ${shown.length - 1} more)`,
+    detail,
+    ...(queries.length > 0 ? { query: queries.join('\n\n') } : {}),
+    error: true
+  }
 }
 
 /**

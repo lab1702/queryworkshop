@@ -32,11 +32,12 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - Open Database, Open Database Read-Only and New Database, from the File menu or by right-clicking
   in Object Explorer; several files can be open side by side. Open Database Read-Only on a file that
   is open read-write already reopens it read-only, or says why it could not. New Database does not
-  take the name of a file that is already there. A database you open puts the query window you
-  opened it from in it, also when you have gone to another window while the file was opening, unless
-  you chose another database for that window meanwhile, in its dropdown or with a USE, or it is
-  running a query when the file is open. Of several files opened together, the window ends in the
-  last one that opens
+  take the name of a file that is already there. A data file you choose in Open Database, such as a
+  CSV file, is shown in a new query window as Open shows it. A database you open puts the query
+  window you opened it from in it, also when you have gone to another window while the file was
+  opening, unless you chose another database for that window meanwhile, in its dropdown or with a
+  USE, or it is running a query when the file is open. Of several files opened together, the window
+  ends in the last one that opens
 - A database dropdown per query window, as in SSMS; `USE` in a script moves it too. A new query
   window, and one for a script you open, starts in the database of the window you were in
 - Right-click a database to reopen it read-only or read-write, or to detach it, which releases the
@@ -471,21 +472,26 @@ differences met first:
   file. Under it is a `CREATE TABLE ... AS` for all of its rows, as a comment: select it from
   `CREATE` on and press F5 to keep the file as a table. The window is named after the file but is
   not on it: Save asks for the name of a `.sql` file. `.txt` and `.tab` files are read as CSV, and
-  DuckDB finds out what separates their columns. For a file of another kind, click what the status
-  bar says for a query to try. Line-delimited JSON (`.jsonl`, `.ndjson`) and `.parq` count too, and
-  so do CSV, TSV and JSON files compressed with gzip or zstd (`.csv.gz`, `.json.zst`)
-- `.sql` and database files given on the command line, or through "Open with", are opened, also when
-  Query Workshop is already running. A database opened this way, or with a double-click, is opened
-  read-write, even if it was open read-only last time. If it is open read-only already, as it is
-  when it was still open read-only when Query Workshop last closed, it is reopened read-write, and
-  the status bar says so. This does not happen if you opened it read-only, or made it so, since
-  Query Workshop started, other than with an ATTACH in a script. The installers register Query
-  Workshop for `.duckdb` and `.ddb` databases: on Windows the installer makes it the default app for
-  them, and on macOS and Linux it is offered under "Open with" for them and for `.sql` scripts too.
-  On Windows it is not registered for `.sql`, so that it does not take over the app those scripts
-  open in. It is not registered for `.db`, which many other programs use. On Linux, `.duckdb` files
-  are offered to it only where the tool that integrates the AppImage installs the file type it
-  carries
+  DuckDB finds out what separates their columns. Where the rows of a CSV file do not all have the
+  same number of values, DuckDB may read all of it as one column: the status bar then says so, and a
+  click there has a query that splits it, with `null_padding = true`. For a file of another kind,
+  click what the status bar says for a query to try. Open in New Query puts it in a query window,
+  where you can read it before you run it. Old Excel workbooks (`.xls`) cannot be read: save them as
+  `.xlsx` or `.csv`. Line-delimited JSON (`.jsonl`, `.ndjson`) and `.parq` count too, and so do CSV,
+  TSV and JSON files compressed with gzip or zstd (`.csv.gz`, `.json.zst`)
+- `.sql`, data and database files given on the command line, or through "Open with", are opened,
+  also when Query Workshop is already running; the rows of a data file are shown as when you drop it
+  on the window. A database opened this way, or with a double-click, is opened read-write, even if
+  it was open read-only last time. If it is open read-only already, as it is when it was still open
+  read-only when Query Workshop last closed, it is reopened read-write, and the status bar says so.
+  This does not happen if you opened it read-only, or made it so, since Query Workshop started,
+  other than with an ATTACH in a script. The installers register Query Workshop for `.duckdb` and
+  `.ddb` databases: on Windows the installer makes it the default app for them, and on macOS and
+  Linux it is offered under "Open with" for them and for `.sql` scripts too. On Windows it is not
+  registered for `.sql`, so that it does not take over the app those scripts open in. It is not
+  registered for `.db`, which many other programs use, nor for data files, but you can choose it for
+  those yourself. On Linux, `.duckdb` files are offered to it only where the tool that integrates
+  the AppImage installs the file type it carries
 
 ## The window and the keyboard
 

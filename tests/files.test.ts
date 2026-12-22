@@ -12,6 +12,8 @@ import {
   fileKind,
   fileName,
   lineEnding,
+  oneColumnOnly,
+  paddedStatement,
   previewScript,
   previewStatement,
   savedText,
@@ -122,6 +124,33 @@ describe('preview queries against real files', () => {
     const create = /^-- (CREATE TABLE .*)$/m.exec(script)![1]
     expect((await run(create)).at(-1)).toMatchObject({ type: 'runEnd', status: 'ok' })
     expect(rows(await run('select count(*), min(name) from "big orders"'))).toEqual([['1200', 'n0']])
+  })
+
+  it('tells a file with rows of different lengths, which DuckDB does not split, and has a query that does', async () => {
+    const columns = (events: RunEvent[]): string[][] =>
+      events.flatMap((event) => (event.type === 'resultStart' ? [event.columns.map(({ name }) => name)] : []))
+    /** Whether the preview of a file with this text is told to be of one column only. */
+    const told = async (name: string, text: string): Promise<boolean> => {
+      writeFileSync(join(dir, name), text)
+      const events = await run(previewScript([join(dir, name)]))
+      return oneColumnOnly(columns(events)[0], rows(events))
+    }
+    for (const [name, separator] of [['comma.csv', ','], ['semicolon.csv', ';'], ['tab.tsv', '\t'], ['bar.txt', '|']]) {
+      const lines = ['id,name,city', '1,Ann,Oslo', '2,Bob,Rome,extra', '3,Cy,Paris']
+      expect(await told(name, lines.join('\n').replaceAll(',', separator))).toBe(true)
+      const events = await run(paddedStatement(join(dir, name)))
+      expect(columns(events)[0].slice(0, 3)).toEqual(['id', 'name', 'city'])
+      expect(rows(events)).toHaveLength(3)
+    }
+    expect(await told('short.csv', 'id,name,city\n1,Ann,Oslo\n2,Bob\n3,Cy,Paris\n')).toBe(true)
+    // The row in the way can be one the preview does not have.
+    const many = Array.from({ length: 1500 }, (_each, at) => (at === 1200 ? '1200,x,y' : `${at},n${at}`)).join('\n')
+    expect(await told('late.csv', `id,name\n${many}\n`)).toBe(true)
+
+    expect(await told('even.csv', 'id,name\n1,Ann\n2,Bob\n')).toBe(false)
+    expect(await told('one.csv', 'name\nAnn\nBob\n')).toBe(false)
+    expect(await told('quoted.csv', '"Name, first"\n"Ann, x"\n"Bob, y"\n')).toBe(false)
+    expect(await told('text.txt', 'Hello, world\nThis is a text, with commas, here\nAnd none here\n')).toBe(false)
   })
 
   it('reads the dropped file itself when its name looks like a pattern matching another file', async () => {

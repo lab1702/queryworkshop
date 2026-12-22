@@ -42,7 +42,8 @@ export type Action =
   | { type: 'runStarted'; tabId: string; runId: string; now: number; planOnly?: boolean; actualPlans?: boolean; script?: string }
   | { type: 'setPane'; tabId: string; pane: ResultPane }
   | { type: 'toggleResults' }
-  | { type: 'notice'; notice: Notice | null }
+  /** With `yields`, only where the status bar has no problem or warning to say. */
+  | { type: 'notice'; notice: Notice | null; yields?: true }
   | { type: 'tabMovesFocus'; on: boolean }
 
 /**
@@ -89,7 +90,8 @@ function besideProblem(shown: Notice | null, news: Notice | null): Notice | null
   if (!news?.onReturn || !problem?.error || problem.text === news.text) return news
   const detail = [problem.detail ?? problem.text, news.detail ?? news.text].join('\n\n')
   const places = problem.places ? { places: problem.places } : {}
-  return { text: `${problem.text} ${news.text}`, detail, ...places, error: true, onReturn: true, besides: problem }
+  const query = problem.query === undefined ? {} : { query: problem.query }
+  return { text: `${problem.text} ${news.text}`, detail, ...places, ...query, error: true, onReturn: true, besides: problem }
 }
 
 /** The state once the window in front has been seen, and how its last run ended with it. */
@@ -436,6 +438,7 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'toggleResults':
       return { ...state, resultsVisible: !state.resultsVisible }
     case 'notice':
+      if (action.yields && (state.notice?.error || state.notice?.stays)) return state
       return { ...state, notice: besideProblem(state.notice, action.notice) }
     case 'tabMovesFocus':
       return {

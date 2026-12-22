@@ -96,7 +96,7 @@ export function App() {
     const startingTabIds = new Set(state.tabs.map((tab) => tab.id))
     const closing = windowClosing(page, { closed, startingTabIds, runs, databases, scripts })
     const files = fileOpening(page, databases, runs, scripts)
-    const actions = databaseActions(page, databases, runs)
+    const actions = databaseActions(page, databases, runs, files)
     const exports = resultExports(page)
     const resultsPart = (): Element | null => resultsRef.current
     const commands = pageCommands(page, {
@@ -406,6 +406,7 @@ export function App() {
             tabMovesFocus={state.tabMovesFocus}
             waitingFor={waitingTabs.has(activeTab.id) ? switching.get(activeTab.id) : undefined}
             onKeyboardLost={() => editorRef.current?.focus()}
+            onOpenQuery={files.openOffered}
             isOpen={(id) => state.tabs.some((tab) => tab.id === id)}
             onPlace={(place, script, id) => {
               // At once, so that the editor has the text of that window when it goes there.
