@@ -787,6 +787,78 @@ button {
   border-bottom: 1px solid var(--border);
 }
 
+/* The tabs, and at the right Find in Results while it is open, or below them where there is no room for it. */
+.pane-head {
+  display: flex;
+  flex-wrap: wrap;
+  flex: none;
+  background: var(--chrome);
+}
+
+.pane-head .pane-tabs {
+  flex: 1 0 auto;
+}
+
+.find-bar {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.find-bar input {
+  flex: 0 1 180px;
+  width: 180px;
+  min-width: 60px;
+  height: 20px;
+  padding: 0 6px;
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.find-bar input::placeholder {
+  color: var(--text-dim);
+  opacity: 1;
+}
+
+.find-bar input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.find-bar .icon-button {
+  flex: none;
+  color: var(--glyph);
+}
+
+.find-count {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 70px;
+  padding: 0 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Only read out: the cell itself is marked in the grid. */
+.find-where {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
 .pane-tab {
   padding: 0 12px;
   background: transparent;
@@ -1256,6 +1328,11 @@ button {
 }
 
 .grid:focus .grid-cell.is-focus {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+/* The match found, while the keyboard is in the box of Find in Results. */
+.result-slot.is-searched .grid .grid-cell.is-focus {
   box-shadow: inset 0 0 0 2px var(--accent);
 }
 
@@ -1875,7 +1952,8 @@ button {
   }
 
   .grid-cell.is-focus,
-  .grid:focus .grid-cell.is-focus {
+  .grid:focus .grid-cell.is-focus,
+  .result-slot.is-searched .grid .grid-cell.is-focus {
     box-shadow: none;
     outline: 2px solid CanvasText;
     outline-offset: -2px;

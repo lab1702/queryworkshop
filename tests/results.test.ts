@@ -159,7 +159,7 @@ describe('export', () => {
     expect(formatOf('a.tab')).toBe('tsv')
     expect(formatOf('C:\\out\\a.Parquet')).toBe('parquet')
     expect(formatOf('/some.dir/noextension')).toBe('csv')
-    expect(formatOf('a.xlsx')).toBe('csv')
+    expect(formatOf('a.dat')).toBe('csv')
     expect(formatOf('a.jsonl')).toBe('ndjson')
     expect(formatOf('C:\\out\\a.NDJSON')).toBe('ndjson')
   })
@@ -430,6 +430,13 @@ describe('numbers and JSON inside nested values', () => {
 })
 
 describe('formatOf and compressed or other names', () => {
+  it('refuses the name of an Excel workbook, and says what to save as for Excel', () => {
+    for (const name of ['out.xlsx', 'out.xls', 'C:\\out\\a.XLSX']) {
+      expect(() => formatOf(name)).toThrow(/does not write Excel workbooks\. .*\.csv, which Excel opens/)
+    }
+    expect(formatOf('/old.xlsx/out.csv')).toBe('csv')
+  })
+
   it('saves a .parq file as Parquet, as one dropped on the window is read', () => {
     expect(formatOf('/out/a.parq')).toBe('parquet')
     expect(formatOf('C:\\out\\a.PARQ')).toBe('parquet')

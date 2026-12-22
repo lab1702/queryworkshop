@@ -154,7 +154,7 @@ function localPath(address: string): string | null {
  * `results.parquet.csv`. Asked for by name, Parquet is refused with the reason.
  * So are `.gz` and `.zst`, which are here for the same cause: not on the list,
  * `results.csv.gz` would become `results.csv.gz.csv` and be saved, uncompressed,
- * under a name that does not say what it is.
+ * under a name that does not say what it is. And so are `.xlsx` and `.xls`.
  */
 export const RESULT_FILTERS: { name: string; extensions: string[] }[] = [
   { name: 'CSV (comma-separated)', extensions: ['csv'] },
@@ -162,7 +162,8 @@ export const RESULT_FILTERS: { name: string; extensions: string[] }[] = [
   { name: 'JSON', extensions: ['json'] },
   { name: 'JSON Lines (one row per line)', extensions: ['jsonl', 'ndjson'] },
   { name: 'Parquet', extensions: ['parquet', 'parq'] },
-  { name: 'Compressed (not written)', extensions: ['gz', 'zst'] }
+  { name: 'Compressed (not written)', extensions: ['gz', 'zst'] },
+  { name: 'Excel workbook (not written)', extensions: ['xlsx', 'xls'] }
 ]
 
 /**

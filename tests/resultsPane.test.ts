@@ -4,7 +4,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ResultsPane, regainedFocus, scrollOwner, tabTarget } from '../src/renderer/src/components/ResultsPane'
+import { ResultsPane, regainedFocus, scrollOwner, stackedHeights, tabTarget } from '../src/renderer/src/components/ResultsPane'
 import { gridViews } from '../src/renderer/src/state/rows'
 import { initialState } from '../src/renderer/src/state/storage'
 import type { QueryTab } from '../src/renderer/src/state/model'
@@ -76,6 +76,37 @@ describe('the tabs of the results pane', () => {
       expect(panel).toContain('results-body')
       expect(panel).not.toContain('tabindex')
     }
+  })
+})
+
+describe('the heights of several grids', () => {
+  const of = (...rowCounts: number[]) => rowCounts.map((rowCount) => ({ rowCount, truncated: false }))
+  const sum = (heights: number[]): number => heights.reduce((all, height) => all + height, 0)
+
+  it('give a small result all it needs and the large one the rest, whichever comes first', () => {
+    const [large, small] = stackedHeights(of(1000, 1), 276)
+    expect(small).toBe(64)
+    expect(large).toBe(276 - 64)
+    expect(stackedHeights(of(1, 1000), 276)).toEqual([small, large])
+  })
+
+  it('share the room among large ones, and leave some over when none needs it', () => {
+    expect(stackedHeights(of(1000, 1000), 276)).toEqual([138, 138])
+    expect(stackedHeights(of(1, 2), 1000)).toEqual([64, 86])
+    // One in between has all it needs only when that is no more than its share.
+    expect(stackedHeights(of(1000, 8, 1), 400)).toEqual([168, 168, 64])
+  })
+
+  it('show the header and some rows of each of three, and scroll where there is no room for that', () => {
+    for (const height of stackedHeights(of(1000, 1000, 1000), 276)) expect(height).toBeGreaterThanOrEqual(90)
+    expect(sum(stackedHeights(of(1000, 1000, 1000), 276))).toBeLessThanOrEqual(276)
+    expect(stackedHeights(of(1000, 1000, 1), 36)).toEqual([90, 90, 64])
+    // The line that says a result was cut off is in its slot too.
+    expect(stackedHeights([{ rowCount: 1000, truncated: true }, ...of(1000)], 0)).toEqual([115, 90])
+  })
+
+  it('keep more for each of many, where the pane scrolls anyway', () => {
+    expect(stackedHeights(of(1000, 1000, 1000, 1), 276)).toEqual([260, 260, 260, 64])
   })
 })
 

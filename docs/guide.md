@@ -150,8 +150,10 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - F5 or Ctrl+E runs the selection, or the whole script when nothing is selected. In Object Explorer
   F5 refreshes that instead. Running or
   cancelling from the toolbar leaves the keyboard in the editor
-- Multi-statement scripts with one grid per result set, which share the height of the pane; `GO` is
-  accepted as a batch separator. The `LINE` of an error is the line of the script, whichever batch
+- Multi-statement scripts with one grid per result set, which share the height of the pane: a small
+  result has the height its rows need and a large one the rest. Two or three all show at least their
+  header and a few rows; of more than three each has a height to work in, and the pane scrolls. `GO`
+  is accepted as a batch separator. The `LINE` of an error is the line of the script, whichever batch
   or statement it is in and also when only a selection is run. Click it, or double-click the error,
   to put the cursor at the place, which is still found when you have edited lines above it. An error
   DuckDB gives no line for, such as a duplicate key, names the line its statement starts at, in a
@@ -184,6 +186,18 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   it is in the selection already. With nothing selected nothing is copied, and the status bar says
   so. A NUL character is copied as `␀`, since on Windows a paste would stop at it. Edit > Select All
   selects all of what has the keyboard: the cells of a grid, the script in the editor, the messages
+- A column starts as wide as its name and first values need, and grows, up to 60 characters, when
+  longer values arrive or are scrolled into view. Rest the pointer on a value that is cut short to
+  see it. Drag the edge of a column header to size the column, or double-click the edge to fit it to
+  its name and all the values in the grid, up to 800 pixels; Fit Column on the header's right-click menu, and Alt+Enter
+  for the column of the active cell, do the same. A column you have sized keeps its width, also when
+  you run the query again and it gives the same columns in the same place
+- Ctrl+F in a grid opens Find in Results beside the pane's tabs. It searches the column names and the
+  cells for what you type, as the grid shows them and whatever the case, and takes the active cell to
+  the match: Enter or F3 goes to the next one, with Shift to the one before, and Escape closes it. The
+  count beside it is of the whole grid; for a result that was cut off it says so by naming how many
+  rows were searched. Of a very long value only the first 1,000 characters are searched, which is what
+  the grid has of it
 - Double-click a cell (or press Enter) to see its whole value: lists, structs, maps and JSON as a
   tree you can open and close, with the text in them in quotes, long text in full
 - Results are capped at 200,000 rows per result set for now; a line under the grid, the row count in
@@ -210,7 +224,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   JSON has no way to write these, so some other programs refuse such a file (the grid and Copy keep
   them in quotes).
 - A name ending in `.gz` or `.zst` is refused, since what is written is not compressed and could not
-  be read back under that name.
+  be read back under that name. One ending in `.xlsx` or `.xls` is refused too, since no Excel
+  workbooks are written: save as `.csv`, which Excel opens.
 - Name it `.parquet` or `.parq` and DuckDB runs the query again and writes all of its result as
   Parquet, each column with the type it has where Parquet has that type. Where it has not, the
   column is written as the nearest type it has: a HUGEINT or UHUGEINT (which is what the sum of a
@@ -333,15 +348,17 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   with the keyboard press Ctrl+Shift+M: Tab and Shift+Tab then move to the rest of the window, and
   the status bar says so, until Ctrl+Shift+M is pressed again. Ctrl+Shift+M, and the keys of Find,
   Replace, Go to Line and Toggle Line Comment, work from wherever the keyboard is, and take it to the
-  editor; but Ctrl+F in Object Explorer goes to its filter, and F5 there refreshes it. On the query tabs themselves the
+  editor; but Ctrl+F in Object Explorer goes to its filter, and in a grid to Find in Results, and F5
+  in Object Explorer refreshes it. On the query tabs themselves the
   arrow keys, Home and End move to another tab, and Delete closes the one that has the keyboard. The
   splitters beside Object Explorer and above the results take the keyboard too: the arrow keys move
   them, and Home and End make the pane as small or as large as it goes. The sizes you give the two
   panes are kept for the next launch; until you size the results, they take a little less than half
   of the height, whatever the size of the window. In a grid, Alt+Right and Alt+Left widen and narrow
-  the column of the active cell. Shift+F10 or the Menu key opens the right-click menu of the row the
-  keyboard is on in Object Explorer, or of the active cell in a grid, on macOS too. When that row
-  goes, as after Detach, the keyboard moves to the row next to it, or the one it was under.
+  the column of the active cell, and Alt+Enter fits it to its values. Shift+F10 or the Menu key opens
+  the right-click menu of the row the keyboard is on in Object Explorer, or of the active cell in a
+  grid, on macOS too. When that row goes, as after Detach, the keyboard moves to the row next to it,
+  or the one it was under.
 - On macOS the shortcuts above are pressed with Cmd where they say Ctrl (Cmd+O, Cmd+L, Cmd+K Cmd+D
   and so on), with these exceptions: Ctrl+Tab and Ctrl+Shift+Tab stay as they are, and so does
   Ctrl+Shift+M; Include Actual Execution Plan is Cmd+Shift+M, because Cmd+M minimizes the window;

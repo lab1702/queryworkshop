@@ -200,12 +200,16 @@ export function clipboardText(
  * The format a file gets, going by its name. `.tsv`, `.tab` and `.txt` are
  * tab-separated; anything unknown is CSV. Throws for a name that says the file
  * is compressed (`.gz`, `.zst`): rows are written as plain text, and DuckDB
- * reads a file of that name as compressed, so it could not be read back.
+ * reads a file of that name as compressed, so it could not be read back. An
+ * Excel name (`.xlsx`, `.xls`) is refused too: Excel would not open CSV under it.
  */
 export function formatOf(path: string): ExportFormat {
   const extension = /\.([^.\\/]+)$/.exec(path)?.[1].toLowerCase()
   if (extension === 'gz' || extension === 'zst') {
     throw new Error('Query Workshop does not write compressed files. Save the results under a name without .gz or .zst.')
+  }
+  if (extension === 'xlsx' || extension === 'xls') {
+    throw new Error('Query Workshop does not write Excel workbooks. Save the results under a name that ends in .csv, which Excel opens.')
   }
   if (extension === 'json') return 'json'
   // Dropped on the window, these are read as JSON; written as CSV they could not be read back.

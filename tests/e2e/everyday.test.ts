@@ -291,19 +291,38 @@ describe('several results', () => {
     await expect.poll(() => page.locator('.result-slot').count()).toBe(2)
     const [large, small] = await slots()
     expect(small).toBeLessThan(120)
-    expect(Math.abs(large - Math.max(260, (await body()).shown - small))).toBeLessThanOrEqual(1)
+    expect(Math.abs(large - Math.max(90, (await body()).shown - small))).toBeLessThanOrEqual(1)
 
     await run('select * from range(1000); select * from range(1000)')
     await expect.poll(async () => (await slots())[1]).toBeGreaterThan(small)
     const [first, second] = await slots()
     expect(Math.abs(first - second)).toBeLessThanOrEqual(1)
-    expect(Math.abs(first - Math.max(260, (await body()).shown / 2))).toBeLessThanOrEqual(1)
+    expect(Math.abs(first - Math.max(90, (await body()).shown / 2))).toBeLessThanOrEqual(1)
   })
 
-  it('scroll in a pane without room, each with 260 pixels', async () => {
+  it('all show their header and some rows, a large one before a small one too', async () => {
+    // The height the pane has as the app starts: 300, less the tabs.
+    const splitter = page.getByRole('separator', { name: 'Results height' })
+    await resize('Home')
+    await expect.poll(() => splitter.getAttribute('aria-valuenow')).toBe('60')
+    for (let step = 0; step < 24; step++) await page.keyboard.press('ArrowUp')
+    await run('select * from range(1000); select count(*) as total, 5 as five from range(1000); select 1 as one')
+    await expect.poll(() => page.locator('.result-slot').count()).toBe(3)
+    const { shown, whole } = await body()
+    expect(whole).toBe(shown)
+    const [large, ...small] = await slots()
+    expect(large).toBeGreaterThanOrEqual(90)
+    expect(small).toEqual([64, 64])
+    const bottom = await page.locator('.results-body').evaluate((element) => element.getBoundingClientRect().bottom)
+    for (const slot of await page.locator('.result-slot').all()) {
+      expect(await slot.locator('.grid-row').first().evaluate((row) => row.getBoundingClientRect().bottom)).toBeLessThan(bottom)
+    }
+  })
+
+  it('scroll in a pane without room, each with 90 pixels', async () => {
     await run('select * from range(1000); select * from range(1000)')
     await resize('Home')
-    await expect.poll(slots).toEqual([260, 260])
+    await expect.poll(slots).toEqual([90, 90])
     const { shown, whole } = await body()
     expect(whole).toBeGreaterThan(shown)
     for (let step = 0; step < 25; step++) await page.keyboard.press('ArrowUp')
