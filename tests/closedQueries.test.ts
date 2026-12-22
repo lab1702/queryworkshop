@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { closedQueries } from '../src/renderer/src/closedQueries'
 import { reducer } from '../src/renderer/src/state/reducer'
 import { initialState } from '../src/renderer/src/state/storage'
+import { scriptFileName } from '../src/shared/files'
 
 beforeEach(() => void vi.stubGlobal('window', { queryWorkshop: { platform: 'win32' } }))
 
@@ -77,5 +78,19 @@ describe('a query window that is reopened', () => {
     expect(after.activeId).toBe('again')
     expect(after.tabs.at(-1)).toMatchObject({ id: 'again', ...closed, file: null, status: 'idle', transaction: false })
     expect(after.nextNumber).toBe(before.nextNumber)
+  })
+
+  it.each([
+    ['monthly.sql', 'monthly (2).sql', 'monthly (3).sql'],
+    ['monthly', 'monthly (2)', 'monthly (3)'],
+    // Of a preview of several files, which has no extension of its own.
+    ['orders.csv and 1 more', 'orders.csv and 1 more (2)', 'orders.csv and 1 more (3)']
+  ])('has a number where its name is taken, before the extension: %s', (title, second, third) => {
+    const { sql: _sql, ...closed } = { ...query('a'), title }
+    let state = initialState()
+    for (const id of ['1', '2', '3']) state = reducer(state, { type: 'reopenTab', id, closed })
+    expect(state.tabs.slice(-3).map((tab) => tab.title)).toEqual([title, second, third])
+    // What Save As suggests has the extension once.
+    expect(scriptFileName(second)).toBe(second.endsWith('.sql') ? second : `${second}.sql`)
   })
 })

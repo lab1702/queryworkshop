@@ -362,6 +362,7 @@ export async function startPage({ stored = {}, session = {}, room, main = {}, tr
   }
   const active = (): string => tabs().find((tab) => tab.active)!.id
   const click = async (element: Element, init: MouseEventInit = {}): Promise<void> => {
+    element.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, detail: 1, ...init }))
     element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, ...init }))
     await settle()
   }

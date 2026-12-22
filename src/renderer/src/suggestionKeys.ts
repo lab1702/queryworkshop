@@ -3,10 +3,18 @@ import * as monaco from 'monaco-editor/editor/editor.api.js'
 /** What Monaco's suggestions tell of themselves, which its types leave out. */
 interface SuggestController {
   readonly model?: {
+    /** 0 while there is no list, and none is being made. */
+    readonly state: number
     onDidTrigger(listener: (event: { auto: boolean }) => void): monaco.IDisposable
-    onDidCancel(listener: () => void): monaco.IDisposable
+    /** `retrigger` is for a list that another takes the place of. */
+    onDidCancel(listener: (event: { retrigger: boolean }) => void): monaco.IDisposable
   }
   cancelSuggestWidget?(): void
+}
+
+/** Monaco's own part for the list of suggestions of this editor. */
+export function suggestController(editor: monaco.editor.ICodeEditor): SuggestController {
+  return (editor.getContribution('editor.contrib.suggestController') ?? {}) as unknown as SuggestController
 }
 
 /** True once the user has moved the highlight in the list of suggestions that is open. */
@@ -47,7 +55,7 @@ export function suggestionKeys(
   const moved = editor.createContextKey<boolean>(MOVED, false)
   let asked = true
   const settle = (): void => moved.set(false)
-  const controller = (editor.getContribution('editor.contrib.suggestController') ?? {}) as unknown as SuggestController
+  const controller = suggestController(editor)
   const { model } = controller
   const parts: (monaco.IDisposable | undefined)[] = [
     // Typing narrows the list and highlights the first again.

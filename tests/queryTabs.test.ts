@@ -178,6 +178,38 @@ describe('renaming a query', () => {
     expect(titles(app)).toEqual(['a.sql', 'b.sql', 'c.sql'])
   })
 
+  it.each(['close button', 'name'])('is of the tab pressed first when the second click is on the %s of another', async (landed) => {
+    const app = await withTabs([...scratch('a', 'b', 'c'), { id: 'd', title: 'd.sql', path: 'C:\\d.sql' }])
+    const other = (): Element => (landed === 'name' ? tabOf(app, 'c') : closeButton(app, 'c'))
+    await doubleClick(app, 'b', other())
+    expect(renameBox(app)?.value).toBe('b.sql')
+    await app.press('Escape')
+    expect(app.active()).toBe('b')
+    // One on a file is gone to and not renamed, and nor is the other.
+    await doubleClick(app, 'd', other())
+    expect(renameBox(app)).toBeNull()
+    expect(app.active()).toBe('d')
+    expect(titles(app)).toEqual(['a.sql', 'b.sql', 'c.sql', 'd.sql'])
+  })
+
+  it('goes to the tab that was pressed also when the button is let go beside it, as the press moved the tabs', async () => {
+    const app = await withTabs(scratch('a', 'b', 'c'))
+    tabOf(app, 'b').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, detail: 1 }))
+    // The browser gives the click to what holds both the place pressed and the one let go at.
+    app.one('.doc-tabs').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
+    await settle()
+    expect(app.active()).toBe('b')
+  })
+
+  it('closes no tab with the second click where the first was on neither a name nor a close button', async () => {
+    const app = await withTabs(scratch('a', 'b'))
+    for (const [detail, target] of [[1, tabOf(app, 'a').parentElement!], [2, closeButton(app, 'b')]] as const) {
+      for (const type of ['mousedown', 'click']) target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail }))
+      await settle()
+    }
+    expect(titles(app)).toEqual(['a.sql', 'b.sql'])
+  })
+
   it('does not keep quick clicks on the close buttons from closing one query after the other', async () => {
     const app = await withTabs(scratch('a', 'b', 'c'))
     for (const [id, detail] of [['a', 1], ['b', 2]] as const) {
