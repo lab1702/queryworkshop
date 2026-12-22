@@ -437,7 +437,8 @@ differences met first:
   one you were looking at stays in view.
 - The right-click menu of a plan, or Shift+F10 on an operator, has Copy Plan as Text: the query and
   all operators, indented, with their rows, times and details, to send to someone or keep with a
-  ticket. Copy Operator Details, or Ctrl+C on an operator, copies what the panel says of that one.
+  ticket. Copy Operator Details, or Ctrl+C on an operator or in the panel beside the plan, copies
+  what the panel says of that operator; text you have selected in the panel is copied as it is.
   Lists have commas between their entries there; a line break inside a quoted text stays one.
 - Not every statement has an actual plan. DuckDB runs the simplest ones without one, such as a
   `SELECT count(*)` of a whole table, an `INSERT ... VALUES`, a `DESCRIBE` or a `SET`, and it writes
