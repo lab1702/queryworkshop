@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, END_OF_SCRIPT, launchApp } from './app'
+import { closeAndRemove, END_OF_SCRIPT, launchApp, runToEnd } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -28,7 +28,7 @@ async function run(sql: string): Promise<void> {
   await page.keyboard.press(END_OF_SCRIPT)
   await page.keyboard.press('ControlOrMeta+A')
   await page.keyboard.insertText(sql)
-  await page.keyboard.press('F5')
+  await runToEnd(page)
   await status('Query executed successfully.')
 }
 
@@ -138,6 +138,13 @@ describe('a status bar with little room', () => {
       [width, height, zoom]
     )
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeLessThanOrEqual(width / zoom)
+    // That is so already where the page was smaller before, so it is to be as wide as the window has room for as well.
+    await expect
+      .poll(async () => {
+        const inside = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getContentSize()[0])
+        return Math.abs((await page.evaluate(() => window.innerWidth)) - inside / zoom)
+      })
+      .toBeLessThanOrEqual(1)
   }
 
   /** Where the bar's message and its items are, in the bar, and the size of its text. */
@@ -254,6 +261,8 @@ describe('a status bar with little room', () => {
       }
     } finally {
       await view(1280, 800, 1)
+      // The page measures the room again a moment after that, and the arrows go no further than it.
+      await expect.poll(async () => Number(await splitter.getAttribute('aria-valuemax'))).toBeGreaterThanOrEqual(before)
       await splitter.focus()
       await page.keyboard.press('Home')
       for (let width = Number(await splitter.getAttribute('aria-valuenow')); width < before; width += 10) await page.keyboard.press('ArrowRight')

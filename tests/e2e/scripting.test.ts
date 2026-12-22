@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, expectMenuUnder, launchApp, MENU_KEYS } from './app'
+import { closeAndRemove, expectMenuUnder, launchApp, MENU_KEYS, runToEnd } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -99,6 +99,7 @@ describe('right-click scripting', () => {
 
   it('offers a view everything but INSERT', async () => {
     await page.locator('.tree-row', { hasText: 'main.adults' }).first().click({ button: 'right' })
+    await page.getByRole('menu').waitFor()
     const items = await page.getByRole('menuitem').allInnerTexts()
     expect(items).toEqual([
       'Select Top 1000 Rows',
@@ -117,6 +118,7 @@ describe('right-click scripting', () => {
     // The folder starts open, as Tables and Views do.
     await page.locator('.tree-row', { hasText: 'Macros' }).first().waitFor()
     await page.locator('.tree-row', { hasText: 'main.first_n' }).first().click({ button: 'right' })
+    await page.getByRole('menu').waitFor()
     const items = await page.getByRole('menuitem').allInnerTexts()
     expect(items).toEqual(['Script as CREATE', 'Script as SELECT', 'Script as DROP', 'Copy Name'])
     await page.getByRole('menuitem', { name: 'Script as SELECT', exact: true }).click()
@@ -155,7 +157,7 @@ describe('the keyboard in Object Explorer', () => {
     await page.keyboard.press('ControlOrMeta+N')
     await page.locator('.monaco-editor').first().click()
     await page.keyboard.insertText(`attach '${file}' as one;`)
-    await page.keyboard.press('F5')
+    await runToEnd(page)
     await row('one').waitFor()
     await row('one').focus()
     await page.keyboard.press('Shift+F10')
@@ -172,7 +174,8 @@ describe('the keyboard in Object Explorer', () => {
     await page.locator('.monaco-editor').first().click()
     await page.keyboard.press('ControlOrMeta+A')
     await page.keyboard.insertText('create table a_table(a integer); create table b_table(b integer);')
-    await page.keyboard.press('F5')
+    // To its end: F5 runs nothing while a query is running.
+    await runToEnd(page)
     await row('main.b_table').waitFor()
     await page.locator('.monaco-editor').first().click()
     await page.keyboard.press('ControlOrMeta+A')
@@ -180,7 +183,7 @@ describe('the keyboard in Object Explorer', () => {
     await row('main.a_table').focus()
     await page.keyboard.press('Shift+F10')
     await page.getByRole('menu').waitFor()
-    await page.keyboard.press('F5')
+    await runToEnd(page)
     await row('main.a_table').waitFor({ state: 'detached' })
     await page.keyboard.press('Escape')
     await expect.poll(() => page.getByRole('menu').count()).toBe(0)
@@ -191,7 +194,7 @@ describe('the keyboard in Object Explorer', () => {
     await page.locator('.monaco-editor').first().click()
     await page.keyboard.press('ControlOrMeta+A')
     await page.keyboard.insertText('drop table b_table;')
-    await page.keyboard.press('F5')
+    await runToEnd(page)
     await row('main.b_table').waitFor({ state: 'detached' })
     expect(await page.evaluate(() => document.activeElement?.closest('.monaco-editor') !== null)).toBe(true)
   })

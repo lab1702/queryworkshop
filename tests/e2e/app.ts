@@ -12,7 +12,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { _electron as electron } from 'playwright-core'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
-import { expect } from 'vitest'
+import { expect, vi } from 'vitest'
 import { MEMORY_QUESTION_FILE } from '../../src/main/memoryQuestion'
 
 type LaunchOptions = NonNullable<Parameters<typeof electron.launch>[0]>
@@ -51,6 +51,51 @@ export async function expectMenuUnder(page: Page, target: Locator, inset: number
   expect(at.left).toBeCloseTo(Math.min(under.left + inset, at.mostLeft), 0)
   // The line under a cell is its row's, so the row ends a pixel below the cell.
   expect(Math.abs(at.top - Math.min(under.bottom, at.mostTop))).toBeLessThanOrEqual(1.5)
+}
+
+/** How long a run, or whatever else the engine is asked, gets on a slow machine, in milliseconds. */
+const RUN_MS = 30_000
+
+/**
+ * Starts a run with `start`, which presses F5 unless told otherwise, and waits until that run has ended. The status bar
+ * alone does not tell: until the page has drawn the new run it still says how the one before went, and a machine that is
+ * slow can take a while over that. So it is watched from before the start for the run to begin, and then to be over.
+ * A run still under way is waited for first: it would have the new one refused, and its end would be taken for that one's.
+ */
+export async function runToEnd(page: Page, start: () => Promise<unknown> = () => page.keyboard.press('F5')): Promise<void> {
+  await page.locator('.status-bar.status-running').waitFor({ state: 'detached', timeout: RUN_MS })
+  await page.evaluate(() => {
+    const kept = globalThis as { runBegan?: boolean; runWatch?: MutationObserver }
+    kept.runBegan = false
+    kept.runWatch?.disconnect()
+    kept.runWatch = new MutationObserver((changes) => {
+      const was = changes.some(({ oldValue }) => oldValue?.includes('status-running'))
+      if (was || document.querySelector('.status-bar.status-running')) kept.runBegan = true
+    })
+    kept.runWatch.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'], attributeOldValue: true })
+  })
+  await start()
+  // Not expect.poll, which cannot be used where a test file prepares its tests.
+  await vi.waitFor(
+    async () => {
+      const over = await page.evaluate(
+        () => (globalThis as { runBegan?: boolean }).runBegan === true && !document.querySelector('.status-bar.status-running')
+      )
+      if (!over) throw new Error('The run has not begun, or has not ended.')
+    },
+    { timeout: RUN_MS, interval: 50 }
+  )
+}
+
+/**
+ * Waits until the page has acted on the answer to a question that has been counted as asked, before it is checked that
+ * nothing came of it. What the page asks is answered in turn: the first question here is answered after that one, and
+ * the second after what the page has sent since, such as a save that should not be.
+ */
+export async function answersIn(page: Page): Promise<void> {
+  for (let trip = 0; trip < 2; trip++) {
+    await page.evaluate(() => (window as unknown as { queryWorkshop: { fileIsGone(path: string): Promise<boolean> } }).queryWorkshop.fileIsGone(''))
+  }
 }
 
 // Kept from the launch on: an app that has closed can no longer be asked for its process.

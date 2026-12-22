@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp, START_OF_SCRIPT } from './app'
+import { closeAndRemove, launchApp, runToEnd, START_OF_SCRIPT } from './app'
 
 const root = resolve(__dirname, '../..')
 const screenshots = join(root, 'test-results')
@@ -16,6 +16,8 @@ let app: ElectronApplication
 let page: Page
 let userData: string
 const consoleErrors: string[] = []
+/** A query that is still running whenever it is cancelled, however long the test took to get to that. */
+const ENDLESS = 'select count(*) from range(1000000000000) t(i) where i % 7 = 3'
 
 async function replaceScript(sql: string): Promise<void> {
   await page.locator('.monaco-editor').first().click()
@@ -75,7 +77,7 @@ describe('Query Workshop', () => {
     await replaceScript('select 1 as first_only\nselect broken from')
     await page.keyboard.press(START_OF_SCRIPT)
     await page.keyboard.press('Shift+End')
-    await page.keyboard.press('ControlOrMeta+E')
+    await runToEnd(page, () => page.keyboard.press('ControlOrMeta+E'))
     await page.locator('.status-bar', { hasText: 'Query executed successfully.' }).waitFor()
     expect(await page.locator('.grid-hcell').allInnerTexts()).toEqual(['first_only'])
   })
@@ -87,7 +89,7 @@ describe('Query Workshop', () => {
         'select * from ducks order by id;\n' +
         'select count(*) as n from ducks;'
     )
-    await page.keyboard.press('F5')
+    await runToEnd(page)
     await page.locator('.status-bar', { hasText: 'Query executed successfully.' }).waitFor()
     expect(await page.locator('.grid').count()).toBe(2)
     await page.locator('.explorer-tree', { hasText: 'main.ducks' }).waitFor()
@@ -108,14 +110,14 @@ describe('Query Workshop', () => {
 
   it('runs a script with a comment header and GO separators', async () => {
     await replaceScript("-- nightly load\nGO\nselect 'line1' || chr(10) || 'line2' as two_lines\nGO\n-- done")
-    await page.keyboard.press('F5')
+    await runToEnd(page)
     await page.locator('.status-bar', { hasText: 'Query executed successfully.' }).waitFor()
     expect(await page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['line1↵line2'])
   })
 
   it('keeps the grid scroll position when switching to Messages and back', async () => {
     await replaceScript('select * from range(5000)')
-    await page.keyboard.press('F5')
+    await runToEnd(page)
     await page.locator('.status-bar', { hasText: 'Query executed successfully.' }).waitFor()
     await page.locator('.grid').evaluate((grid) => grid.scrollTo(0, 22 * 3000))
     await page.locator('.grid-rownum', { hasText: /^3001$/ }).waitFor()
@@ -172,7 +174,7 @@ describe('Query Workshop', () => {
   })
 
   it('cancels a long query from the toolbar', async () => {
-    await replaceScript('select count(*) from range(10000000000) t(i) where i % 7 = 3')
+    await replaceScript(ENDLESS)
     await page.keyboard.press('F5')
     await page.locator('.status-bar', { hasText: 'Executing query' }).waitFor()
     await page.getByRole('button', { name: 'Cancel Executing Query' }).click()
@@ -180,7 +182,7 @@ describe('Query Workshop', () => {
   })
 
   it('cancels a long query with Alt+Break, and from the Query menu', async () => {
-    await replaceScript('select count(*) from range(10000000000) t(i) where i % 7 = 3')
+    await replaceScript(ENDLESS)
     await page.keyboard.press('F5')
     await page.locator('.status-bar', { hasText: 'Executing query' }).waitFor()
     // The Break key is called Pause when it is pressed without Ctrl.
@@ -241,14 +243,15 @@ describe('Query Workshop', () => {
     const ended = (text: string): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
     const execute = page.getByRole('button', { name: 'Execute' })
     await replaceScript('select 1 as a')
-    await execute.click()
+    // Execute is disabled until the run is over, and only then can it have the keyboard again.
+    await runToEnd(page, () => execute.click())
     await ended('Query executed successfully.')
     await page.keyboard.insertText('a')
     await expectScript('select 1 as aa')
 
     // With the keys: the button has the keyboard as it is disabled, and the editor takes it then.
     await execute.focus()
-    await page.keyboard.press('Enter')
+    await runToEnd(page, () => page.keyboard.press('Enter'))
     await ended('Query executed successfully.')
     await page.keyboard.insertText('b')
     await expectScript('select 1 as aab')
@@ -263,12 +266,12 @@ describe('Query Workshop', () => {
 
     await replaceScript('select 1 as aab')
     await page.getByLabel('Current database').focus()
-    await page.keyboard.press('F5')
+    await runToEnd(page)
     await ended('Query executed successfully.')
     await page.keyboard.insertText('c')
     await expectScript('select 1 as aabc')
 
-    await replaceScript('select count(*) from range(10000000000) t(i) where i % 7 = 3')
+    await replaceScript(ENDLESS)
     // The second click finds the button disabled by the first.
     await execute.dblclick()
     await ended('Executing query')
@@ -278,7 +281,7 @@ describe('Query Workshop', () => {
     await cancel.click()
     await ended('Query was cancelled.')
     await page.keyboard.insertText(' ')
-    await expectScript('select count(*) from range(10000000000) t(i) where i % 7 = 3 ')
+    await expectScript(`${ENDLESS} `)
 
     // The keyboard is not taken from anywhere else.
     await replaceScript('select 1')
@@ -326,7 +329,7 @@ describe('Query Workshop', () => {
       dialog.showSaveDialog = async () => ({ canceled: false, filePath })
     }, path)
     await replaceScript('select * from range(200001)')
-    await page.keyboard.press('F5')
+    await runToEnd(page)
     await page.locator('.status-bar', { hasText: 'Query executed successfully.' }).waitFor()
     // Before it is saved too: where its rows are looked at, and where they are counted.
     await page.locator('.status-bar', { hasText: '200,000+ rows (cut off)' }).waitFor()

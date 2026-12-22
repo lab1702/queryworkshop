@@ -15,6 +15,8 @@ let dir: string
 
 const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
 const tab = (title: string) => page.locator('.doc-tab', { hasText: title })
+const editorText = async (): Promise<string> =>
+  (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
 const changed = (title: string): Promise<boolean> => tab(title).locator('.doc-tab-changed').isVisible()
 
 async function open(name: string, text: string): Promise<string> {
@@ -25,6 +27,8 @@ async function open(name: string, text: string): Promise<string> {
   }, path)
   await page.keyboard.press('ControlOrMeta+O')
   await tab(name).waitFor()
+  // The tab is there before the editor shows its text. Only the start of it: the editor may draw some characters as others.
+  await expect.poll(editorText).toContain(text.slice(0, 8))
   await page.locator('.monaco-editor').first().click()
   return path
 }
@@ -139,7 +143,10 @@ describe('a script whose file a failed save left incomplete', () => {
     expect(await changed('incomplete.sql')).toBe(true)
     // Typed in and undone again: neither its text as it was opened nor as it was to be saved is in the file.
     await page.keyboard.insertText(' as two')
+    await expect.poll(editorText).toBe('select 1 as two')
     await undoAll()
+    await expect.poll(editorText).toBe('select 1')
+    // The tab is drawn apart from the text, and nothing tells that its mark has stayed.
     await page.waitForTimeout(300)
     expect(await changed('incomplete.sql')).toBe(true)
 

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp } from './app'
+import { closeAndRemove, launchApp, runToEnd } from './app'
 
 const root = resolve(__dirname, '../..')
 const THEMES = ['light', 'dark'] as const
@@ -97,7 +97,7 @@ async function type(sql: string): Promise<void> {
 }
 async function run(sql: string): Promise<void> {
   await type(sql)
-  await page.keyboard.press('F5')
+  await runToEnd(page)
   await status('Query executed successfully.')
 }
 const cell = (row: number, column: number): Locator => page.locator('.grid-row').nth(row).locator('.grid-cell').nth(column)
@@ -220,6 +220,8 @@ describe('text in the light and the dark theme', () => {
       // As the user turns it, so that the window is told too.
       await page.getByRole('button', { name: 'Dark Mode' }).click()
       await expect.poll(() => page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)).toBe(theme === 'dark')
+      // Until it is drawn anew, a click on the button asks for the same theme again.
+      await expect.poll(() => page.getByRole('button', { name: 'Dark Mode' }).getAttribute('aria-pressed')).toBe(String(theme === 'dark'))
       const { background } = await painted(page.locator('body'))
       await expect.poll(window, { message: theme }).toBe(hex(background))
       seen.add(background)

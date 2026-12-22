@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import type { CDPSession, ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { EditorHandle } from '../../src/renderer/src/components/Editor'
-import { END_OF_SCRIPT, START_OF_SCRIPT, closeAndRemove, launchApp } from './app'
+import { END_OF_SCRIPT, START_OF_SCRIPT, closeAndRemove, launchApp, runToEnd } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -38,6 +38,10 @@ const activeId = async (): Promise<string> =>
 /** The whole script, with the line ends it has: those of the system in a window that began empty. */
 const written = async (): Promise<string> => (await editor('snapshot', await activeId())).text
 const script = async (): Promise<string> => (await written()).replaceAll('\r\n', '\n')
+/** The script the editor shows and types in, which is that of the tab in front only a moment after the tab has changed. */
+const inEditor = async (): Promise<string> => (await editor('getRunText')).script!
+/** Waits by the page's own clock: whatever it was to do sooner is done then, however slow it is. */
+const pageWaits = (ms: number): Promise<void> => page.evaluate((wait) => new Promise<void>((done) => setTimeout(done, wait)), ms)
 
 /** Puts a script in the editor at once, without the list of suggestions. */
 async function put(sql: string): Promise<void> {
@@ -52,9 +56,10 @@ async function type(sql: string): Promise<void> {
   await put('')
   await page.keyboard.type(sql, { delay: 15 })
 }
-/** Waits for as long as a list that opens by itself takes to do so, twice over. */
+/** Waits for longer than a list that opens by itself takes to be made, and then to be shown. */
 const noList = async (): Promise<void> => {
-  await page.waitForTimeout(500)
+  await pageWaits(250)
+  await pageWaits(250)
   expect(await widget().count()).toBe(0)
 }
 const highlighted = (): Promise<string> => widget().locator('.monaco-list-row.focused .label-name').innerText()
@@ -260,8 +265,10 @@ describe('Down and Enter in a list that opened by itself', () => {
 
   it('start a new line after a name typed out whole', async () => {
     await put('create table orders_old(id integer)')
-    await page.keyboard.press('F5')
+    await runToEnd(page)
     await status('Query executed successfully.')
+    // The editor hears of the table with Object Explorer, after the run is over.
+    await page.locator('.tree-row', { hasText: 'main.orders_old' }).waitFor()
     await type('select * from orders')
     await widget().locator('.monaco-list-row').nth(1).waitFor()
     await page.keyboard.press('ArrowDown')
@@ -287,7 +294,14 @@ describe('text dropped in the editor', () => {
     await put('select 1')
     const at = await pointAt('1')
     await dropText('x', at, false)
-    await page.locator('.monaco-editor .dnd-target').waitFor({ state: 'attached' })
+    // A drag tells of itself all the time, and without that the mark goes after a second.
+    const data = { items: [{ mimeType: 'text/plain', data: 'x' }], files: [], dragOperationsMask: 1 }
+    await expect
+      .poll(async () => {
+        await cdp.send('Input.dispatchDragEvent', { type: 'dragOver', ...at, data })
+        return page.locator('.monaco-editor .dnd-target').count()
+      })
+      .toBe(1)
     await cdp.send('Input.dispatchDragEvent', { type: 'dragCancel', ...at, data: { items: [], files: [], dragOperationsMask: 1 } })
     await page.locator('.monaco-editor .dnd-target').waitFor({ state: 'detached' })
     expect(await script()).toBe('select 1')
@@ -321,8 +335,8 @@ describe('Execute in the editor', () => {
     expect(await items.first().locator('.action-label').innerText()).toBe('Execute')
     expect(await items.first().locator('.keybinding').innerText()).toBe('F5')
     // Monaco takes no click in the first moment, in which it may still be that of the right button.
-    await page.waitForTimeout(300)
-    await items.first().click()
+    await pageWaits(300)
+    await runToEnd(page, () => items.first().click())
     await page.locator('.grid-cell', { hasText: 'from the menu' }).waitFor()
     await status('Query executed successfully.')
     // And from the keyboard, which the menu starts with no item for.
@@ -330,7 +344,7 @@ describe('Execute in the editor', () => {
     await page.keyboard.press('Shift+F10')
     await items.first().waitFor()
     await page.keyboard.press('ArrowDown')
-    await page.keyboard.press('Enter')
+    await runToEnd(page, () => page.keyboard.press('Enter'))
     await page.locator('.grid-cell', { hasText: 'from the keys' }).waitFor()
   })
 
@@ -347,7 +361,7 @@ describe('Execute in the editor', () => {
     await page.keyboard.type('Execute')
     await expect.poll(() => rows.first().innerText()).toContain('Query Workshop: Execute')
     expect(await rows.first().locator('.monaco-keybinding').innerText()).toBe('F5')
-    await page.keyboard.press('Enter')
+    await runToEnd(page, () => page.keyboard.press('Enter'))
     await page.locator('.grid-cell', { hasText: 'from the palette' }).waitFor()
   })
 })
@@ -395,7 +409,7 @@ describe('the keys the menus show for the editor', () => {
 
   it('work from a grid, a tab of the results, Object Explorer and a splitter, as the menu items do', async () => {
     await put('select 1 as a')
-    await page.keyboard.press('F5')
+    await runToEnd(page)
     await page.locator('.grid').waitFor()
 
     await page.locator('.grid').focus()
@@ -457,7 +471,7 @@ describe('the keys the menus show for the editor', () => {
 
   it('do the same in the editor and out of it, where the slash of the number pad does nothing', async () => {
     await put('select 1 as a')
-    await page.keyboard.press('F5')
+    await runToEnd(page)
     await page.locator('.grid').waitFor()
     // Each is followed by the key that does comment: had the first done so too, the line would be as it was.
     await page.locator('.monaco-editor .view-lines').first().click()
@@ -494,9 +508,11 @@ describe('View > Tab Moves Focus', () => {
     await choose('Help', 'Keyboard Shortcuts')
     await page.locator('dialog.shortcuts').waitFor()
     await choose('View', 'Tab Moves Focus')
+    // Before Escape, which goes to the page by another way and could close the dialog first.
+    await expect.poll(shown).toBe(true)
     await page.keyboard.press('Escape')
     await page.locator('dialog.shortcuts').waitFor({ state: 'detached' })
-    await expect.poll(shown).toBe(true)
+    expect(await shown()).toBe(true)
     expect(await ticked()).toBe(true)
     await page.locator('.monaco-editor .view-lines').first().click()
     await page.keyboard.press('Tab')
@@ -517,7 +533,7 @@ describe('to a screen reader', () => {
 
   it("the grid's menu has its keys apart from the names of its items", async () => {
     await put('select 1 as one')
-    await page.keyboard.press('F5')
+    await runToEnd(page)
     await page.locator('.grid-cell').first().click({ button: 'right' })
     const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
     const copy = page.getByRole('menuitem', { name: 'Copy', exact: true })
@@ -549,6 +565,8 @@ describe('the colours of a script', () => {
     await toggle.click()
     await expect.poll(() => colourOf('qualify')).toBe('rgb(101, 172, 228)')
     expect(await colourOf("'red'")).toBe('rgb(214, 157, 133)')
+    // Until the button is drawn as on, a click on it asks for dark again.
+    await expect.poll(() => toggle.getAttribute('aria-pressed')).toBe('true')
     await toggle.click()
     await expect.poll(() => colourOf('qualify')).toBe('rgb(0, 0, 255)')
   })
@@ -568,6 +586,7 @@ describe('a newer text of a file', () => {
     }
     await expect.poll(activeTitle).toBe(name)
     await expect.poll(written).toBe(text)
+    await expect.poll(inEditor).toBe(text)
     return activeId()
   }
 
@@ -578,6 +597,8 @@ describe('a newer text of a file', () => {
     const newer = ['-- new', '-- and more', ...lines(1, 90)].join('\n')
     expect(await editor('replaceText', id, newer)).toBe('replaced')
     expect(await script()).toBe(newer)
+    // The editor draws it in the next frame, and until then has the lines where they were.
+    await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(drawn)))
     expect(await activeTitle()).not.toContain('*')
     await expect.poll(async () => (await pointAt('select 60;')).y).toBeCloseTo(y, 0)
     // The cursor is in the line it was in.
@@ -654,11 +675,13 @@ describe('a newer text of a file', () => {
     const name = await activeTitle()
     await page.keyboard.press('ControlOrMeta+N')
     await expect.poll(activeId).not.toBe(id)
+    await expect.poll(inEditor).toBe('')
     const behind = ['-- new', ...lines(1, 90)].join('\n')
     expect(await editor('replaceText', id, behind)).toBe('replaced')
     const show = (): Promise<void> => page.locator('.doc-tabs [role="tab"]', { hasText: name }).click()
     await show()
     await expect.poll(script).toBe(behind)
+    await expect.poll(inEditor).toBe(behind)
     await page.keyboard.type('X')
     await expect.poll(script).toContain('selXect 70;')
     await page.keyboard.press('ControlOrMeta+Z')
@@ -670,6 +693,8 @@ describe('a newer text of a file', () => {
     // After a reload only the window in front has its text in the editor.
     await page.locator('.doc-tabs [role="tab"]').first().click()
     await expect.poll(activeId).not.toBe(id)
+    // The page notes which window is in front as the editor shows it.
+    await expect.poll(inEditor).not.toBe(lines(1, 90).join('\n'))
     await editor('flushSaves')
     await page.reload()
     await page.locator('.monaco-editor').first().waitFor()
@@ -677,6 +702,7 @@ describe('a newer text of a file', () => {
     expect(await editor('replaceText', id, behind)).toBe('replaced')
     await show()
     await expect.poll(script).toBe(behind)
+    await expect.poll(inEditor).toBe(behind)
     await expect.poll(activeTitle).not.toContain('*')
     await page.keyboard.press('ControlOrMeta+Z')
     await expect.poll(script).toBe(lines(1, 90).join('\n'))

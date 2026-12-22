@@ -98,9 +98,10 @@ describe('files the app is started with', () => {
     const child = spawn(electronPath as unknown as string, [root, 'third.sql'], { cwd: dir, env: env(), stdio: 'ignore' })
     second = child
     const ended = new Promise<number | null>((done) => child.once('exit', (code) => done(code)))
+    // It ends once it has handed them over, and only starting it may take a slow machine a long while.
+    expect(await Promise.race([ended, new Promise((done) => setTimeout(() => done('still running'), 30_000))])).toBe(0)
     await expect.poll(activeTitle).toBe('third.sql')
     await expect.poll(editorText).toContain('select 3 as third;')
-    expect(await Promise.race([ended, new Promise((done) => setTimeout(() => done('still running'), 30_000))])).toBe(0)
     expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(before)
     expect(await tabTitles()).toEqual(['SQLQuery1.sql', 'report.sql', 'third.sql'])
   })

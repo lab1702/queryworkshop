@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, expectMenuUnder, launchApp, MENU_KEYS } from './app'
+import { closeAndRemove, expectMenuUnder, launchApp, MENU_KEYS, runToEnd } from './app'
 
 const root = resolve(__dirname, '../..')
 const eol = process.platform === 'win32' ? '\r\n' : '\n'
@@ -23,7 +23,7 @@ async function run(sql: string): Promise<void> {
   await page.keyboard.press('ControlOrMeta+A')
   await page.keyboard.press('Delete')
   await page.keyboard.insertText(sql)
-  await page.keyboard.press('F5')
+  await runToEnd(page)
   await status('Query executed successfully.')
 }
 
@@ -152,11 +152,15 @@ describe('copying from the grid', () => {
       })
       .toBe(0)
     await page.mouse.up()
-    const last = Number(await page.locator('.grid-cell.is-focus').evaluate((element) => element.parentElement!.dataset.row))
-    expect(last).toBeGreaterThan(60)
     await page.keyboard.press('ControlOrMeta+C')
-    await expect.poll(async () => (await copied())?.split(eol).length).toBe(last)
+    await expect.poll(copied).not.toBeNull()
     const lines = (await copied())!.split(eol)
+    const last = lines.length
+    expect(last).toBeGreaterThan(60)
+    // What is copied is what is marked, which the page may draw a moment after the drag.
+    const focusRow = (): Promise<string | undefined> =>
+      page.locator('.grid-cell.is-focus').evaluate((element) => element.parentElement!.dataset.row)
+    await expect.poll(focusRow).toBe(String(last))
     expect(lines[0].split('\t')[0]).toBe('1')
     expect(lines.at(-1)!.split('\t')[0]).toBe(String(last))
     await app.evaluate(() => delete (globalThis as { copiedText?: string }).copiedText)
@@ -166,11 +170,12 @@ describe('copying from the grid', () => {
     await page.mouse.down()
     await page.mouse.move(box.x + box.width / 2, box.y - 20, { steps: 4 })
     await expect.poll(() => grid.evaluate((element) => element.scrollTop), { timeout: 20_000 }).toBe(0)
+    await expect.poll(focusRow).toBe('0')
     await page.mouse.up()
     // Once the button is up, moving the pointer changes nothing.
     await cell(5, 2).hover()
     await drawn()
-    expect(await page.locator('.grid-cell.is-focus').evaluate((element) => element.parentElement!.dataset.row)).toBe('0')
+    expect(await focusRow()).toBe('0')
     await run("select * from (values (1, 'ann', null), (2, 'bob', 'x'), (3, 'cy', 'y')) t(id, name, note) order by id")
   })
 
@@ -230,15 +235,28 @@ describe('copying from the grid', () => {
     await page.keyboard.insertText(
       "set streaming_buffer_size = '10KB'; select x from range(150000) t(x) where md5(repeat(x::varchar, 5000)) <> ''"
     )
+    // Noted by the page as the click lands: asked for afterwards, the run may have ended in between.
+    await page.evaluate(() => {
+      const note = (event: MouseEvent): void => {
+        if (!(event.target as Element).closest('.grid-hcell')) return
+        document.removeEventListener('mousedown', note, true)
+        ;(globalThis as { atClick?: unknown }).atClick = {
+          status: document.querySelector<HTMLElement>('.status-bar .status-text')!.innerText,
+          rows: Number(document.querySelector('.grid')!.getAttribute('aria-rowcount'))
+        }
+      }
+      document.addEventListener('mousedown', note, true)
+    })
     await page.keyboard.press('F5')
     // A click on a header does nothing until there are rows under it.
     const header = page.locator('.grid-hcell', { hasText: 'x' })
     await header.waitFor()
     await cell(0, 0).waitFor()
     await header.click()
-    // Still running after the click, so rows were still arriving when it landed.
-    expect(await page.locator('.status-bar .status-text').innerText()).toBe('Executing query…')
-    expect(Number(await page.locator('.grid').getAttribute('aria-rowcount'))).toBeLessThan(150001)
+    // Still running at the click, so rows were still arriving when it landed.
+    const atClick = await page.evaluate(() => (globalThis as { atClick?: { status: string; rows: number } }).atClick!)
+    expect(atClick.status).toBe('Executing query…')
+    expect(atClick.rows).toBeLessThan(150001)
     await status('Query executed successfully.')
     await page.keyboard.press('ControlOrMeta+C')
     await expect.poll(async () => (await copied())?.split(eol).length).toBe(150000)
@@ -484,6 +502,7 @@ describe('the value viewer', () => {
     await dialog().waitFor({ state: 'detached' })
 
     await cell(0, 3).dblclick()
+    await dialog().waitFor()
     expect(await dialog().locator('.value-key').allInnerTexts()).toEqual(['doc', 'k', '0', '1'])
     await page.keyboard.press('Escape')
     await dialog().waitFor({ state: 'detached' })
@@ -513,6 +532,7 @@ describe('the value viewer', () => {
 
   it('shows a long list a page at a time', async () => {
     await cell(0, 4).dblclick()
+    await dialog().waitFor()
     expect(await dialog().locator('.value-key').count()).toBe(201)
     await dialog().getByRole('button', { name: /^Show 200 more of 250$/ }).click()
     expect(await dialog().locator('.value-key').count()).toBe(401)

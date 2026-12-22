@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp } from './app'
+import { closeAndRemove, launchApp, runToEnd } from './app'
 
 const root = resolve(__dirname, '../..')
 /** Include Actual Execution Plan's key. On macOS Cmd+M minimizes the window, so it is Cmd+Shift+M there. */
@@ -27,7 +27,7 @@ async function type(sql: string): Promise<void> {
 
 async function execute(sql: string): Promise<void> {
   await type(sql)
-  await page.keyboard.press('F5')
+  await runToEnd(page)
   await status(/Query executed successfully|Query completed with errors/)
 }
 
@@ -142,7 +142,8 @@ describe('Execution plans', () => {
 
   it('tells a screen reader which operator feeds which', async () => {
     await type('select g, count(*) from plan_t where id > 5 group by g')
-    await page.keyboard.press('ControlOrMeta+L')
+    // To its end: the pane shows plans already, so this one is there before the run is over, and until then the next is refused.
+    await runToEnd(page, () => page.keyboard.press('ControlOrMeta+L'))
     await page.getByTestId('plans').waitFor()
     const labels = await page.locator('.plan-node').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label') ?? ''))
     expect(labels[0]).toMatch(/, the result$/)

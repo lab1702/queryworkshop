@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { CDPSession, ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, END_OF_SCRIPT, launchApp } from './app'
+import { closeAndRemove, END_OF_SCRIPT, launchApp, runToEnd } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -87,7 +87,7 @@ describe('dropping files', () => {
     const text = await editorText()
     expect(text).toContain(`SELECT * FROM system.main.read_csv('${file('people.csv')}') LIMIT 1000;`)
     await expect(page.locator('.status-bar').innerText()).resolves.toContain('3 rows')
-    expect(await page.locator('.grid-hcell-text').allInnerTexts()).toEqual(expect.arrayContaining(['id', 'name']))
+    await expect.poll(() => page.locator('.grid-hcell-text').allInnerTexts()).toEqual(expect.arrayContaining(['id', 'name']))
   })
 
   it('writes one query per file when several are dropped, and reports files it cannot open', async () => {
@@ -101,6 +101,8 @@ describe('dropping files', () => {
     expect(text).toContain('read_json(')
     expect(text).not.toContain('notes.txt')
     await page.locator('.grid').nth(1).waitFor()
+    // The grids are there before the run is over, and F5 does nothing in this window until it is.
+    await page.locator('.doc-tab-running').waitFor({ state: 'detached' })
   })
 
   it('opens nothing for a file it does not know', async () => {
@@ -118,7 +120,7 @@ describe('dropping files', () => {
     await page.locator('.monaco-editor').first().click()
     await page.keyboard.press('ControlOrMeta+A')
     await page.keyboard.insertText(`attach '${file('made.duckdb')}' as made; create table made.main.t(a int); detach made;`)
-    await page.keyboard.press('F5')
+    await runToEnd(page)
     await status(/Query (executed|completed)/)
     const before = await tabCount()
     await dropFiles([file('made.duckdb')])

@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { START_OF_SCRIPT, closeAndRemove, launchApp } from './app'
+import { EDIT_EVENT } from '../../src/renderer/src/keys'
+import { START_OF_SCRIPT, closeAndRemove, launchApp, runToEnd } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -35,16 +36,25 @@ async function type(sql: string): Promise<void> {
 
 async function run(sql: string, outcome = 'Query executed successfully.'): Promise<void> {
   await type(sql)
-  await page.keyboard.press('F5')
+  await runToEnd(page)
   await status(outcome)
 }
 
-/** Picks an item of the Edit menu, as the user's click does. */
-async function editMenu(label: string): Promise<void> {
+/**
+ * Picks Undo, Redo or Delete of the Edit menu, as the user's click does, and waits until the page has done it. It gets
+ * there through the main process, and a key pressed meanwhile would be ahead of it.
+ */
+async function editMenu(label: 'Undo' | 'Redo' | 'Delete'): Promise<void> {
+  await page.evaluate((event) => {
+    const kept = globalThis as { edited?: boolean }
+    kept.edited = false
+    document.addEventListener(event, () => (kept.edited = true), { once: true })
+  }, EDIT_EVENT)
   await app.evaluate(({ Menu, BrowserWindow }, wanted) => {
     const edit = Menu.getApplicationMenu()!.items.find((item) => item.role?.toLowerCase() === 'editmenu')!
     edit.submenu!.items.find((item) => item.label.replace('&', '') === wanted)!.click(undefined, BrowserWindow.getAllWindows()[0], undefined)
   }, label)
+  await expect.poll(() => page.evaluate(() => (globalThis as { edited?: boolean }).edited), { message: `the page to do ${label}` }).toBe(true)
 }
 
 /** The tabs whose names are cut short, among those that start with `start`. */
@@ -71,65 +81,91 @@ beforeAll(async () => {
 
 afterAll(() => closeAndRemove(app, userData, dir))
 
-describe('lines just made a comment', () => {
+describe('F5 after a comment was made', () => {
+  const cells = (): Promise<string[]> => page.locator('.grid-row .grid-cell').allInnerTexts()
+  const succeeded = 'Query executed successfully.'
+  /** How many scripts `shows` has run: each shows its own number, so that no result of an earlier one is taken for it. */
+  let shown = 0
+
+  /** Runs `sql`, then a query of `value`, and waits until its result is there and the run has ended. */
+  async function shows(sql: string, value: string, expected: string): Promise<void> {
+    const mark = `${expected} in ${++shown}`
+    await type(`${sql}select ${value} || ' in ${shown}' as mark`)
+    await page.keyboard.press('F5')
+    await expect.poll(cells).toEqual([mark])
+    await status(succeeded)
+  }
+  const makeKept = (): Promise<void> => shows('create or replace table kept as select 1 as i; ', "'made'", 'made')
+  const expectKept = (): Promise<void> => shows('', '(select count(*) from kept)', '1')
+
+  /** Presses F5 and waits for what Messages says of a run with no statement in it. A DELETE says how many rows it took. */
+  async function runsNothing(): Promise<void> {
+    await page.keyboard.press('F5')
+    await expect.poll(() => messages().innerText()).toContain('Commands completed successfully.')
+    await status(succeeded)
+    await expectKept()
+  }
+
   it.each([
     ['with the whole script selected', 'ControlOrMeta+A', 'ControlOrMeta+/'],
     ['with the first line selected', 'Shift+End', 'ControlOrMeta+/'],
     ['as a block', 'Shift+End', process.platform === 'linux' ? 'Control+Shift+A' : 'Shift+Alt+A']
-  ])('are not run by F5, %s', async (_how, select, comment) => {
-    await run('create or replace table kept as select 1 as i')
+  ])('does not run what it is of, %s', async (_how, select, comment) => {
+    await makeKept()
     await type('delete from kept;')
     await page.keyboard.press(START_OF_SCRIPT)
     await page.keyboard.press(select)
     await page.keyboard.press(comment)
     await expect.poll(editorText).toMatch(/^(-- delete from kept;|\/\* delete from kept; \*\/)$/)
-    await page.keyboard.press('F5')
-    await page.waitForTimeout(500)
-    await run('select count(*) as n from kept')
-    await expect.poll(() => page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['1'])
-  })
-})
-
-describe('a comment taken away or made again', () => {
-  const kept = async (): Promise<void> => {
-    await run('select count(*) as n from kept')
-    await expect.poll(() => page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['1'])
-  }
-
-  it('leaves selected what was, so that F5 runs no more than that', async () => {
-    await run('create or replace table kept as select 1 as i')
-    await type('delete from kept; select 5')
-    for (let i = 0; i < 'select 5'.length; i++) await page.keyboard.press('Shift+ArrowLeft')
-    await page.keyboard.press('ControlOrMeta+/')
-    await page.keyboard.press('ControlOrMeta+/')
-    await expect.poll(editorText).toBe('delete from kept; select 5')
-    await page.keyboard.press('F5')
-    await expect.poll(() => page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['5'])
-    await kept()
+    await runsNothing()
   })
 
-  it('is not run after Redo, nor after another query window was looked at', async () => {
-    await run('create or replace table kept as select 1 as i')
+  it('runs no more than was selected once the comment is taken away', async () => {
+    await makeKept()
+    await type("delete from kept; select 'only this'")
+    for (let i = 0; i < "select 'only this'".length; i++) await page.keyboard.press('Shift+ArrowLeft')
+    await page.keyboard.press('ControlOrMeta+/')
+    await expect.poll(editorText).toBe("-- delete from kept; select 'only this'")
+    await page.keyboard.press('ControlOrMeta+/')
+    await expect.poll(editorText).toBe("delete from kept; select 'only this'")
+    await page.keyboard.press('F5')
+    await expect.poll(cells).toEqual(['only this'])
+    await status(succeeded)
+    await expectKept()
+  })
+
+  /** Makes a comment of a DELETE, and makes it again with Redo. */
+  async function redoComment(): Promise<void> {
+    await makeKept()
     await type('delete from kept;')
     await page.keyboard.press('Shift+Home')
     await page.keyboard.press('ControlOrMeta+/')
+    await expect.poll(editorText).toBe('-- delete from kept;')
     await page.keyboard.press('ControlOrMeta+Z')
+    await expect.poll(editorText).toBe('delete from kept;')
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+Z' : 'Control+Y')
     await expect.poll(editorText).toBe('-- delete from kept;')
-    await page.keyboard.press('F5')
-    await page.waitForTimeout(500)
+  }
+
+  it('does not run what Redo made a comment again', async () => {
+    await redoComment()
+    await runsNothing()
+  })
+
+  it('does not run it either once another query window was looked at', async () => {
+    await redoComment()
     await page.keyboard.press('ControlOrMeta+N')
     await expect.poll(editorText).toBe('')
     await page.keyboard.press('Control+Shift+Tab')
     await expect.poll(editorText).toBe('-- delete from kept;')
-    await page.keyboard.press('F5')
-    await page.waitForTimeout(500)
-    await kept()
+    await runsNothing()
     // The tests after this one count the query windows.
     await page.keyboard.press('Control+Tab')
     await expect.poll(editorText).toBe('')
     await page.keyboard.press('ControlOrMeta+F4')
     await expect.poll(() => page.locator('.doc-tabs [role="tab"]').count()).toBe(1)
+    // The editor goes to the window that is left only after its tab is drawn, and the next test types there.
+    await expect.poll(editorText).toContain('as mark')
   })
 })
 
@@ -166,7 +202,7 @@ describe('an error', () => {
 
   it('that names no line is gone to from the line of its statement', async () => {
     await run('create or replace table once(i integer primary key);\ninsert into once values (1);\ninsert into once values (1);\nselect 1', failed)
-    expect(await messages().innerText()).toContain('Statement starting at line 3:\nConstraint Error')
+    await expect.poll(() => messages().innerText()).toContain('Statement starting at line 3:\nConstraint Error')
     await messages().getByRole('link', { name: 'line 3' }).click()
     await page.keyboard.insertText('-- ')
     await expect.poll(editorText).toContain('\n-- insert into once values (1);\nselect 1')
@@ -265,9 +301,9 @@ describe('several results', () => {
   })
 
   it('scroll in a pane without room, each with 260 pixels', async () => {
+    await run('select * from range(1000); select * from range(1000)')
     await resize('Home')
-    await expect.poll(async () => (await slots())[0]).toBe(260)
-    expect(await slots()).toEqual([260, 260])
+    await expect.poll(slots).toEqual([260, 260])
     const { shown, whole } = await body()
     expect(whole).toBeGreaterThan(shown)
     for (let step = 0; step < 25; step++) await page.keyboard.press('ArrowUp')
@@ -280,10 +316,13 @@ describe('query tabs', () => {
     writeFileSync(path, 'select 1')
     await app.evaluate(({ BrowserWindow }, file) => BrowserWindow.getAllWindows()[0].webContents.send('app:openRecent', file, false), path)
     await expect.poll(() => page.locator('.doc-tab.is-active .doc-tab-name').innerText()).toContain('2026.sql')
+    // The tab is drawn before the editor has its text and the keyboard.
+    await expect.poll(editorText).toBe('select 1')
     await page.keyboard.insertText('-- ')
     await page.locator('.doc-tab.is-active .is-changed').waitFor()
     expect(await cutShort('quarterly')).toEqual([])
     await page.keyboard.press('ControlOrMeta+S')
+    await status(/^Saved .*2026\.sql/)
     await page.locator('.doc-tab.is-active .is-changed').waitFor({ state: 'detached' })
     await page.locator('.doc-tab.is-active .doc-tab-close').click()
     await expect.poll(() => page.locator('.doc-tab').count()).toBe(1)
@@ -299,11 +338,12 @@ describe('many query tabs', () => {
     expect(await cutShort('SQLQuery')).toEqual([])
     // The strip scrolls to the one that is showing.
     const strip = page.locator('.doc-tabs')
-    expect(await strip.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0)
+    await expect.poll(() => strip.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0)
 
     await app.evaluate(({ BrowserWindow }, file) => BrowserWindow.getAllWindows()[0].webContents.send('app:openRecent', file, false), path)
     const tab = page.locator('.doc-tab.is-active [role="tab"]')
     await expect.poll(() => tab.innerText()).toMatch(/^a report with/)
+    await expect.poll(editorText).toBe('select 1')
     await page.keyboard.insertText('-- ')
     await expect.poll(() => tab.innerText()).toMatch(/\*$/)
     // The name is cut short where there is no room for it, and the star after it is not.
@@ -343,7 +383,11 @@ describe('many query tabs', () => {
     await page.keyboard.press('Enter')
     await expect.poll(() => page.locator('.doc-tab.is-active').innerText()).toContain('SQLQuery1.sql')
     // The strip has scrolled to it, and the editor has the keyboard.
-    expect(await page.locator('.doc-tab.is-active').evaluate((element) => element.getBoundingClientRect().left)).toBeGreaterThan(200)
+    await expect
+      .poll(() => page.locator('.doc-tab.is-active').evaluate((element) => element.getBoundingClientRect().left))
+      .toBeGreaterThan(200)
+    // What is typed is for this window once the editor no longer shows the text of the one before.
+    await expect.poll(editorText).not.toContain('sum(hash')
     await type('select 7')
     await expect.poll(editorText).toBe('select 7')
   })

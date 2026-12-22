@@ -9,14 +9,16 @@ const parent = process as unknown as { parentPort?: unknown }
 let toEngine: Listener
 let answers: { type: string; id: number; [key: string]: unknown }[]
 let ask: (request: EngineRequest) => void
-/** Ends the work of each kind that is under way. */
-/** What the engine finds in the databases, once it has. */
+/** What the engine finds in the databases, once it has, and how often it has looked. */
 let catalog: Promise<unknown[]>
+let looked: number
+/** Ends the work of each kind that is under way. */
 let end: { run: () => void; exportParquet: () => void; attach: () => void }
 
 beforeEach(async () => {
   answers = []
   catalog = Promise.resolve([])
+  looked = 0
   const work = (what: keyof typeof end) => (): Promise<null> => new Promise((resolve) => (end[what] = () => resolve(null)))
   end = { run: () => undefined, exportParquet: () => undefined, attach: () => undefined }
   parent.parentPort = {
@@ -30,7 +32,7 @@ beforeEach(async () => {
         duckdbVersion: 'v1',
         database: 'memory',
         cancelAll: () => undefined,
-        catalog: () => catalog,
+        catalog: () => (looked++, catalog),
         homeTables: () => 2,
         vocabulary: async () => ({ keywords: [], functions: [], types: [] }),
         tabsInTransaction: async () => [],
@@ -60,6 +62,7 @@ beforeEach(async () => {
   ask = (request) => fromPage({ data: request })
 })
 afterEach(() => {
+  vi.useRealTimers()
   delete parent.parentPort
   vi.doUnmock('../src/engine/session')
   vi.doUnmock('../src/engine/closing')
@@ -108,24 +111,33 @@ describe('the engine, asked what closing would lose', () => {
   })
 
   it('waits for the catalog being read before it says how many tables are in memory, but not for long', async () => {
-    const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20))
+    /** Ends a run, after which the engine looks at what is in the databases, and asks while it does. */
+    const askWhileLooking = async (id: number): Promise<void> => {
+      vi.useRealTimers()
+      end.run = () => undefined
+      const noRun = end.run
+      ask({ type: 'run', tabId: 'running', runId: 'r', sql: 'create table t(a int)' })
+      await vi.waitFor(() => expect(end.run).not.toBe(noRun))
+      const before = looked
+      end.run()
+      await vi.waitFor(() => expect(looked).toBeGreaterThan(before))
+      // The engine's own second is counted out here, and not by the clock of a machine that may be slow.
+      vi.useFakeTimers()
+      toEngine({ data: { type: ENGINE_CLOSE_RISKS, id, quick: true }, ports: [] })
+      await vi.advanceTimersByTimeAsync(999)
+    }
     let read = (): void => undefined
     catalog = new Promise((resolve) => (read = () => resolve([])))
-    ask({ type: 'run', tabId: 'running', runId: 'r', sql: 'create table t(a int)' })
-    await pause()
-    end.run()
-    await pause()
-    toEngine({ data: { type: ENGINE_CLOSE_RISKS, id: 1, quick: true }, ports: [] })
-    await pause()
+    await askWhileLooking(1)
     expect(answers).toEqual([])
     read()
-    await vi.waitFor(() => expect(answers).toHaveLength(1))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(answers).toMatchObject([{ id: 1, memoryTables: 2 }])
+
     catalog = new Promise(() => undefined)
-    ask({ type: 'run', tabId: 'running', runId: 'r', sql: 'create table u(a int)' })
-    await pause()
-    end.run()
-    await pause()
-    toEngine({ data: { type: ENGINE_CLOSE_RISKS, id: 2, quick: true }, ports: [] })
-    await vi.waitFor(() => expect(answers.at(-1)).toMatchObject({ id: 2, memoryTables: 2 }), 1500)
+    await askWhileLooking(2)
+    expect(answers).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(answers.at(-1)).toMatchObject({ id: 2, memoryTables: 2 })
   })
 })

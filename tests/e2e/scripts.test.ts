@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, closeForRelaunch, END_OF_SCRIPT, launchApp } from './app'
+import { answersIn, closeAndRemove, closeForRelaunch, END_OF_SCRIPT, launchApp } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -96,6 +96,8 @@ describe('script files', () => {
     await page.keyboard.press('ControlOrMeta+O')
     await expect.poll(activeTitle).toBe('report.sql')
     expect(await tabTitles()).toHaveLength(2)
+    // The editor follows the tab a moment later, and the next test types in it.
+    await expect.poll(editorText).toContain('select 1 as one;')
   })
 
   it('marks the window when the text differs from the file, and unmarks it on undo', async () => {
@@ -120,8 +122,11 @@ describe('script files', () => {
     await expect.poll(activeTitle).toBe('copy.sql')
     expect(readFileSync(file('copy.sql'), 'utf8')).toBe('select 1 as one;\nselect 2 as two;')
     await type('\n-- later')
+    await expect.poll(activeTitle).toBe('copy.sql*')
     await page.keyboard.press('ControlOrMeta+S')
-    await expect.poll(() => readFileSync(file('copy.sql'), 'utf8')).toBe('select 1 as one;\nselect 2 as two;\n-- later')
+    // The mark goes once the save is over, which is after the file has its text.
+    await expect.poll(activeTitle).toBe('copy.sql')
+    expect(readFileSync(file('copy.sql'), 'utf8')).toBe('select 1 as one;\nselect 2 as two;\n-- later')
     expect(readFileSync(file('report.sql'), 'utf8')).toBe('select 1 as one;\nselect 2 as two;')
   })
 
@@ -145,6 +150,8 @@ describe('script files', () => {
     await pick(file('big.sql'))
     await page.keyboard.press('ControlOrMeta+O')
     await expect.poll(activeTitle).toBe('big.sql')
+    // The tab is there before the editor has the script, and the key is for the script.
+    await expect.poll(editorText).toContain('x'.repeat(99))
     await page.keyboard.press(END_OF_SCRIPT)
     await expect.poll(editorText).toContain('select 7 as seven;')
     await page.keyboard.press('ControlOrMeta+F4')
@@ -179,6 +186,7 @@ describe('script files', () => {
         return asked()
       })
       .toBeGreaterThan(1)
+    await answersIn(page)
     expect(await activeTitle()).toBe('fresh.sql*')
     expect(await tabTitles()).toHaveLength(3)
   })
@@ -238,6 +246,7 @@ describe('script files', () => {
       await pick(file(name))
       await page.keyboard.press('ControlOrMeta+O')
       await expect.poll(activeTitle).toBe(name)
+      await expect.poll(editorText).toContain('select 1;')
       await type('-- end')
       await expect.poll(activeTitle).toBe(`${name}*`)
       await page.keyboard.press('ControlOrMeta+S')
@@ -285,6 +294,7 @@ describe('script files', () => {
     await status('Could not open "binary.sql"')
     expect(await activeTitle()).toBe('second.sql')
     expect((await tabTitles()).some((title) => title.startsWith('binary'))).toBe(false)
+    await expect.poll(editorText).toContain('select 22;')
   })
 
   it('comes back after a restart with its file, its unsaved text and its mark', async () => {
@@ -309,15 +319,18 @@ describe('script files', () => {
     await pick(file('shared.sql'))
     await page.keyboard.press('ControlOrMeta+O')
     await expect.poll(activeTitle).toBe('shared.sql')
-    // Another program saves the file while it is open here.
-    writeFileSync(file('shared.sql'), 'select 5; -- theirs\n')
+    await expect.poll(editorText).toContain('select 5;')
     await type('-- mine')
     await expect.poll(activeTitle).toBe('shared.sql*')
+    // Another program saves the file while it is open here. Only once the window has changes: without them it would
+    // take the new text if the app got the keyboard just now, as it can a while after it has started.
+    writeFileSync(file('shared.sql'), 'select 5; -- theirs\n')
 
     // 2 is Cancel, and 1 is Reload from Disk.
     await answer(2)
     await page.keyboard.press('ControlOrMeta+S')
     await expect.poll(asked).toBe(1)
+    await answersIn(page)
     expect(readFileSync(file('shared.sql'), 'utf8')).toBe('select 5; -- theirs\n')
     expect(await activeTitle()).toBe('shared.sql*')
 
@@ -331,8 +344,10 @@ describe('script files', () => {
     // The file is now as this window left it, so the next save does not ask.
     await answer(2)
     await type('\n-- more')
+    await expect.poll(activeTitle).toBe('shared.sql*')
     await page.keyboard.press('ControlOrMeta+S')
-    await expect.poll(() => readFileSync(file('shared.sql'), 'utf8')).toBe('select 5;\n-- mine\n-- more')
+    await expect.poll(activeTitle).toBe('shared.sql')
+    expect(readFileSync(file('shared.sql'), 'utf8')).toBe('select 5;\n-- mine\n-- more')
     expect(await asked()).toBe(0)
   })
 
@@ -349,8 +364,10 @@ describe('script files', () => {
     // What is shown is what the file holds, so saving a change to it does not ask.
     await answer(2)
     await type('-- after')
+    await expect.poll(activeTitle).toBe('shared.sql*')
     await page.keyboard.press('ControlOrMeta+S')
-    await expect.poll(() => readFileSync(file('shared.sql'), 'utf8')).toBe('select 77 as theirs;\n-- after')
+    await expect.poll(activeTitle).toBe('shared.sql')
+    expect(readFileSync(file('shared.sql'), 'utf8')).toBe('select 77 as theirs;\n-- after')
     expect(await asked()).toBe(0)
   })
 
@@ -368,6 +385,7 @@ describe('script files', () => {
     await answer(2)
     await page.keyboard.press('ControlOrMeta+S')
     await expect.poll(asked).toBe(1)
+    await answersIn(page)
     expect(readFileSync(file('shared.sql'), 'utf8')).toBe('select 88 as theirs;\n')
     expect(await activeTitle()).toBe('shared.sql*')
   })
@@ -406,6 +424,7 @@ describe('script files', () => {
     await answer(2)
     await page.keyboard.press('ControlOrMeta+S')
     await expect.poll(asked).toBe(1)
+    await answersIn(page)
     expect(readFileSync(file('kept.sql'), 'utf8')).toBe('')
     await expect.poll(editorText).toContain('select 41 as kept;')
   })

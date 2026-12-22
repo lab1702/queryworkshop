@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, END_OF_SCRIPT, START_OF_SCRIPT, launchApp } from './app'
+import { answersIn, closeAndRemove, END_OF_SCRIPT, START_OF_SCRIPT, launchApp, runToEnd } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -83,12 +83,14 @@ describe('a script another program changes while it is open', () => {
   it('is left alone in a window with changes, which is said once', async () => {
     await type('-- mine')
     await expect.poll(activeTitle).toBe('ours.sql*')
+    await expect.poll(editorText).toContain('-- mine')
     writeFileSync(file('ours.sql'), 'select 333 as theirs;\n')
     await comeBack()
     await status('"ours.sql" was changed outside Query Workshop. Its query window has unsaved changes and keeps them.')
     expect(await editorText()).toContain('-- mine')
     // The first thing done after coming back leaves the notice, as that may be the click that came back.
     await page.keyboard.press('ControlOrMeta+N')
+    await expect.poll(activeTitle).toBe('SQLQuery2.sql')
     expect(await statusText()).toContain('"ours.sql" was changed outside Query Workshop.')
     // The next takes it away, and coming back does not bring it again.
     await page.keyboard.press('ControlOrMeta+N')
@@ -104,7 +106,7 @@ describe('a script another program changes while it is open', () => {
     writeFileSync(file('other.sql'), 'select 77 as theirs;\n')
     await open('ours.sql')
     await status('"ours.sql" was changed outside Query Workshop.')
-    expect(await editorText()).toContain('-- mine')
+    await expect.poll(editorText).toContain('-- mine')
     await open('other.sql')
     await status('Reloaded "other.sql"')
     await expect.poll(editorText).toContain('select 77 as theirs;')
@@ -153,6 +155,8 @@ describe('what Undo, F5 and Save do with a script reloaded because another progr
     writeFileSync(file('sel.sql'), 'select 1 as one;\nselect 2 as two;\n')
     await open('sel.sql')
     await expect.poll(activeTitle).toBe('sel.sql')
+    // The tab is there before the editor shows its text, and the keys are for that text.
+    await expect.poll(editorText).toContain('select 2 as two;')
     await page.locator('.monaco-editor').first().click()
     await page.keyboard.press(END_OF_SCRIPT)
     await page.keyboard.press('ArrowUp')
@@ -162,7 +166,8 @@ describe('what Undo, F5 and Save do with a script reloaded because another progr
     await comeBack()
     await status('"sel.sql" was changed outside Query Workshop. Its query window was not reloaded')
     expect(await editorText()).toContain('select 2 as two;')
-    await page.keyboard.press('F5')
+    // To its end: F5 does nothing in a window whose run is not over, and its rows are there before it is.
+    await runToEnd(page)
     await expect.poll(cells).toEqual(['2'])
 
     // Where the change is away from what is selected, the window is reloaded and the selection holds the same text.
@@ -171,7 +176,7 @@ describe('what Undo, F5 and Save do with a script reloaded because another progr
     writeFileSync(file('sel.sql'), 'select 1 as one;\nselect 3 as three;\n')
     await comeBack()
     await expect.poll(editorText).toContain('select 3 as three;')
-    await page.keyboard.press('F5')
+    await runToEnd(page)
     await expect.poll(cells).toEqual(['1'])
   })
 
@@ -179,6 +184,7 @@ describe('what Undo, F5 and Save do with a script reloaded because another progr
     writeFileSync(file('taken.sql'), 'select 1 as one;\nselect 2 as two;\n')
     await open('taken.sql')
     await expect.poll(activeTitle).toBe('taken.sql')
+    await expect.poll(editorText).toContain('select 2 as two;')
     await page.locator('.monaco-editor').first().click()
     await page.keyboard.press(END_OF_SCRIPT)
     await page.keyboard.press('ArrowUp')
@@ -195,13 +201,13 @@ describe('what Undo, F5 and Save do with a script reloaded because another progr
     await page.keyboard.press('F5')
     await status('Nothing was run: reloading the script let go of the selection')
     expect(await cells()).toEqual([])
-    await page.keyboard.press('F5')
+    await runToEnd(page)
     await expect.poll(cells).toEqual(['1', '22'])
 
     // A selection made since runs as usual.
     await page.keyboard.press('Home')
     await page.keyboard.press('Shift+End')
-    await page.keyboard.press('F5')
+    await runToEnd(page)
     await expect.poll(cells).toEqual(['22'])
   })
 
@@ -209,9 +215,12 @@ describe('what Undo, F5 and Save do with a script reloaded because another progr
     writeFileSync(file('undo.sql'), 'select 1;\n')
     await open('undo.sql')
     await expect.poll(activeTitle).toBe('undo.sql')
+    await expect.poll(editorText).toContain('select 1;')
     await type('-- typed')
     await page.keyboard.press('ControlOrMeta+S')
-    await expect.poll(() => onDisk('undo.sql')).toBe('select 1;\n-- typed')
+    // The file has its text before the save is over. Changed before that, it is not looked at when the user comes back.
+    await status(/^Saved .*undo\.sql/)
+    expect(onDisk('undo.sql')).toBe('select 1;\n-- typed')
     await expect.poll(activeTitle).toBe('undo.sql')
     writeFileSync(file('undo.sql'), "select 1;\nselect 'much work by another';\n")
     await comeBack()
@@ -222,6 +231,7 @@ describe('what Undo, F5 and Save do with a script reloaded because another progr
     const asked = await counted(2)
     await page.keyboard.press('ControlOrMeta+S')
     await expect.poll(asked).toBe(1)
+    await answersIn(page)
     expect(onDisk('undo.sql')).toBe("select 1;\nselect 'much work by another';\n")
   })
 
@@ -229,6 +239,7 @@ describe('what Undo, F5 and Save do with a script reloaded because another progr
     writeFileSync(file('ends.sql'), 'select 1;\r\nselect 2;\r\n')
     await open('ends.sql')
     await expect.poll(activeTitle).toBe('ends.sql')
+    await expect.poll(editorText).toContain('select 2;')
     writeFileSync(file('ends.sql'), 'select 1;\nselect 22;\n')
     await comeBack()
     await expect.poll(editorText).toContain('select 22;')

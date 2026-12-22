@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { closeApp, launchApp, removeFolders } from './app'
+import { closeApp, launchApp, removeFolders, runToEnd } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -27,6 +27,8 @@ let dataDir: string
 let databaseFile: string
 /** Resolves when the app's process has ended. */
 let exited: Promise<void>
+/** Whether it has. */
+let hasExited: boolean
 
 interface Asked {
   asked?: { message: string; detail: string }[]
@@ -51,7 +53,13 @@ async function start(buttons: number[], profile: string, asksAboutMemory: boolea
   app = await launchApp(options, asksAboutMemory)
   launched = app
   const child = app.process()
-  exited = new Promise((done) => child.once('exit', () => done()))
+  hasExited = false
+  exited = new Promise((done) =>
+    child.once('exit', () => {
+      hasExited = true
+      done()
+    })
+  )
   await app.evaluate(
     ({ dialog }, { path, responses }) => {
       dialog.showSaveDialog = async () => ({ canceled: false, filePath: path })
@@ -82,7 +90,7 @@ async function typeScript(sql: string): Promise<void> {
 
 async function runScript(sql: string): Promise<void> {
   await typeScript(sql)
-  await page.keyboard.press('F5')
+  await runToEnd(page)
   await page.locator('.status-bar', { hasText: /Query (executed|completed)/ }).waitFor()
 }
 
@@ -104,6 +112,17 @@ const holdAnswers = (): Promise<void> =>
   })
 
 const releaseAnswers = (): Promise<void> => app.evaluate(() => (globalThis as Asked).release?.())
+
+/** What `read` gives, or `gone` once the app has ended, which it may do while it is being asked. */
+async function unlessGone<T>(read: () => Promise<T>, gone: T): Promise<T> {
+  if (hasExited) return gone
+  try {
+    return await read()
+  } catch (error) {
+    if (hasExited) return gone
+    throw error
+  }
+}
 
 const windowCount = (): Promise<number> => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)
 
@@ -132,13 +151,16 @@ describe('closing the app with tables in memory', () => {
         dialog.showSaveDialog = async () => ({ canceled: false, filePath: path })
       }, join(databases, 'kept.duckdb'))
       await runScript('create table precious as select 1 as i')
+      // Listed once the engine has read what is in memory, which is what it goes by.
+      await page.locator('.tree-row', { hasText: 'main.precious' }).waitFor()
       await closeWindow()
       await expect.poll(async () => (await asked()).length).toBe(1)
       expect((await asked())[0].detail).toMatch(/^The memory database has 1 table, which is lost/)
       expect(await windowCount()).toBe(1)
 
       await page.locator('.tree-row', { hasText: 'memory' }).first().click({ button: 'right' })
-      await page.getByRole('menuitem', { name: 'Save to Database File…', exact: true }).click()
+      // It is copied by a run in a query window of its own, and until that is there the status bar tells of the run before.
+      await runToEnd(page, () => page.getByRole('menuitem', { name: 'Save to Database File…', exact: true }).click())
       await page.locator('.explorer-tree .tree-label', { hasText: /^kept$/ }).waitFor()
       await page.locator('.status-bar', { hasText: 'Query executed successfully' }).waitFor()
       await expect.poll(() => page.locator('.tree-row', { hasText: 'main.precious' }).count()).toBe(2)
@@ -174,9 +196,9 @@ describe('closing the app', () => {
     await launch(0)
     await page.locator('.tree-label', { hasText: /^ledger$/ }).waitFor()
     await page.locator('.monaco-editor').first().click()
-    await page.keyboard.press('F5')
+    await runToEnd(page)
     await page.locator('.status-bar', { hasText: 'Query executed successfully.' }).waitFor()
-    expect(await page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['1001'])
+    await expect.poll(() => page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['1001'])
   })
 
   it('asks once before closing with a transaction open, and stays open on Cancel', async () => {
@@ -192,7 +214,7 @@ describe('closing the app', () => {
 
     // The transaction is still there to be committed.
     await runScript('commit; select count(*) as n from entries;')
-    expect(await page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['1002'])
+    await expect.poll(() => page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['1002'])
   })
 
   it('closes without a question once the transaction has ended', async () => {
@@ -210,7 +232,8 @@ describe('closing the app', () => {
     // The database the earlier tests left open is opened again at launch, and quitting while that
     // is under way is asked about too: this question is only about the running query.
     await page.locator('.tree-label', { hasText: /^ledger$/ }).waitFor()
-    await typeScript('select count(*) from range(10000000000) t(i) where i % 7 = 3')
+    // Long enough to be running still at the last question, however long the steps up to it take.
+    await typeScript('select count(*) from range(10000000000000) t(i) where i % 7 = 3')
     await page.keyboard.press('F5')
     await page.locator('.status-bar', { hasText: 'Executing query…' }).waitFor()
     const question = { message: 'Close Query Workshop?', detail: '1 query window is running a query. It will be cancelled.' }
@@ -241,7 +264,7 @@ describe('closing the app', () => {
     // From here a write to a file has no answer until the test gives one, as on a network drive that is gone.
     await app.evaluate(async ({ dialog }, path) => {
       dialog.showSaveDialog = async () => ({ canceled: false, filePath: path })
-      const state = globalThis as Asked & { answer?: () => void }
+      const state = globalThis as { answer?: () => void; writing?: boolean }
       const answered = new Promise<void>((done) => (state.answer = done))
       const files = process.getBuiltinModule('node:fs/promises')
       const open = files.open
@@ -249,7 +272,10 @@ describe('closing the app', () => {
         const file = await open(...args)
         const [write, close] = [file.write.bind(file), file.close.bind(file)]
         let writing: Promise<unknown> = Promise.resolve()
-        file.write = ((...what: Parameters<typeof write>) => (writing = answered.then(() => write(...what)))) as unknown as typeof file.write
+        file.write = ((...what: Parameters<typeof write>) => {
+          state.writing = true
+          return (writing = answered.then(() => write(...what)))
+        }) as unknown as typeof file.write
         // A file is closed only once what is being written to it has been.
         file.close = () => writing.then(close, close)
         return file
@@ -258,13 +284,17 @@ describe('closing the app', () => {
     await page.locator('.grid-row .grid-cell').first().click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Save Results As…' }).click()
     await expect.poll(() => readdirSync(dataDir).filter((name) => name.endsWith('.part')).length).toBe(1)
+    // The file is there before anything is written to it, and until then nothing holds the app up.
+    await expect.poll(() => app.evaluate(() => (globalThis as { writing?: boolean }).writing)).toBe(true)
 
     // The answer is Close Anyway. The window used to stay up, and the engine to go on, until the drive answered.
     quit()
-    await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible())).toBe(false)
-    await expect
-      .poll(() => app.evaluate(({ app }) => app.getAppMetrics().some((metric) => metric.name === 'Query Workshop Engine')))
-      .toBe(false)
+    const windowShown = (): Promise<boolean> =>
+      app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some((window) => window.isVisible()))
+    await expect.poll(() => unlessGone(windowShown, false)).toBe(false)
+    const engineRuns = (): Promise<boolean> =>
+      app.evaluate(({ app }) => app.getAppMetrics().some((metric) => metric.name === 'Query Workshop Engine'))
+    await expect.poll(() => unlessGone(engineRuns, false)).toBe(false)
     void app.evaluate(() => (globalThis as { answer?: () => void }).answer?.()).catch(() => undefined)
     await exited
     expect(readdirSync(dataDir).filter((name) => name.startsWith('results'))).toEqual([])

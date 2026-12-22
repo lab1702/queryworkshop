@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp } from './app'
+import { closeAndRemove, launchApp, runToEnd } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -28,7 +28,7 @@ async function type(sql: string): Promise<void> {
 
 async function run(sql: string): Promise<void> {
   await type(sql)
-  await page.keyboard.press('F5')
+  await runToEnd(page)
   await status('Query executed successfully.')
 }
 
@@ -64,6 +64,7 @@ describe('Reopen Closed Query', () => {
 
   it('brings back a query that was never saved, with what was typed just before, from the keyboard and the menu', async () => {
     await page.keyboard.press('ControlOrMeta+N')
+    await expect.poll(tabTitles).toEqual(['SQLQuery1.sql', 'SQLQuery2.sql'])
     await type('select 1 as precious')
     await page.getByTitle('Close SQLQuery2.sql').click()
     await status('Closed SQLQuery2.sql.')
@@ -233,5 +234,5 @@ describe('the in-memory database', () => {
       for (const { pid } of own) process.kill(pid)
     })
     await status('The database engine stopped before the copy to "stopped.duckdb" was done.')
-  }, 60_000)
+  })
 })

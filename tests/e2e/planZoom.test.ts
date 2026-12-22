@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp } from './app'
+import { closeAndRemove, launchApp, runToEnd } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -34,7 +34,7 @@ async function run(sql: string): Promise<void> {
   await page.locator('.monaco-editor').first().click()
   await page.keyboard.press('ControlOrMeta+A')
   await page.keyboard.insertText(sql)
-  await page.keyboard.press('F5')
+  await runToEnd(page)
   await page.locator('.status-bar', { hasText: /Query executed successfully|Query completed with errors/ }).waitFor()
 }
 
@@ -159,9 +159,11 @@ describe('A large execution plan', () => {
     await page.locator('.monaco-editor').first().click()
     await page.keyboard.press('ControlOrMeta+A')
     await page.keyboard.insertText(parts.join(' union all '))
-    await page.keyboard.press('ControlOrMeta+L')
+    // To its end, so that nothing of it is still being drawn while the page is timed.
+    await runToEnd(page, () => page.keyboard.press('ControlOrMeta+L'))
     await expect.poll(() => page.locator('.plan-node').count()).toBeGreaterThan(500)
-    // The time until what was done is on the screen, by the page's own clock.
+    // The time until what was done is on the screen, by the page's own clock. Each is done five times from the same
+    // start and the quickest counts: a machine busy with something else holds up one of them, a slow page all.
     const took = await page.evaluate(async () => {
       const painted = (): Promise<void> => new Promise((done) => requestAnimationFrame(() => setTimeout(done)))
       const timed = async (act: () => void): Promise<number> => {
@@ -172,15 +174,19 @@ describe('A large execution plan', () => {
       }
       const box = document.querySelector('.plan-diagram')!
       const nodes = document.querySelectorAll<HTMLElement>('.plan-node')
-      const [zoomOut, , zoomIn, fit] = document.querySelectorAll<HTMLElement>('.plan-zoom button')
+      const [zoomOut, ownSize, zoomIn, fit] = document.querySelectorAll<HTMLElement>('.plan-zoom button')
       const wheel = (): void => void box.dispatchEvent(new WheelEvent('wheel', { deltaY: 50, ctrlKey: true, cancelable: true }))
-      const times: number[] = []
-      for (const act of [() => nodes[250].click(), wheel, wheel, () => zoomOut.click(), () => zoomIn.click(), () => fit.click()]) {
-        times.push(await timed(act))
+      const acts = [() => nodes[250].click(), wheel, wheel, () => zoomOut.click(), () => zoomIn.click(), () => fit.click()]
+      const times = acts.map(() => Infinity)
+      for (let round = 0; round < 5; round++) {
+        nodes[0].click()
+        ownSize.click()
+        await painted()
+        for (const [at, act] of acts.entries()) times[at] = Math.min(times[at], await timed(act))
       }
       return times
     })
-    // Far more than it takes, for a machine that is busy with something else.
+    // Far more than it takes, for a slow machine.
     expect(Math.max(...took), took.join(', ')).toBeLessThan(500)
     // This one is far too long to fit: it is made as small as a plan gets.
     expect(await size()).toBe('5%')

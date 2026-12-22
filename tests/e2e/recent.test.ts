@@ -122,13 +122,14 @@ describe('Open Recent', () => {
     }, file('three.sql'))
     await page.keyboard.press('ControlOrMeta+Shift+S')
     await expect.poll(activeTitle).toBe('three.sql')
-    expect((await recent()).slice(0, 2)).toEqual([file('three.sql'), file('one.sql')])
+    // The menu is the main process's, which hears of the file from the page.
+    await expect.poll(async () => (await recent()).slice(0, 2)).toEqual([file('three.sql'), file('one.sql')])
   })
 
   it('opens the file picked from the menu', async () => {
     await clickRecent(file('one.sql'))
     await expect.poll(activeTitle).toBe('one.sql')
-    expect((await recent())[0]).toBe(file('one.sql'))
+    await expect.poll(async () => (await recent())[0]).toBe(file('one.sql'))
   })
 
   it('opens a file asked for while the value viewer is open once the viewer is closed', async () => {
@@ -169,7 +170,7 @@ describe('Open Recent', () => {
     await page.locator('.explorer-tree .tree-label', { hasText: /^made$/ }).waitFor()
     await clickRecent(file('made.duckdb'))
     await status('"made" is already open')
-    expect((await recent())[0]).toBe(file('made.duckdb'))
+    await expect.poll(async () => (await recent())[0]).toBe(file('made.duckdb'))
   })
 
   it('opens a database from the list again after it was detached', async () => {
@@ -234,9 +235,12 @@ describe('Open Recent', () => {
       dialog.showSaveDialog = async () => ({ canceled: false, filePath })
     }, file('notes.txt'))
     await page.keyboard.press('ControlOrMeta+S')
+    // The tab has the file's name a little before the save is over.
+    await status(/^Saved .*notes\.txt/)
     await expect.poll(activeTitle).toBe('notes.txt')
     await page.keyboard.press('ControlOrMeta+F4')
     await expect.poll(tabTitles).not.toContain('notes.txt')
+    await expect.poll(recent).toContain(file('notes.txt'))
     await clickRecent(file('notes.txt'))
     await expect.poll(activeTitle).toBe('notes.txt')
   })

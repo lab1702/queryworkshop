@@ -8,7 +8,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, closeForRelaunch, launchApp } from './app'
+import { closeAndRemove, closeForRelaunch, launchApp, runToEnd } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -18,11 +18,12 @@ let userData: string
 
 const log = (): string => readFileSync(join(userData, 'logs', 'queryworkshop.log'), 'utf8')
 
+/** Runs a script to its end: with a run still under way, the app would ask before it closes. */
 async function run(sql: string): Promise<void> {
   await page.locator('.monaco-editor').first().click()
   await page.keyboard.press('ControlOrMeta+A')
   await page.keyboard.insertText(sql)
-  await page.keyboard.press('F5')
+  await runToEnd(page)
 }
 
 /** Clicks an item of the application menu. */

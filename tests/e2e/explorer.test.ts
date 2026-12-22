@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, closeForRelaunch, launchApp } from './app'
+import { closeAndRemove, closeForRelaunch, launchApp, runToEnd } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -32,7 +32,7 @@ async function writeScript(sql: string): Promise<void> {
 
 async function run(sql: string): Promise<void> {
   await writeScript(sql)
-  await page.keyboard.press('F5')
+  await runToEnd(page)
   await status('Query executed successfully.')
 }
 
@@ -110,7 +110,8 @@ describe('the filter box', () => {
 describe('typing on the tree', () => {
   it('goes to the row named so, and round those with the same letter', async () => {
     await row('memory').focus()
-    await page.keyboard.type('my t')
+    // Sent together: a letter that comes more than a second after the one before it starts another name.
+    await Promise.all([...'my t'].map((letter) => page.keyboard.press(letter)))
     expect(await focused()).toBe('main.My Table')
     // Once the name typed is over and done with.
     await page.waitForTimeout(1100)
@@ -188,6 +189,8 @@ describe('names', () => {
   // The editor takes the text dropped on it, where it is dropped.
   it('are dragged into the script with the mouse', async () => {
     await writeScript('select * from ')
+    // Where the name lands is worked out from the text as it is drawn.
+    await expect.poll(editorText).toContain('select * from')
     const from = (await row('main.My Table').boundingBox())!
     const editor = (await page.locator('.monaco-editor').first().boundingBox())!
     await page.mouse.move(from.x + 60, from.y + from.height / 2)

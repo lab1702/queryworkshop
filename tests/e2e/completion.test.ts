@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp } from './app'
+import { closeAndRemove, launchApp, runToEnd } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -149,13 +149,15 @@ describe('completion', () => {
   it('learns about a macro as soon as it is created', async () => {
     await type('create macro add_sales_tax(x) as x * 1.2')
     await page.keyboard.press('Escape')
-    await page.keyboard.press('F5')
+    await runToEnd(page)
     await status('Query executed successfully.')
+    // The editor hears of the macro some time after the run is over, and a list it has none for does not open.
     await expect
       .poll(async () => {
         await type('select add_sal')
-        await page.waitForTimeout(300)
-        return widget().locator('.monaco-list-row .label-name').allInnerTexts()
+        const names = widget().locator('.monaco-list-row .label-name')
+        await names.first().waitFor({ timeout: 3000 }).catch(() => undefined)
+        return names.allInnerTexts()
       })
       .toContain('add_sales_tax')
   })
@@ -192,6 +194,8 @@ describe('completion', () => {
     for (const typed of ['select id::double precision from people where p', 'select interval 3 days from people where d']) {
       await type(typed)
       await widget().waitFor()
+      // All of it is drawn, so that what is drawn next is what Tab did.
+      await expect.poll(editorText).toBe(typed)
       await page.keyboard.press('Tab')
       await expect.poll(editorText).not.toBe(typed)
       expect(await editorText()).not.toMatch(/where ("precision"|days)$/)

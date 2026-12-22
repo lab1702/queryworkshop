@@ -8,7 +8,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp } from './app'
+import { closeAndRemove, launchApp, runToEnd } from './app'
 
 const executablePath = process.env.QUERY_WORKSHOP_PACKAGED
 
@@ -22,7 +22,7 @@ describe.skipIf(!executablePath)('the packaged app', () => {
     await page.keyboard.press('ControlOrMeta+A')
     await page.keyboard.press('Delete')
     await page.keyboard.insertText(sql)
-    await page.keyboard.press('F5')
+    await runToEnd(page)
     await page.locator('.status-bar', { hasText: 'Query executed successfully.' }).waitFor()
   }
 

@@ -25,17 +25,21 @@ async function launch(): Promise<void> {
 
 const toggle = () => page.getByRole('button', { name: 'Dark Mode' })
 
-/** What the page shows: its colour scheme, the toolbar's background, and the editor's theme. */
-const looks = (): Promise<{ dark: boolean; scheme: string; background: string; editorDark: boolean }> =>
+/**
+ * What the page shows: its colour scheme, the toolbar's background, the editor's theme, and the button. That is drawn
+ * after the rest, and a click on it before then asks for the theme there is already.
+ */
+const looks = (): Promise<{ dark: boolean; scheme: string; background: string; editorDark: boolean; pressed: string | null }> =>
   page.evaluate(() => ({
     dark: matchMedia('(prefers-color-scheme: dark)').matches,
     scheme: getComputedStyle(document.documentElement).colorScheme,
     background: getComputedStyle(document.querySelector('.toolbar')!).backgroundColor,
-    editorDark: document.querySelector('.monaco-editor')!.classList.contains('vs-dark')
+    editorDark: document.querySelector('.monaco-editor')!.classList.contains('vs-dark'),
+    pressed: document.querySelector('.toolbar [aria-label="Dark Mode"]')!.getAttribute('aria-pressed')
   }))
 
-const LIGHT = { dark: false, scheme: 'light', background: 'rgb(238, 238, 242)', editorDark: false }
-const DARK = { dark: true, scheme: 'dark', background: 'rgb(43, 43, 47)', editorDark: true }
+const LIGHT = { dark: false, scheme: 'light', background: 'rgb(238, 238, 242)', editorDark: false, pressed: 'false' }
+const DARK = { dark: true, scheme: 'dark', background: 'rgb(43, 43, 47)', editorDark: true, pressed: 'true' }
 
 /** Whether View > Dark Mode is ticked. */
 const menuTicked = (): Promise<boolean> =>

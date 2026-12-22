@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, closeForRelaunch, launchApp } from './app'
+import { closeAndRemove, closeForRelaunch, launchApp, runToEnd } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -43,7 +43,7 @@ async function typeScript(sql: string): Promise<void> {
 
 async function runScript(sql: string): Promise<void> {
   await typeScript(sql)
-  await page.keyboard.press('F5')
+  await runToEnd(page)
   await page.locator('.status-bar', { hasText: /Query (executed|completed)/ }).waitFor()
 }
 
@@ -621,6 +621,8 @@ describe('database files and the query windows they are opened for', () => {
     await expect.poll(currentDatabase).toBe('memory')
     await runScript(`detach stock; attach ${quoted(shops[1])} as stock;`)
     await status('Query executed successfully.')
+    // The page hears which file has the name now after the run has ended, and that is the one the next launch opens.
+    await page.locator('.tree-row[title$="there.duckdb"]').waitFor()
     await page.keyboard.press('Control+Tab')
     await expect.poll(currentDatabase).toBe('stock')
     await runScript('update t set n = 2')
