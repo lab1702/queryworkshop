@@ -338,6 +338,20 @@ button {
   inset: 0;
 }
 
+/* The hint of a function's parameters with the call alone, as on the first lines of a script (see sqlHelp.ts): on one
+   line where it can be, with its two buttons beside each other, so that it fits above the first line. */
+.monaco-editor .parameter-hints-widget:has(.docs.empty) > .phwrapper {
+  max-width: min(900px, 90vw);
+}
+
+.monaco-editor .parameter-hints-widget.multiple:has(.docs.empty) {
+  min-height: 0;
+}
+
+.monaco-editor .parameter-hints-widget.multiple:has(.docs.empty) .controls {
+  flex-direction: row;
+}
+
 /* The statement that was just run by itself. It is there for a moment, and so has no fading of its own. */
 .ran-statement {
   background: var(--ran-statement);

@@ -129,8 +129,9 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   marked, what the function does and an example. Up and Down page through the ways to call it, where
   there are several; those that differ only in types are one. Down after the last closes the hint, as
   Escape does, and Ctrl+Shift+Space (Cmd+Shift+Space on macOS) shows it again. Your own macros have
-  it too. A function with many options, such as `read_csv`, has them listed below it. The hint is not
-  there inside a string or a comment
+  it too. A function with many options, such as `read_csv`, has them listed below it. On the first
+  lines of a script the hint is the call alone while you type a name, as the list of suggestions would
+  cover more. The hint is not there inside a string or a comment
 - Rest the mouse on a name to see what it is: a column's type and table, a table's or view's database
   and schema, what an alias stands for, or how a function is called. Ctrl+K Ctrl+I (Cmd+K Cmd+I on
   macOS) shows it for the name at the cursor

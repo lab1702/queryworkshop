@@ -407,6 +407,8 @@ export interface TableReference {
    * though never one outside brackets that have an alias of their own.
    */
   at: number
+  /** The index of its first token where it is written, also in a join in brackets. */
+  written: number
 }
 
 /** Words that start a query in brackets after FROM or JOIN, as opposed to a join in brackets. */
@@ -582,13 +584,13 @@ export function readStatement(
       }
       if (NAMES_ONLY.has(introducer)) {
         // Not while the name is being typed: it may be the start of a longer one.
-        if (tokens[i - 1] !== typed) references.push({ parts, alias: null, columnAliases: [], at })
+        if (tokens[i - 1] !== typed) references.push({ parts, alias: null, columnAliases: [], at, written: at })
         return i
       }
       if (isPunct(tokens[i], '(') && i < end) {
         // INSERT INTO t (a, b): the table, then the columns to fill. No alias follows.
         if (introducer === 'into') {
-          references.push({ parts, alias: null, columnAliases: [], at })
+          references.push({ parts, alias: null, columnAliases: [], at, written: at })
           return skipBrackets(tokens, i, end)
         }
         // A table function such as read_csv(...): its columns are not known here.
@@ -620,7 +622,7 @@ export function readStatement(
         i = after === -1 ? skipBrackets(tokens, i, end) : after
       }
     }
-    references.push({ parts, alias, columnAliases, ...bracket, at })
+    references.push({ parts, alias, columnAliases, ...bracket, at, written: at })
     return i
   }
 
@@ -730,7 +732,7 @@ export function readStatement(
     // which has the columns of t. Found after the tables of the query, whose own names come first.
     if (token.word === 'update' && tokens[i - 1]?.word === 'do') {
       const target = references.find((reference) => tokens[reference.at - 1]?.word === 'into')
-      if (target) references.push({ parts: target.parts, alias: 'excluded', columnAliases: [], at: i })
+      if (target) references.push({ parts: target.parts, alias: 'excluded', columnAliases: [], at: i, written: i })
     }
     if (
       using ||
@@ -1791,8 +1793,12 @@ function joinedAt(
     if (word === 'from' || word === 'into' || word === 'update' || (joined !== -1 && isPunct(tokens[from], ','))) break
   }
   if (joined === -1) return null
-  const here = references.filter(({ at }) => at > from && at < using && inside[at] === inside[using])
-  return { left: here.filter(({ at }) => at < joined), right: here.filter(({ at }) => at > joined) }
+  // Those of a subquery in between are not of this join. Where the join is itself in brackets its tables count as being
+  // at these, which come before.
+  const here = references.filter(
+    ({ at, written }) => written > from && written < using && (at <= from || inside[at] === inside[using])
+  )
+  return { left: here.filter(({ written }) => written < joined), right: here.filter(({ written }) => written > joined) }
 }
 
 const NOTHING = (offset: number): Completion => ({ from: offset, to: offset, items: [] })
@@ -1879,8 +1885,10 @@ export function complete(sql: string, offset: number, context: CompletionContext
   const known = [...ctes.map((cte) => cte.open), ...references.flatMap(({ bracket }) => bracket ?? [])]
   const position = positionAt(tokens, inside, start, before, new Set(known))
   const joining = qualifiers.length === 0 ? joinedAt(tokens, inside, start, before, references) : null
-  // Whether the query the cursor is in reads a table, or anything else, whose columns are not known here.
+  // Whether the query the cursor is in reads a table, or anything else, whose columns are not known here, and whether
+  // that is because it names none yet.
   let unknown = false
+  let unread = false
 
   if (wantsType) {
     // The type names DuckDB knows as keywords, integer, varchar, decimal and the like, and its other types.
@@ -1993,7 +2001,8 @@ export function complete(sql: string, offset: number, context: CompletionContext
     // The table that INSERT INTO t SELECT ... fills is not one its query reads.
     const reads = seen.some(({ at }) => inside[at] === query && !(tokens[at - 1]?.word === 'into' && at < selects))
     const complete = offer(seen, RANK.column)
-    unknown = selects !== -1 && (!reads || !complete)
+    unread = selects !== -1 && !reads
+    unknown = unread || (selects !== -1 && !complete)
     // CREATE TABLE t (a integer CHECK (a > 0), PRIMARY KEY (a)): the columns it defines.
     const defining = columnsDefined(tokens, inside, start, end, before, typed)
     if (defining) {
@@ -2039,7 +2048,7 @@ export function complete(sql: string, offset: number, context: CompletionContext
     ...(mayBeAlias ? { mayBeAlias } : {}),
     ...(mayBeNew ? { mayBeNew } : {}),
     ...(unknown ? { startsOnly: true } : {}),
-    ...(unknown && prefix !== '' && suggestions.isColumn(prefix) ? { isColumn: true } : {})
+    ...(unread && prefix !== '' && suggestions.isColumn(prefix) ? { isColumn: true } : {})
   }
 }
 
@@ -2355,8 +2364,9 @@ const RARE_JOINS = new Set(['semi', 'anti', 'positional', 'tablesample'])
  * the Down meant for the script. So one letter opens nothing there, and from the second on only the words that can
  * follow and start with what is typed are offered.
  *
- * Nor is there anything to show for a word that is the whole name of a column, where the columns are not known yet:
- * Tab would put a function in its place.
+ * Nor is there anything to show for a word that is the whole name of a column, where no table is named yet that it
+ * could be of: Tab would put a function in its place. In a query that reads a file, whose columns are not known
+ * either, it is no more likely to be one of those than the function.
  */
 export function offeredUnasked({ items, mayBeAlias, isColumn }: Completion, typed: string): CompletionItem[] {
   if (isColumn) return []

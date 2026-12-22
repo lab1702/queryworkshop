@@ -128,6 +128,50 @@ describe('what a name is', () => {
     expect(hover('insert into customers select customer|_id from orders')).toBe('customer_id INTEGER\nColumn of orders')
   })
 
+  it('has only the table that INSERT fills in its columns, ON CONFLICT and RETURNING', () => {
+    const upsert = 'insert into orders values (1) on conflict do update set total = 2'
+    expect(hover(upsert.replace('update', 'upd|ate'))).toBeNull()
+    expect(hover(upsert.replace('total', 'tot|al'))).toBe('total DECIMAL(10,2)\nColumn of orders')
+    expect(hover(upsert.replace('= 2', '= excluded.tot|al'))).toBe('total DECIMAL(10,2)\nColumn of orders (excluded)')
+    expect(hover(upsert.replace('= 2', '= exclu|ded.total'))).toContain('Alias of\norders')
+    const ofCustomers = 'customer_id INTEGER NOT NULL\nColumn of customers'
+    for (const sql of [
+      'insert into customers (customer|_id, city) select customer_id, 1 from orders on conflict (customer_id) do update set city = 1',
+      'insert into customers as c (customer_id) select customer_id from orders on conflict (customer|_id) do nothing',
+      'insert into customers select 1 union select customer_id from orders on conflict do update set customer|_id = 1',
+      'insert into customers select customer_id from orders returning customer|_id'
+    ]) {
+      expect(hover(sql)?.replace(' (c)', ''), sql).toBe(ofCustomers)
+    }
+    expect(hover('insert into customers (select customer|_id from orders)')).toBe('customer_id INTEGER\nColumn of orders')
+    expect(hover('insert into customers select 1 on conflict do update set city = (select customer|_id from orders)')).toBe(
+      'customer_id INTEGER\nColumn of orders'
+    )
+  })
+
+  it('takes the value of a lambda or a list comprehension for no column', () => {
+    for (const sql of [
+      'select list_transform(l, lambda ci|ty: city + 1) from customers',
+      'select list_transform(l, lambda city: ci|ty + 1) from customers',
+      'select list_transform(l, lambda x, city: abs(x + [1, ci|ty][1])) from customers',
+      "select [ci|ty for city in ['a']] from customers",
+      "select [city for ci|ty in ['a']] from customers",
+      "select [1 for x, city in ['a'] if upper(ci|ty) = 'A'] from customers"
+    ]) {
+      expect(hover(sql), sql).toBeNull()
+    }
+    for (const sql of [
+      'select list_transform(l, lambda city: city + 1), ci|ty from customers',
+      'select list_reduce(l, lambda name, city: city, ci|ty) from customers',
+      'select list_transform(l, lambda x: x = ci|ty) from customers',
+      'select [city for city in [ci|ty]] from customers',
+      "select [city for city in ['a']], ci|ty from customers",
+      "select ci|ty -> '$.a' from customers"
+    ]) {
+      expect(hover(sql), sql).toBe('city VARCHAR\nColumn of customers')
+    }
+  })
+
   it('has the kind of a table and the database it is in', () => {
     expect(hover('select * from ord|ers')).toBe('orders\nTable in memory.main, 4 columns')
     expect(hover('select * from big_|orders b')).toBe('big_orders\nView in memory.main, 4 columns')

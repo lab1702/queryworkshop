@@ -19,15 +19,16 @@ export function registerSqlHelp(editor: monaco.editor.ICodeEditor, context: () =
         // The one the user has paged to stays, while the hint is of the same function.
         const same = before && before.signatures.length === help.signatures.length && nameOf(before) === nameOf(help)
         if (same) help = callHelp(model.getValue(), model.getOffsetAt(position), context(), before.activeSignature) ?? help
+        const brief = listCovers(editor, model, position)
         return {
           value: {
             activeSignature: help.active,
             activeParameter: help.signatures[help.active].active,
             signatures: help.signatures.map(({ label, documentation, parameters, active }) => ({
               label,
-              documentation: { value: documentation },
+              documentation: brief ? undefined : { value: documentation },
               activeParameter: active,
-              parameters: parameters.map(({ start, end, documentation: takes }) => ({ label: [start, end], documentation: takes }))
+              parameters: parameters.map(({ start, end, documentation: takes }) => ({ label: [start, end], documentation: brief ? '' : takes }))
             }))
           },
           dispose: () => undefined
@@ -44,6 +45,24 @@ export function registerSqlHelp(editor: monaco.editor.ICodeEditor, context: () =
       }
     })
   ]
+}
+
+/** The most room Monaco leaves free between the hint and the top of the page. */
+const PAGE_MARGIN = 22
+
+/**
+ * Whether the list of suggestions could cover the whole hint. It opens under the line, where the hint goes as well when
+ * there is no room for it above. So on the first lines the hint is the call alone, which has room above any line, while
+ * a name is typed; what the function does is back with the next argument.
+ */
+function listCovers(editor: monaco.editor.ICodeEditor, model: monaco.editor.ITextModel, position: monaco.Position): boolean {
+  const typed = model.getLineContent(position.lineNumber).slice(0, position.column - 1)
+  if (!/(?:^|[^\p{L}\p{N}_])[\p{L}_][\p{L}\p{N}_]*$|\.$/u.test(typed)) return false
+  const line = editor.getScrolledVisiblePosition(position)
+  const top = editor.getDomNode()?.getBoundingClientRect().top
+  // As high as Monaco lets the hint be.
+  const height = Math.max(editor.getLayoutInfo().height / 4, 250)
+  return line !== null && top !== undefined && top + line.top - PAGE_MARGIN < height
 }
 
 /** The function a hint is of. */
