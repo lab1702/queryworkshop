@@ -182,12 +182,13 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   editor
 - Ctrl+Enter, or Execute Statement in the Query menu and on the editor's right-click menu, runs only
   the statement the cursor is in, marks it for a moment, and leaves the cursor where it is. With
-  something selected it runs the selection, as F5 does. Between two statements it runs the one that
-  ends on the cursor's line, or else the next one, so that it works from a comment above a statement
-  too; after the last statement it runs the last. A statement goes up to its semicolon, also when
-  that is on a line of its own. A semicolon in front of the next statement on its line, as in
-  `;WITH`, goes with that one, and so do the lines above it. In a text box, such as Find in Results,
-  the key runs nothing
+  something selected it runs the selection, as F5 does. With only blanks selected, or in an empty
+  window, neither runs anything, and the status bar says so. Between two statements it runs the one
+  that ends on the cursor's line, or else the next one, so that it works from a comment above a
+  statement too; after the last statement it runs the last. A statement goes up to its semicolon,
+  also when that is on a line of its own. A semicolon in front of the next statement on its line, as
+  in `;WITH`, goes with that one, and so do the lines above it. In a text box, such as Find in
+  Results, the key runs nothing
 - Multi-statement scripts with one grid per result set, which share the height of the pane: a small
   result has the height its rows need and a large one the rest. Two or three all show at least their
   header and a few rows; of more than three each has a height to work in, and the pane scrolls. `GO`
