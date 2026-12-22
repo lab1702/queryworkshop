@@ -200,6 +200,65 @@ describe('A large execution plan', () => {
     await expect.poll(copied).toMatch(/^Seq Scan\r?\nActual rows: /)
   })
 
+  it('keeps the place among several plans from run to run, with the keyboard on the operator that had it', async () => {
+    const script = (most: number): string =>
+      Array.from({ length: 6 }, (_each, n) => `select g, count(*) as n from big where id < ${most + n} group by g order by g;`).join('\n')
+    const body = page.getByTestId('plans')
+    const shows = (most: number) => plan().first().locator('.plan-head-sql', { hasText: `id < ${most} ` })
+    // How far the fifth plan is from the top of what shows of them all.
+    const fifth = (): Promise<number> =>
+      body.evaluate((box) => Math.round(box.children[4].getBoundingClientRect().top - box.getBoundingClientRect().top))
+    const place = (): Promise<number> => body.evaluate((box) => Math.round(box.scrollTop))
+    /** The query whose plan has the keyboard, and whether the operator that has it can be seen. */
+    const keyboard = (): Promise<{ plan?: number; seen: boolean }> =>
+      body.evaluate((box) => {
+        const node = document.activeElement!
+        const view = box.getBoundingClientRect()
+        const { top, bottom } = node.getBoundingClientRect()
+        const at = [...box.children].indexOf(node.closest('.plan')!)
+        return { ...(at === -1 ? {} : { plan: at + 1 }), seen: top >= view.top - 1 && bottom <= view.bottom + 1 }
+      })
+    await run(script(1000))
+    await page.getByRole('tab', { name: 'Execution Plan' }).click()
+    await shows(1000).waitFor()
+    await expect.poll(() => plan().count()).toBe(6)
+    await plan().nth(4).locator('.plan-node').first().click()
+    expect(await keyboard()).toEqual({ plan: 5, seen: true })
+
+    // Run from the editor, the place is kept.
+    const before = await fifth()
+    expect(await place()).toBeGreaterThan(0)
+    await run(script(2000))
+    await shows(2000).waitFor()
+    expect(await fifth()).toBe(before)
+    // Also when another tab of the pane is looked at meanwhile.
+    const left = await place()
+    await page.getByRole('tab', { name: 'Messages' }).click()
+    await body.waitFor({ state: 'detached' })
+    await page.getByRole('tab', { name: 'Execution Plan' }).click()
+    await body.waitFor()
+    await expect.poll(place).toBe(left)
+
+    // Run from the plan, so is the keyboard.
+    const node = plan().nth(4).locator('.plan-node').first()
+    await node.click()
+    const held = await place()
+    await plan().first().evaluate((section) => section.setAttribute('data-before', ''))
+    await runToEnd(page)
+    await page.locator('.plan[data-before]').waitFor({ state: 'detached' })
+    expect(await keyboard()).toEqual({ plan: 5, seen: true })
+    expect(await place()).toBe(held)
+
+    // The menu of a plan that goes would copy that one still.
+    await node.click({ button: 'right' })
+    await page.getByRole('menu').waitFor()
+    await plan().first().evaluate((section) => section.setAttribute('data-before', ''))
+    await runToEnd(page)
+    await page.locator('.plan[data-before]').waitFor({ state: 'detached' })
+    expect(await page.getByRole('menu').count()).toBe(0)
+    expect(await keyboard()).toEqual({ plan: 5, seen: true })
+  })
+
   it('answers at once with 500 operators', async () => {
     const parts = Array.from({ length: 260 }, (_each, n) => `select count(*) as n from big where id > ${n}`)
     await page.locator('.monaco-editor').first().click()

@@ -262,6 +262,72 @@ describe('from one run to the next', () => {
   })
 })
 
+/** Gives everything a place, which nothing has here: each plan is 300 high and the pane 200, with the operators 100 under the top of their plan. */
+function placed(): void {
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const body = one('.plans-body')
+    const section = [...body.children].indexOf(this.closest('.plan')!)
+    if (section === -1) return new DOMRect(0, 0, 500, 200)
+    const top = section * 300 - body.scrollTop
+    return this.matches('.plan-node') ? new DOMRect(10, top + 100, 100, 50) : new DOMRect(0, top, 500, 300)
+  })
+}
+
+describe('several plans, from one run to the next', () => {
+  let scrolled = 0
+  beforeEach(() => {
+    placed()
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      const { top, bottom } = this.getBoundingClientRect()
+      scrolled++
+      if (top < 0) one('.plans-body').scrollTop += top
+      else if (bottom > 200) one('.plans-body').scrollTop += bottom - 200
+    }
+    scrolled = 0
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView
+  })
+  const run = (...numbers: number[]): NumberedPlan[] => numbers.map((number) => ({ ...planOf(joined()), id: number, number }))
+  const rerun = (...numbers: number[]): void => {
+    const plans = run(...numbers)
+    show(...plans)
+  }
+  const keyboardIn = (): string | null | undefined => document.activeElement?.closest('.plan')?.getAttribute('aria-label')
+  const nodeOf = (section: number): HTMLElement => one(`.plan:nth-child(${section + 1}) .plan-node`)
+
+  it('keeps what is at the top there, also when there are more plans above it', () => {
+    rerun(1, 2, 3, 4)
+    one('.plans-body').scrollTop = 640
+    rerun(1, 3, 4)
+    expect(one('.plans-body').scrollTop).toBe(340)
+    rerun(1, 2, 3, 4)
+    expect(one('.plans-body').scrollTop).toBe(640)
+    expect(document.activeElement).toBe(document.body)
+    expect(scrolled).toBe(0)
+  })
+
+  it('has the keyboard on the operator that had it, all in view', () => {
+    rerun(1, 2, 3, 4)
+    act(() => nodeOf(2).focus())
+    // The operator is at 700 to 750, of which this shows the upper half.
+    one('.plans-body').scrollTop = 525
+    rerun(1, 2, 3, 4)
+    expect(keyboardIn()).toBe('Query 3, actual plan')
+    expect(one('.plans-body').scrollTop).toBe(550)
+  })
+
+  it('has it in the plan the user has scrolled to, when its own is out of view', () => {
+    rerun(1, 2, 3, 4)
+    act(() => nodeOf(0).focus())
+    one('.plans-body').scrollTop = 640
+    rerun(1, 2, 3, 4)
+    expect(keyboardIn()).toBe('Query 3, actual plan')
+    expect(one('.plans-body').scrollTop).toBe(640)
+  })
+})
+
 describe('copying a plan', () => {
   const copyText = vi.fn()
   beforeEach(() => {
@@ -302,6 +368,24 @@ describe('copying a plan', () => {
     choose('Copy Operator Details')
     expect(copyText.mock.lastCall![0]).toMatch(/^Hash Join\r\n/)
     expect(document.activeElement).toBe(node)
+  })
+
+  it('closes the menu when other plans come, and gives the keyboard to the one of the same query', () => {
+    const first = { ...planOf(joined()), id: 0 }
+    const second = { ...planOf(joined()), id: 1, number: 2 }
+    show(first, second)
+    placed()
+    one('.plans-body').scrollTop = 300
+    rightClick(host.querySelectorAll('.plan')[1].querySelectorAll('.plan-node')[2])
+    // One more, as the statements of a script are planned one after the other: the plan of the menu is still there.
+    show(first, second, { ...planOf(joined()), id: 2, number: 3 })
+    expect(labels()).toHaveLength(2)
+    show({ ...planOf(joined()), id: 0 }, { ...planOf(joined()), id: 1, number: 2 })
+    expect(labels()).toEqual([])
+    expect(document.activeElement).toBe(host.querySelectorAll('.plan')[1].querySelectorAll('.plan-node')[2])
+    rightClick(document.activeElement!)
+    expect(labels()).toHaveLength(2)
+    vi.restoreAllMocks()
   })
 
   it('copies the details of the operator the keyboard is on with Ctrl+C, unless text is selected', () => {

@@ -28,7 +28,10 @@ it('wraps with Alt+Z from anywhere, and leaves the keyboard there', async () => 
   const app = await startPage()
   const tab = app.one('.pane-tab')
   tab.focus()
-  tab.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', altKey: true, bubbles: true, cancelable: true }))
+  const altZ = new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', altKey: true, bubbles: true, cancelable: true })
+  // happy-dom says that AltGr is held when it is Alt.
+  altZ.getModifierState = () => false
+  tab.dispatchEvent(altZ)
   expect(kept()).toMatchObject({ wordWrap: true })
   expect(document.activeElement).toBe(tab)
   // AltGr, which types a letter on some keyboards, comes as Ctrl and Alt.

@@ -178,8 +178,11 @@ export interface Notice {
   text: string
   /** Shown as a tooltip after the text, with what the bar has no room for. */
   detail?: string
-  /** The places in the script of the window in front that the detail names after a "LINE", in their order, and the script they are in. */
-  places?: { script: string; at: ScriptPlace[] }
+  /**
+   * The places in a script that the detail names after a "LINE", in their order, with the script they are in and the
+   * query window it is of: the notice can still be there once another window is in front.
+   */
+  places?: { tabId: string; script: string; at: ScriptPlace[] }
   error: boolean
   /**
    * Set for news that also warns, as of a file that was saved but does not hold all of a result:

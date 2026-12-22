@@ -19,8 +19,9 @@ export function commandForKey(event: KeyboardEvent, mac: boolean): AppCommand | 
     return event.shiftKey ? 'previousQuery' : 'nextQuery'
   }
   if (event.shiftKey && event.altKey && !event.ctrlKey && !event.metaKey && letterOf(event) === 'f') return 'format'
-  // As in VS Code, on every platform: SSMS has it on two keys one after the other.
-  if (event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey && letterOf(event) === 'z') return 'toggleWordWrap'
+  // As in VS Code: SSMS has it on two keys one after the other. Not on macOS, where Option types characters: this one
+  // is the ż of the Polish keyboard.
+  if (!mac && event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey && letterOf(event) === 'z' && !typesCharacter(event)) return 'toggleWordWrap'
   // Ctrl+M as in SSMS; on macOS Cmd+M minimizes the window, so Shift is added there.
   if (mod && !event.altKey && event.shiftKey === mac && letterOf(event) === 'm') return 'toggleActualPlan'
   if (modOnly) {
@@ -42,6 +43,15 @@ export function commandForKey(event: KeyboardEvent, mac: boolean): AppCommand | 
   const forEditor = editorKey(event, mac)
   if (forEditor && forEditor !== 'undo' && forEditor !== 'redo' && !inEditor(event.target)) return forEditor
   return null
+}
+
+/**
+ * Whether a key pressed with Alt types a character, which is then what the user wants of it. AltGr can come as Alt, and
+ * what it makes is told by being a Latin letter beyond A to Z, or a sign such as «: the letters of Greek or Cyrillic are
+ * what such a keyboard has on the key without Alt.
+ */
+function typesCharacter(event: KeyboardEvent): boolean {
+  return event.getModifierState?.('AltGraph') || (event.key.length === 1 && event.key > '\u007f' && /\p{Script=Latin}|[^\p{L}\p{M}]/u.test(event.key))
 }
 
 /** Whether a key is pressed in the editor, which includes the boxes it opens for finding and going to a line. */

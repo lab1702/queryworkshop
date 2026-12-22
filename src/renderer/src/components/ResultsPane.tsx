@@ -281,6 +281,11 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
     if (body && top !== undefined) body.scrollTop = top
     // Again once the grids have the heights they had, as there is not as much to scroll before that.
   }, [pane, hasRoom])
+  // Plans that take the place of others stay scrolled as those were, of which no scroll event tells.
+  useLayoutEffect(() => {
+    const body = pane === 'plan' ? rootRef.current?.querySelector('[role="tabpanel"]') : null
+    if (body && plans.length > 0) paneScroll.set(plans[0], body.scrollTop)
+  }, [pane, plans])
 
   /** The run whose messages were last followed to their end as they came. */
   const followed = useRef<object>(undefined)

@@ -2,7 +2,7 @@
 // The errors of a run, underlined in the script: what of a line is, and for how long. And what is said of a script
 // that could not be formatted, whose line can be gone to.
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { asMarkdown, errorMark } from '../src/renderer/src/errorMarks'
+import { asMarkdown, errorMark, errorMarks } from '../src/renderer/src/errorMarks'
 import { linkedText } from '../src/renderer/src/places'
 import { formattedNotice } from '../src/renderer/src/state/notices'
 import type { ScriptPlace } from '../src/shared/protocol'
@@ -39,6 +39,33 @@ describe('what is underlined', () => {
   it('is the last word where the text ends before the error', () => {
     const mark = errorMark({ text: 'Parser Error: end\n\nLINE 1: select a from \n                       ^', place: { line: 1, column: 15 } }, 'select a from ', 'select a from ')
     expect(mark).toMatchObject({ line: 1, column: 10, end: 14 })
+  })
+
+  it.each([
+    ['a text with no closing quote', `'${'xa1'.repeat(4_000_000)}`, 1],
+    ['a text of doubled quotes', `'${"''".repeat(4_000_000)}'`, null],
+    ['a name in quotes', `"${'n'.repeat(9_000_000)}"`, null],
+    ['a name', 'ñ'.repeat(9_000_000), null]
+  ])('is found in a line of millions of characters: %s', (_what, long, length) => {
+    const script = `select ${long}`
+    const mark = errorMark({ text: 'Parser Error: no\n\nLINE 1: ...\n        ^', place: { line: 1, column: 8 } }, script, script)
+    expect(mark).toMatchObject({ column: 8, end: 8 + (length ?? long.length) })
+  }, 60_000)
+
+  it('is the last word of a long line that ends before the error', () => {
+    // Each of these words would be gone through to the end of the line from each of its characters.
+    const script = `${'a'.repeat(300_000)}; ${'b'.repeat(300_000)}`
+    const mark = errorMark({ text: 'Parser Error: end\n\nLINE 1: ...\n        ^', place: { line: 1, column: script.length + 1 } }, script, script)
+    expect(mark).toMatchObject({ column: 300_003, end: 600_003 })
+  })
+
+  it('is left out for an error it cannot be worked out for, and not for the others', () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const good = errorAt('select citi', 'citi')
+    const bad = { place: good.place, get text(): string { throw new RangeError('Maximum call stack size exceeded') } }
+    expect(errorMarks([bad, good], 'select citi', 'select citi')).toMatchObject([{ column: 8, end: 12 }])
+    expect(logged).toHaveBeenCalledOnce()
+    logged.mockRestore()
   })
 
   it('is on the line where that is now, and nothing once the line has been edited', () => {
@@ -115,6 +142,19 @@ describe('the page', () => {
     await app.command('estimatedPlan')
     expect(markErrors.mock.calls).toEqual([[tabId, null]])
   })
+
+  it('stays when the editor fails to mark an error', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const app = await startPage()
+    app.editor.handle.markErrors.mockImplementation(() => { throw new RangeError('Maximum call stack size exceeded') })
+    await app.command('execute')
+    const { tabId, runId } = app.runs().at(-1)!
+    await app.say({ type: 'message', tabId, runId, severity: 'error', ...errorAt('select 1', '1') })
+    await app.end({ status: 'error' })
+    expect(app.one('.message.is-error').textContent).toContain('no such thing')
+    expect(logged).toHaveBeenCalled()
+    logged.mockRestore()
+  })
 })
 
 describe('a script that could not be formatted', () => {
@@ -123,10 +163,10 @@ describe('a script that could not be formatted', () => {
   const problem = { text: text.replace('Binder Error: no such thing', 'Failed to extract statements: Parser Error: syntax error at or near ","'), place }
 
   it('is said of by its line, once, with the line under it', () => {
-    const notice = formattedNotice({ changed: false, problems: [problem], script })
+    const notice = formattedNotice({ changed: false, problems: [problem], script, tabId: 'a' })
     expect(notice.text).toBe('Not formatted: line 3: syntax error at or near ","')
     expect(notice.detail).toBe(`LINE 3: select city,, email\n${' '.repeat(20)}^`)
-    expect(notice.places).toEqual({ script, at: [place] })
+    expect(notice.places).toEqual({ tabId: 'a', script, at: [place] })
   })
 
   it('says all the problems, and those without a line by what they are of', () => {
@@ -146,7 +186,7 @@ describe('a script that could not be formatted', () => {
 
   it('goes to the place from the panel, which closes', async () => {
     const app = await startPage()
-    app.editor.props().onFormatted({ changed: false, problems: [problem], script })
+    app.editor.props().onFormatted({ changed: false, problems: [problem], script, tabId: app.tabs()[0].id })
     await vi.waitFor(() => expect(app.status()).toMatch(/^Not formatted: line 3: /))
     await app.click(app.one('.status-text button'))
     const link = app.one('.notice-detail [role="link"]')
@@ -154,5 +194,29 @@ describe('a script that could not be formatted', () => {
     await app.click(link)
     expect(app.host.querySelector('.notice-detail')).toBeNull()
     expect(app.editor.handle.goTo.mock.calls).toEqual([[place, script]])
+  })
+
+  it('goes there in the query window it is about, which comes to the front, and nowhere once that is closed', async () => {
+    const app = await startPage()
+    const about = app.tabs()[0].id
+    await app.command('newQuery')
+    const other = app.editor.props().activeId
+    expect(other).not.toBe(about)
+    const open = async (tabId: string): Promise<void> => {
+      app.editor.props().onFormatted({ changed: false, problems: [problem], script, tabId })
+      await vi.waitFor(() => expect(app.status()).toMatch(/^Not formatted: line 3: /))
+      await app.click(app.one('.status-text button'))
+    }
+    let front = ''
+    app.editor.handle.goTo.mockImplementation(() => void (front = app.editor.props().activeId))
+    await open(about)
+    await app.click(app.one('.notice-detail [role="link"]'))
+    expect(app.editor.handle.goTo.mock.calls).toEqual([[place, script]])
+    // Already as it was asked to go there.
+    expect(front).toBe(about)
+
+    await open('closed')
+    expect(app.one('.notice-detail-text').textContent).toContain('LINE 3')
+    expect(app.host.querySelector('.notice-detail [role="link"]')).toBeNull()
   })
 })

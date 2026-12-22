@@ -45,6 +45,24 @@ it('gives an estimated plan the rows that are expected, and no times', () => {
   expect(planAsText(plan, '\r\n')).toBe('Query 1: estimated plan\r\nselect 1\r\n\r\nSeq Scan: 10 rows estimated\r\n')
 })
 
+it('keeps a line break inside a text of the query, and has commas only between the entries of a list', () => {
+  const said = (value: string, eol?: string): string => {
+    const scan = node('SEQ_SCAN', { details: [{ key: 'Filters', value }] })
+    return operatorAsText(scan, scan, true, eol).replace(/^.*?Filters: /s, '')
+  }
+  // As DuckDB gives them: broken at every line break, whatever it is in.
+  expect(said("optional: ((t = 'a\nb') OR (t = 'c, d'))")).toBe("optional: ((t = 'a\nb') OR (t = 'c, d'))")
+  expect(said("(t = 'x \n  y')\n(id > 3)", '\r\n')).toBe("(t = 'x \r\n  y'), (id > 3)")
+  expect(said("(t != 'it''s\n''z')\nb")).toBe("(t != 'it''s\n''z'), b")
+  expect(said('memory.main."we\nird"')).toBe('memory.main."we\nird"')
+  // Not a quote, as it is never closed.
+  expect(said("it's\nb\n\nc")).toBe("it's, b, c")
+  // Nor are these, in the names of columns, which DuckDB gives as they are.
+  expect(said("don't\nx\ncan't")).toBe("don't, x, can't")
+  expect(said('5" pipe\nx\n7" pipe')).toBe('5" pipe, x, 7" pipe')
+  expect(said("don't\n(t || 'a\nb')\ncan't")).toBe("don't, (t || 'a\nb'), can't")
+})
+
 it('has what the panel beside the plan says of one operator', () => {
   expect(operatorAsText(root.children[0], root, true)).toBe(
     'Hash Join\nActual rows: 4,000\nEstimated rows: 5,000\nTime, all threads together: 30.0 ms (75% of the time in operators)\nJoin Type: INNER'
