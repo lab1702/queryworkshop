@@ -186,6 +186,15 @@ export function previewName(paths: string[]): { title: string; previewOf?: strin
   return files.length === 1 ? { title, previewOf: files[0] } : { title: `${title} and ${files.length - 1} more` }
 }
 
+/**
+ * The name of a query window without the extension of the file it is named after, where what tells it from others, or
+ * says how many files it shows, can come after that: `orders (2)` for `orders.csv (2)`.
+ */
+function titleWithoutKind(title: string): string {
+  const [, name, after] = /^(.*?)((?: and \d+ more)?(?: \(\d+\))?)$/s.exec(title) ?? ['', title, '']
+  return nameWithoutKind(name) + after
+}
+
 /** `name` without what cannot be in the name of a file on every system. */
 const legalInNames = (name: string): string => name.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_')
 
@@ -198,7 +207,7 @@ const legalStart = (name: string): string => (/^(?:con|prn|aux|nul|com\d|lpt\d)(
  */
 export function scriptFileName(title: string): string {
   const name = legalInNames(title)
-  return /\.sql$/i.test(name) ? name : `${nameWithoutKind(name)}.sql`
+  return /\.sql$/i.test(name) ? name : `${titleWithoutKind(name)}.sql`
 }
 
 /**
@@ -221,7 +230,7 @@ const UNNAMED = /^SQLQuery\d+(?: \(\d+\))?\.sql$/
 export function resultsFileName(window: { title: string; previewOf?: string; file: { path: string } | null }, number?: number): string {
   const { title, previewOf, file } = window
   if (!file && UNNAMED.test(title)) return 'results.csv'
-  const name = nameWithoutKind(legalInNames(file ? fileName(file.path) : title)).trim().replace(/[. ]+$/, '')
+  const name = (file ? nameWithoutKind(legalInNames(fileName(file.path))) : titleWithoutKind(legalInNames(title))).trim().replace(/[. ]+$/, '')
   const which = `${previewOf === undefined ? '' : ' results'}${number === undefined ? '' : ` (result ${number})`}`
   // Cut where it would leave no room for the rest: a name has room for 255 bytes, and a character takes up to four.
   let short = name

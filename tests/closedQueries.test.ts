@@ -90,7 +90,7 @@ describe('a query window that is reopened', () => {
     let state = initialState()
     for (const id of ['1', '2', '3']) state = reducer(state, { type: 'reopenTab', id, closed })
     expect(state.tabs.slice(-3).map((tab) => tab.title)).toEqual([title, second, third])
-    // What Save As suggests has the extension once.
-    expect(scriptFileName(second)).toBe(second.endsWith('.sql') ? second : `${second}.sql`)
+    // What Save As suggests has the extension once, and not that of a data file.
+    expect(scriptFileName(second)).toBe(second.endsWith('.sql') ? second : `${second.replace('.csv', '')}.sql`)
   })
 })

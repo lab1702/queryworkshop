@@ -308,6 +308,8 @@ describe('resultsFileName', () => {
   it('is never that of the data file a window shows, which would be saved over', () => {
     expect(resultsFileName(named('sales.csv', '/data/sales.csv'))).toBe('sales results.csv')
     expect(resultsFileName(named('sales.csv.gz', '/data/sales.csv.gz'), 1)).toBe('sales results (result 1).csv')
+    expect(resultsFileName(named('sales.csv (2)', '/data/sales.csv'))).toBe('sales (2) results.csv')
+    expect(resultsFileName(named('sales.csv and 1 more (2)'))).toBe('sales and 1 more (2).csv')
   })
 
   it('is one a file can have on every system', () => {
