@@ -113,10 +113,13 @@ export function planTarget(nodes: PlacedNode[], index: number, key: string): num
 }
 
 function Details({ id, node, total, actual }: { id: string; node: PlanNode; total: number; actual: boolean }) {
+  const title = operatorTitle(node.name)
   return (
-    <div className="plan-details" data-testid="plan-details" id={id}>
-      <div className="plan-details-title">{operatorTitle(node.name)}</div>
-      <dl>
+    // In the Tab order also where all of it fits, so that Tab goes the same way from every operator.
+    <div className="plan-details" data-testid="plan-details" role="group" aria-label={`Details of ${title}`} tabIndex={0}>
+      <div className="plan-details-title">{title}</div>
+      {/* What describes the operator is the list and not the panel, whose name would be read in place of what is in it. */}
+      <dl id={id}>
         {operatorFacts(node, total, actual).map((fact, index) => (
           <div className="plan-detail" key={index}>
             <dt>{fact.key}</dt>
@@ -572,7 +575,7 @@ interface Props {
 interface LeftView {
   /** Those others. */
   plans: NumberedPlan[]
-  /** The number of the query whose plan had the keyboard, also by its menu, and is not among them. */
+  /** The number of the query whose plan had the keyboard, on an operator, in the details or by its menu, and is not among them. */
   held?: number
   /** What was at the top: the number of the query, how much of its plan was above, and how far all was scrolled. */
   top?: { number: number; above: number; scrolled: number }
@@ -583,7 +586,7 @@ function leftView(body: HTMLElement | null, before: NumberedPlan[], menuOf: Numb
   if (!body) return { plans: others }
   const sections = [...body.children]
   const active = document.activeElement
-  const held = menuOf && active?.closest('.context-menu') ? menuOf : active?.closest('.plan-node') && before[sections.indexOf(active.closest('.plan')!)]
+  const held = menuOf && active?.closest('.context-menu') ? menuOf : active?.closest('.plan-node, .plan-details') && before[sections.indexOf(active.closest('.plan')!)]
   const { top } = body.getBoundingClientRect()
   const tops = sections.map((section) => section.getBoundingClientRect().top)
   // Half a pixel to spare, as places on a zoomed page are not whole ones.

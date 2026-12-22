@@ -373,7 +373,8 @@ differences met first:
   time above the plan, which is how long the query took. "Slowest" above such a plan goes to the
   operator that took the most time. A large plan zooms with the buttons beside that, or with Ctrl
   and the mouse wheel (Cmd or Ctrl on macOS), Fit shows all of it, and dragging its background moves
-  it.
+  it. What is known of the operator you choose is beside the plan, or under it where the pane is too
+  narrow for both.
 - For tuning a query, run after run: a run started while Execution Plan is showing shows its plan
   there when it is done, and until then the plan from before. One that gives no plan, or fails, goes
   to Results or Messages as usual. The next plans of a query window have the size you chose last.

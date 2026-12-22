@@ -318,6 +318,14 @@ describe('several plans, from one run to the next', () => {
     expect(one('.plans-body').scrollTop).toBe(550)
   })
 
+  it('has it on the operator whose details had it', () => {
+    rerun(1, 2)
+    one('.plans-body').scrollTop = 300
+    act(() => one('.plan:nth-child(2) .plan-details').focus())
+    rerun(1, 2)
+    expect(document.activeElement).toBe(nodeOf(1))
+  })
+
   it('has it in the plan the user has scrolled to, when its own is out of view', () => {
     rerun(1, 2, 3, 4)
     act(() => nodeOf(0).focus())
@@ -403,6 +411,27 @@ describe('copying a plan', () => {
     expect(labels()).toEqual(['Copy', 'Copy Operator Details', 'Copy Plan as Text'])
     choose('Copy')
     expect(copyText.mock.calls).toEqual([['Hash Join']])
+  })
+})
+
+describe('the details beside a plan', () => {
+  it('are a stop of the Tab key for every operator, named after it', () => {
+    show(planOf(joined()))
+    const names = [...host.querySelectorAll<HTMLElement>('.plan-node')].map((node) => {
+      press(node)
+      const details = one('.plan-details')
+      expect(details.tabIndex).toBe(0)
+      expect(details.getAttribute('role')).toBe('group')
+      return details.getAttribute('aria-label')
+    })
+    expect(names.slice(0, 3)).toEqual(['Details of Projection', 'Details of Hash Join', 'Details of Seq Scan'])
+  })
+
+  it('describe the operator by what is in them, not by their name', () => {
+    show(planOf(joined()))
+    const described = document.getElementById(one('.plan-node.is-selected').getAttribute('aria-describedby')!)!
+    expect(described.textContent).toContain('Actual rows')
+    expect(described.hasAttribute('aria-label')).toBe(false)
   })
 })
 

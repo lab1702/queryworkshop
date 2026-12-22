@@ -24,7 +24,7 @@ import { duckdbLanguage } from '../sqlLanguage'
 import { changeBetween } from '../textChange'
 import type { TextChange } from '../textChange'
 import { acceptTextDrops } from '../textDrops'
-import { EDITOR_COLOURS, currentTheme, editorTheme, onForcedColorsChange, onThemeChange } from '../theme'
+import { CONTRAST_COLOURS, EDITOR_COLOURS, currentTheme, editorTheme, onForcedColorsChange, onThemeChange } from '../theme'
 
 self.MonacoEnvironment = {
   getWorker: () => new EditorWorker()
@@ -676,6 +676,7 @@ export function Editor(props: Props) {
     const mac = window.queryWorkshop.platform === 'darwin'
     for (const theme of ['light', 'dark'] as const) {
       monaco.editor.defineTheme(editorTheme(theme, false), { ...EDITOR_COLOURS[theme], inherit: true })
+      monaco.editor.defineTheme(editorTheme(theme, true), { ...CONTRAST_COLOURS[theme], inherit: true })
     }
     const editor = monaco.editor.create(hostRef.current!, {
       model: null,
