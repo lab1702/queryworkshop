@@ -42,7 +42,7 @@ export async function formatScript(connection: DuckDBConnection, script: string,
       if (part.sql.endsWith('\n') && !formatted.endsWith('\n')) formatted += '\n'
       part.sql = formatted
     } catch (error) {
-      problems.push({ ...where, ...errorInScript(error, part, pieces, { text: '' }) })
+      problems.push({ ...where, ...(await errorInScript(error, part, pieces, { text: '' }, { connection })) })
     }
   }
   return { sql: joinScript(parts), problems }

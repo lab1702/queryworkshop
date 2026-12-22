@@ -285,7 +285,7 @@ export class EngineSession {
         const current: Batch = script?.batch ?? { sql: '', startLine: 1 }
         const { piece, alone = true } = script?.at ?? {}
         const where = whereabouts(current, piece, request.pieces, { alone, onlyBatch: batches.length === 1 })
-        emit({ ...scope, type: 'message', severity: 'error', ...errorInScript(error, current, request.pieces, where, piece) })
+        emit({ ...scope, type: 'message', severity: 'error', ...(await errorInScript(error, current, request.pieces, where, { statement: piece, connection: run.connection })) })
       }
     } finally {
       // The script may have changed database with USE. What it chose was recorded as it chose it: what is

@@ -1,12 +1,15 @@
 /** Where in the user's script an error is, worked out from where DuckDB says it is in the text it was given. */
+import type { DuckDBConnection } from '@duckdb/node-api'
 import { scriptLine, scriptPlace, statementAtLine } from '../shared/batches'
 import type { Batch } from '../shared/batches'
 import { codeStart } from '../shared/plans'
+import { withHint } from '../shared/hints'
 import type { StatementPiece } from '../shared/plans'
 import type { PieceLine, ScriptPlace } from '../shared/protocol'
 import { UNICODE_SPACES } from '../shared/tokens'
 import { errorText } from './errors'
-import { sqlServerHint, withHint } from './sqlServerHints'
+import { semicolonHint } from './missingSemicolons'
+import { hintOfText, sqlServerHint } from './sqlServerHints'
 
 /** Where DuckDB says an error is, which it puts last: the line, its text, and under it a mark. */
 const ERROR_PLACE = /\n\nLINE (\d+): ?([^\n]*)\n([ \t]*\^+)\s*$/
@@ -152,28 +155,30 @@ export function whereabouts(
  * script's own, also when only a selection was run. `where` says where an error is that names no
  * line of it. An error that a habit from SQL Server makes comes with a hint: see `sqlServerHint`. It is looked for
  * in `statement` alone, where it is known which the error is of: to go through the whole batch for each error of a
- * long script, all of whose plans are estimated, takes many seconds.
+ * long script, all of whose plans are estimated, takes many seconds. `connection` is to read a statement with, and
+ * runs none.
  */
-export function errorInScript(
+export async function errorInScript(
   error: unknown,
   { sql, startLine }: { sql: string; startLine: number },
   pieces: PieceLine[] | undefined,
   where: Whereabouts,
-  statement?: StatementPiece
-): { text: string; place?: ScriptPlace } {
-  const text = errorText(error)
+  { statement, connection }: { statement?: StatementPiece; connection?: DuckDBConnection } = {}
+): Promise<{ text: string; place?: ScriptPlace }> {
+  // An error of the parser begins with how the engine came by it, which is nothing to the user.
+  const text = errorText(error).replace(/^Failed to extract statements: /, '')
   const found = ERROR_PLACE.exec(text)
   // Of the line it was read from the middle of, DuckDB knows only what it read.
   const before = error instanceof PlacedError ? sql.slice(0, error.start).split(/\r\n|\r|\n/) : ['']
   const missing = Number(found?.[1]) === before.length ? before.at(-1)!.length : 0
   const line = found && sql.split(/\r\n|\r|\n/)[Number(found[1]) - 1]?.slice(missing)
   // A line the batch does not have is one of a text of DuckDB's own: see `placed`.
-  if (!found || !line || !lineShown(line).includes(lineShown(found[2]))) return { ...where, text: where.text + text }
+  if (!found || !line || !lineShown(line).includes(lineShown(found[2]))) return { ...where, text: where.text + withHint(text, hintOfText(text)) }
   const [, number, shown, mark] = found
   const column = missing + (indexInLine(line, shown, indexAtWidth(shown, mark.indexOf('^') - `LINE ${number}: `.length)) ?? 0)
   const place = scriptPlace({ line: startLine + Number(number) - 1, column: column + 1 }, pieces)
   const at = lineStart(sql, Number(number)) + column
   const { text: read, start } = statement && at >= statement.start && at <= statement.stop ? statement : { text: sql, start: 0 }
-  const hint = sqlServerHint(text, read, at - start)
+  const hint = hintOfText(text) ?? sqlServerHint(text, read, at - start) ?? (connection ? await semicolonHint(connection, text, read, at - start) : null)
   return { text: withHint(text.replace(ERROR_PLACE, () => placeText(place.line, number, shown, mark)), hint), place }
 }
