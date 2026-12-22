@@ -8,3 +8,8 @@ export function literal(text: string): string {
 export function plural(count: number, noun: string): string {
   return `${count.toLocaleString('en-US')} ${noun}${count === 1 ? '' : 's'}`
 }
+
+/** The key that shows an estimated plan, as a message names it. */
+export const ESTIMATE_KEY = process.platform === 'darwin' ? 'Cmd+L' : 'Ctrl+L'
+/** The key that runs the statement the cursor is in. */
+export const STATEMENT_KEY = process.platform === 'darwin' ? 'Cmd+Enter' : 'Ctrl+Enter'

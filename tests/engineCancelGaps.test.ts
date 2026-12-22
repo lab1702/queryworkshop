@@ -203,7 +203,7 @@ describe('a cancel that comes as a statement of a script is asked for', () => {
       crowdRan(failure)
       expect(performance.now() - started).toBeLessThan(PROMPT_MS)
       expect(end(events)).toMatchObject({ type: 'runEnd', status: 'cancelled' })
-      expect(texts(events)).toContain('Query was cancelled by user.')
+      expect(texts(events)).toContain('Query was cancelled by user, in the statement at line 1.')
       expect(events.some((event) => event.type === 'rows')).toBe(false)
       // Nothing after it ran, and the connection is free for the next script.
       const catalog = await session.catalog()

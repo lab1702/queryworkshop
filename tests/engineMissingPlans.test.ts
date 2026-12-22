@@ -33,7 +33,7 @@ describe('a statement without an actual plan', () => {
     expect(numbers(events)).toEqual([2, 4])
     expect(said(events)).toEqual([
       '(no actual plan for queries 1 and 3: DuckDB ran them without one)',
-      '(no actual plan for query 5: the result was cut off at the row limit)'
+      `(no actual plan for query 5: the result was cut off at the row limit. For a plan, add a LIMIT, or press ${process.platform === 'darwin' ? 'Cmd' : 'Ctrl'}+L for the estimated one)`
     ])
   })
 

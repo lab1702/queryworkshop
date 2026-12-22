@@ -41,13 +41,15 @@ export function placeNow(place: ScriptPlace, before: string, now: string): Scrip
 
 /**
  * What a message says before, in and after the "LINE 3" that names the line of its place, which is the last one in
- * it. For an error that DuckDB gives no line of, it is the "line 3" its statement starts at.
+ * it. For an error that DuckDB gives no line of, it is the "line 3" its statement starts at, and of a cancel the one
+ * its sentence ends with.
  */
 export function aroundLine(text: string, { line }: ScriptPlace): [string, string, string] {
   const around = (at: number, length: number): [string, string, string] => [text.slice(0, at), text.slice(at, at + length), text.slice(at + length)]
   const statement = `\n${text}`.lastIndexOf(`\n${statementAtLine(line)}\n`)
   const name = `line ${line}`
   if (statement !== -1) return around(statement + statementAtLine(line).indexOf(name), name.length)
+  if (text.endsWith(` ${name}.`)) return around(text.length - name.length - 1, name.length)
   const at = text.lastIndexOf(`\n${name.toUpperCase()}: `) + 1
   return at === 0 ? [text, '', ''] : around(at, name.length)
 }

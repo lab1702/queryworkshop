@@ -1,4 +1,6 @@
-/** Saying which query windows are in the way of closing a database file. */
+/** Saying which query windows have an open transaction that is in the way of something. */
+import type { Conflict } from '../../shared/protocol'
+import { withHint } from '../../shared/hints'
 import { transactionsOf } from './engineErrors'
 import { errorText } from './problems'
 import type { QueryTab } from './state/model'
@@ -16,14 +18,32 @@ const MOST_NAMES = 5
 export function whyNotClosed(error: unknown, tabs: QueryTab[], doing: string, name: string): string {
   const inOne = transactionsOf(error)
   if (inOne.length === 0) return errorText(error)
+  const all = windowNames(inOne, tabs)
+  return inOne.length === 1
+    ? `${all} has an open transaction. Commit it or roll it back before ${doing} "${name}".`
+    : `${all} have open transactions. Commit them or roll them back before ${doing} "${name}".`
+}
+
+/**
+ * The error of a change that another transaction is in the way of, with a hint that says what that is about, and which
+ * query windows have one open. It need not be theirs: it may have been committed since, or be of a query still running.
+ */
+export function withConflict(error: string, { tabIds, own }: Conflict, tabs: QueryTab[]): string {
+  const start = 'another transaction has changed the same rows or table. DuckDB does not wait for it as SQL Server does.'
+  // That this window's own has to be rolled back first is what Messages says next.
+  const again = own ? 'then run all of this transaction again.' : 'then run this again.'
+  if (tabIds.length === 0) return withHint(error, `${start} If a query is running in another window, let it end, and ${again}`)
+  const open = tabIds.length === 1 ? 'has a transaction open: commit it or roll it back there' : 'have transactions open: commit them or roll them back there'
+  return withHint(error, `${start} ${windowNames(tabIds, tabs)} ${open}, and ${again}`)
+}
+
+/** What the query windows `inOne` are called, as the subject of a sentence. */
+function windowNames(inOne: readonly string[], tabs: QueryTab[]): string {
   const names = shownNames(tabs)
   const known = tabs.filter((tab) => inOne.includes(tab.id)).map((tab) => names.get(tab.id)!.replace(/[\r\n]/g, ' '))
   const named = known.slice(0, inOne.length > MOST_NAMES ? MOST_NAMES - 1 : MOST_NAMES)
   const others = inOne.length - named.length
   if (named.length === 0) named.push(others === 1 ? 'A query window' : `${others} query windows`)
   else if (others > 0) named.push(others === 1 ? 'another query window' : `${others} others`)
-  const all = named.length === 1 ? named[0] : `${named.slice(0, -1).join(', ')} and ${named.at(-1)}`
-  return inOne.length === 1
-    ? `${all} has an open transaction. Commit it or roll it back before ${doing} "${name}".`
-    : `${all} have open transactions. Commit them or roll them back before ${doing} "${name}".`
+  return named.length === 1 ? named[0] : `${named.slice(0, -1).join(', ')} and ${named.at(-1)}`
 }

@@ -54,6 +54,10 @@ export interface ScriptRun {
   batch: Batch
   /** The statement of it under way, where it is known which it is, and whether the batch has no other: for the same. */
   at?: { piece?: StatementPiece; alone: boolean }
+  /** Whether the script has more to run after the statement under way, as far as that is certain. */
+  more?: boolean
+  /** Whether DuckDB has been given the statement under way, by which a cancel that came before is told. */
+  begun?: boolean
   /** Where that statement is in the script, where it is known and there are others. */
   place?: ScriptPlace
   nextResultId: number
@@ -72,6 +76,8 @@ export interface ScriptRun {
   readonly done: string[]
   /** Set where an estimated plan was not made, as the window is inside a transaction. */
   refused?: true
+  /** Set where a statement has no estimated plan, or was not come to, though none failed. */
+  unplanned?: true
   /** The text of the statement under way, or of its batch where which text is its is not certain. */
   under?: string
 }

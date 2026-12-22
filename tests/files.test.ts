@@ -58,10 +58,10 @@ describe('previewScript', () => {
     expect(previewScript(['C:\\data\\a.csv', '/x/shop.duckdb', '/x/b.parquet', '/x/readme.md'])).toBe(
       "-- a.csv: its first 1,000 rows at most. Remove LIMIT 1000 to read all of it.\n" +
         "SELECT * FROM system.main.read_csv('C:\\data\\a.csv')\nLIMIT 1000;\n" +
-        "-- To keep it as a table:\n-- CREATE TABLE \"a\" AS SELECT * FROM system.main.read_csv('C:\\data\\a.csv');\n\n" +
+        "-- To keep it as a table, select from CREATE to the end of the line and press F5:\n-- CREATE TABLE \"a\" AS SELECT * FROM system.main.read_csv('C:\\data\\a.csv');\n\n" +
         "-- b.parquet: its first 1,000 rows at most. Remove LIMIT 1000 to read all of it.\n" +
         "SELECT * FROM system.main.read_parquet('/x/b.parquet')\nLIMIT 1000;\n" +
-        "-- To keep it as a table:\n-- CREATE TABLE \"b\" AS SELECT * FROM system.main.read_parquet('/x/b.parquet');\n"
+        "-- To keep it as a table, select from CREATE to the end of the line and press F5:\n-- CREATE TABLE \"b\" AS SELECT * FROM system.main.read_parquet('/x/b.parquet');\n"
     )
     expect(previewScript(['/x/readme.md'])).toBe('')
   })

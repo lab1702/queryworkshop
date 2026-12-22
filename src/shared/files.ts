@@ -140,7 +140,7 @@ const onOneLine = (name: string): string => name.replace(LINE_BREAKERS, ' ')
  */
 function keepAsTable(path: string, reserved: ReadonlySet<string> | null): string | null {
   if (path.search(LINE_BREAKERS) !== -1) return null
-  return `-- To keep it as a table:\n-- CREATE TABLE ${nameInSql(nameWithoutKind(path), reserved)} AS SELECT * FROM ${readerCall(path)};`
+  return `-- To keep it as a table, select from CREATE to the end of the line and press F5:\n-- CREATE TABLE ${nameInSql(nameWithoutKind(path), reserved)} AS SELECT * FROM ${readerCall(path)};`
 }
 
 /**

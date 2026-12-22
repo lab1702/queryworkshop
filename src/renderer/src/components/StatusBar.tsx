@@ -35,6 +35,9 @@ function statusText(engine: EngineInfo, tab: QueryTab): string {
     case 'running':
       return tab.planOnly ? 'Estimating plan…' : 'Executing query…'
     case 'ok':
+      if (tab.nothing !== undefined) return tab.nothing
+      if (tab.planOnly && tab.plans.length === 0) return 'No estimated plan: see Messages. No statement was executed.'
+      if (tab.planOnly && tab.unplanned) return 'Estimated plan displayed, but not for every statement: see Messages.'
       if (tab.planOnly) return 'Estimated plan displayed. No statement was executed.'
       // Asked for and not there: Messages says why, which nobody would look for without a word here.
       return tab.actualPlans && tab.plans.length === 0

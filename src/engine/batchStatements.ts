@@ -58,6 +58,14 @@ export class BatchStatements {
     return (await this.placesWritten)[index] ?? index
   }
 
+  /** Whether a statement is the last of the batch as it is written, or it is not certain that it is not. */
+  async isLast(index: number): Promise<boolean> {
+    if (this.sources) return index === this.count - 1
+    this.placesWritten ??= this.readPlaces()
+    const place = (await this.placesWritten)[index]
+    return place === undefined || place === this.written - 1
+  }
+
   private async readPlaces(): Promise<number[]> {
     const places: number[] = []
     for (const [place, { text }] of this.pieces.entries()) {

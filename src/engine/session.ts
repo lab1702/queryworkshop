@@ -13,6 +13,7 @@ import type {
   AttachResult,
   CatalogDatabase,
   CellValue,
+  Conflict,
   ExportResult,
   FormatResult,
   MacroScriptAction,
@@ -47,7 +48,7 @@ import {
 } from './databases'
 import type { AttachedDatabase, DatabaseIdentity } from './databases'
 import { errorInScript, whereabouts } from './errorPlaces'
-import { errorText, inTransactions, logFailure, movedMeanwhile, notAttached, replacedMeanwhile, untouched } from './errors'
+import { errorText, inTransactions, isConflict, logFailure, mayBeOwn, movedMeanwhile, notAttached, replacedMeanwhile, untouched } from './errors'
 import { estimatePlans } from './estimates'
 import { formatScript } from './formatting'
 import { databaseCopy, MemorySaved } from './homeSaved'
@@ -62,6 +63,7 @@ import type { SettingValue } from './resultSource'
 import { readRest, sendResult } from './results'
 import type { ResultFacts, ResultOutcome } from './results'
 import { newRun } from './runs'
+import { cancelledText, leftUndone, noStatement } from './runEnds'
 import type { ActiveRun, Emit, ScriptRun } from './runs'
 import { scriptObject } from './scripting'
 import { StatementPlaces } from './statementPlaces'
@@ -298,7 +300,11 @@ export class EngineSession {
         const current: Batch = script?.batch ?? { sql: '', startLine: 1 }
         const { piece, alone = true } = script?.at ?? {}
         const where = whereabouts(current, piece, request.pieces, { alone, onlyBatch: batches.length === 1 })
-        emit({ ...scope, type: 'message', severity: 'error', ...errorInScript(error, current, request.pieces, where, piece) })
+        const said = await errorInScript(error, current, request.pieces, where, { statement: piece, connection: run.connection })
+        const conflict = run.connection && isConflict(failure) ? await this.conflictOf(tabId, run.connection, failure, script?.under) : null
+        emit({ ...scope, type: 'message', severity: 'error', ...said, ...(conflict ? { conflict } : {}) })
+        const left = script && leftUndone(script, batches)
+        if (left) info(left)
       }
     } finally {
       // The script may have changed database with USE. What it chose was recorded as it chose it: what is
@@ -322,10 +328,14 @@ export class EngineSession {
       run.finish()
     }
 
+    const nothing = status === 'ok' && batches.length === 0 ? noStatement(sql, request.plan) : undefined
     // Not `cancelled`: a script that ran to its end must not be reported as stopped, or it may be run twice.
     if (run.stopped) {
       status = 'cancelled'
-      emit({ ...scope, type: 'message', severity: 'info', text: 'Query was cancelled by user.' })
+      const place = script?.place
+      emit({ ...scope, type: 'message', severity: 'info', text: cancelledText(place, script?.begun), ...(place ? { place } : {}) })
+    } else if (nothing !== undefined) {
+      info(nothing)
     } else if (status === 'ok' && messageCount === 0) {
       emit({ ...scope, type: 'message', severity: 'info', text: 'Commands completed successfully.' })
     }
@@ -337,8 +347,12 @@ export class EngineSession {
       for (const text of script.missing.lines(alone)) emit({ ...scope, type: 'message', severity: 'info', text })
     }
     if (aborted) info(TRANSACTION_ABORTED)
-    const refused = script?.refused ? { refused: true as const } : {}
-    emit({ ...scope, type: 'runEnd', status, elapsedMs: Math.round(performance.now() - started), ...place, ...refused })
+    const more = {
+      ...(script?.refused ? { refused: true as const } : {}),
+      ...(script?.unplanned ? { unplanned: true as const } : {}),
+      ...(nothing === undefined ? {} : { nothing })
+    }
+    emit({ ...scope, type: 'runEnd', status, elapsedMs: Math.round(performance.now() - started), ...place, ...more })
     const database = startedIn === undefined ? {} : { database: startedIn }
     // Where the run went to its end without error, all of it did, also a script whose plans were only estimated:
     // those are of what its statements name as it is.
@@ -408,21 +422,27 @@ export class EngineSession {
     await plans.begin()
     // The statements written in the batches before this one.
     let before = 0
-    for (const batch of batches) {
+    for (const [batchIndex, batch] of batches.entries()) {
       script.batch = batch
       script.at = undefined
+      script.begun = false
+      // A cancel here, also while the batch is read, came before its first statement.
+      const places = new StatementPlaces(batch, script.request.pieces)
+      const [first, second] = statementPieces(batch.sql)
+      script.place = first && (batches.length > 1 || second) ? places.of(first) : undefined
       if (run.cancelled) {
         run.stopped = true
         return
       }
       const statements = await BatchStatements.read(connection, batch, run)
-      const places = new StatementPlaces(batch, script.request.pieces)
       const only = batches.length === 1 && statements.count === 1
       for (let index = 0; index < statements.count; index++) {
         script.under = statements.textOf(index) ?? batch.sql
         const piece = statements.pieceOf(index)
         script.at = { piece, alone: statements.count === 1 }
         script.place = piece && !only ? places.of(piece) : undefined
+        script.begun = false
+        script.more = batchIndex < batches.length - 1 || !(await statements.isLast(index))
         if (script.request.plan === 'actual') script.position = before + (await statements.writtenAs(index)) + 1
         // A cancel counts only while a statement is still to be run: after the last one it stopped nothing.
         if (run.cancelled || (await this.runStatement(script, statements, index, plans)) === 'stop') {
@@ -432,6 +452,8 @@ export class EngineSession {
         // One that ended after a cancel came may have ended for it.
         if (!run.cancelled) script.done.push(script.under)
         script.under = undefined
+        // A query whose rows the cancel stopped: it is told of at that query, and not at the one after it.
+        if (run.stopped) return
       }
       before += statements.written
     }
@@ -494,6 +516,7 @@ export class EngineSession {
       const over = watchProgress(connection, (percent) =>
         emit({ tabId, runId: request.runId, type: 'progress', percent, ...(place ? { line: place.line } : {}) })
       )
+      script.begun = true
       // From here a cancel stops the script after this statement, and not the statement.
       if (type === StatementType.TRANSACTION) run.uninterrupted = true
       try {
@@ -552,6 +575,20 @@ export class EngineSession {
     } finally {
       prepared.destroySync()
     }
+  }
+
+  /**
+   * What may be in the way of a change that failed with `error` for another transaction, made in the query window `tabId`
+   * by `statement`. Null where it may as well be the window's own transaction, and no other.
+   */
+  private async conflictOf(tabId: string, connection: DuckDBConnection, error: string, statement = ''): Promise<Conflict | null> {
+    // A COMMIT that fails so has ended its transaction, and lost all of it.
+    const own = TRANSACTION_COMMITS.has(firstWord(statement)) || (await this.failedTransaction(connection))
+    if (own && mayBeOwn(error)) return null
+    const tabIds: string[] = []
+    // One that is running something cannot be asked, and is left out.
+    for (const other of [...this.tabs.keys()]) if (other !== tabId && (await this.openTransaction(other))) tabIds.push(other)
+    return { tabIds, own }
   }
 
   /** Whether what was just copied to the database `name` is in a file: not in memory, nor in a transaction yet to be committed. */

@@ -33,7 +33,10 @@ export interface ResultSet {
 export interface LogMessage {
   severity: 'info' | 'error'
   text: string
-  /** Where in the script an error is, which the text then names after a "LINE". */
+  /**
+   * Where in the script an error is, which the text then names after a "LINE", or the statement that was cancelled, which
+   * it names too, or that a count is of, which it does not.
+   */
   place?: ScriptPlace
 }
 
@@ -153,6 +156,10 @@ export interface QueryTab {
   transactionFailed?: boolean
   /** True when the last run only estimated plans and ran nothing. */
   planOnly: boolean
+  /** True when not every statement of that run has a plan, though none failed. */
+  unplanned?: boolean
+  /** What is said of the last run when there was no statement in it. */
+  nothing?: string
   /** True when the last run was asked for actual plans, which not every statement gives. */
   actualPlans?: boolean
   /** The plans of the last run, when it was asked for them. */
