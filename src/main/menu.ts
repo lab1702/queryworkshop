@@ -206,7 +206,8 @@ export function installMenu(
         command('&Results Pane', 'toggleResults', 'CmdOrCtrl+R'),
         // The same as the button at the right of the toolbar.
         { label: '&Dark Mode', type: 'checkbox', checked: dark, click: (item) => setDark(item.checked) },
-        { ...command('&Word Wrap', 'toggleWordWrap', 'Alt+Z'), type: 'checkbox', checked: wordWrap },
+        // No key on macOS, where the menu would take it before the page does: Option types characters there.
+        { ...command('&Word Wrap', 'toggleWordWrap', process.platform === 'darwin' ? undefined : 'Alt+Z'), type: 'checkbox', checked: wordWrap },
         { type: 'separator' },
         command('&Next Pane', 'nextPane', 'F6'),
         command('&Previous Pane', 'previousPane', 'Shift+F6'),

@@ -96,6 +96,10 @@ describe('the list of shortcuts', () => {
     for (const group of SHORTCUT_GROUPS) expect(SHORTCUTS.some((shortcut) => shortcut.group === group)).toBe(true)
   })
 
+  it('has no key for Word Wrap on macOS', () => {
+    expect(SHORTCUTS.find(({ action }) => action === ACTIONS.toggleWordWrap)?.macKeys).toEqual([])
+  })
+
   it('names the keys of the system it is for', () => {
     for (const { action, keys, macKeys } of SHORTCUTS) {
       expect(keys.length, action).toBeGreaterThan(0)

@@ -44,9 +44,6 @@ describe('the shortcuts', () => {
       expect(pressed('F4', 'mod', mac)).toBe('closeQuery')
       expect(pressed('F', 'shift alt', mac)).toBe('format')
       expect(pressed('Pause', 'alt', mac)).toBe('cancel')
-      // With Option a Mac types another character by it.
-      expect(pressed(mac ? { key: 'Ω', code: 'KeyZ', keyCode: 90 } : 'z', 'alt', mac)).toBe('toggleWordWrap')
-      for (const held of ['', 'shift alt', 'ctrl alt', 'mod']) expect(pressed('z', held, mac)).not.toBe('toggleWordWrap')
       expect(pressed('F6', '', mac)).toBe('nextPane')
       expect(pressed('F6', 'shift', mac)).toBe('previousPane')
       // Ctrl+Tab is the same key everywhere.
@@ -61,6 +58,18 @@ describe('the shortcuts', () => {
     expect(pressed('M', 'mod shift', true)).toBe('toggleActualPlan')
     // Elsewhere that is the key of Tab Moves Focus.
     expect(pressed('M', 'mod shift', false)).toBe('toggleTabFocus')
+  })
+
+  it('have Alt+Z for Word Wrap, but not for a key that types a letter with it, nor on macOS', () => {
+    const zKey = (key: string): Key => ({ key, code: 'KeyZ', keyCode: 90 })
+    // Greek and Cyrillic have their own letter there without Alt.
+    for (const key of ['z', 'Z', 'ζ', 'я']) expect(pressed(zKey(key), 'alt', false), key).toBe('toggleWordWrap')
+    for (const held of ['', 'shift alt', 'ctrl alt', 'mod']) expect(pressed('z', held, false), held).not.toBe('toggleWordWrap')
+    for (const key of ['ż', 'Ż']) expect(pressed(zKey(key), 'alt', false), key).toBeNull()
+    const altGr = { ...none, ...zKey('z'), altKey: true, getModifierState: (name: string) => name === 'AltGraph' }
+    expect(commandForKey(altGr as unknown as KeyboardEvent, false)).toBeNull()
+    // Option+Z is ż on the Polish keyboard, Ω on the US one and ¥ on the German.
+    for (const key of ['ż', 'Ω', '¥', 'z']) expect(pressed(zKey(key), 'alt', true), key).toBeNull()
   })
 
   it('are no others: not a key alone, nor one with the key of the other platform or something more held', () => {

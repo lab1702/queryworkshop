@@ -139,10 +139,12 @@ describe('a script that cannot be formatted', () => {
 })
 
 describe('Word Wrap and the size of the query text', () => {
-  it('wraps with Alt+Z, where errors keep their places', async () => {
+  it('wraps with Alt+Z or from the menu, where errors keep their places', async () => {
     await put(LONG)
     await expect.poll(linesDrawn).toBe(1)
-    await page.keyboard.press('Alt+Z')
+    // On macOS it has no key.
+    if (process.platform === 'darwin') await view('Word Wrap')
+    else await page.keyboard.press('Alt+Z')
     await expect.poll(linesDrawn).toBeGreaterThan(1)
     await expect.poll(wrapTicked).toBe(true)
     await runToEnd(page)

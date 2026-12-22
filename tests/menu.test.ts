@@ -164,7 +164,7 @@ describe('the View menu', () => {
 describe('how the editor shows a script, in the View menu', () => {
   it('has Word Wrap, ticked as the page says it is, and the size of the query text', async () => {
     for (const wordWrap of [true, false]) {
-      const { menu, sent } = await menuOn('darwin', { ...nothing, wordWrap })
+      const { menu, sent } = await menuOn('win32', { ...nothing, wordWrap })
       const view = named(menu, 'View')
       expect(item(view, 'Word Wrap')).toMatchObject({ type: 'checkbox', checked: wordWrap, accelerator: 'Alt+Z', registerAccelerator: false })
       item(view, 'Word Wrap').click!()
@@ -172,6 +172,12 @@ describe('how the editor shows a script, in the View menu', () => {
       for (const label of ['Larger', 'Smaller', 'Normal']) item(sizes, label).click!()
       expect(sent).toEqual(['toggleWordWrap', 'largerText', 'smallerText', 'normalText'])
     }
+  })
+
+  it('gives Word Wrap no key on macOS, where Option+Z types a letter', async () => {
+    const wrap = item(named((await menuOn('darwin')).menu, 'View'), 'Word Wrap')
+    expect(wrap.type).toBe('checkbox')
+    expect(wrap.accelerator).toBeUndefined()
   })
 
   it('says of the zoom that it is that of the whole window', async () => {
