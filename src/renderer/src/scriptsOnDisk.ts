@@ -225,8 +225,18 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
       const gone = await noteGone(tabId, true)
       return gone === 'new' || (gone === 'known' && asked) ? { path, what: 'gone' } : null
     }
+    /** Tells of the file as it is now, but only once unless the user went to it. */
+    const tellOnce = (what: DiskNews['what']): DiskNews | null => {
+      const last = told.get(tabId)
+      if (!asked && last && sameStamp(last, onDisk)) return null
+      told.set(tabId, onDisk)
+      return { path, what }
+    }
     let changed = isChanged(tabId)
     if (known.gone) {
+      // One that comes back empty has not brought the text back: the window still has the only copy of it.
+      const text = page.editor()?.snapshot(tabId).text
+      if (onDisk.size === 0 && known.stamp?.size !== 0 && text !== '') return tellOnce('emptied')
       const still = await noteBack(tabId, known)
       if (still === null) return null
       changed = still
@@ -285,14 +295,28 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
       // changes now.
       if (replaced !== 'changed') what = replaced
     }
-    const last = told.get(tabId)
-    if (!asked && last && sameStamp(last, onDisk)) return null
-    told.set(tabId, onDisk)
-    return { path, what }
+    return tellOnce(what)
   }
   // A file that cannot be read now is not a problem to report: the window still has its text.
   const lookInTurn = (tabId: string, asked: boolean): Promise<DiskNews | null> =>
     turns(tabId, () => look(tabId, asked)).catch(() => null)
+
+  /** What was last told of files that are gone, and the news it was made of. */
+  let toldGone: { text: string; news: DiskNews[]; reloadsTold: boolean } | null = null
+  /** The notice for `news`, as `diskNotice` has it, kept in mind where it says that a file is gone. */
+  const noticeOf = (news: DiskNews[], reloadsTold = true): Notice | null => {
+    const notice = diskNotice(news, reloadsTold)
+    if (notice && news.some(({ what }) => what === 'gone')) toldGone = { text: notice.text, news, reloadsTold }
+    return notice
+  }
+  /** Takes back that a file is gone once it is there again, if the status bar still says so. The rest of what it says stays. */
+  const takeBackGone = (): void => {
+    if (!toldGone || state().notice?.text !== toldGone.text) return
+    const { news, reloadsTold } = toldGone
+    const files = state().tabs.map(({ id }) => fileNow(id))
+    const left = news.filter(({ path, what }) => what !== 'gone' || files.some((file) => file?.path === path && file.gone))
+    if (left.length < news.length) dispatch({ type: 'notice', notice: noticeOf(left, reloadsTold) })
+  }
 
   let looking = false
   let again = false
@@ -313,9 +337,10 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
           const said = file ? await lookInTurn(id, false) : null
           if (said) news.push(said)
         }
-        const notice = diskNotice(news)
+        const notice = noticeOf(news)
         // Found as the app gets the keyboard back, it may come just before the click that brought the user back.
         if (notice) dispatch({ type: 'notice', notice: { ...notice, onReturn: true } })
+        else takeBackGone()
       }
     } finally {
       looking = false
@@ -360,7 +385,7 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
     )
     // In one notice once all are looked at, as when the user comes back, whatever order they were read in.
     void Promise.all(looks).then((news) => {
-      const notice = diskNotice(news.filter((each) => each !== null), false)
+      const notice = noticeOf(news.filter((each) => each !== null), false)
       if (notice) dispatch({ type: 'notice', notice })
     })
   }
@@ -371,7 +396,7 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
     /** Looks at the file of a query window the user has just gone to by asking for the file, and says what to tell of it. */
     lookAt: async (tabId: string): Promise<Notice | null> => {
       const news = await lookInTurn(tabId, true)
-      return news && diskNotice([news])
+      return news && noticeOf([news])
     },
     /** Notes that the file of a query window that is to be closed is gone, if it is, and says whether. */
     noteGone: async (tabId: string): Promise<boolean> => (await noteGone(tabId, false).catch(() => null)) !== null,

@@ -161,6 +161,8 @@ describe('a script whose file is deleted, moved or renamed while it is open', ()
     renameSync(file('elsewhere.sql'), file('moved.sql'))
     await comeBack()
     await expect.poll(activeTitle).toBe('moved.sql')
+    // Nor does the status bar go on saying that the file is gone.
+    await expect.poll(statusText).not.toContain('deleted, moved or renamed')
   })
 
   it('asks as it closes, though nobody has come back to the app since, and Save writes the file again', async () => {

@@ -456,6 +456,41 @@ describe('a script whose file is deleted, moved or renamed', () => {
     expect(tab('a')).toMatchObject({ dirty: true, file: { stamp: opened } })
   })
 
+  it('is not said to be gone any more once it is back, while others that are gone still are', async () => {
+    const { app, files, comeBack } = await deletable(['a', 'b'])
+    const [a, b] = ['a', 'b'].map((id) => ({ ...files.get(pathOf(id))! }))
+    files.clear()
+    await comeBack()
+    expect(app.notice()?.text).toContain('2 scripts were deleted')
+    files.set(pathOf('b'), b)
+    await comeBack()
+    expect(app.notice()?.text).toBe(GONE)
+    files.set(pathOf('a'), a)
+    await comeBack()
+    expect(app.notice()).toBeNull()
+  })
+
+  it('still counts as changed when the file comes back empty, as its text is nowhere else, until it has text again', async () => {
+    const { app, files, change, tab, text, comeBack } = await deletable()
+    files.delete(pathOf('a'))
+    await comeBack()
+    change('a', '')
+    await comeBack()
+    expect(app.notice()?.text).toBe(
+      '"a.sql" was emptied outside Query Workshop. Its query window keeps its text. Saving asks which text to keep.'
+    )
+    expect(tab('a')!.dirty).toBe(true)
+    expect(text('a')).toBe('select 1')
+    await app.command('newQuery')
+    await app.command('newQuery')
+    await comeBack()
+    expect(app.notice()).toBeNull()
+    change('a', 'select 2')
+    await comeBack()
+    expect(text('a')).toBe('select 2')
+    expect(tab('a')!.dirty).toBe(false)
+  })
+
   it('says of several files at once how many there are, those of windows not shown yet too', async () => {
     const { app, files, tab, comeBack } = await deletable(['a', 'b'])
     const { ...b } = files.get(pathOf('b'))!
