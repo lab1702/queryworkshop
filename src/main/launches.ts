@@ -12,6 +12,8 @@ export interface LaunchParts {
   makeWindow(): void
   /** Sends the page a file it is given to open, or keeps it for the page that comes. */
   send(path: string): void
+  /** The files of the app itself, which are not to be opened when they are among the arguments. */
+  own?: readonly string[]
   /** For the tests: how long files that are opened one at a time are waited for. */
   quietMs?: number
 }
@@ -31,14 +33,14 @@ export function createLaunches(parts: LaunchParts): Launches {
   const { leaving, relaunchLater } = parts
 
   /**
-   * Opens the scripts, databases and data files the app was started with, or given later on its command
+   * Opens the files the app was started with, or given later on its command
    * line, through "Open with" or from the Finder. The page takes them as it takes a file from
    * File > Open Recent, which opens any kind by its path, but on a channel of their own: a
    * database given this way is opened read-write, whether or not it was read-only when it was
    * last open. Only Open Recent opens one again as it was.
    */
   async function open(args: readonly string[], workingDirectory: string): Promise<void> {
-    for (const path of await launchFiles(args, workingDirectory)) parts.send(path)
+    for (const path of await launchFiles(args, workingDirectory, parts.own)) parts.send(path)
   }
 
   // macOS hands over a file to open with an event of its own, and may do so before the app is ready.

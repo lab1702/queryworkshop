@@ -548,17 +548,18 @@ differences met first:
   compressed with gzip or zstd (`.csv.gz`, `.json.zst`)
 - `.sql`, data and database files given on the command line, or through "Open with", are opened,
   also when Query Workshop is already running; the rows of a data file are shown as when you drop it
-  on the window. A database opened this way, or with a double-click, is opened read-write, even if
-  it was open read-only last time. If it is open read-only already, as it is when it was still open
-  read-only when Query Workshop last closed, it is reopened read-write, and the status bar says so.
-  This does not happen if you opened it read-only, or made it so, since Query Workshop started,
-  other than with an ATTACH in a script. The installers register Query Workshop for `.duckdb` and
-  `.ddb` databases: on Windows the installer makes it the default app for them, and on macOS and
-  Linux it is offered under "Open with" for them and for `.sql` scripts too. On Windows it is not
-  registered for `.sql`, so that it does not take over the app those scripts open in. It is not
-  registered for `.db`, which many other programs use, nor for data files, but you can choose it for
-  those yourself. On Linux, `.duckdb` files are offered to it only where the tool that integrates
-  the AppImage installs the file type it carries
+  on the window, and of a file of a kind that is not opened the status bar says so. A database
+  opened this way, or with a double-click, is opened read-write, even if it was open read-only last
+  time. If it is open read-only already, as it is when it was still open read-only when Query
+  Workshop last closed, it is reopened read-write, and the status bar says so. This does not happen
+  if you opened it read-only, or made it so, since Query Workshop started, other than with an ATTACH
+  in a script. The installers register Query Workshop for `.duckdb` and `.ddb` databases: on Windows
+  the installer makes it the default app for them, and on macOS and Linux it is offered under "Open
+  with" for them and for `.sql` scripts too. On Windows it is not registered for `.sql`, so that it
+  does not take over the app those scripts open in. It is not registered for `.db`, which many other
+  programs use, nor for data files, but you can choose it for those yourself. On Linux, `.duckdb`
+  files are offered to it only where the tool that integrates the AppImage installs the file type it
+  carries
 
 ## The window and the keyboard
 

@@ -9,11 +9,12 @@ import { fileURLToPath } from 'node:url'
 import { fileKind } from '../shared/files'
 
 /**
- * The files among the arguments the app was started with that it can open, as
- * full paths: scripts, databases and data files. Query Workshop is not offered
- * for data files, but "Open with" can be made to open any file with it.
+ * The files among the arguments the app was started with, as full paths:
+ * scripts, databases and data files, and also those of kinds it does not open,
+ * which the page says so of. "Open with" can be made to open any file with it.
  * Everything else is left out: switches, the folder a development build is
- * started from, names that are not files, and files of other kinds.
+ * started from, names that are not files, and the files in `own`, which are the
+ * app's: its program can be among the arguments too, and nobody asks to open that.
  *
  * A file may be given by its address, `file:///home/me/report.sql`: that is
  * how "Open with" passes it on Linux desktops.
@@ -22,19 +23,19 @@ import { fileKind } from '../shared/files'
  * these one after the other, and the window of any other starts in the database the
  * window before it is in, which is then the last database opened.
  */
-export async function launchFiles(args: readonly string[], workingDirectory: string): Promise<string[]> {
+export async function launchFiles(args: readonly string[], workingDirectory: string, own: readonly string[] = []): Promise<string[]> {
+  const ownFiles = own.map(realPath)
   const files: string[] = []
   for (const given of args) {
     if (given === '' || given.startsWith('-')) continue
     const arg = /^file:/i.test(given) ? localPath(given) : given
     if (arg === null) continue
-    if (fileKind(arg) === null) continue
     const path = realPath(resolve(workingDirectory, arg))
     const isFile = await stat(path).then(
       (stats) => stats.isFile(),
       () => false
     )
-    if (isFile && !files.includes(path)) files.push(path)
+    if (isFile && !files.includes(path) && !ownFiles.includes(path)) files.push(path)
   }
   const databases = files.filter((path) => fileKind(path) === 'database')
   return [...databases, ...files.filter((path) => !databases.includes(path))]
@@ -192,7 +193,7 @@ export function saveDialogPath(suggested: unknown, fallback: string): string {
  * The files a start of the app asks for, as the instance that is started in
  * its place is to be given them: every argument that is not a switch, with a
  * relative path made full, since that instance starts in another folder.
- * Which of them are files it can open is for that instance to decide,
+ * Which of them are files to open is for that instance to decide,
  * as it does for whatever it is started with.
  */
 export function requestedPaths(args: readonly string[], workingDirectory: string): string[] {

@@ -30,6 +30,17 @@ const currentDatabase = (): Promise<string> => page.getByLabel('Current database
 const editorText = async (): Promise<string> =>
   (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
 
+/**
+ * Starts the app a second time with a file, by a name relative to the folder it is started in, which is not the one the
+ * app is in. It ends once it has handed the file over, and only starting it may take a slow machine a long while.
+ */
+async function startAgain(name: string): Promise<void> {
+  const child = spawn(electronPath as unknown as string, [root, name], { cwd: dir, env: env(), stdio: 'ignore' })
+  second = child
+  const ended = new Promise<number | null>((done) => child.once('exit', (code) => done(code)))
+  expect(await Promise.race([ended, new Promise((done) => setTimeout(() => done('still running'), 30_000))])).toBe(0)
+}
+
 /** The files under File > Open Recent, the one opened last first. */
 const recent = (): Promise<string[]> =>
   app.evaluate(({ Menu }) => {
@@ -47,6 +58,7 @@ beforeAll(async () => {
   writeFileSync(file('report.sql'), 'select count(*) as n from items;\n')
     writeFileSync(file('third.sql'), 'select 3 as third;\n')
   writeFileSync(file('data.csv'), 'a\n1\n')
+  writeFileSync(file('notes.log'), 'not data')
   writeFileSync(file('broken.duckdb'), 'This is not a database.\n'.repeat(400))
   const instance = await DuckDBInstance.create(file('shop.duckdb'))
   const connection = await instance.connect()
@@ -105,15 +117,17 @@ describe('files the app is started with', () => {
 
   it('takes the files of a second start in the window that is open, and the second start ends', async () => {
     const before = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)
-    // By a name relative to the folder the second start is in, which is not the one the app is in.
-    const child = spawn(electronPath as unknown as string, [root, 'third.sql'], { cwd: dir, env: env(), stdio: 'ignore' })
-    second = child
-    const ended = new Promise<number | null>((done) => child.once('exit', (code) => done(code)))
-    // It ends once it has handed them over, and only starting it may take a slow machine a long while.
-    expect(await Promise.race([ended, new Promise((done) => setTimeout(() => done('still running'), 30_000))])).toBe(0)
+    await startAgain('third.sql')
     await expect.poll(activeTitle).toBe('third.sql')
     await expect.poll(editorText).toContain('select 3 as third;')
     expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(before)
+    expect(await tabTitles()).toEqual(['SQLQuery1.sql', 'report.sql', 'data.csv', 'third.sql'])
+  })
+
+  it('says that it does not open a file of another kind, and nothing of its own program or folder', async () => {
+    await startAgain('notes.log')
+    await status('Cannot open "notes.log"')
+    expect(await page.locator('.status-text').innerText()).not.toContain('more)')
     expect(await tabTitles()).toEqual(['SQLQuery1.sql', 'report.sql', 'data.csv', 'third.sql'])
   })
 })

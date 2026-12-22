@@ -166,6 +166,8 @@ export function fileOpening(
         previewed = true
         return (await preview([path], undefined, read)) ? null : STORAGE_FULL
       }
+      // One of a kind that is not opened, which only the app can be given: said as of one that is dropped.
+      if (kind === null && !shown) return unknownFilesNotice([path])
       return request
         ? (await databases.attach(path, recentAttachMode(launched, recentReadOnly(path)), request, launched)).notice
         : await scripts.open(path)

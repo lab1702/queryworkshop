@@ -185,6 +185,24 @@ describe('the preview of a CSV file whose first rows DuckDB left out', () => {
 })
 
 describe('files of kinds that are not opened', () => {
+  it('are told of when the app is given them, as when they are dropped', async () => {
+    const app = await startPage()
+    await app.drop('C:\\x\\app.log')
+    const dropped = app.notice()
+    await app.command('newQuery')
+    expect(app.notice()).toBeNull()
+    app.told.open!('C:\\x\\app.log', true)
+    await settle()
+    expect(app.notice()).toEqual(dropped)
+    expect(recentOf(app)).toEqual([])
+
+    for (const name of ['old.xls', 'book.xlsx']) app.told.open!(`C:\\x\\${name}`, true)
+    app.told.open!('C:\\data\\a.json', true)
+    await settle()
+    await app.end()
+    expect(app.notice()).toMatchObject({ text: expect.stringMatching(/^Cannot open "old\.xls".*\(and 1 more\)/), detail: expect.stringContaining('book.xlsx') })
+  })
+
   it('are told apart by whether there is a query to try', async () => {
     const app = await startPage()
     await app.drop('C:\\x\\old.xls')
