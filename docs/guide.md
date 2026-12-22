@@ -19,7 +19,7 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 
 - In-memory DuckDB session on launch, no connect dialog. What you make in the `memory` database is
   gone when Query Workshop closes, which asks first when there are tables in it, and Object Explorer
-  says "not saved" beside it. To keep it, right-click `memory` and choose Save to Database File,
+  says "in memory" beside it. To keep it, right-click `memory` and choose Save to Database File,
   which copies it to a new database file and says so in the status bar: the query window it opens
   for that is in the file, and your other windows are still in `memory`. The name suggested for the
   file is `memory.duckdb`, which is open as `memory_2` while there is a `memory`. It always makes a

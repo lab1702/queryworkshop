@@ -175,8 +175,8 @@ describe('Reopen Closed Query', () => {
 describe('the in-memory database', () => {
   const row = () => page.locator('.tree-row', { has: page.locator('.tree-label', { hasText: /^memory$/ }) })
 
-  it('is said not to be saved', async () => {
-    expect(await row().locator('.tree-detail').innerText()).toContain('not saved')
+  it('is said to be in memory', async () => {
+    expect(await row().locator('.tree-detail').innerText()).toBe('in memory')
   })
 
   it('is copied to a new database file from its menu, in a query window that shows how', async () => {

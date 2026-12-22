@@ -885,8 +885,9 @@ export function ObjectExplorer(props: Props) {
             const { database, startsClosed } = each
             const { problem } = database
             const details = [
-              // Said in the tree and not only in the tooltip: what is made in it is lost without a question.
-              database.path === null ? 'not saved' : database.readOnly ? 'read-only' : '',
+              // Said in the tree and not only in the tooltip, as what is made in it goes when the app closes. "Not
+              // saved" would contradict the message that a copy of it was just saved to a file.
+              database.path === null ? 'in memory' : database.readOnly ? 'read-only' : '',
               // For when the database is closed, with the reason under it out of sight.
               problem === undefined ? '' : 'could not be read'
             ].filter((detail) => detail !== '')
