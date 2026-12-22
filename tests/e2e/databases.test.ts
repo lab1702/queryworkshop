@@ -2,7 +2,7 @@
  * Opening, creating, reopening and detaching database files in the real app.
  * The native file dialogs are replaced by stubs that return a prepared path.
  */
-import { mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
@@ -590,6 +590,40 @@ describe('database files', () => {
     await runScript('select 1')
     await succeeded(page)
     expect(await treeText()).not.toContain('shop')
+  })
+})
+
+describe('a database file that cannot be opened as it is', () => {
+  it('is said to be encrypted, with how to open it, or to be incomplete', async () => {
+    const quoted = (path: string): string => `'${path.replaceAll("'", "''")}'`
+    const encrypted = join(dataDir, 'secret.duckdb')
+    const cut = join(dataDir, 'cut.duckdb')
+    await runScript(
+      `attach ${quoted(encrypted)} as secret (encryption_key 'k'); create table secret.t as select 1 as a; detach secret; ` +
+        `attach ${quoted(cut)} as cut; create table cut.t as select range as a from range(1000); detach cut;`
+    )
+    await succeeded(page)
+    writeFileSync(cut, readFileSync(cut).subarray(0, 5000))
+    const open = async (path: string): Promise<void> => {
+      await app.evaluate(({ dialog }, picked) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [picked] })
+      }, path)
+      await page.locator('.tree-row').first().click({ button: 'right' })
+      await page.getByRole('menuitem', { name: 'Open Database…', exact: true }).click()
+    }
+    try {
+      await open(encrypted)
+      const attach = `ATTACH ${quoted(encrypted)} (ENCRYPTION_KEY '...')`
+      await status(`Could not open "secret.duckdb": This file is encrypted. Open it from a query window with ${attach}.`)
+      await open(cut)
+      await status('Could not open "cut.duckdb": The file is incomplete or damaged: it ends too early.')
+      await runScript(`${attach.replace('...', 'k')}; select a from secret.t; detach secret`)
+      await succeeded(page)
+    } finally {
+      await app.evaluate(({ dialog }, path) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+      }, databaseFile)
+    }
   })
 })
 
