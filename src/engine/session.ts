@@ -1235,13 +1235,15 @@ export class EngineSession {
   /**
    * Lists user databases with their tables, views and columns, and their macros. One that cannot be read is
    * listed with why; `asking` says which of those that have just failed are asked again. Rejects when nothing
-   * can be read.
+   * can be read. The session's own database comes first, and then the others by name.
    */
   catalog(asking: Asking = false): Promise<CatalogDatabase[]> {
     return this.utility(async (connection) => {
       const attached = await this.attachedDatabases(connection)
-      const catalog = await this.catalogReader.read(connection, attached, asking)
-      const names = inMemory(attached)
+      const isHome = ({ name }: { name: string }): boolean => name === this.database
+      const homeFirst = [...attached.filter(isHome), ...attached.filter((database) => !isHome(database))]
+      const catalog = await this.catalogReader.read(connection, homeFirst, asking)
+      const names = inMemory(homeFirst)
       this.memorySaved.watch(names)
       const before = this.tablesInMemory
       this.tablesInMemory = names.map((database) => {

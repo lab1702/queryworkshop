@@ -1,4 +1,4 @@
-/** What Script as CREATE OR REPLACE adds to Script as CREATE, for a view or a macro. */
+/** What Script as CREATE OR REPLACE makes of Script as CREATE, for a view or a macro, and the comments both set again. */
 import { sameName } from '../shared/names'
 import { literal } from './text'
 
@@ -38,9 +38,10 @@ export function ownColumns<T extends { name: string; comment: unknown }>(listed:
 }
 
 /**
- * The statements that give what is replaced its comments again: DuckDB drops them with the old one, and does not say
- * so. `on` is what each is on, as COMMENT ON names it, with its database: main.v alone would be the temporary view v of
- * the window, if it has one. Those without a comment are left out.
+ * The statements that give what is made or replaced its comments again: a CREATE statement does not have them, and DuckDB
+ * drops them with what is replaced, without saying so. `on` is what each is on, as COMMENT ON names it; for what is
+ * replaced with its database: main.v alone would be the temporary view v of the window, if it has one. Those without a
+ * comment are left out.
  */
 export function commentsAgain(comments: { on: string; comment: unknown }[]): string[] {
   return comments.flatMap(({ on, comment }) =>

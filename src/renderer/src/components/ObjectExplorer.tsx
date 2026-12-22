@@ -81,7 +81,10 @@ interface NodeProps {
   /** What typing on the tree finds the row by, where that is not the label: the name without its schema. */
   name?: string
   detail?: string
+  /** What the tooltip says, after the text of the row where that does not fit in the tree. */
   title?: string
+  /** Set where the title has all that the label says. */
+  titleHasLabel?: boolean
   /** Marks the row as one with something wrong. */
   problem?: boolean
   /** The name as SQL has it, which is what the row is copied and dragged as. */
@@ -153,9 +156,9 @@ export function createTabStop(): TabStop {
 /**
  * The row a key moves to, as an index into the rows shown, or -1 when the key
  * does not move. `levels` holds how deep each row is; a row's children are the
- * deeper rows that follow it.
+ * deeper rows that follow it. `page` is how many rows Page Up and Page Down go.
  */
-export function treeTarget(levels: number[], index: number, key: string, open: boolean): number {
+export function treeTarget(levels: number[], index: number, key: string, open: boolean, page = 1): number {
   const last = levels.length - 1
   switch (key) {
     case 'ArrowDown':
@@ -166,6 +169,10 @@ export function treeTarget(levels: number[], index: number, key: string, open: b
       return index > 0 ? 0 : -1
     case 'End':
       return index < last ? last : -1
+    case 'PageDown':
+      return index < last ? Math.min(last, index + page) : -1
+    case 'PageUp':
+      return index > 0 ? Math.max(0, index - page) : -1
     case 'ArrowRight':
       // Into an open node: its first child is the next row.
       return open && index < last && levels[index + 1] > levels[index] ? index + 1 : -1
@@ -234,11 +241,46 @@ export function textIsSelected(): boolean {
 /** Node ids are JSON arrays, so names containing any separator cannot collide. */
 const nodeId = (...parts: string[]): string => JSON.stringify(parts)
 
+/**
+ * Scrolls the tree back to the names when that of a row is out of sight to the left. A row is as wide as the longest, so
+ * a tree that is scrolled to the right shows a part of every row, and would stay where it is with nothing of a short one
+ * to be seen.
+ */
+function showName(row: HTMLElement): void {
+  const tree = row.closest('[role="tree"]')
+  const name = row.querySelector('.tree-label')
+  if (tree && name && name.getBoundingClientRect().left < tree.getBoundingClientRect().left) tree.scrollLeft = 0
+}
+
+/** Puts the keyboard on a row, with its name in sight. */
+function goTo(row: HTMLElement | null | undefined): void {
+  if (!row) return
+  row.focus()
+  showName(row)
+}
+
 /** Moves the keyboard from a row to the one the key leads to, when it leads anywhere. */
 function focusTarget(row: HTMLElement, key: string, open: boolean): void {
-  const rows = Array.from(row.closest('[role="tree"]')?.querySelectorAll<HTMLElement>('.tree-row') ?? [])
+  const tree = row.closest('[role="tree"]')
+  const rows = Array.from(tree?.querySelectorAll<HTMLElement>('.tree-row') ?? [])
   const levels = rows.map((each) => Number(each.getAttribute('aria-level')))
-  rows[treeTarget(levels, rows.indexOf(row), key, open)]?.focus()
+  // One row less than there is room for, so that a row of the page before is still there to go on from, as in the grid.
+  const page = Math.max(1, Math.floor((tree?.clientHeight ?? 0) / (row.offsetHeight || 1)) - 1)
+  goTo(rows[treeTarget(levels, rows.indexOf(row), key, open, page)])
+}
+
+/**
+ * The tooltip of the row under the pointer: all of its text where some of that is out of sight, as in the results
+ * grid, and then what there is to say of it anyway.
+ */
+function tooltipOf(row: HTMLElement, text: string, title: string | undefined): string {
+  const view = row.closest('[role="tree"]')
+  const first = row.querySelector('.tree-label')
+  if (!view || !first || !row.lastElementChild) return title ?? ''
+  const left = view.getBoundingClientRect().left
+  // A pixel of leeway, as where the text and the edge are need not be whole pixels.
+  const cut = first.getBoundingClientRect().left < left - 1 || row.lastElementChild.getBoundingClientRect().right > left + view.clientWidth + 1
+  return [...(cut ? [text] : []), ...(title === undefined ? [] : [title])].join('\n')
 }
 
 /** Moves the keyboard to the next row that is named as typed. A name with its schema can be typed too. */
@@ -247,11 +289,11 @@ function focusTyped(row: HTMLElement, text: string): void {
   const index = rows.indexOf(row)
   let target = typedTarget(rows.map((each) => each.dataset.name ?? ''), index, text)
   if (target < 0) target = typedTarget(rows.map((each) => each.querySelector('.tree-label')?.textContent ?? ''), index, text)
-  rows[target]?.focus()
+  goTo(rows[target])
 }
 
 function TreeNode(props: NodeProps) {
-  const { id, depth, position, of, icon, label, name = label, detail, title, problem, sqlName } = props
+  const { id, depth, position, of, icon, label, name = label, detail, title, titleHasLabel, problem, sqlName } = props
   const { isOpen, startsClosed, onToggle, menu, onMenu, tabStop, lastClick, typed, children } = props
   const expandable = children !== undefined
   const open = expandable && isOpen(id, startsClosed)
@@ -289,6 +331,8 @@ function TreeNode(props: NodeProps) {
       case 'ArrowUp':
       case 'Home':
       case 'End':
+      case 'PageUp':
+      case 'PageDown':
         focusTarget(event.currentTarget, event.key, open)
         break
       case 'ArrowRight':
@@ -309,6 +353,13 @@ function TreeNode(props: NodeProps) {
         return
     }
     event.preventDefault()
+  }
+
+  const setTooltip = ({ currentTarget: row }: ReactMouseEvent<HTMLDivElement>): void => {
+    const said = titleHasLabel ? (title ?? '') : tooltipOf(row, detail ? `${label} (${detail})` : label, title)
+    if (said === (row.getAttribute('title') ?? '')) return
+    if (said === '') row.removeAttribute('title')
+    else row.title = said
   }
 
   const onContextMenu = (event: ReactMouseEvent<HTMLDivElement>): void => {
@@ -339,7 +390,14 @@ function TreeNode(props: NodeProps) {
           lastClick.current = id
           if (expandable && togglesOnClick(event.detail, id, previous)) onToggle(id, !open)
         }}
-        onFocus={() => tabStop.move(id)}
+        onFocus={({ currentTarget: row }) => {
+          tabStop.move(id)
+          // Come to with the Tab key, that is. A click leaves the tree where it was scrolled to, as to read a long type.
+          if (row.matches(':focus-visible')) showName(row)
+        }}
+        onMouseEnter={setTooltip}
+        // Also on the row it is on already: the tree may have been scrolled to the right under it, with the name now out of sight.
+        onMouseMove={setTooltip}
         onKeyDown={onKeyDown}
         onContextMenu={onContextMenu}
         // Edit > Copy arrives here rather than as a key press.
@@ -353,6 +411,11 @@ function TreeNode(props: NodeProps) {
           if (!sqlName) return
           event.dataTransfer.setData('text/plain', sqlName())
           event.dataTransfer.effectAllowed = 'copy'
+          // The name alone goes along with the pointer. The row is as wide as the longest, and would cover the script.
+          const name = event.currentTarget.querySelector('.tree-label')
+          if (!name) return
+          const { left, top } = name.getBoundingClientRect()
+          event.dataTransfer.setDragImage(name, event.clientX - left, event.clientY - top)
         }}
       >
         {/* Drawn, as the triangles there are in a font are too small to tell apart. */}
@@ -855,6 +918,7 @@ export function ObjectExplorer(props: Props) {
       problem
       label={`Could not be read: ${problem.split('\n')[0]}`}
       title={problem}
+      titleHasLabel
       {...common}
     />
   )
@@ -885,8 +949,9 @@ export function ObjectExplorer(props: Props) {
             const { database, startsClosed } = each
             const { problem } = database
             const details = [
-              // Said in the tree and not only in the tooltip: what is made in it goes with the app.
-              database.path === null ? 'not saved' : database.readOnly ? 'read-only' : '',
+              // Said in the tree and not only in the tooltip, as what is made in it goes when the app closes. "Not
+              // saved" would contradict the message that a copy of it was just saved to a file.
+              database.path === null ? 'in memory' : database.readOnly ? 'read-only' : '',
               // For when the database is closed, with the reason under it out of sight.
               problem === undefined ? '' : 'could not be read'
             ].filter((detail) => detail !== '')
@@ -952,13 +1017,14 @@ export function ObjectExplorer(props: Props) {
   const keyboardRow = useRef<HTMLElement | null>(null)
   /** Whether `keyboardRow` is such a stand-in, which has not had the keyboard yet. */
   const standsIn = useRef(false)
-  // What is found is shown from the top, and not from as far down as the tree was scrolled before. Once the box is
+  // What is found is shown from the top, and not from as far down or to the right as the tree was scrolled before. Once the box is
   // cleared, the row Tab stops at is brought into sight, which the keyboard may go back to. That is the one gone to last,
   // which may have been left out by what was typed since.
   useLayoutEffect(() => {
     const scroller = treeRef.current
     if (!scroller) return
     scroller.scrollTop = 0
+    scroller.scrollLeft = 0
     const rows = Array.from(scroller.querySelectorAll<HTMLElement>('.tree-row'))
     const row = (id: string | null): HTMLElement | undefined => rows.find((each) => each.dataset.id === id)
     if (drawnFor !== '') {
@@ -991,7 +1057,7 @@ export function ObjectExplorer(props: Props) {
   // keys carry on from the row in its place. Looked at as the menu closes too: a row can go while its
   // menu is open, and the menu has then nowhere to give the keyboard back to.
   useLayoutEffect(() => {
-    if (hadFocus.current && standsIn.current && document.activeElement === document.body) keyboardRow.current?.focus()
+    if (hadFocus.current && standsIn.current && document.activeElement === document.body) goTo(keyboardRow.current)
   }, [tree, menu])
 
   /** Puts the keyboard on the row it is on its way to. */
@@ -1003,7 +1069,7 @@ export function ObjectExplorer(props: Props) {
     // What was found is listed in the folders; the rows above those only lead to it, unless a database was itself found.
     const atLevel = (level: string): HTMLElement | undefined => rows.find((each) => each.getAttribute('aria-level') === level)
     const wanted = to?.found ? ((found?.[0]?.whole && !found[0].startsClosed ? undefined : atLevel('4')) ?? atLevel('2')) : (row(tabStop.current()) ?? row(to?.id))
-    ;(wanted ?? rows[0])?.focus()
+    goTo(wanted ?? rows[0])
   }
   /** Goes to the tree, once that shows what is asked for in the box, which it may not yet do. */
   const leaveFilter = (to: { found: boolean; id: string | null }, asked: string): void => {
@@ -1140,7 +1206,7 @@ export function ObjectExplorer(props: Props) {
           standsIn.current = false
         }}
       >
-        {tree}
+        <div className="tree-rows">{tree}</div>
       </div>
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
     </div>

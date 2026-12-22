@@ -135,13 +135,14 @@ describe('the filter box of Object Explorer', () => {
     expect(row('Views').getAttribute('aria-posinset')).toBe('2')
   })
 
-  it('shows what it finds from the top, however far down the tree was scrolled', () => {
+  it('shows what it finds from the top, however far down or to the right the tree was scrolled', () => {
     draw()
     const tree = host.querySelector<HTMLElement>('[role="tree"]')!
     for (const text of ['p', 'pe', 'people', '']) {
       tree.scrollTop = 400
+      tree.scrollLeft = 200
       filter(text)
-      expect(tree.scrollTop, text).toBe(0)
+      expect([tree.scrollTop, tree.scrollLeft], text).toEqual([0, 0])
     }
   })
 
@@ -304,6 +305,32 @@ describe('what Object Explorer shows of a database beyond its tables', () => {
     expect(said).toEqual(['One row for each order', 'Counted by order_ids', null, 'For the monthly report', 'For orders', 'In percent'])
   })
 
+  it('has the whole text of a row that is cut off in its tooltip, before the comment, and not once it fits', () => {
+    draw({ catalog: [rich(), { ...database('locked', []), problem: 'It is locked' }] })
+    click(row('sales.orders'))
+    // Nothing has a size here: the tree is given one, and every text an end of its own.
+    const tree = host.querySelector<HTMLElement>('[role="tree"]')!
+    let width = 100
+    Object.defineProperty(tree, 'clientWidth', { get: () => width })
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(0, 0, this.closest('.tree-row') ? 300 : width, 20)
+    })
+    const tooltip = (label: string): string | null => {
+      act(() => void row(label).dispatchEvent(new MouseEvent('mouseover', { bubbles: true })))
+      return row(label).getAttribute('title')
+    }
+    expect(tooltip('id')).toBe('id (PK, INTEGER, not null)\nCounted by order_ids')
+    expect(tooltip('customer')).toBe('customer (FK -> sales.customers, FK -> main.people, INTEGER, null)')
+    expect(tooltip('main.vat')).toBe('main.vat\nIn percent')
+    // What could not be read, and why, is all there already.
+    expect(tooltip('Could not be read: It is locked')).toBe('It is locked')
+    width = 400
+    act(() => void document.body.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })))
+    expect(tooltip('id')).toBe('Counted by order_ids')
+    expect(tooltip('customer')).toBeNull()
+    vi.restoreAllMocks()
+  })
+
   it('has a folder of indexes under a table with any, after its columns', () => {
     draw({ catalog: [rich()] })
     click(row('sales.customers'))
@@ -349,7 +376,7 @@ describe('what Object Explorer shows of a database beyond its tables', () => {
     click(items[0])
     expect(copied.mock.calls).toEqual([[name]])
     const setData = vi.fn()
-    const event = Object.assign(new Event('dragstart', { bubbles: true, cancelable: true }), { dataTransfer: { setData } })
+    const event = Object.assign(new Event('dragstart', { bubbles: true, cancelable: true }), { dataTransfer: { setData, setDragImage: () => {} } })
     act(() => void row(label).dispatchEvent(event))
     expect(setData.mock.calls).toEqual([['text/plain', name]])
   })
@@ -889,7 +916,12 @@ describe('names out of Object Explorer', () => {
     draw()
     const drag = (label: string): { data: Record<string, string>; effect: string } => {
       const data: Record<string, string> = {}
-      const dataTransfer = { effectAllowed: 'uninitialized', setData: (kind: string, text: string) => void (data[kind] = text) }
+      const dataTransfer = {
+        effectAllowed: 'uninitialized',
+        setData: (kind: string, text: string) => void (data[kind] = text),
+        // The name alone is what is seen of it, and not a row as wide as the longest.
+        setDragImage: (image: Element) => expect(image.textContent).toBe(label)
+      }
       const event = Object.assign(new Event('dragstart', { bubbles: true, cancelable: true }), { dataTransfer })
       act(() => void row(label).dispatchEvent(event))
       return { data, effect: dataTransfer.effectAllowed }

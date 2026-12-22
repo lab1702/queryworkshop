@@ -386,11 +386,11 @@ describe('a database that could not be reopened in another mode', () => {
   }
 
   it('is listed as not available when the engine had closed its file, and is remembered', async () => {
-    expect(await refused()).toEqual({ remembered: ['sales'], shown: ['not saved', 'not available'] })
+    expect(await refused()).toEqual({ remembered: ['sales'], shown: ['in memory', 'not available'] })
   })
 
   it('is let go when the engine refused before it changed anything', async () => {
-    expect(await refused(true)).toEqual({ remembered: [], shown: ['not saved'] })
+    expect(await refused(true)).toEqual({ remembered: [], shown: ['in memory'] })
   })
 })
 

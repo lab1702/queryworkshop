@@ -689,6 +689,12 @@ button {
   padding: 4px 0;
 }
 
+/* As wide as the longest row, so that each row's colour goes all the way when the tree is scrolled to the right. */
+.tree-rows {
+  width: max-content;
+  min-width: 100%;
+}
+
 .tree-row {
   display: flex;
   align-items: center;
@@ -798,6 +804,11 @@ button {
   height: 7px;
   margin: 0 2px;
   background: #9aa1ad;
+}
+
+/* The name is what is seen of a row that is dragged: with the row's colour behind it, it can be read over the script. */
+.tree-label {
+  background: inherit;
 }
 
 .tree-detail {

@@ -13,7 +13,8 @@ import { literal } from './text'
  * Writes a script for a table or view, as Object Explorer's right-click menu
  * offers. Names are qualified with database and schema, so the script means
  * the same whichever database it is run in. CREATE is the exception, also with
- * OR REPLACE: DuckDB reports it relative to the object's database.
+ * OR REPLACE: DuckDB reports it relative to the object's database, so that it can
+ * make the object again in another. What was said of it with COMMENT ON is said again.
  */
 export async function scriptObject(
   connection: DuckDBConnection,
@@ -44,6 +45,26 @@ export async function scriptObject(
          WHERE database_name = $1 AND schema_name = $2 AND table_name = $3 ORDER BY column_index ASC`
       )
     ).map(([column, type]) => ({ name: String(column), type: String(type) }))
+
+  /** The columns that can be given a comment, with the one each has. None where none of them has one. */
+  const commentedColumns = async (): Promise<{ name: string; comment: CellValue }[]> => {
+    const listed = (
+      await rows(
+        `SELECT column_name, comment FROM system.main.duckdb_columns()
+         WHERE database_name = $1 AND schema_name = $2 AND table_name = $3 ORDER BY column_index ASC`
+      )
+    ).map(([column, said]) => ({ name: String(column), comment: said }))
+    if (kind === 'table' || listed.every((column) => typeof column.comment !== 'string')) return listed
+    return ownColumns(
+      listed,
+      // Fails for a view that no longer works, as when its table has gone. DuckDB looks at what the view reads for it,
+      // which can be a file far away: it is asked only where a column has a comment.
+      await rows('SELECT name FROM system.main.pragma_table_info($1) ORDER BY cid ASC', [[database, schema, name].map(ident).join('.')]).then(
+        (names) => names.map(([column]) => String(column)),
+        () => null
+      )
+    )
+  }
 
   switch (action) {
     case 'selectTop':
@@ -86,12 +107,17 @@ export async function scriptObject(
         throw new Error(`DuckDB has no CREATE statement for "${schema}.${name}".`)
       }
       const statements = [createSql]
+      const commentedIndexes: { name: string; comment: CellValue }[] = []
       if (kind === 'table') {
         const indexes = await rows(
-          `SELECT sql FROM system.main.duckdb_indexes()
-           WHERE database_name = $1 AND schema_name = $2 AND table_name = $3 AND sql IS NOT NULL ORDER BY index_name ASC`
+          `SELECT sql, index_name, comment FROM system.main.duckdb_indexes()
+           WHERE database_name = $1 AND schema_name = $2 AND table_name = $3 AND sql IS NOT NULL
+           ORDER BY system.main.lower(index_name) ASC, index_name ASC`
         )
-        for (const [sql] of indexes) statements.push(String(sql))
+        for (const [sql, index, said] of indexes) {
+          statements.push(String(sql))
+          commentedIndexes.push({ name: String(index), comment: said })
+        }
       }
       // DuckDB writes "schema.name". If a database has the schema's name too,
       // that is ambiguous and the script would not run: name the database as well.
@@ -99,7 +125,8 @@ export async function scriptObject(
       // same way and is left as it is, since finding the names in it would take a parser:
       // a view that selects from its own schema still gives a script that has to be
       // touched up by hand when that schema shares its name with a database.
-      if (await schemaIsDatabase(connection, schema)) {
+      const inFull = await schemaIsDatabase(connection, schema)
+      if (inFull) {
         for (const [index, statement] of statements.entries()) {
           const lead = index > 0 ? ' ON ' : kind === 'view' ? 'CREATE VIEW ' : 'CREATE TABLE '
           // What DuckDB writes after the name: a table's columns at once, a view's after a space, or its AS.
@@ -115,31 +142,29 @@ export async function scriptObject(
       }
       const laidOut: string[] = []
       for (const statement of statements) laidOut.push(await format(statement))
-      if (replacing) {
-        laidOut[0] = orReplace(laidOut[0])
-        const listed = await rows(
-          `SELECT column_name, comment FROM system.main.duckdb_columns()
-           WHERE database_name = $1 AND schema_name = $2 AND table_name = $3 ORDER BY column_index ASC`
-        )
-        const commented = ownColumns(
-          listed.map(([column, said]) => ({ name: String(column), comment: said })),
-          // Fails for a view that no longer works, as when its table has gone.
-          await rows('SELECT name FROM system.main.pragma_table_info($1) ORDER BY cid ASC', [[database, schema, name].map(ident).join('.')]).then(
-            (names) => names.map(([column]) => String(column)),
-            () => null
-          )
-        )
-        const comments = commentsAgain([
-          { on: `VIEW ${target}`, comment },
-          ...commented.map((column) => ({ on: `COLUMN ${target}.${quote(column.name)}`, comment: column.comment }))
-        ])
-        if (comments.length > 0) laidOut.push(comments.join('\n'))
-      }
+      if (replacing) laidOut[0] = orReplace(laidOut[0])
+      // Of a new object under the name its CREATE has for it, which is of whichever database the script is run in. What is
+      // replaced is where it was, and named in full.
+      const called = (own: string): string => [...(replacing || inFull ? [database, schema] : createdIn(database, schema)), own].map(quote).join('.')
+      const comments = commentsAgain([
+        { on: `${kind === 'view' ? 'VIEW' : 'TABLE'} ${called(name)}`, comment },
+        ...(await commentedColumns()).map((column) => ({ on: `COLUMN ${called(name)}.${quote(column.name)}`, comment: column.comment })),
+        ...commentedIndexes.map((index) => ({ on: `INDEX ${called(index.name)}`, comment: index.comment }))
+      ])
+      if (comments.length > 0) laidOut.push(comments.join('\n'))
       // DuckDB writes the names in its CREATE statements as they were typed, and the formatter
       // puts a column of a view's query on a line of its own: a name "go" could be left alone there.
       return separatorsQuoted(laidOut.join('\n\n'))
     }
   }
+}
+
+/**
+ * What comes before a name in the CREATE statements DuckDB writes: nothing for what is in main or is temporary, else
+ * the schema.
+ */
+function createdIn(database: string, schema: string): string[] {
+  return database === 'temp' || schema === 'main' ? [] : [schema]
 }
 
 /**

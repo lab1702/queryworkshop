@@ -19,7 +19,7 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 
 - In-memory DuckDB session on launch, no connect dialog. What you make in the `memory` database is
   gone when Query Workshop closes, which asks first when there are tables in it, and Object Explorer
-  says "not saved" beside it. To keep it, right-click `memory` and choose Save to Database File,
+  says "in memory" beside it. To keep it, right-click `memory` and choose Save to Database File,
   which copies it to a new database file and says so in the status bar: the query window it opens
   for that is in the file, and your other windows are still in `memory`. The name suggested for the
   file is `memory.duckdb`, which is open as `memory_2` while there is a `memory`. It always makes a
@@ -71,27 +71,30 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 ## Object Explorer
 
 - Object Explorer lists databases, tables, views, columns and macros, and is refreshed after each
-  run. F5 refreshes it while the keyboard is in it, as in SSMS, to show what another program has
-  changed; Ctrl+E runs the script from there too. A database that cannot be read, as when another
-  program has it locked, says so in its place and does not keep the others from being shown; until
-  it can be read, new keys and indexes of the others are not shown, and an index you drop there
-  stays listed. In a database that is not DuckDB's own, as a SQLite file, a table you drop and make
-  again under the same name then stays listed with its old keys and indexes too
+  run. `memory` comes first, then the other databases by name, and what is in them is by name too,
+  whatever the case. F5 refreshes it while the keyboard is in it, as in SSMS, to show what another
+  program has changed; Ctrl+E runs the script from there too. A database that cannot be read, as
+  when another program has it locked, says so in its place and does not keep the others from being
+  shown; until it can be read, new keys and indexes of the others are not shown, and an index you
+  drop there stays listed. In a database that is not DuckDB's own, as a SQLite file, a table you
+  drop and make again under the same name then stays listed with its old keys and indexes too
 - A column says whether it is in the primary key (PK), which table a foreign key of it is to (`FK ->
   sales.customer`), and whether it is generated, and then its type. A table's indexes are in a
   folder after its columns. A database that has sequences, or schemas besides `main`, has a folder
   for each, so that a schema with nothing in it yet is seen as well. What `COMMENT ON` says of a
-  table, column, view, macro, index or sequence is in the tooltip of its row. A folder says how many
-  are in it, as Tables (153), and Refresh is on its right-click menu too
+  table, column, view, macro, index or sequence is in the tooltip of its row, after the whole text
+  of the row where that does not fit. A folder says how many are in it, as Tables (153), and Refresh
+  is on its right-click menu too
 - The box at the top of Object Explorer shows only what has the text you type in its name; Ctrl+F in
   the tree goes to it. A table is also found by its columns and indexes. A name can be typed or
   pasted as SQL has it, in quotes or not and with its schema and database, as in
   `warehouse.sales."Order Details"`, and `orders.am` finds the columns of `orders` that start with
   `am`. A database is found by its own name, with all that is in it. The row you clicked or went to
   last stays marked, more faintly while the keyboard is elsewhere. Typing letters in the tree goes
-  to the next row that starts with them. What you open and close is remembered for the next launch,
-  and a Tables folder that has more than 100 tables when its first tables show starts closed; it is
-  not closed or opened for you as tables are made or dropped
+  to the next row that starts with them, and Page Up and Page Down go a page at a time. What you
+  open and close is remembered for the next launch, and a Tables folder that has more than 100
+  tables when its first tables show starts closed; it is not closed or opened for you as tables are
+  made or dropped
 - Drag a database, schema, table, view, column, index, sequence or macro into a query to write its
   name there, in quotes where it needs them, and with its database where its schema has the name of
   a database, which DuckDB would not know it by otherwise. Copy Name on the right-click menu, or
@@ -99,17 +102,18 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   and Open Containing Folder there too
 - Right-click a table or view in Object Explorer: Select Top 1000 Rows and Summarize run in a new
   query window; Script as CREATE, SELECT or DROP, and for a table Script as INSERT, writes the
-  statement there for you to read first. To change a view, use Script as CREATE OR REPLACE, which
-  runs while the view is still there; the comments on it and its columns, which DuckDB drops with
-  the old view, are set again at the end. Summarize is written out as the query DuckDB's SUMMARIZE
-  runs, with DuckDB's own functions named in full, so a macro named min, avg or the like cannot
-  answer in their place
+  statement there for you to read first. Script as CREATE has a table's indexes too, and what
+  `COMMENT ON` says of the table or view, its columns and its indexes. To change a view, use Script
+  as CREATE OR REPLACE, which runs while the view is still there; the comments on it and its
+  columns, which DuckDB drops with the old view, are set again at the end. Summarize is written out
+  as the query DuckDB's SUMMARIZE runs, with DuckDB's own functions named in full, so a macro named
+  min, avg or the like cannot answer in their place
 - Macros made with `CREATE MACRO` are listed under each database's Macros folder, table macros
   marked as such; open one to see how it is called. Right-click it for Script as CREATE, CREATE OR
-  REPLACE, SELECT or DROP. DuckDB's catalog does not keep a parameter's default, so Script as CREATE
-  and SELECT ask DuckDB for it with a call no overload can take, which it turns down before it looks
-  at the macro's body: nothing the macro reads is opened. When DuckDB will not say, the script says
-  so at the top
+  REPLACE, SELECT or DROP; the first two set its comment again too. DuckDB's catalog does not keep a
+  parameter's default, so Script as CREATE and SELECT ask DuckDB for it with a call no overload can
+  take, which it turns down before it looks at the macro's body: nothing the macro reads is opened.
+  When DuckDB will not say, the script says so at the top
 - Temporary tables, views and macros work, but Object Explorer does not list them yet: they are
   private to the tab that made them.
 
