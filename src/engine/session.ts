@@ -16,6 +16,7 @@ import type {
   Conflict,
   ExportResult,
   FormatResult,
+  LostTrigger,
   MacroScriptAction,
   PieceLine,
   ResultSource,
@@ -59,6 +60,8 @@ import { MissingPlans } from './missingPlans'
 import { countProgress, watchProgress } from './progress'
 import { RECAST_TYPES, WIDE_INTEGER_TYPES, parquetType, retypedColumns } from './parquetTypes'
 import type { RetypedColumn } from './parquetTypes'
+import { scriptPart } from './partScripts'
+import type { PartScriptRequest } from './partScripts'
 import { ConnectionProfiling } from './profiling'
 import { RESULT_SETTINGS, refuseChangedDatabase, refuseChangedSetting } from './resultSource'
 import type { SettingValue } from './resultSource'
@@ -87,6 +90,7 @@ import { TemporaryTables, mayChangeTemporaryTables } from './temporaryTables'
 import { literal } from './text'
 import { NOTHING_SHOWN, heldByLock } from './touched'
 import type { RunTrace } from './touched'
+import { copyTriggers } from './triggers'
 import { readVocabulary } from './vocabulary'
 import { ZonedCells, hasInstant } from './zonedCells'
 
@@ -1330,6 +1334,17 @@ export class EngineSession {
   /** Writes a script for a macro: see `scriptMacro` of macros.ts. */
   scriptMacro(request: { action: MacroScriptAction; database: string; schema: string; name: string; table: boolean }): Promise<string> {
     return this.utility((connection) => scriptMacro(connection, request))
+  }
+
+  /** Writes a script for an index, a trigger, a sequence, a type or a schema: see `scriptPart` of partScripts.ts. */
+  scriptPart(request: PartScriptRequest): Promise<string> {
+    return this.utility((connection) => scriptPart(connection, request))
+  }
+
+  /** Makes the triggers of a database again in a copy of it: see `copyTriggers` of triggers.ts. */
+  copyTriggers(from: string, to: string): Promise<LostTrigger[]> {
+    // In turn with what detaches a database, and on a connection of its own, which it moves from schema to schema.
+    return this.admin(() => this.aside((connection) => copyTriggers(connection, from, to)))
   }
 
   /** Does something on a connection that is there for that alone. */

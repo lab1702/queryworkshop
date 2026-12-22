@@ -1,4 +1,5 @@
 import { fileName, otherWayToRead, paddedStatement, whyNotRead } from '../../../shared/files'
+import type { LostTrigger } from '../../../shared/protocol'
 import type { FormatOutcome } from '../components/Editor'
 import { reasonOf } from '../problems'
 import type { Notice, UnavailableDatabase } from './model'
@@ -92,11 +93,25 @@ export function refreshedNotice(open: string[]): Notice {
 /**
  * What is said once the in-memory database `name` has been copied to the new file `path`: where the query windows are
  * now, `left` of them still in memory, and what `open`, those with an open transaction, had not committed. It `stays`
- * where it does not cover what the window in front is busy with.
+ * where it does not cover what the window in front is busy with. `lost` are the triggers that are not in the file, or why
+ * none could be made there: memory goes with the app, so that is a problem.
  */
-export function savedMemoryNotice({ name, path, left, open }: { name: string; path: string; left: number; open: string[] }, stays: boolean): Notice {
+export function savedMemoryNotice(
+  { name, path, left, open, lost = [] }: { name: string; path: string; left: number; open: string[]; lost?: LostTrigger[] | string },
+  stays: boolean
+): Notice {
   const others = left === 0 ? '' : `; ${left === 1 ? '1 other is' : `${left} others are`} still in ${name}`
   const missing = open.length === 0 ? '' : ' What an open transaction had not committed is not in it.'
+  if (lost.length > 0) {
+    const triggers = typeof lost === 'string' ? [] : lost.map((trigger) => `${trigger.name} on ${trigger.table}`)
+    const which = triggers.length === 0 ? 'its triggers' : `the trigger${triggers.length === 1 ? '' : 's'} ${listed(triggers)}`
+    const why = typeof lost === 'string' ? [lost] : lost.map((trigger, index) => `Trigger ${triggers[index]}: ${trigger.why}`)
+    return {
+      text: `Saved ${name} to "${fileName(path)}", but not ${which}. The new query window is in the file${others}.${missing}`,
+      detail: [path, ...open, ...why].join('\n'),
+      error: true
+    }
+  }
   return {
     text: `Saved ${name} to "${fileName(path)}". The new query window is in the file${others}.${missing}`,
     detail: [path, ...open].join('\n'),

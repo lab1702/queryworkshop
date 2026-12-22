@@ -804,6 +804,16 @@ button {
   clip-path: polygon(0 0, 100% 50%, 0 100%);
 }
 
+.icon-type {
+  background: #5b8f3a;
+  clip-path: polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%);
+}
+
+.icon-trigger {
+  background: #b5548e;
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
 .icon-schema {
   border: 2px solid #7d8aa5;
 }

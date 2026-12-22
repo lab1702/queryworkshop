@@ -564,3 +564,35 @@ describe('a database that is opened', () => {
     expect(await page.evaluate(() => document.activeElement?.closest('.monaco-editor') !== null)).toBe(true)
   })
 })
+
+describe('triggers, types and a database in memory', () => {
+  it('are in the tree with scripts, and the database asks before it is detached with its tables', async () => {
+    await run(
+      "attach ':memory:' as scratch; use scratch; create type mood as enum('sad', 'ok'); create table log(id int); create table notes(id int, m mood); " +
+        'create trigger noted after insert on notes for each statement insert into log select 1; use memory;'
+    )
+    await row('main.notes').click()
+    await row('noted').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Script as DROP' }).click()
+    await expect.poll(editorText).toContain('DROP TRIGGER noted ON scratch.main.notes;')
+    await row('main.mood').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Script as CREATE', exact: true }).click()
+    await expect.poll(editorText).toContain("CREATE TYPE mood AS ENUM('sad', 'ok');")
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = (async (_window: unknown, { message }: { message: string }) => {
+        const asked = ((globalThis as { asked?: string[] }).asked ??= [])
+        asked.push(message)
+        return { response: asked.length === 1 ? 1 : 0, checkboxChecked: false }
+      }) as unknown as typeof dialog.showMessageBox
+    })
+    const asked = (): Promise<string[]> => app.evaluate(() => (globalThis as { asked?: string[] }).asked ?? [])
+    await row('scratch').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Detach', exact: true }).click()
+    await expect.poll(asked).toEqual(['Detach scratch?'])
+    await row('scratch').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Detach', exact: true }).click()
+    await row('scratch').waitFor({ state: 'detached' })
+    await status('Detached "scratch".')
+    expect(await asked()).toHaveLength(2)
+  })
+})

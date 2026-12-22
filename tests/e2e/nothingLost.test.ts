@@ -181,7 +181,8 @@ describe('the in-memory database', () => {
 
   it('is copied to a new database file from its menu, in a query window that shows how', async () => {
     const path = join(dir, 'kept.duckdb')
-    await run("create table people as select 7 as id, 'Ada' as name; create view names as select name from people")
+    await run("create table people as select 7 as id, 'Ada' as name; create view names as select name from people; " +
+      'create table log(what varchar); create trigger noted after insert on people for each statement insert into log select \'added\'')
     await app.evaluate(({ dialog }, filePath) => {
       dialog.showSaveDialog = async () => ({ canceled: false, filePath })
     }, path)
@@ -192,6 +193,9 @@ describe('the in-memory database', () => {
     expect(existsSync(path)).toBe(true)
     await run('select * from kept.main.people')
     await expect.poll(cells).toEqual(['7', 'Ada'])
+    // The trigger is there too, and did not fire on the rows that were copied.
+    await run("use kept; insert into people values (8, 'Bo'); select count(*) as fired from kept.main.log")
+    await expect.poll(cells).toEqual(['1'])
     // A database that has a file has nothing to be saved to.
     await page.locator('.tree-row', { has: page.locator('.tree-label', { hasText: /^kept$/ }) }).click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'New Query' }).waitFor()

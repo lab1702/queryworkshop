@@ -1,12 +1,13 @@
 import { fileName, isDataFile } from '../../shared/files'
 import { quotedName, sameName } from '../../shared/names'
-import type { AttachResult, RunStatus } from '../../shared/protocol'
+import type { AttachResult, LostTrigger, RunStatus } from '../../shared/protocol'
 import type { DatabaseActions } from './components/ObjectExplorer'
 import type { OpenMode } from './databaseOpening'
 import type { Databases } from './databases'
 import type { FileOpening } from './fileOpening'
 import { uncommittedNames, whyNotClosed } from './openTransactions'
 import type { Page } from './page'
+import { errorText } from './problems'
 import { noteDatabase, noteRecent } from './recent'
 import type { QueryRuns } from './runs'
 import { STORAGE_FULL, detachedNotice, refreshedNotice, savedMemoryNotice } from './state/notices'
@@ -70,12 +71,16 @@ export function databaseActions(
             dispatch({ type: 'notice', notice: { text, detail: why === undefined ? path : `${path}\n${why}`, error: true } })
           if (status === 'ok' || status === 'stopped') noteDatabase(path, result.path, result.readOnly)
           if (status === 'ok') {
+            // Asked for also where the page knows of none: what it knows can be old, and what is lost here is lost for good.
+            const lost = await engine
+              .request<LostTrigger[]>({ type: 'copyTriggers', from: name, to: result.name })
+              .catch((error: unknown) => errorText(error))
             const { tabs, activeId } = state()
             const left = tabs.filter((tab) => sameName(tab.database, name)).length
             const front = tabs.find(({ id }) => id === activeId)
             // The window of the copy is done, though the state still has it running until the page is next drawn.
             const busy = front?.id !== copied && (front?.status === 'running' || (front?.exporting ?? null) !== null)
-            dispatch({ type: 'notice', notice: savedMemoryNotice({ name, path, left, open }, !busy) })
+            dispatch({ type: 'notice', notice: savedMemoryNotice({ name, path, left, open, lost }, !busy) })
             return
           }
           if (status === 'stopped') {
@@ -94,8 +99,10 @@ export function databaseActions(
           }
         }
         // Run in a query window, where it can be seen and cancelled, and says what went wrong.
+        const triggers = state().catalog.some((database) => sameName(database.name, name) && database.objects.some((object) => object.triggers))
         const sql =
           '-- Copies the in-memory database to the new database file. What you change in memory after this is not in the file.\n' +
+          (triggers ? '-- DuckDB leaves out the triggers: Query Workshop makes them again in the file once this is done.\n' : '') +
           (open.length > 0 ? `-- Not copied: what is not committed yet in the open transaction of ${open.join(', ')}.\n` : '') +
           `COPY FROM DATABASE ${quotedName(name)} TO ${quotedName(result.name)};\n`
         const kept = openQueryWindow(sql, result.name, true, (status, tabId) => void ended(status, tabId))
@@ -133,6 +140,16 @@ export function databaseActions(
         if (!kept) dispatch({ type: 'notice', notice: STORAGE_FULL })
       } catch (error) {
         failed(`Could not script "${macro.schema}.${macro.name}"`, error)
+      }
+    },
+    scriptPart: async (action, database, part) => {
+      const shown = part.kind === 'schema' ? part.name : `${part.schema}.${part.name}`
+      try {
+        const sql = await engine.request<string>({ type: 'scriptPart', action, database, ...part })
+        const kept = openQueryWindow(`${sql}\n`, database, false)
+        if (!kept) dispatch({ type: 'notice', notice: STORAGE_FULL })
+      } catch (error) {
+        failed(`Could not script "${shown}"`, error)
       }
     },
     detach: async (name) => {

@@ -220,11 +220,32 @@ describe('Save to Database File', () => {
     const app = await saving()
     expect(app.notice()).toBeNull()
     await app.end()
+    expect(app.sent.at(-1)).toMatchObject({ type: 'copyTriggers', from: 'memory', to: 'saved' })
+    await app.answer('copyTriggers', [])
     expect(app.notice()).toEqual({
       text: 'Saved memory to "saved.duckdb". The new query window is in the file; 2 others are still in memory.',
       detail: path,
       error: false
     })
+  })
+
+  it('says which triggers could not be made again in the file, and why', async () => {
+    const app = await saving()
+    await app.end()
+    const why = 'Catalog Error: Table with name gone does not exist!'
+    await app.answer('copyTriggers', [{ name: 'on_insert', table: 'main.orders', why }])
+    expect(app.notice()).toEqual({
+      text: 'Saved memory to "saved.duckdb", but not the trigger on_insert on main.orders. The new query window is in the file; 2 others are still in memory.',
+      detail: `${path}\nTrigger on_insert on main.orders: ${why}`,
+      error: true
+    })
+  })
+
+  it('says so where none of the triggers could be made', async () => {
+    const app = await saving()
+    await app.end()
+    await app.answer('copyTriggers', 'IO Error: disk full', false)
+    expect(app.notice()).toMatchObject({ text: expect.stringContaining('"saved.duckdb", but not its triggers.'), error: true })
   })
 
   /** Longer than the status bar says news that is only for a moment. */
@@ -234,6 +255,7 @@ describe('Save to Database File', () => {
     const app = await saving()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     await app.end()
+    await app.answer('copyTriggers', [])
     aWhile()
     expect(app.notice()?.text).toContain('Saved memory to "saved.duckdb".')
   })
@@ -245,6 +267,7 @@ describe('Save to Database File', () => {
     await app.goTo(app.tabs()[0].id)
     await app.command('execute')
     await app.say({ type: 'runEnd', tabId: copying.tabId, runId: copying.runId, status: 'ok', elapsedMs: 1, database: 'saved', file: path })
+    await app.answer('copyTriggers', [])
     // Only for a moment, as any news that is not to stay.
     expect(app.notice()?.text).toContain('Saved memory to "saved.duckdb".')
     aWhile()

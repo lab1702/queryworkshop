@@ -44,6 +44,12 @@ export interface CatalogColumn {
   references?: { schema: string; name: string }[]
   /** Set for a generated column, whose value is worked out from others. */
   generated?: true
+  /** Set where a UNIQUE constraint is on this column alone. */
+  unique?: true
+  /** The expression of its DEFAULT, as SQL has it; left out when there is none. */
+  default?: string
+  /** The CHECK constraints it is in, and the UNIQUE ones with others in them, as SQL has them; left out when it is in none. */
+  constraints?: string[]
   /** What COMMENT ON says of it; left out when there is none, here and below. */
   comment?: string
 }
@@ -57,9 +63,30 @@ export interface CatalogIndex {
   comment?: string
 }
 
+/** A trigger, which is made on one table. */
+export interface CatalogTrigger {
+  name: string
+  /** When it fires, as `AFTER UPDATE OF total`. */
+  when: string
+  /** Its CREATE statement, which has what it does. */
+  sql: string
+}
+
 export interface CatalogSequence {
   schema: string
   name: string
+  /** The value it was made to start with, and by how much each is more than the one before it. */
+  start: string
+  increment: string
+  comment?: string
+}
+
+/** A type made with CREATE TYPE. */
+export interface CatalogType {
+  schema: string
+  name: string
+  /** What it is made of, as `ENUM('sad', 'ok')`; cut short where that is very long. */
+  definition: string
   comment?: string
 }
 
@@ -70,6 +97,8 @@ export interface CatalogObject {
   columns: CatalogColumn[]
   /** Left out for a table without any. */
   indexes?: CatalogIndex[]
+  /** Left out for a table without any. */
+  triggers?: CatalogTrigger[]
   comment?: string
 }
 
@@ -111,6 +140,8 @@ export interface CatalogDatabase {
   macros: CatalogMacro[]
   /** Left out when there are none. */
   sequences?: CatalogSequence[]
+  /** Left out when there are none. */
+  types?: CatalogType[]
   /** The names of its schemas but for main, those with nothing in them too; left out when there are none. */
   schemas?: string[]
   /**
@@ -248,6 +279,10 @@ export type ScriptAction = 'selectTop' | 'summarize' | 'create' | 'createOrRepla
 /** The scripts Object Explorer can write for a macro. */
 export type MacroScriptAction = 'create' | 'createOrReplace' | 'select' | 'drop'
 
+/** What else Object Explorer can write a script for, and which. */
+export type PartKind = 'index' | 'trigger' | 'sequence' | 'type' | 'schema'
+export type PartScriptAction = 'create' | 'drop'
+
 /** Requests about databases and connections. Each is answered by one `reply` event. */
 export type AdminRequest =
   | {
@@ -281,10 +316,25 @@ export type AdminRequest =
   | { type: 'script'; action: ScriptAction; database: string; schema: string; name: string }
   /** Answered with the script's text. A table macro and another macro may have the same name: `table` says which. */
   | { type: 'scriptMacro'; action: MacroScriptAction; database: string; schema: string; name: string; table: boolean }
+  /** Answered with the script's text. `table` is that of a trigger. The `schema` of a schema is its own name. */
+  | { type: 'scriptPart'; action: PartScriptAction; kind: PartKind; database: string; schema: string; name: string; table?: string }
+  /**
+   * Makes the triggers of the database `from` again in `to`, to which all else of it has been copied. Answered with the
+   * `LostTrigger`s, those that could not be made.
+   */
+  | { type: 'copyTriggers'; from: string; to: string }
   /** Answered with the `SkippedRows` of a CSV file. */
   | { type: 'skippedRows'; path: string }
   /** Reads the catalog again and sends it, also when nothing has changed. Refused with why, when it cannot be read. */
   | { type: 'refreshCatalog' }
+
+/** A trigger that could not be made again in a copy of its database. */
+export interface LostTrigger {
+  name: string
+  /** Its table, with the schema. */
+  table: string
+  why: string
+}
 
 /** What DuckDB leaves out at the start of a CSV file. */
 export interface SkippedRows {

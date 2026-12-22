@@ -8,6 +8,7 @@ import { sameTokens, trimBlanks, withoutBlanks } from '../shared/tokens'
 import { errorText } from './errors'
 import { commentsAgain, orReplace, ownColumns } from './replacing'
 import { literal } from './text'
+import { onTable, triggerParts, withoutDatabase } from './triggers'
 
 /**
  * Writes a script for a table or view, as Object Explorer's right-click menu
@@ -38,13 +39,22 @@ export async function scriptObject(
   const quote = await quoter(connection)
   const target = [database, schema, name].map(quote).join('.')
   const format = (sql: string): Promise<string> => formatted(connection, sql)
-  const columns = async (): Promise<{ name: string; type: string }[]> =>
-    (
-      await rows(
-        `SELECT column_name, data_type FROM system.main.duckdb_columns()
-         WHERE database_name = $1 AND schema_name = $2 AND table_name = $3 ORDER BY column_index ASC`
-      )
-    ).map(([column, type]) => ({ name: String(column), type: String(type) }))
+  const columns = async (): Promise<{ name: string; type: string }[]> => {
+    const listed = await rows(
+      `SELECT column_name, data_type FROM system.main.duckdb_columns()
+       WHERE database_name = $1 AND schema_name = $2 AND table_name = $3 ORDER BY column_index ASC`
+    )
+    // DuckDB lists none for some views, as those of a SQLite file: it is asked what the view gives. Where it cannot say, as for
+    // a view whose table is gone, there are none, and running what is written then says why.
+    const known = listed.length > 0 ? listed : await viewColumns().catch(() => [])
+    return known.map(([column, type]) => ({ name: String(column), type: String(type) }))
+  }
+  /**
+   * The names and types of a view's columns. Fails for a view that no longer works, as when its table has gone. DuckDB looks at
+   * what the view reads for it, which can be a file far away: it is asked only where it has to be.
+   */
+  const viewColumns = (): Promise<CellValue[][]> =>
+    rows('SELECT name, type FROM system.main.pragma_table_info($1) ORDER BY cid ASC', [[database, schema, name].map(ident).join('.')])
 
   /** The columns that can be given a comment, with the one each has. None where none of them has one. */
   const commentedColumns = async (): Promise<{ name: string; comment: CellValue }[]> => {
@@ -57,9 +67,7 @@ export async function scriptObject(
     if (kind === 'table' || listed.every((column) => typeof column.comment !== 'string')) return listed
     return ownColumns(
       listed,
-      // Fails for a view that no longer works, as when its table has gone. DuckDB looks at what the view reads for it,
-      // which can be a file far away: it is asked only where a column has a comment.
-      await rows('SELECT name FROM system.main.pragma_table_info($1) ORDER BY cid ASC', [[database, schema, name].map(ident).join('.')]).then(
+      await viewColumns().then(
         (names) => names.map(([column]) => String(column)),
         () => null
       )
@@ -69,8 +77,10 @@ export async function scriptObject(
   switch (action) {
     case 'selectTop':
       return `SELECT * FROM ${target} LIMIT ${PREVIEW_ROWS};`
-    case 'summarize':
-      return summarizeQuery(target, await columns(), quote)
+    case 'summarize': {
+      const known = await columns()
+      return known.length > 0 ? summarizeQuery(target, known, quote) : `SUMMARIZE ${target};`
+    }
     case 'drop':
       return `DROP ${kind === 'view' ? 'VIEW' : 'TABLE'} ${target};`
     case 'select': {
@@ -142,6 +152,15 @@ export async function scriptObject(
       }
       const laidOut: string[] = []
       for (const statement of statements) laidOut.push(await format(statement))
+      if (kind === 'table') {
+        const triggers = await rows(
+          `SELECT sql FROM system.main.duckdb_triggers()
+           WHERE database_name = $1 AND schema_name = $2 AND table_name = $3 AND sql IS NOT NULL
+           ORDER BY system.main.lower(trigger_name) ASC, trigger_name ASC`
+        )
+        const on = [...(inFull ? [database, schema] : createdIn(database, schema)), name].map(quote).join('.')
+        for (const [sql] of triggers) laidOut.push(await formattedTrigger(connection, onTable(withoutDatabase(String(sql), database), on)))
+      }
       if (replacing) laidOut[0] = orReplace(laidOut[0])
       // Of a new object under the name its CREATE has for it, which is of whichever database the script is run in. What is
       // replaced is where it was, and named in full.
@@ -163,7 +182,7 @@ export async function scriptObject(
  * What comes before a name in the CREATE statements DuckDB writes: nothing for what is in main or is temporary, else
  * the schema.
  */
-function createdIn(database: string, schema: string): string[] {
+export function createdIn(database: string, schema: string): string[] {
   return database === 'temp' || schema === 'main' ? [] : [schema]
 }
 
@@ -217,6 +236,12 @@ export async function formatted(connection: DuckDBConnection, sql: string): Prom
   const result = ((await connection.runAndReadAll('SELECT system.main.duckdb_format_sql($1)', [sql])).getRowsJson() as CellValue[][])[0]?.[0]
   if (typeof result !== 'string') return sql
   return sameTokens(sql, result) && withoutBlanks(sql) === withoutBlanks(result) ? trimBlanks(result) : sql
+}
+
+/** The CREATE statement of a trigger laid out: DuckDB's formatter would begin a line at the INSERT of AFTER INSERT. */
+export async function formattedTrigger(connection: DuckDBConnection, sql: string): Promise<string> {
+  const [head, body] = triggerParts(sql)
+  return body === '' ? head : `${head}\n${await formatted(connection, body)}`
 }
 
 /**
