@@ -189,7 +189,7 @@ describe('coming back to the app after another program has changed an open scrip
     expect(app.notice()?.text).toBe(`"a.sql" ${KEEPS} Reloaded "b.sql", which was changed outside Query Workshop.`)
   })
 
-  it('changes nothing for a file that is gone or cannot be read, and says nothing of one written again as it was', async () => {
+  it('changes nothing for a file that is out of reach or cannot be read, and says nothing of one written again as it was', async () => {
     const { app, files, change, text, tab, readTextFile } = await onDisk()
     files.delete(pathOf('a'))
     await app.comeBack()
@@ -317,6 +317,195 @@ describe('coming back to the app after another program has changed an open scrip
     const notice = app.notice()
     expect(notice?.text).toBe('Reloaded 2 scripts that were changed outside Query Workshop.')
     expect(notice?.detail).toContain(`${pathOf('a')}\n${pathOf('b')}`)
+  })
+})
+
+describe('a script whose file is deleted, moved or renamed', () => {
+  const GONE =
+    '"a.sql" was deleted, moved or renamed outside Query Workshop. Its query window keeps the text as unsaved changes, ' +
+    'and Save writes the file again.'
+
+  /** A page whose files are gone once they are deleted, with the questions asked as windows close, which are cancelled. */
+  const deletable = async (ids = ['a'], dirty: string[] = [], main: Partial<QueryWorkshopApi> = {}) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const confirmSave = vi.fn(async (_name: string, _incomplete?: boolean, _gone?: boolean): Promise<'save' | 'cancel'> => 'cancel')
+    const fileIsGone = async (path: string): Promise<boolean> => !disk.files.has(path)
+    const disk = await onDisk(ids, { confirmSave, fileIsGone, ...main }, dirty)
+    /** The user comes back, and what is looked at again a moment later has been. */
+    const comeBack = async (): Promise<void> => {
+      await disk.app.comeBack()
+      await vi.advanceTimersByTimeAsync(SETTLING_MS * 3)
+      await settle()
+    }
+    return { ...disk, confirmSave, comeBack }
+  }
+
+  it('counts as changed, which is said once and again only when the file is asked for', async () => {
+    const { app, files, tab, text, comeBack } = await deletable()
+    files.delete(pathOf('a'))
+    await comeBack()
+    expect(app.notice()).toEqual({ text: GONE, detail: `No longer there:\n${pathOf('a')}`, error: false })
+    expect(tab('a')).toMatchObject({ dirty: true, file: { path: pathOf('a'), gone: true } })
+    expect(text('a')).toBe('select 1')
+    await app.command('newQuery')
+    await app.command('newQuery')
+    await comeBack()
+    expect(app.notice()).toBeNull()
+    app.told.open!(pathOf('a'), false)
+    await settle()
+    expect(app.active()).toBe('a')
+    expect(app.notice()?.text).toBe(GONE)
+  })
+
+  it('is asked about when it is closed, also when the file went while the app was in front', async () => {
+    const { app, files, tab, confirmSave } = await deletable()
+    files.delete(pathOf('a'))
+    await app.command('closeQuery')
+    expect(confirmSave).toHaveBeenLastCalledWith('a.sql', false, true)
+    expect(tab('a')).toMatchObject({ dirty: true, file: { gone: true } })
+  })
+
+  it('is not kept from closing by a drive that does not answer', async () => {
+    const { app, tab, confirmSave } = await deletable(['a', 'b'], [], { fileIsGone: () => new Promise(() => undefined) })
+    await app.command('closeQuery')
+    expect(tab('a')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(2_000)
+    await settle()
+    expect(tab('a')).toBeUndefined()
+    expect(confirmSave).not.toHaveBeenCalled()
+  })
+
+  it('is saved to its file again without a question, and has no changes then', async () => {
+    const confirmOverwrite = vi.fn(async () => 'cancel' as const)
+    const writeTextFile = vi.fn(async () => ({ written: true, stamp: { mtimeMs: 50, size: 8 } }) as const)
+    const { app, files, tab, comeBack } = await deletable(['a'], [], { confirmOverwrite, writeTextFile })
+    files.delete(pathOf('a'))
+    await comeBack()
+    await app.command('saveFile')
+    expect(writeTextFile).toHaveBeenCalledWith(pathOf('a'), 'select 1', 'utf8', opened)
+    expect(tab('a')!.dirty).toBe(false)
+    expect(tab('a')!.file).not.toHaveProperty('gone')
+  })
+
+  it('has no changes any more once the file is back as it was, and only its own where it was typed in', async () => {
+    const { app, files, tab, text, confirmSave, comeBack } = await deletable(['a', 'b'])
+    const { stamp, ...file } = files.get(pathOf('a'))!
+    files.delete(pathOf('a'))
+    await comeBack()
+    files.set(pathOf('a'), { ...file, stamp })
+    await comeBack()
+    expect(tab('a')!.dirty).toBe(false)
+    expect(tab('a')!.file).not.toHaveProperty('gone')
+
+    // Also when it is written anew, as by going to another branch in git and back.
+    files.delete(pathOf('a'))
+    await comeBack()
+    files.set(pathOf('a'), { ...file, stamp: { mtimeMs: 60, size: 8 } })
+    await comeBack()
+    expect(tab('a')).toMatchObject({ dirty: false, file: { stamp: { mtimeMs: 60 } } })
+
+    files.delete(pathOf('a'))
+    await comeBack()
+    app.editor.type('a', 'select 1 -- mine')
+    files.set(pathOf('a'), { ...file, stamp: { mtimeMs: 60, size: 8 } })
+    await comeBack()
+    expect(tab('a')!.dirty).toBe(true)
+    expect(text('a')).toBe('select 1 -- mine')
+    await app.command('closeQuery')
+    expect(confirmSave).toHaveBeenLastCalledWith('a.sql', false)
+  })
+
+  it('shows the new text of a file that was missing only while another program saved it, and is not told it was gone', async () => {
+    const { app, files, change, tab, text } = await deletable()
+    files.delete(pathOf('a'))
+    await app.comeBack()
+    change('a', 'select 2')
+    await vi.advanceTimersByTimeAsync(SETTLING_MS * 3)
+    await settle()
+    expect(app.notice()).toBeNull()
+    expect(tab('a')!.dirty).toBe(false)
+    await app.comeBack()
+    expect(text('a')).toBe('select 2')
+    expect(tab('a')!.dirty).toBe(false)
+  })
+
+  it('shows the new text also when the file was missing for longer, and Undo brings the old one back as unsaved', async () => {
+    const { app, files, change, tab, text, comeBack } = await deletable()
+    files.delete(pathOf('a'))
+    await comeBack()
+    change('a', 'select 2')
+    await comeBack()
+    expect(text('a')).toBe('select 2')
+    expect(app.notice()?.text).toBe('Reloaded "a.sql", which was changed outside Query Workshop.')
+    app.editor.undo('a')
+    await settle()
+    expect(tab('a')).toMatchObject({ dirty: true, file: { stamp: opened } })
+  })
+
+  it('keeps its own changes when the file comes back with another text', async () => {
+    const { app, files, change, tab, text, comeBack } = await deletable()
+    app.editor.type('a', 'select 1 -- mine')
+    await settle()
+    files.delete(pathOf('a'))
+    await comeBack()
+    expect(app.notice()?.text).toBe(GONE)
+    change('a', 'select 2')
+    await comeBack()
+    expect(text('a')).toBe('select 1 -- mine')
+    expect(app.notice()?.text).toBe(`"a.sql" ${KEEPS}`)
+    expect(tab('a')).toMatchObject({ dirty: true, file: { stamp: opened } })
+  })
+
+  it('says of several files at once how many there are, those of windows not shown yet too', async () => {
+    const { app, files, tab, comeBack } = await deletable(['a', 'b'])
+    const { ...b } = files.get(pathOf('b'))!
+    files.clear()
+    await comeBack()
+    expect(app.notice()?.text).toBe(
+      '2 scripts were deleted, moved or renamed outside Query Workshop. Their query windows keep the texts as unsaved ' +
+        'changes, and Save writes each file again.'
+    )
+    files.set(pathOf('b'), b)
+    await comeBack()
+    expect(tab('a')!.dirty).toBe(true)
+    expect(tab('b')!.dirty).toBe(false)
+  })
+})
+
+describe('a script whose file went while the app was closed', () => {
+  /** A page started again with what `kept` has, on a disk with these files. */
+  const relaunch = async (kept: Map<string, string>, files: Map<string, TextFile>) => {
+    stopPage()
+    const app = await startPage({
+      stored: Object.fromEntries(kept),
+      main: {
+        fileStamp: async (path) => files.get(path)?.stamp ?? null,
+        fileIsGone: async (path) => !files.has(path),
+        readTextFile: async (path) => files.get(path)!
+      }
+    })
+    return { app, tab: () => app.tabs()[0] }
+  }
+  const file = (text: string, mtimeMs: number): TextFile => ({ text, encoding: 'utf8', converted: false, stamp: { mtimeMs, size: text.length } })
+
+  it('counts as changed, which is said at that launch and not at the next, until the file is back', async () => {
+    const first = await onDisk()
+    const files = new Map<string, TextFile>()
+    let { app, tab } = await relaunch(first.app.kept, files)
+    await vi.waitFor(() => expect(app.notice()?.text).toContain('"a.sql" was deleted, moved or renamed'), { timeout: 10_000 })
+    await vi.waitFor(() => expect(tab()).toMatchObject({ dirty: true, file: { gone: true } }))
+
+    ;({ app, tab } = await relaunch(app.kept, files))
+    await settle()
+    expect(app.notice()).toBeNull()
+    expect(tab().dirty).toBe(true)
+
+    files.set(pathOf('a'), file('select 1', 70))
+    ;({ app, tab } = await relaunch(app.kept, files))
+    await settle()
+    expect(app.notice()).toBeNull()
+    expect(tab()).toMatchObject({ dirty: false, file: { stamp: { mtimeMs: 70 } } })
+    expect(tab().file).not.toHaveProperty('gone')
   })
 })
 

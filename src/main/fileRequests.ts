@@ -1,6 +1,5 @@
 /** The dialogs the page asks for, and the script files it has read and written. */
-import { stat } from 'node:fs/promises'
-import { basename, dirname, parse } from 'node:path'
+import { basename, parse } from 'node:path'
 import type { Dialog } from 'electron'
 import { OPENABLE_EXTENSIONS, databaseFileName } from '../shared/files'
 import { quotedName, sameName } from '../shared/names'
@@ -10,6 +9,7 @@ import type { FromPage } from './fromPage'
 import { realPath, saveDialogPath } from './paths'
 import {
   confirmSaveDetail,
+  fileIsGone,
   fileStamp,
   isFileStamp,
   isTextEncoding,
@@ -127,15 +127,15 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
     return result.canceled || !result.filePath ? null : realPath(result.filePath)
   })
 
-  // Told when an earlier save left the file incomplete: not saving then leaves it so.
+  // Told when an earlier save left the file incomplete: not saving then leaves it so. Told too when the file is gone.
   page.answer<SaveAnswer>(
     'dialog:confirmSave',
     () => 'cancel',
-    async (window, name, incomplete) => {
+    async (window, name, incomplete, gone) => {
       const { response } = await dialog.showMessageBox(window, {
         type: 'question',
         message: `Save changes to ${typeof name === 'string' ? name : 'this file'}?`,
-        detail: confirmSaveDetail(incomplete === true),
+        detail: confirmSaveDetail(incomplete === true, gone === true),
         buttons: ['Save', "Don't Save", 'Cancel'],
         defaultId: 0,
         cancelId: 2,
@@ -189,16 +189,7 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
   page.answer<boolean>(
     'file:gone',
     () => false,
-    async (_window, path) => {
-      if (typeof path !== 'string') return false
-      const missing = (target: string): Promise<boolean> =>
-        stat(target).then(
-          () => false,
-          (error: NodeJS.ErrnoException) => error.code === 'ENOENT'
-        )
-      // Gone only if the folder can be seen and the file is not in it.
-      return (await missing(path)) && !(await missing(dirname(path)))
-    }
+    async (_window, path) => typeof path === 'string' && fileIsGone(path)
   )
 
   // Script files are read and written at the path the page gives. The page can

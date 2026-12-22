@@ -1,5 +1,5 @@
 /** Scripts another program changes while they are open in the real app, and what Undo and the save question make of it. */
-import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
@@ -132,6 +132,50 @@ describe('a script another program changes while it is open', () => {
     await page.keyboard.press('ControlOrMeta+S')
     await expect.poll(() => onDisk('ours.sql')).toContain('-- mine')
     await expect.poll(activeTitle).toBe('ours.sql')
+  })
+})
+
+describe('a script whose file is deleted, moved or renamed while it is open', () => {
+  /** What the save question said, each time it was asked. It is answered with `button`: 0 Save, 1 Don't Save, 2 Cancel. */
+  async function questions(button: number): Promise<() => Promise<string[]>> {
+    await app.evaluate(({ dialog }, response) => {
+      const state = globalThis as { details?: string[] }
+      state.details = []
+      dialog.showMessageBox = (async (_window: unknown, { detail = '' }: { detail?: string }) => {
+        state.details!.push(detail)
+        return { response, checkboxChecked: false }
+      }) as unknown as typeof dialog.showMessageBox
+    }, button)
+    return () => app.evaluate(() => (globalThis as { details?: string[] }).details ?? [])
+  }
+
+  it('has unsaved changes until the file is back', async () => {
+    writeFileSync(file('moved.sql'), 'select 1234567;\n')
+    await open('moved.sql')
+    await expect.poll(activeTitle).toBe('moved.sql')
+    await expect.poll(editorText).toContain('select 1234567;')
+    renameSync(file('moved.sql'), file('elsewhere.sql'))
+    await comeBack()
+    await status('"moved.sql" was deleted, moved or renamed outside Query Workshop.')
+    await expect.poll(activeTitle).toBe('moved.sql*')
+    renameSync(file('elsewhere.sql'), file('moved.sql'))
+    await comeBack()
+    await expect.poll(activeTitle).toBe('moved.sql')
+  })
+
+  it('asks as it closes, though nobody has come back to the app since, and Save writes the file again', async () => {
+    rmSync(file('moved.sql'))
+    const asked = await questions(2)
+    await page.getByTitle('Close moved.sql').click()
+    await expect.poll(async () => (await asked()).length).toBe(1)
+    expect((await asked())[0]).toContain('The file was deleted, moved or renamed outside Query Workshop.')
+    await expect.poll(activeTitle).toBe('moved.sql*')
+
+    await questions(0)
+    await page.locator('.doc-tab', { hasText: 'moved.sql' }).click({ button: 'middle' })
+    await expect.poll(() => page.locator('.doc-tab', { hasText: 'moved.sql' }).count()).toBe(0)
+    expect(existsSync(file('moved.sql'))).toBe(true)
+    expect(onDisk('moved.sql')).toBe('select 1234567;\n')
   })
 })
 

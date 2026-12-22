@@ -436,6 +436,11 @@ differences met first:
   its text too, also when you start the app: the status bar says so once, and saving asks which
   text to keep. Where Reload from Disk changes the text that was selected, the selection is let go,
   and the next F5 runs nothing but says so: F5 again runs the whole script
+- When the file of a query window is deleted, moved or renamed, as going to another branch in git
+  may do, the window has the only copy of the text. It then counts as having unsaved changes: its
+  tab has the `*`, the status bar says so once when you come back or start the app, closing it asks,
+  and Save writes the file again. Once the file is back as it was, the `*` goes. A file that is only
+  out of reach, as when its drive or its whole folder is not there, leaves the window as it is
 - A save that fails part-way, as on a full disk or a network drive that drops, puts back what the
   file held, and removes a file the save was making anew (one that had been deleted, or a new name
   given to Save As). If even that fails, the status bar says the file may now be incomplete, and the

@@ -14,10 +14,10 @@ export interface DiskNews {
   path: string
   /**
    * Whether it shows the file's new text, or kept its own: because it had unsaved changes, because the new text would
-   * change what is selected in it, which F5 would then run, or because the file was found empty, as a file is while
-   * another program writes it again.
+   * change what is selected in it, which F5 would then run, because the file was found empty, as a file is while
+   * another program writes it again, or because the file is gone.
    */
-  what: 'reloaded' | 'kept' | 'selected' | 'emptied'
+  what: 'reloaded' | 'kept' | 'selected' | 'emptied' | 'gone'
   /** Set for a file that was not in UTF-8, which saving will make it. */
   converted?: boolean
 }
@@ -33,6 +33,7 @@ const named = (paths: string[], many: string): string =>
  */
 export function diskNotice(news: DiskNews[], reloadsTold = true): Notice | null {
   const pathsOf = (what: DiskNews['what']): string[] => news.filter((each) => each.what === what).map(({ path }) => path)
+  const gone = pathsOf('gone')
   const kept = pathsOf('kept')
   const selected = pathsOf('selected')
   const emptied = pathsOf('emptied')
@@ -40,6 +41,14 @@ export function diskNotice(news: DiskNews[], reloadsTold = true): Notice | null 
   const converted = news.filter((each) => each.converted).map(({ path }) => path)
   const text: string[] = []
   const detail: string[] = []
+  if (gone.length > 0) {
+    const [were, windows] =
+      gone.length === 1
+        ? ['was', 'Its query window keeps the text as unsaved changes, and Save writes the file again']
+        : ['were', 'Their query windows keep the texts as unsaved changes, and Save writes each file again']
+    text.push(`${named(gone, 'scripts')} ${were} deleted, moved or renamed outside Query Workshop. ${windows}.`)
+    detail.push(`No longer there:\n${gone.join('\n')}`)
+  }
   if (kept.length > 0) {
     const [were, windows] =
       kept.length === 1
@@ -100,6 +109,10 @@ export const SETTLING_MS = 300
 /** How many times a file that keeps changing is read before it is left as it is, until the user comes back again. */
 const SETTLING_READS = 5
 
+/** Whether two records of one file have it as it was at the same time. */
+const sameFile = (one: TabFile, other: TabFile): boolean =>
+  one.stamp && other.stamp ? sameStamp(one.stamp, other.stamp) : one.stamp === other.stamp
+
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** Looks at the files of the query windows for what other programs have done to them. */
@@ -125,20 +138,102 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
 
   /** Per query window, the file as it was when the user was last told that it had been changed. */
   const told = new Map<string, FileStamp>()
+  /**
+   * Per query window whose file was found gone since the app started, the version of its text that file held, or
+   * 'unshown' for a window without changes that the editor had not shown: should the file come back, it holds that again.
+   */
+  const heldBefore = new Map<string, number | 'unshown'>()
+
+  /** The file of a query window, but for one that is being saved, whose file is this app's to change. */
+  const fileOf = (tabId: string): TabFile | null => (saving(tabId) ? null : fileNow(tabId))
+  const isChanged = (tabId: string): boolean => state().tabs.find((tab) => tab.id === tabId)?.dirty === true
+
+  /**
+   * Notes that a query window's file is gone, where it is: the window has the only copy of the text then, and counts as
+   * changed from now on, so that closing it asks. Gives 'new' the first time, and 'known' where it was noted before.
+   * A file that cannot be reached, as on a drive that is not connected, is not gone, and leaves the window as it is.
+   * Some programs save by removing a file and putting another in its place: with `settling`, one is taken for gone only
+   * if it is still so a moment later.
+   */
+  const noteGone = async (tabId: string, settling: boolean): Promise<'new' | 'known' | null> => {
+    const known = fileOf(tabId)
+    if (!known || !(await api.fileIsGone(known.path))) return null
+    if (settling && !known.gone) {
+      await pause(SETTLING_MS)
+      if (!(await api.fileIsGone(known.path))) return null
+    }
+    // Meanwhile the window may have been closed or saved, or its file noted as gone by another look at it.
+    const now = fileOf(tabId)
+    const editor = page.editor()
+    if (!now || !editor || now.path !== known.path || !sameFile(now, known)) return null
+    if (now.gone) return 'known'
+    const unshown = editor.snapshot(tabId).version === null && !isChanged(tabId)
+    const held = editor.markUnsaved(tabId)
+    if (unshown) heldBefore.set(tabId, 'unshown')
+    else if (held !== null) heldBefore.set(tabId, held)
+    else heldBefore.delete(tabId)
+    told.delete(tabId)
+    took(tabId, { ...now, gone: true })
+    return 'new'
+  }
+
+  /**
+   * For a file that was gone and is there again: the window is no longer changed for its having been gone, and only for
+   * what was typed in it. Gives whether it is changed still, or null when it is to be looked at again another time.
+   */
+  const noteBack = async (tabId: string, known: TabFile): Promise<boolean | null> => {
+    const held = heldBefore.get(tabId)
+    const editor = page.editor()
+    if (!editor) return null
+    const { gone: _gone, ...file } = known
+    if (typeof held === 'number' || (held === 'unshown' && editor.snapshot(tabId).version === null)) {
+      const version = typeof held === 'number' ? held : null
+      heldBefore.delete(tabId)
+      editor.markSaved(tabId, version)
+      took(tabId, file)
+      return editor.snapshot(tabId).version !== version
+    }
+    // Gone since an earlier session, which text the file held is not known: it is only seen whether it has this one.
+    const read = await api.readTextFile(known.path)
+    const now = fileOf(tabId)
+    if (!now?.gone || now.path !== known.path) return null
+    heldBefore.delete(tabId)
+    const opened = openedFile(read.path ?? known.path, read)
+    const { text, version } = editor.snapshot(tabId)
+    if (opened.text !== text) {
+      took(tabId, file)
+      return true
+    }
+    editor.markSaved(tabId, version)
+    took(tabId, opened.file)
+    return false
+  }
+
   /** A window's file is looked at once at a time: by the time of the second look the first has settled it. */
   const turns = inTurns<DiskNews | null>()
 
   /** `asked` is set when the user went to the file themselves, and is then to be told also what was said before. */
   const look = async (tabId: string, asked: boolean): Promise<DiskNews | null> => {
     await dialogsClosed(dialogOpen)
-    const found = (): TabFile | null => (saving(tabId) ? null : fileNow(tabId))
-    const known = found()
+    const found = (): TabFile | null => fileOf(tabId)
+    let known = found()
     // Of a file an unfinished save of this app's wrote to, how it should look is not known.
-    if (!known?.stamp || known.unfinished) return null
-    const { path, stamp } = known
+    if (!known || known.unfinished) return null
+    const { path } = known
     const onDisk = await api.fileStamp(path)
-    // A file that is gone or out of reach leaves the window as it is.
-    if (!onDisk) return null
+    if (!onDisk) {
+      const gone = await noteGone(tabId, true)
+      return gone === 'new' || (gone === 'known' && asked) ? { path, what: 'gone' } : null
+    }
+    let changed = isChanged(tabId)
+    if (known.gone) {
+      const still = await noteBack(tabId, known)
+      if (still === null) return null
+      changed = still
+      known = found()
+    }
+    if (!known?.stamp) return null
+    const { stamp } = known
     if (sameStamp(stamp, onDisk)) {
       told.delete(tabId)
       return null
@@ -150,7 +245,7 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
     }
     if (!still()) return null
     let what: DiskNews['what'] = 'kept'
-    if (!state().tabs.find((tab) => tab.id === tabId)?.dirty) {
+    if (!changed) {
       const file = await settled(path, stamp)
       // Still being written to, it is looked at again when the user next comes back; the window keeps a whole text.
       if (!file) return null
@@ -171,10 +266,11 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
        * save over the other program's text; Redo gives it the file as it is again. Only while the window is on either:
        * once it is saved, the file is the user's own.
        */
+      const had = known
       const undone = (back: boolean): void => {
-        const [from, to] = back ? [opened.file, known] : [known, opened.file]
+        const [from, to] = back ? [opened.file, had] : [had, opened.file]
         const now = fileNow(tabId)
-        if (now?.stamp && from.stamp && now.path === from.path && sameStamp(now.stamp, from.stamp)) took(tabId, to)
+        if (now?.stamp && now.path === from.path && sameFile(now, from)) took(tabId, now.gone ? { ...to, gone: true } : to)
       }
       const replaced = empty ? 'emptied' : editor.replaceText(tabId, opened.text, false, undone)
       // Not forced, no selection is let go: a window with one over what changed is left as it is, as below.
@@ -239,7 +335,8 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
       const kept = found()
       if (!kept) return null
       const onDisk = await api.fileStamp(kept.path)
-      if (!onDisk || (kept.stamp && sameStamp(kept.stamp, onDisk))) return null
+      if (!onDisk) return (await noteGone(tabId, true)) === 'new' ? { path: kept.path, what: 'gone' } : null
+      if (kept.stamp && sameStamp(kept.stamp, onDisk)) return null
       const file = await api.readTextFile(kept.path)
       const opened = openedFile(file.path ?? kept.path, file)
       // Meanwhile the window may have been typed in, closed or saved elsewhere.
@@ -257,7 +354,10 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
       // Said only if it is not UTF-8: see `diskNotice`.
       return { path: opened.file.path, what: 'reloaded', ...(file.converted ? { converted: true } : {}) }
     }
-    const looks = state().tabs.map((tab) => turns(tab.id, () => refresh(tab.id)).catch(() => null))
+    const looks = state().tabs.map(({ id, file }) =>
+      // One whose file was gone in the last session counts as changed for that alone, until the file is found to be back.
+      turns(id, () => (file?.gone ? look(id, false) : refresh(id))).catch(() => null)
+    )
     // In one notice once all are looked at, as when the user comes back, whatever order they were read in.
     void Promise.all(looks).then((news) => {
       const notice = diskNotice(news.filter((each) => each !== null), false)
@@ -273,12 +373,17 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
       const news = await lookInTurn(tabId, true)
       return news && diskNotice([news])
     },
+    /** Notes that the file of a query window that is to be closed is gone, if it is, and says whether. */
+    noteGone: async (tabId: string): Promise<boolean> => (await noteGone(tabId, false).catch(() => null)) !== null,
     /** Notes that the user has been asked about the file as it is now, so that this change is not told of again. */
     askedAbout: async (tabId: string, path: string): Promise<void> => {
       const stamp = await api.fileStamp(path).catch(() => null)
       if (stamp) told.set(tabId, stamp)
     },
     /** Forgets what is known of a query window that is being closed. */
-    forget: (tabId: string): void => void told.delete(tabId)
+    forget: (tabId: string): void => {
+      told.delete(tabId)
+      heldBefore.delete(tabId)
+    }
   }
 }

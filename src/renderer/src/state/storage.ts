@@ -272,7 +272,8 @@ function savedFile(saved: unknown): TabFile | null {
     // The stamp kept is the one from before that save, so the next save asks before it writes over
     // the file as the stopped one left it, and says why it may differ.
     ...(file.incomplete === true || file.saving === true ? { incomplete: true } : {}),
-    ...((file.incomplete === true && file.unfinished === true) || file.saving === true ? { unfinished: true } : {})
+    ...((file.incomplete === true && file.unfinished === true) || file.saving === true ? { unfinished: true } : {}),
+    ...(file.gone === true ? { gone: true } : {})
   }
 }
 
@@ -306,8 +307,8 @@ export function initialState(): AppState {
           title: tab.title,
           previewOf: typeof tab.previewOf === 'string' ? tab.previewOf : undefined,
           file,
-          // A window whose file may be incomplete has changes until a save succeeds.
-          dirty: tab.dirty === true || file?.incomplete === true
+          // A window whose file may be incomplete, or is gone, has changes until a save succeeds.
+          dirty: tab.dirty === true || file?.incomplete === true || file?.gone === true
         }
       })
       // A window on a file whose text was not kept would come back empty, and a save would empty the file.
