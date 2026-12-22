@@ -349,7 +349,7 @@ describe('a database that could not be reopened in another mode', () => {
     expect(app.notice()?.text).toBe('Could not reopen "sales": no')
     return {
       remembered: (JSON.parse(app.kept.get('queryworkshop.databases')!) as { name: string }[]).map(({ name }) => name),
-      shown: [...app.host.querySelectorAll('.tree-detail')].map((each) => each.textContent)
+      shown: [...app.host.querySelectorAll('[aria-level="2"] > .tree-detail')].map((each) => each.textContent)
     }
   }
 

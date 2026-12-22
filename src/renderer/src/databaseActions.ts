@@ -149,6 +149,8 @@ export function databaseActions(
       }
     },
     forget: (database) => databases.forget(database.path),
+    showInFolder: (path) =>
+      void api.showInFolder(path).catch((error: unknown) => failed(`Could not open the folder of "${fileName(path)}"`, error, path)),
     setReadOnly: async (name, readOnly) => {
       const file = state().catalog.find((entry) => entry.name === name)?.path
       const why = await databases.reopen(name, readOnly)

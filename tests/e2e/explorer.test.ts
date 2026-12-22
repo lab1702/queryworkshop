@@ -66,7 +66,7 @@ beforeAll(async () => {
     `attach '${join(dataDir, 'shop.duckdb').replaceAll('\\', '/')}' as shop; create schema shop.sales; ` +
       'create table shop.main.customers(id integer, "full name" varchar); create table shop.sales."order"(id integer); ' +
       'create table people(id integer); create table pets(id integer); create table "My Table"(id integer); ' +
-      'create view adults as select * from people;'
+      'create view adults as select * from people; create view shop.sales.open_orders as select 1 as id;'
   )
   await row('main.customers').waitFor()
 })
@@ -104,6 +104,56 @@ describe('the filter box', () => {
     await page.locator('.find-widget.visible').waitFor()
     expect(await box().evaluate((element) => element === document.activeElement)).toBe(false)
     await page.keyboard.press('Escape')
+  })
+})
+
+describe('the filter box and names as SQL has them', () => {
+  it('finds a name with its quotes, schema and database, and a database by its own', async () => {
+    const local = expect.stringMatching(/^Local/)
+    await box().fill('"My Table"')
+    await expect.poll(labels).toEqual([local, 'memory', 'Tables', 'main.My Table'])
+    await box().fill('shop.sales."order"')
+    await expect.poll(labels).toEqual([local, 'shop', 'Tables', 'sales.order'])
+    await box().fill('shop')
+    await expect.poll(labels).toEqual([
+      local,
+      ...['shop', 'Tables', 'main.customers', 'sales.order', 'Views', 'sales.open_orders', 'Macros', 'Schemas', 'sales']
+    ])
+    await box().press('ArrowDown')
+    await expect.poll(focused).toBe('shop')
+    // A part of the name, which nothing in the database has, is one row of it, to be opened.
+    await box().fill('memo')
+    await expect.poll(labels).toEqual([local, 'memory'])
+    await box().fill('')
+    await row('main.customers').waitFor()
+  })
+})
+
+describe('folders', () => {
+  it('say how many are in them, have an arrow only where there is something, and a menu', async () => {
+    const macros = page.locator('.tree-row', { has: page.getByText('Macros', { exact: true }) }).first()
+    expect(await macros.innerText()).toMatch(/Macros\s*0/)
+    expect(await macros.getAttribute('aria-expanded')).toBeNull()
+    expect(await macros.locator('.tree-caret path').count()).toBe(0)
+    const arrow = (await row('Tables').locator('.tree-caret path').boundingBox())!
+    expect(Math.max(arrow.width, arrow.height)).toBeGreaterThanOrEqual(7)
+    await macros.click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Refresh' }).click()
+    await status('Object Explorer refreshed.')
+  })
+})
+
+describe('the file of a database', () => {
+  it('is copied by Copy Path and shown by Show in Folder', async () => {
+    await app.evaluate(({ shell }) => {
+      shell.showItemInFolder = (path) => void ((globalThis as { shown?: string }).shown = path)
+    })
+    await row('shop').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Copy Path', exact: true }).click()
+    await expectCopied(join(dataDir, 'shop.duckdb'))
+    await row('shop').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Show in Folder', exact: true }).click()
+    await expect.poll(() => app.evaluate(() => (globalThis as { shown?: string }).shown ?? null)).toBe(join(dataDir, 'shop.duckdb'))
   })
 })
 
@@ -350,11 +400,15 @@ describe('what is open in the tree', () => {
     const views = (): Promise<(string | null)[]> =>
       page.locator('.tree-row', { hasText: 'Views' }).evaluateAll((rows) => rows.map((each) => each.getAttribute('aria-expanded')))
     await expect.poll(views).toEqual(['false', 'true'])
+    expect(await row('Tables').locator('.tree-detail').innerText()).toMatch(/^[1-9]/)
     // What is in the storage is written to disk by and by, and all of it as the app closes.
     await closeForRelaunch(app)
     await launch()
     await row('full name').waitFor()
-    expect(await views()).toEqual(['false', 'true'])
+    // There is nothing to open in a folder with nothing in it. It is still closed once there is.
+    expect(await views()).toEqual([null, 'true'])
+    await run('create view again as select 1 as id')
+    await expect.poll(views).toEqual(['false', 'true'])
     expect(await row('main.customers').getAttribute('aria-expanded')).toBe('true')
   })
 })

@@ -105,6 +105,7 @@ describe('right-click scripting', () => {
       'Select Top 1000 Rows',
       'Summarize',
       'Script as CREATE',
+      'Script as CREATE OR REPLACE',
       'Script as SELECT',
       'Script as DROP',
       'Copy Name'
@@ -114,13 +115,26 @@ describe('right-click scripting', () => {
     await neverRan()
   })
 
+  it('Script as CREATE OR REPLACE changes a view and a macro that are there', async () => {
+    await choose('main.adults', 'Script as CREATE OR REPLACE')
+    await expect.poll(editorText).toContain('CREATE OR REPLACE VIEW adults AS')
+    await neverRan()
+    await runToEnd(page)
+    await succeeded(page)
+    await choose('main.add_tax', 'Script as CREATE OR REPLACE')
+    await expect.poll(editorText).toContain('CREATE OR REPLACE MACRO main.add_tax(x, rate := 0.2) AS (x * (1 + rate));')
+    await neverRan()
+    await runToEnd(page)
+    await succeeded(page)
+  })
+
   it('lists macros under Macros, and writes their scripts without running them', async () => {
     // The folder starts open, as Tables and Views do.
     await page.locator('.tree-row', { hasText: 'Macros' }).first().waitFor()
     await page.locator('.tree-row', { hasText: 'main.first_n' }).first().click({ button: 'right' })
     await page.getByRole('menu').waitFor()
     const items = await page.getByRole('menuitem').allInnerTexts()
-    expect(items).toEqual(['Script as CREATE', 'Script as SELECT', 'Script as DROP', 'Copy Name'])
+    expect(items).toEqual(['Script as CREATE', 'Script as CREATE OR REPLACE', 'Script as SELECT', 'Script as DROP', 'Copy Name'])
     await page.getByRole('menuitem', { name: 'Script as SELECT', exact: true }).click()
     await expect.poll(editorText).toContain('FROM memory.main.first_n(<n>);')
     await neverRan()
