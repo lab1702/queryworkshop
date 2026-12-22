@@ -81,17 +81,19 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   sales.customer`), and whether it is generated, and then its type. A table's indexes are in a
   folder after its columns. A database that has sequences, or schemas besides `main`, has a folder
   for each, so that a schema with nothing in it yet is seen as well. What `COMMENT ON` says of a
-  table, column, view, macro, index or sequence is in the tooltip of its row. A folder says how many
-  are in it, as Tables (153), and Refresh is on its right-click menu too
+  table, column, view, macro, index or sequence is in the tooltip of its row, after the whole text
+  of the row where that does not fit. A folder says how many are in it, as Tables (153), and Refresh
+  is on its right-click menu too
 - The box at the top of Object Explorer shows only what has the text you type in its name; Ctrl+F in
   the tree goes to it. A table is also found by its columns and indexes. A name can be typed or
   pasted as SQL has it, in quotes or not and with its schema and database, as in
   `warehouse.sales."Order Details"`, and `orders.am` finds the columns of `orders` that start with
   `am`. A database is found by its own name, with all that is in it. The row you clicked or went to
   last stays marked, more faintly while the keyboard is elsewhere. Typing letters in the tree goes
-  to the next row that starts with them. What you open and close is remembered for the next launch,
-  and a Tables folder that has more than 100 tables when its first tables show starts closed; it is
-  not closed or opened for you as tables are made or dropped
+  to the next row that starts with them, and Page Up and Page Down go a page at a time. What you
+  open and close is remembered for the next launch, and a Tables folder that has more than 100
+  tables when its first tables show starts closed; it is not closed or opened for you as tables are
+  made or dropped
 - Drag a database, schema, table, view, column, index, sequence or macro into a query to write its
   name there, in quotes where it needs them, and with its database where its schema has the name of
   a database, which DuckDB would not know it by otherwise. Copy Name on the right-click menu, or

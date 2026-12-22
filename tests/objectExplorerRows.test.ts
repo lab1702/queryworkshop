@@ -149,6 +149,15 @@ describe('moving through Object Explorer with the keyboard', () => {
     expect(treeTarget(levels, 5, 'End', false)).toBe(-1)
   })
 
+  it('goes a page up and down, and no further than the first and the last row', () => {
+    expect(treeTarget(levels, 1, 'PageDown', true, 3)).toBe(4)
+    expect(treeTarget(levels, 4, 'PageUp', false, 3)).toBe(1)
+    expect(treeTarget(levels, 4, 'PageDown', false, 3)).toBe(5)
+    expect(treeTarget(levels, 2, 'PageUp', true, 3)).toBe(0)
+    expect(treeTarget(levels, 5, 'PageDown', false, 3)).toBe(-1)
+    expect(treeTarget(levels, 0, 'PageUp', true, 3)).toBe(-1)
+  })
+
   it('goes right into an open node, and nowhere from a closed one or a leaf', () => {
     expect(treeTarget(levels, 3, 'ArrowRight', true)).toBe(4)
     expect(treeTarget(levels, 5, 'ArrowRight', false)).toBe(-1)
