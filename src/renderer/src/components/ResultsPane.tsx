@@ -164,7 +164,7 @@ const Message = memo(function Message({ message, counted, onPlace }: { message: 
   const isError = message.severity === 'error'
   const isCount = isCountWithPlace(message)
   const place = isCount && !counted ? undefined : message.place
-  const className = 'message' + (isError ? ' is-error' : '') + (isCount ? ' is-count' : '')
+  const className = 'message' + (isError ? ' is-error' : '') + (isCount ? ' is-count' : '') + (message.drawn ? ' is-drawn' : '')
   if (!place || !onPlace) return <pre className={className}>{text}</pre>
   const [before, line, after] = isCount ? [`${text} `, `line ${place.line}`, ''] : aroundLine(text, place)
   return (

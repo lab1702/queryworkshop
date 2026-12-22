@@ -11,5 +11,7 @@ export function plural(count: number, noun: string): string {
 
 /** The key that shows an estimated plan, as a message names it. */
 export const ESTIMATE_KEY = process.platform === 'darwin' ? 'Cmd+L' : 'Ctrl+L'
+/** The key that has each query show its actual plan: on macOS, Cmd+M minimizes the window. */
+export const ACTUAL_PLAN_KEY = process.platform === 'darwin' ? 'Cmd+Shift+M' : 'Ctrl+M'
 /** The key that runs the statement the cursor is in. */
 export const STATEMENT_KEY = process.platform === 'darwin' ? 'Cmd+Enter' : 'Ctrl+Enter'

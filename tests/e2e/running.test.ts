@@ -266,6 +266,15 @@ describe('Messages', () => {
     await cell('kept1')
     await status('Query executed successfully, with a hint: see Messages.')
   })
+
+  it('shows the plan of an EXPLAIN in lines that are not broken', async () => {
+    await put('explain select id from kept_t', 'explain')
+    await runToEnd(page)
+    const plan = messages().locator('.is-drawn')
+    await plan.waitFor()
+    expect((await plan.innerText()).split('\n').length).toBeGreaterThan(3)
+    expect(await plan.evaluate((drawn) => getComputedStyle(drawn).whiteSpace)).toBe('pre')
+  })
 })
 
 describe('a transaction', () => {

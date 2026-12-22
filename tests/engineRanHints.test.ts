@@ -1,10 +1,11 @@
 // What a run says of statements that DuckDB takes for something else than their writer means: what is not run at all, what
-// is said once one has run, and where a COPY wrote its file. All of it is asked of DuckDB itself.
+// is said once one has run, where a COPY wrote its file, and the plan of an EXPLAIN. All of it is asked of DuckDB itself.
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest'
 import { EngineSession } from '../src/engine/session'
+import { ACTUAL_PLAN_KEY, ESTIMATE_KEY } from '../src/engine/text'
 import type { RunEvent } from '../src/shared/protocol'
 import { end, errors, inSession, messages, pathInSql, quoted, rowsOf, texts } from './helpers/engineSession'
 
@@ -149,5 +150,27 @@ describe('the file a COPY writes', () => {
     const events = await run(`copy orders to ${path}; copy orders from ${path}`)
     expect(errors(events)).toEqual([])
     expect(texts(events).filter((text) => text.startsWith('Written to'))).toEqual([])
+  })
+})
+
+describe('an EXPLAIN', () => {
+  const drawn = (events: RunEvent[]): string[] => events.flatMap((event) => (event.type === 'message' && event.drawn ? [event.text] : []))
+
+  it('has its plan in Messages as it is drawn, with one line on the keys that show plans', async () => {
+    const events = await run('explain select city from orders; explain analyze select 1')
+    const plans = drawn(events)
+    expect(plans).toHaveLength(2)
+    expect(plans[0].split('\n').length).toBeGreaterThan(3)
+    expect(plans[0]).toBe(String(rowsOf(events)[0][1]).trimEnd())
+    const keys = texts(events).filter((text) => text.includes(ESTIMATE_KEY) && text.includes(ACTUAL_PLAN_KEY))
+    expect(keys).toHaveLength(1)
+    expect(events.filter((event) => event.type === 'resultStart').map(({ explained }) => explained)).toEqual([true, true])
+  })
+
+  it('has none there in a form for other programs', async () => {
+    const events = await run('explain (format json) select 1')
+    expect(errors(events)).toEqual([])
+    expect(drawn(events)).toEqual([])
+    expect(events.find((event) => event.type === 'resultStart')).not.toHaveProperty('explained')
   })
 })

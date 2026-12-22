@@ -231,7 +231,8 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
               rowCount: 0,
               done: false,
               truncated: false,
-              source: event.source
+              source: event.source,
+              ...(event.explained ? { explained: true } : {})
             }
           ]
         }
@@ -261,7 +262,8 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
             {
               severity: event.severity,
               text: event.conflict ? withConflict(event.text, event.conflict, state.tabs) : event.text,
-              ...(event.place ? { place: event.place } : {})
+              ...(event.place ? { place: event.place } : {}),
+              ...(event.drawn ? { drawn: true } : {})
             }
           ]
         }
@@ -287,7 +289,10 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
               : tab.results.length > 0
                 ? tab.pane === 'plan' && (tab.plans.length === 0 || (tab.earlierPlans && event.status !== 'ok'))
                   ? 'results'
-                  : tab.pane
+                  : // Nothing but plans that a grid shows on one line: Messages has them as they are read.
+                    tab.pane === 'results' && tab.results.every(({ explained }) => explained)
+                    ? 'messages'
+                    : tab.pane
                 : tab.plans.length > 0
                   ? 'plan'
                   : 'messages'

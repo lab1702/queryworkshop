@@ -59,7 +59,7 @@ import { countProgress, watchProgress } from './progress'
 import { RECAST_TYPES, WIDE_INTEGER_TYPES, parquetType, retypedColumns } from './parquetTypes'
 import type { RetypedColumn } from './parquetTypes'
 import { ConnectionProfiling } from './profiling'
-import { ranHints, writtenTo } from './ranHints'
+import { drawsPlan, ranHints, writtenTo } from './ranHints'
 import { RESULT_SETTINGS, refuseChangedDatabase, refuseChangedSetting } from './resultSource'
 import type { SettingValue } from './resultSource'
 import { readRest, sendResult } from './results'
@@ -84,7 +84,7 @@ import {
 } from './statements'
 import { discard } from './tempFiles'
 import { TemporaryTables, mayChangeTemporaryTables } from './temporaryTables'
-import { literal } from './text'
+import { ACTUAL_PLAN_KEY, ESTIMATE_KEY, literal } from './text'
 import { NOTHING_SHOWN, heldByLock } from './touched'
 import type { RunTrace } from './touched'
 import { mistakenChange, refusal } from './variableHints'
@@ -732,8 +732,13 @@ export class EngineSession {
     const changing = CHANGING.has(prepared.statementType) || changed
     let outcome: ResultOutcome = 'whole'
     let unwritten: unknown = null
+    const plan: CellValue[] = []
+    const explained = drawsPlan(prepared.statementType, script.at?.piece?.text)
+      ? { explained: (rows: CellValue[][]) => void plan.push(...rows.map((row) => row[1])) }
+      : {}
     try {
-      outcome = await sendResult(result, script, { source, zone, query, changing }, this.zonedCells, this.rowLimit)
+      outcome = await sendResult(result, script, { source, zone, query, changing, ...explained }, this.zonedCells, this.rowLimit)
+      this.sayPlan(script, plan)
       if (outcome === 'cutOff' && !drop) outcome = await readRest(result, run, changing)
     } catch (error) {
       if (!plans.unwritten(error)) throw error
@@ -750,6 +755,17 @@ export class EngineSession {
     }
     if (query) script.nextResultId++
     return { outcome, unwritten, reading: unwritten !== null && query }
+  }
+
+  /** Gives the plan of an EXPLAIN as a message, where its lines are under each other, as they are not in the cell of a grid. */
+  private sayPlan(script: ScriptRun, plan: CellValue[]): void {
+    const text = plan.filter((each) => typeof each === 'string').join('\n').trimEnd()
+    if (text === '') return
+    const { request, emit, info } = script
+    emit({ tabId: request.tabId, runId: request.runId, type: 'message', severity: 'info', text, drawn: true })
+    if (script.explained) return
+    script.explained = true
+    info(`Query Workshop draws plans too: ${ESTIMATE_KEY} shows the estimated plan of a query, and ${ACTUAL_PLAN_KEY} turns on the actual plan of each query you run.`)
   }
 
   /** Keeps the options that DuckDB does not list for the database an ATTACH has just attached. `before` are those there were. */

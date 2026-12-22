@@ -392,8 +392,11 @@ export interface Conflict {
 }
 
 export type RunEvent =
-  /** `source` is there when the result is of a query that can be run again to write the result to a file. */
-  | (RunScoped & { type: 'resultStart'; resultId: number; columns: ColumnInfo[]; source?: ResultSource })
+  /**
+   * `source` is there when the result is of a query that can be run again to write the result to a file. `explained` is
+   * set for the plan of an EXPLAIN, which a message has too, as it cannot be read in a grid.
+   */
+  | (RunScoped & { type: 'resultStart'; resultId: number; columns: ColumnInfo[]; source?: ResultSource; explained?: true })
   | (RunScoped & { type: 'rows'; resultId: number; rows: CellValue[][] })
   /**
    * `truncated`: the result was cut off at the row limit. `partial`: it ended before its last
@@ -406,9 +409,10 @@ export type RunEvent =
    * cancel it is the statement that was stopped, whose line the text does name.
    *
    * `conflict` is there for an error of a change that another transaction is in the way of: the page says with it which
-   * query windows are to end theirs, as only it knows what they are called.
+   * query windows are to end theirs, as only it knows what they are called. `drawn` is set for a text whose lines are
+   * a drawing, and are not to be broken.
    */
-  | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string; place?: ScriptPlace; conflict?: Conflict })
+  | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string; place?: ScriptPlace; conflict?: Conflict; drawn?: true })
   /**
    * How far DuckDB is with the statement under way, or a save as Parquet, whose id is then the `runId`: only for one
    * that takes long, and only where DuckDB can tell. Null once that is over. `line` is where the statement is in a

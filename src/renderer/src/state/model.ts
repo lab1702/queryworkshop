@@ -28,6 +28,8 @@ export interface ResultSet {
   partial?: boolean
   /** The query the result is of, when it can be run again to save all of the result. */
   source?: ResultSource
+  /** Set for the plan of an EXPLAIN, which Messages has in a form that can be read. */
+  explained?: true
 }
 
 export interface LogMessage {
@@ -38,6 +40,8 @@ export interface LogMessage {
    * it names too, or that a count is of, which it does not.
    */
   place?: ScriptPlace
+  /** Set for a text whose lines are a drawing, as the plan of an EXPLAIN is, and are not to be broken. */
+  drawn?: true
 }
 
 /** Which of the tabs under the editor is showing. */

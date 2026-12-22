@@ -49,3 +49,14 @@ export function writtenTo(type: StatementType, text: string): string | null {
   const path = written.slice(1, -1).replaceAll(written[0].repeat(2), written[0])
   return path !== '' && isRelativePath(path) ? resolve(path) : null
 }
+
+/** Whether what an EXPLAIN gives is a plan drawn in letters, to be read in lines, and not one for another program. */
+export function drawsPlan(type: StatementType, text: string | undefined): boolean {
+  if (type !== StatementType.EXPLAIN || text === undefined) return false
+  const { tokens } = scanSql(text)
+  const open = tokens[1] === '(' ? 1 : tokens[2] === '(' ? 2 : -1
+  if (open === -1) return true
+  const options = tokens.slice(open, tokens.indexOf(')', open))
+  const form = options.indexOf('format')
+  return form === -1 || /^['"]?text['"]?$/i.test(options[form + 1] ?? '')
+}

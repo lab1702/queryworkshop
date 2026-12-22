@@ -455,6 +455,9 @@ differences met first:
   the most time. A large plan zooms with the buttons beside that, or with Ctrl and the mouse wheel
   (Cmd or Ctrl on macOS), Fit shows all of it, and dragging its background moves it. What is known
   of the operator you choose is beside the plan, or under it where the pane is too narrow for both.
+- `EXPLAIN` and `EXPLAIN ANALYZE` work too. Messages has their plan as DuckDB prints it, and shows
+  first where a script gives nothing else; the grid has it in one cell. The plans above say the same
+  and more, without a word added to the script.
 - For tuning a query, run after run: a run started while Execution Plan is showing shows its plan
   there when it is done, and until then the plan from before. One that gives no plan, or fails, goes
   to Results or Messages as usual. The next plans of a query window have the size you chose last.

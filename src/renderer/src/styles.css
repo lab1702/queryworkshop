@@ -1228,6 +1228,10 @@ button {
   color: var(--error);
 }
 
+.message.is-drawn {
+  white-space: pre;
+}
+
 .message-time {
   font-family: Consolas, 'Cascadia Mono', Menlo, 'DejaVu Sans Mono', monospace;
 }

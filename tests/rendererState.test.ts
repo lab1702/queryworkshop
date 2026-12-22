@@ -149,6 +149,22 @@ describe('a run', () => {
   })
 })
 
+describe('a run of nothing but EXPLAIN', () => {
+  it('ends in Messages, which has its plan in lines, and one with a grid beside it does not', () => {
+    const ended = (...explained: boolean[]): AppState => {
+      let state = started(initialState(), 'one')
+      explained.forEach((plan, resultId) => {
+        state = engine(state, { ...of('one'), type: 'resultStart', resultId, columns: [column], ...(plan ? { explained: true } : {}) })
+        state = engine(state, { ...of('one'), type: 'resultEnd', resultId, rowCount: 1, truncated: false })
+      })
+      state = engine(state, { ...of('one'), type: 'message', severity: 'info', text: 'a plan', drawn: true })
+      return engine(state, { ...of('one'), type: 'runEnd', status: 'ok', elapsedMs: 1, database: 'memory' })
+    }
+    expect(ended(true, true).tabs[0]).toMatchObject({ pane: 'messages', messages: [{ text: 'a plan', drawn: true }] })
+    expect(ended(true, false).tabs[0].pane).toBe('results')
+  })
+})
+
 describe('the engine stopping', () => {
   const stopped: EngineEvent = { type: 'fatal', text: 'The database engine stopped unexpectedly. Run a query to restart it.' }
 
