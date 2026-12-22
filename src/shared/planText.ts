@@ -17,17 +17,46 @@ export function operatorFacts(node: PlanNode, total: number, actual: boolean): {
   return [...facts, ...node.details]
 }
 
-/** A fact on one line: a list, which DuckDB gives an entry to a line, with commas between. None for one that says nothing. */
-function factLines(facts: { key: string; value: string }[]): string[] {
+/** The quote that is still open at the end of a text which begins inside `open`, or outside quotes. Doubled ones close and open again. */
+function openQuote(text: string, open: string): string {
+  let quote = open
+  for (const sign of text) {
+    if (quote === '') quote = sign === "'" || sign === '"' ? sign : ''
+    else if (sign === quote) quote = ''
+  }
+  return quote
+}
+
+/**
+ * The entries of a value. DuckDB breaks it at every line break, those between the entries of a list and those inside
+ * a quoted text alike: a quote that is open where a line ends and closed on a later one tells the two apart.
+ */
+function entriesOf(value: string): string[][] {
+  const lines = value.split(/\r?\n/)
+  const entries: string[][] = []
+  for (let at = 0; at < lines.length; at++) {
+    let last = at
+    let quote = openQuote(lines[at], '')
+    while (quote !== '' && last < lines.length - 1) quote = openQuote(lines[++last], quote)
+    // One that is never closed is no quote, but a sign in a name.
+    if (quote !== '') last = at
+    entries.push(lines.slice(at, last + 1))
+    at = last
+  }
+  return entries
+}
+
+/** A fact on one line: a list with commas between, and a line break only where a text in it has one. None for one that says nothing. */
+function factLines(facts: { key: string; value: string }[], eol: string): string[] {
   return facts.flatMap(({ key, value }) => {
-    const entries = value.split(/\r?\n/).map((entry) => entry.trim()).filter((entry) => entry !== '')
+    const entries = entriesOf(value).map((lines) => lines.join(eol).trim()).filter((entry) => entry !== '')
     return entries.length === 0 ? [] : [`${key}: ${entries.join(', ')}`]
   })
 }
 
 /** All that is known of one operator. */
 export function operatorAsText(node: PlanNode, root: PlanNode, actual: boolean, eol = '\n'): string {
-  return [operatorTitle(node.name), ...factLines(operatorFacts(node, operatorSeconds(root), actual))].join(eol)
+  return [operatorTitle(node.name), ...factLines(operatorFacts(node, operatorSeconds(root), actual), eol)].join(eol)
 }
 
 /** An operator's rows and time, in few words. */
@@ -58,7 +87,7 @@ export function planAsText(plan: QueryPlan & { number: number }, eol = '\n'): st
     const said = figures(node, total, plan.actual)
     lines.push(`${depth === 0 ? '' : `${'   '.repeat(depth - 1)}-> `}${operatorTitle(node.name)}${said === '' ? '' : `: ${said}`}`)
     // Further in than the operators that feed it.
-    for (const line of factLines(node.details)) lines.push(`${indent}      ${line}`)
+    for (const line of factLines(node.details, eol)) lines.push(`${indent}      ${line}`)
     for (const child of node.children) write(child, depth + 1)
   }
   write(plan.root, 0)
