@@ -50,6 +50,25 @@ describe('an ATTACH with an option DuckDB does not list', () => {
   })
 })
 
+describe('a COPY FROM DATABASE, after which the databases are looked up', () => {
+  it.each([
+    ['from memory to a file', 'memory', 'kept'],
+    ['from a file to another', 'kept', 'other']
+  ])('has its own plan shown, or none, and leaves the profile file to what the user ran, %s', async (_what, from, to) => {
+    const attach = ['kept', 'other'].map((name) => `attach '${sql(join(dir, `${name}.duckdb`))}' as ${name}`).join('; ')
+    expect(end(await run(`${attach}; create table t(i int); insert into t values (1)`)).status).toBe('ok')
+    const copied = await run(`copy from database ${from} to ${to}`, 'tab', { plan: 'actual' })
+    expect(end(copied).status).toBe('ok')
+    const plans = copied.flatMap((event) => (event.type === 'plan' ? [event.plan.sql] : []))
+    expect(plans.filter((text) => /duckdb_databases/i.test(text))).toEqual([])
+
+    const mine = join(dir, 'mine.json')
+    expect(end(await run(`drop table if exists ${to}.t; set enable_profiling = 'json'; set profiling_output = '${sql(mine)}'`)).status).toBe('ok')
+    expect(end(await run(`select 42 as marker; copy from database ${from} to ${to}`)).status).toBe('ok')
+    expect(profiled(mine)).not.toMatch(/duckdb_databases/i)
+  })
+})
+
 describe("profiling_coverage = 'all'", () => {
   const plansOf = (events: RunEvent[]): string[] => events.flatMap((event) => (event.type === 'plan' ? [event.plan.sql] : []))
 

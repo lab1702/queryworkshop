@@ -544,7 +544,8 @@ export class EngineSession {
   /** Whether what was just copied to the database `name` is in a file: not in memory, nor in a transaction yet to be committed. */
   private async keptInFile(connection: DuckDBConnection, name: string): Promise<boolean> {
     try {
-      const database = byName(await this.attachedDatabases(connection), (entry) => entry.name, name)
+      const attached = await this.profiling.unprofiled(connection, () => this.attachedDatabases(connection))
+      const database = byName(attached, (entry) => entry.name, name)
       return database !== undefined && database.path !== null && !(await this.inTransaction(connection))
     } catch {
       return false
