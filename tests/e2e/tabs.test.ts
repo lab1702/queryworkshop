@@ -306,11 +306,19 @@ describe('a double-click whose first click moves the tab', () => {
 
   it('renames it, and does not close it, where that takes the mark of a run that ended away', async () => {
     const name = await newQuery('select sum(hash(range)) from range(400000000)')
+    // To the front, where it is in view and stays where it begins, also in a window too narrow for all the tabs.
+    await tab(name).focus()
+    for (let at = (await names()).length - 2; at >= 0; at--) {
+      await page.keyboard.press('Alt+ArrowLeft')
+      await expect.poll(async () => (await names())[at]).toBe(name)
+    }
     const all = await names()
     await page.keyboard.press('F5')
     await page.keyboard.press('Control+Tab')
-    await expect.poll(activeName).toBe(all[0])
+    await expect.poll(activeName).toBe(all[1])
     await tab(name).getByRole('img', { name: 'Finished', exact: true }).waitFor({ timeout: 60_000 })
+    // Going to the one beside it may have moved the strip.
+    await page.locator('.doc-tabs').evaluate((element) => void (element.scrollLeft = 0))
     const box = (await tab(name).boundingBox())!
     await doubleClickAt(box.x + box.width - 6, box.y + box.height / 2, name)
     await page.locator('.doc-tab-rename').waitFor()
