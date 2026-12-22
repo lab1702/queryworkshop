@@ -92,6 +92,14 @@ export function unrepeatable(database: AttachedDatabase): string | null {
 }
 
 /**
+ * The names of those that are in memory, and go with the app. DuckDB attaches a CSV, JSON or Parquet file as one too,
+ * with views on the file in it. Of another kind of database it need not know a path, wherever that is kept.
+ */
+export function inMemory(databases: AttachedDatabase[]): string[] {
+  return databases.filter(({ path, type }) => path === null && type.toLowerCase() === 'duckdb').map(({ name }) => name)
+}
+
+/**
  * The databases attached now but for DuckDB's own. `unlistedOptions` are the options that DuckDB does not list for a
  * database, by the database's number.
  */

@@ -30,7 +30,7 @@ export const NO_ANSWER_WARNING =
 export const NO_ENGINE_ANSWER_WARNING =
   'The database engine is not responding, so it cannot say which query windows have an open transaction. An open transaction will be rolled back.'
 
-/** The box of the question that has it no longer ask about the memory database. */
+/** The box of the question that has it no longer ask about tables in memory. */
 export const MEMORY_CHECKBOX = "Don't ask again about tables in memory"
 
 type AnswerListener = (event: IpcMainEvent, ...args: unknown[]) => void
@@ -40,7 +40,7 @@ export interface CloseFlowParts {
   /** The window of the app, if it has one. */
   window(): BrowserWindow | null
   showMessageBox(window: BrowserWindow, options: MessageBoxOptions): Promise<{ response: number; checkboxChecked?: boolean }>
-  /** Whether the user wants to be asked about tables in the memory database, and what has that stop. */
+  /** Whether the user wants to be asked about tables in memory, and what has that stop. */
   memoryQuestion: { asks(): boolean; stop(): void }
   /** Where the page's answers arrive: ipcMain. */
   answers: {
@@ -132,7 +132,7 @@ export function createCloseFlow(parts: CloseFlowParts): CloseFlow {
 
   /**
    * Asks the engine how many database files it is opening or closing, which quitting waits for,
-   * and how many tables its memory database has. Only it knows, so it is asked every time, also
+   * and how many tables its databases in memory have. Only it knows, so it is asked every time, also
    * when the page can say the rest. Answered without asking any query window anything; nothing
    * when it does not answer.
    */
@@ -182,8 +182,8 @@ export function createCloseFlow(parts: CloseFlowParts): CloseFlow {
 
   async function askToClose(window: BrowserWindow): Promise<boolean> {
     try {
-      const [risks, { databases = 0, memoryTables = 0 }] = await Promise.all([closeRisks(window), askEngineQuickly()])
-      const memory = parts.memoryQuestion.asks() ? memoryTables : 0
+      const [risks, { databases = 0, memoryTables = [] }] = await Promise.all([closeRisks(window), askEngineQuickly()])
+      const memory = parts.memoryQuestion.asks() ? memoryTables : []
       // Results the page is writing through this process are known here, not there.
       const warnings = closeWarnings({
         ...withDatabases(risks ?? NO_RISKS, databases),
@@ -202,10 +202,10 @@ export function createCloseFlow(parts: CloseFlowParts): CloseFlow {
         defaultId: 0,
         cancelId: 0,
         noLink: true,
-        ...(memory > 0 ? { checkboxLabel: MEMORY_CHECKBOX } : {})
+        ...(memory.length > 0 ? { checkboxLabel: MEMORY_CHECKBOX } : {})
       })
       // Not where the user stays after all, perhaps to save them.
-      if (response === 1 && memory > 0 && checkboxChecked) parts.memoryQuestion.stop()
+      if (response === 1 && memory.length > 0 && checkboxChecked) parts.memoryQuestion.stop()
       return response === 1
     } catch {
       // Better to close without asking than to be impossible to close.

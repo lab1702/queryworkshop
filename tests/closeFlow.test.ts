@@ -12,7 +12,7 @@ import { FakeDialogs, fakeEvent, FakeIpc, FakeWindow } from './mainFakes'
 class FakeEngine extends EventEmitter {
   risks: Partial<CloseRisks> | null = {}
   databases = 0
-  memoryTables = 0
+  memoryTables: CloseRisks['memoryTables'] = []
   asked = 0
   postMessage(message: unknown): void {
     const { type, id, quick } = message as { type: string; id: number; quick?: boolean }
@@ -125,7 +125,7 @@ describe('what is asked before the app closes', () => {
   })
 
   it('is whether the tables in memory can go, until the user says not to ask about them again', async () => {
-    engine!.memoryTables = 2
+    engine!.memoryTables = [{ database: 'memory', tables: 2 }]
     flow.beforeQuit(fakeEvent())
     await settle()
     expect(asked()[0][0]).toMatch(/^The memory database has 2 tables, which are lost/)

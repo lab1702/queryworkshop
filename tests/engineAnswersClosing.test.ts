@@ -6,6 +6,8 @@ import type { EngineRequest } from '../src/shared/protocol'
 type Listener = (message: { data: unknown; ports: unknown[] }) => void
 const parent = process as unknown as { parentPort?: unknown }
 
+/** What the session says is in memory. */
+const MEMORY = [{ database: 'memory', tables: 2 }]
 let toEngine: Listener
 let answers: { type: string; id: number; [key: string]: unknown }[]
 let ask: (request: EngineRequest) => void
@@ -33,7 +35,7 @@ beforeEach(async () => {
         database: 'memory',
         cancelAll: () => undefined,
         catalog: () => (looked++, catalog),
-        homeTables: () => 2,
+        memoryTables: () => MEMORY,
         vocabulary: async () => ({ keywords: [], functions: [], types: [] }),
         tabsInTransaction: async () => [],
         askedSoFar: () => 0,
@@ -102,11 +104,11 @@ describe('the engine, asked what closing would lose', () => {
   it('answers a quick question without asking any window, with the database files being opened', async () => {
     ask({ type: 'attach', requestId: 'a', path: 'shop.duckdb', readOnly: false, create: false })
     await vi.waitFor(async () =>
-      expect(await closing(true)).toEqual({ running: 0, exporting: 0, transactions: 0, databases: 1, memoryTables: 2 })
+      expect(await closing(true)).toEqual({ running: 0, exporting: 0, transactions: 0, databases: 1, memoryTables: MEMORY })
     )
     end.attach()
     await vi.waitFor(async () =>
-      expect(await closing(true)).toEqual({ running: 0, exporting: 0, transactions: 0, databases: 0, memoryTables: 2 })
+      expect(await closing(true)).toEqual({ running: 0, exporting: 0, transactions: 0, databases: 0, memoryTables: MEMORY })
     )
   })
 
@@ -132,12 +134,12 @@ describe('the engine, asked what closing would lose', () => {
     expect(answers).toEqual([])
     read()
     await vi.advanceTimersByTimeAsync(0)
-    expect(answers).toMatchObject([{ id: 1, memoryTables: 2 }])
+    expect(answers).toMatchObject([{ id: 1, memoryTables: MEMORY }])
 
     catalog = new Promise(() => undefined)
     await askWhileLooking(2)
     expect(answers).toHaveLength(1)
     await vi.advanceTimersByTimeAsync(1)
-    expect(answers.at(-1)).toMatchObject({ id: 2, memoryTables: 2 })
+    expect(answers.at(-1)).toMatchObject({ id: 2, memoryTables: MEMORY })
   })
 })

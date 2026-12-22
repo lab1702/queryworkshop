@@ -365,6 +365,36 @@ describe('readCloseRisks', () => {
   })
 })
 
+describe('the tables in memory', () => {
+  const said = (...memoryTables: { database: string; tables: number }[]): string[] => closeWarnings({ ...NO_RISKS, memoryTables })
+
+  it('are said of the one database they are in', () => {
+    expect(said({ database: 'memory', tables: 1 })).toEqual([
+      'The memory database has 1 table, which is lost when Query Workshop closes. To keep it, right-click memory in Object Explorer and choose Save to Database File.'
+    ])
+    expect(said({ database: 'scratch', tables: 1200 })).toEqual([
+      'The database "scratch" is only in memory. It has 1,200 tables, which are lost when Query Workshop closes. To keep them, right-click scratch in Object Explorer and choose Save to Database File.'
+    ])
+  })
+
+  it('are said of each of several databases, of which the first few are named', () => {
+    const databases = ['memory', 'a\nb', 'c', 'd', 'e', 'f', 'g'].map((database, index) => ({ database, tables: index + 1 }))
+    expect(said(...databases.slice(0, 2))).toEqual([
+      '2 databases are only in memory, and their tables are lost when Query Workshop closes: memory (1 table) and a b (2 tables). To keep them, right-click each database in Object Explorer and choose Save to Database File.'
+    ])
+    expect(said(...databases)[0]).toContain('closes: memory (1 table), a b (2 tables), c (3 tables), d (4 tables), e (5 tables) and 2 more. To')
+  })
+
+  it('are read from an answer of the engine, and nothing else is', () => {
+    const memoryTables = [{ database: 'memory', tables: 2 }]
+    expect(readCloseRisks({ ...NO_RISKS, memoryTables: [...memoryTables, { database: 'none', tables: 0 }, { tables: 3 }, null] })).toEqual({
+      ...NO_RISKS,
+      memoryTables
+    })
+    expect(readCloseRisks({ ...NO_RISKS, memoryTables: 2 })).toEqual(NO_RISKS)
+  })
+})
+
 describe('withEngineRisks', () => {
   const page = { running: 1, exporting: 0, transactions: 0, unsaved: ['big.sql'], transactionsUnknown: true as const }
 

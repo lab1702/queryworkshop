@@ -3,6 +3,12 @@
  * and the words the main process puts to the user about it.
  */
 
+/** How many tables a database in memory has. */
+export interface MemoryTables {
+  database: string
+  tables: number
+}
+
 export interface CloseRisks {
   /** Query windows that are running a query. */
   running: number
@@ -20,10 +26,10 @@ export interface CloseRisks {
    */
   databases?: number
   /**
-   * Tables of the database in memory, which goes with the app. None where all of it has been
+   * The databases in memory that have tables, which go with the app. Not one of which all has been
    * copied to a database file since it last changed. Only the engine knows; absent when none.
    */
-  memoryTables?: number
+  memoryTables?: MemoryTables[]
   /**
    * Set by a page that has not yet heard from the engine which of its query windows are inside
    * a transaction, as just after a reload: its count of them leaves out those the engine kept
@@ -49,7 +55,11 @@ export function readCloseRisks(value: unknown): CloseRisks {
   const count = (field: unknown): number =>
     typeof field === 'number' && Number.isFinite(field) && field > 0 ? Math.floor(field) : 0
   const databases = count(answer.databases)
-  const memoryTables = count(answer.memoryTables)
+  const memoryTables = (Array.isArray(answer.memoryTables) ? answer.memoryTables : []).flatMap((entry: unknown): MemoryTables[] => {
+    if (typeof entry !== 'object' || entry === null) return []
+    const { database, tables } = entry as { [key: string]: unknown }
+    return typeof database === 'string' && count(tables) > 0 ? [{ database, tables: count(tables) }] : []
+  })
   return {
     running: count(answer.running),
     exporting: count(answer.exporting),
@@ -58,7 +68,7 @@ export function readCloseRisks(value: unknown): CloseRisks {
       ? answer.unsaved.filter((title): title is string => typeof title === 'string')
       : [],
     ...(databases > 0 ? { databases } : {}),
-    ...(memoryTables > 0 ? { memoryTables } : {}),
+    ...(memoryTables.length > 0 ? { memoryTables } : {}),
     ...(answer.transactionsUnknown === true ? { transactionsUnknown: true } : {})
   }
 }
@@ -130,6 +140,28 @@ export async function engineCloseRisks(
 /** Said of results that are being saved, whether the app or their query window is closed. */
 export const EXPORT_WARNING = 'Results are being saved to a file. The file will not be written.'
 
+const tablesWord = (tables: number): string => (tables === 1 ? '1 table' : `${tables.toLocaleString('en-US')} tables`)
+
+/** What is said of the tables in memory, and how to keep them. */
+function memoryWarning(memory: MemoryTables[]): string {
+  // The question has a line for each thing, which a line break in a name would break up.
+  const named = memory.map(({ database, tables }) => ({ name: database.replace(/[\r\n]+/g, ' '), tables }))
+  if (named.length === 1) {
+    const [{ name, tables }] = named
+    const what = name === 'memory' ? 'The memory database' : `The database "${name}" is only in memory. It`
+    return (
+      `${what} has ${tablesWord(tables)}, which ${tables === 1 ? 'is' : 'are'} lost when Query Workshop closes. ` +
+      `To keep ${tables === 1 ? 'it' : 'them'}, right-click ${name} in Object Explorer and choose Save to Database File.`
+    )
+  }
+  const listed = named.slice(0, NAMED_TITLES).map(({ name, tables }) => `${name} (${tablesWord(tables)})`)
+  const last = named.length > NAMED_TITLES ? `${named.length - NAMED_TITLES} more` : listed.pop()
+  return (
+    `${named.length} databases are only in memory, and their tables are lost when Query Workshop closes: ${listed.join(', ')} and ${last}. ` +
+    'To keep them, right-click each database in Object Explorer and choose Save to Database File.'
+  )
+}
+
 /** One line for each thing closing would lose; none when nothing is at risk. */
 export function closeWarnings(risks: CloseRisks): string[] {
   const lines: string[] = []
@@ -155,13 +187,7 @@ export function closeWarnings(risks: CloseRisks): string[] {
         : `${risks.transactions} query windows have open transactions. They will be rolled back.`
     )
   }
-  const tables = risks.memoryTables ?? 0
-  if (tables > 0) {
-    lines.push(
-      `The memory database has ${tables === 1 ? '1 table, which is' : `${tables.toLocaleString('en-US')} tables, which are`} lost when Query Workshop closes. ` +
-        `To keep ${tables === 1 ? 'it' : 'them'}, right-click memory in Object Explorer and choose Save to Database File.`
-    )
-  }
+  if (risks.memoryTables?.length) lines.push(memoryWarning(risks.memoryTables))
   if (risks.unsaved.length > 0) {
     const named = risks.unsaved.slice(0, NAMED_TITLES).join(', ')
     const more = risks.unsaved.length > NAMED_TITLES ? ` and ${risks.unsaved.length - NAMED_TITLES} more` : ''

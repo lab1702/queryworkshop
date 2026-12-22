@@ -530,14 +530,16 @@ differences met first:
 ## Closing
 
 - Closing Query Workshop asks first if a query is running, results are being saved, a database file
-  is being opened or closed, a query window has an open transaction, the `memory` database has
-  tables, or there are changes too large to keep for the next launch, and also when the window is
-  too busy to say; otherwise it closes without a word
+  is being opened or closed, a query window has an open transaction, the `memory` database or
+  another one in memory, as from `ATTACH ':memory:' AS scratch`, has tables, or there are changes
+  too large to keep for the next launch, and also when the window is too busy to say; otherwise it
+  closes without a word
 - Tables in `memory` are not asked about once all of it is saved with Save to Database File, until
-  something there may have changed again. "Don't ask again about tables in memory" has closing leave
-  them out from then on. To be asked again, delete `memory-question.json` from the folder Query
-  Workshop keeps its settings in: `%APPDATA%\Query Workshop` on Windows, `~/Library/Application
-  Support/Query Workshop` on macOS and `~/.config/Query Workshop` on Linux
+  something there may have changed again, and so it is with each other database in memory. "Don't
+  ask again about tables in memory" has closing leave them out from then on. To be asked again,
+  delete `memory-question.json` from the folder Query Workshop keeps its settings in:
+  `%APPDATA%\Query Workshop` on Windows, `~/Library/Application Support/Query Workshop` on macOS and
+  `~/.config/Query Workshop` on Linux
 - On the way out every database is closed properly, so what you committed is in the database file
   itself and not left in a `.wal` file beside it. Writing a large database out of its `.wal` file
   can take a while; the window is hidden meanwhile, and Query Workshop waits for as long as the work

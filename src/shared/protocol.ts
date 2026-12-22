@@ -657,7 +657,7 @@ export const ENGINE_SHUTDOWN_PROGRESS = 'shutdownProgress'
  * answers with the same `id` and the counts of a `CloseRisks`. Sent with `quick`, it
  * asks only what the engine can say at once, without asking any query window whether
  * it is in a transaction: the main process asks that way every time, for the database
- * files being opened or closed and the tables of the memory database, which only the
+ * files being opened or closed and the tables of the databases in memory, which only the
  * engine knows of.
  */
 export const ENGINE_CLOSE_RISKS = 'closeRisks'

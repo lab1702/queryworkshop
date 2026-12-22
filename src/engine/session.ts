@@ -6,6 +6,7 @@ import type { DuckDBConnection, DuckDBPreparedStatement, DuckDBResult, DuckDBTyp
 import { checkReplaceable, finishFile } from '../main/finishFile'
 import type { Batch } from '../shared/batches'
 import { splitBatches } from '../shared/batches'
+import type { MemoryTables } from '../shared/closing'
 import { foldName, quotedName as ident, sameName } from '../shared/names'
 import { firstWord, statementPieces } from '../shared/plans'
 import type {
@@ -35,6 +36,7 @@ import {
   attachedDatabases,
   byName,
   identityOf,
+  inMemory,
   realPath,
   renameInSearchPath,
   sameDatabase,
@@ -47,7 +49,7 @@ import { errorInScript, whereabouts } from './errorPlaces'
 import { errorText, inTransactions, logFailure, movedMeanwhile, notAttached, replacedMeanwhile, untouched } from './errors'
 import { estimatePlans } from './estimates'
 import { formatScript } from './formatting'
-import { copyOfHome, HomeSaved } from './homeSaved'
+import { databaseCopy, MemorySaved } from './homeSaved'
 import { scriptMacro } from './macros'
 import { MissingPlans } from './missingPlans'
 import { countProgress, watchProgress } from './progress'
@@ -186,9 +188,9 @@ export class EngineSession {
   private readonly temporaryMacros = new WeakMap<DuckDBConnection, string[]>()
   private readonly profiling = new ConnectionProfiling()
   private readonly catalogReader = new CatalogReader()
-  /** What of the session's own database is in no file: see `homeTables`. */
-  private readonly homeSaved: HomeSaved
-  private tablesAtHome = 0
+  /** Which databases in memory are in a file as well: see `memoryTables`. */
+  private readonly memorySaved = new MemorySaved()
+  private tablesInMemory: MemoryTables[] = []
   private readonly zonedCells = new ZonedCells(() => this.instance.connect())
   /**
    * The options a script attached a database with that DuckDB does not list for it, by the database's
@@ -203,7 +205,7 @@ export class EngineSession {
     readonly database: string,
     private readonly rowLimit: number
   ) {
-    this.homeSaved = new HomeSaved(database)
+    this.memorySaved.watch([database])
   }
 
   static async open(database = ':memory:', options: SessionOptions = {}): Promise<EngineSession> {
@@ -472,9 +474,9 @@ export class EngineSession {
       if (mayChangeTemporaryMacros(type, text)) this.temporaryMacros.delete(connection)
       if (mayChangeProfiling(type, text)) this.profiling.forgetMode(connection)
 
-      const mark = this.homeSaved.mark()
+      const copy = databaseCopy(text)
+      const mark = copy && this.memorySaved.mark(copy.from)
       const database = this.databaseOf(tabId)
-      let copiedTo: string | undefined
       let sent: Awaited<ReturnType<EngineSession['send']>> | undefined
       const over = watchProgress(connection, (percent) =>
         emit({ tabId, runId: request.runId, type: 'progress', percent, ...(place ? { line: place.line } : {}) })
@@ -483,12 +485,12 @@ export class EngineSession {
       if (type === StatementType.TRANSACTION) run.uninterrupted = true
       try {
         sent = await this.send(script, prepared, { source, zone }, drop, plans)
-        copiedTo = copyOfHome(text, this.database)
       } finally {
         over()
-        if (copiedTo === undefined) this.homeSaved.ran(connection, { type, text, database }, sent !== undefined)
+        this.memorySaved.ran(connection, { type, text, database }, sent !== undefined, sent && copy?.from)
       }
-      if (copiedTo !== undefined && (await this.keptInFile(connection, copiedTo))) this.homeSaved.copied(mark)
+      if (type === StatementType.ATTACH) await this.watchMemory(connection)
+      if (copy && mark !== undefined && (await this.keptInFile(connection, copy.to))) this.memorySaved.copied(copy.from, mark)
       const { outcome, unwritten, reading } = sent
       if (unwritten !== null) {
         // Said of what is so now, as for a change a cancel could not stop below.
@@ -546,6 +548,18 @@ export class EngineSession {
       return database !== undefined && database.path !== null && !(await this.inTransaction(connection))
     } catch {
       return false
+    }
+  }
+
+  /**
+   * Has the databases in memory watched that a script has just attached, before it makes anything in them. Unprofiled,
+   * so that the profile of this lookup does not take the place of the ATTACH's.
+   */
+  private async watchMemory(connection: DuckDBConnection): Promise<void> {
+    try {
+      this.memorySaved.watch(inMemory(await this.profiling.unprofiled(connection, () => this.attachedDatabases(connection))))
+    } catch {
+      // A cancel landed on it. They are watched from when the catalog is read, after the run.
     }
   }
 
@@ -1224,19 +1238,27 @@ export class EngineSession {
    */
   catalog(asking: Asking = false): Promise<CatalogDatabase[]> {
     return this.utility(async (connection) => {
-      const catalog = await this.catalogReader.read(connection, await this.attachedDatabases(connection), asking)
-      const home = catalog.find((entry) => entry.name === this.database)
-      if (home?.problem === undefined) this.tablesAtHome = home?.objects.filter(({ kind }) => kind === 'table').length ?? 0
+      const attached = await this.attachedDatabases(connection)
+      const catalog = await this.catalogReader.read(connection, attached, asking)
+      const names = inMemory(attached)
+      this.memorySaved.watch(names)
+      const before = this.tablesInMemory
+      this.tablesInMemory = names.map((database) => {
+        const entry = catalog.find(({ name }) => name === database)
+        // What could not be read now has what it had when it last could.
+        if (entry?.problem !== undefined) return { database, tables: before.find((last) => last.database === database)?.tables ?? 0 }
+        return { database, tables: entry?.objects.filter(({ kind }) => kind === 'table').length ?? 0 }
+      })
       return catalog
     })
   }
 
   /**
-   * How many tables the session's own database has, as the catalog was last read, that go with the app: none
-   * where all of it has been copied to a database file since it last changed.
+   * The databases in memory with tables that go with the app, as the catalog was last read. Not one of which all
+   * has been copied to a database file since it last changed.
    */
-  homeTables(): number {
-    return this.homeSaved.saved ? 0 : this.tablesAtHome
+  memoryTables(): MemoryTables[] {
+    return this.tablesInMemory.filter(({ database, tables }) => tables > 0 && !this.memorySaved.saved(database))
   }
 
   /** DuckDB's keywords and function names, for the editor to suggest. */
