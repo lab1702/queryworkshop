@@ -2,6 +2,7 @@
 import { editorText } from '../../../shared/files'
 import type {
   CatalogDatabase,
+  CatalogObject,
   ColumnInfo,
   FileStamp,
   QueryPlan,
@@ -126,6 +127,10 @@ export interface QueryTab {
    * from running.
    */
   databaseFile?: string | null
+  /** The window's current schema, as the engine last said; undefined where it is main, as in a window that has run nothing yet. */
+  schema?: string
+  /** The temporary tables and views of the window, which no other window sees; undefined when it has none. */
+  temporary?: CatalogObject[]
   runId: string | null
   status: TabStatus
   /**

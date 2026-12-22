@@ -67,6 +67,9 @@ interface Props {
   vocabulary?: Vocabulary
   /** The database of the query window in front. Names in another one are copied and dragged with their database. */
   currentDatabase?: string
+  /** The current schema of that window where it is not main, and its temporary tables: they decide what a name means there. */
+  currentSchema?: string
+  temporary?: CatalogObject[]
   ref?: Ref<ObjectExplorerHandle>
 }
 
@@ -463,7 +466,7 @@ const isFilePath = (path: string): boolean => /^(?:[a-z]:)?[\\/]/i.test(path)
 
 /** The SSMS-style tree on the left: connection, databases, tables, views and macros, columns and indexes. */
 export function ObjectExplorer(props: Props) {
-  const { engine, catalog, unavailable, actions, catalogProblem, vocabulary, currentDatabase, ref } = props
+  const { engine, catalog, unavailable, actions, catalogProblem, vocabulary, currentDatabase, currentSchema, temporary, ref } = props
   // What the user has opened and closed, from the last launch on.
   const [choices, setChoices] = useState(loadOpenNodes)
   const saved = useRef(choices)
@@ -521,8 +524,8 @@ export function ObjectExplorer(props: Props) {
   const goingToTree = useRef<{ found: boolean; id: string | null } | null>(null)
   // The tree is kept from one render to the next, so its menus read the actions, and its names
   // what they are written by, through this when they are used. The actions are new on every render of the app.
-  const latest = useRef({ actions, vocabulary, currentDatabase, catalog })
-  latest.current = { actions, vocabulary, currentDatabase, catalog }
+  const latest = useRef({ actions, vocabulary, currentDatabase, currentSchema, temporary, catalog })
+  latest.current = { actions, vocabulary, currentDatabase, currentSchema, temporary, catalog }
   const act = (): DatabaseActions => latest.current.actions
 
   /** A name of one part or more as SQL has it, each part in quotes only where it needs them. */
@@ -532,9 +535,11 @@ export function ObjectExplorer(props: Props) {
     return parts.map((part) => nameInSql(part, reserved)).join('.')
   }
   /** What a table, view or macro is called in the query window in front: with its schema or database only where needed. */
-  const objectInSql = (database: string, schema: string, name: string): string => {
-    const { currentDatabase: current, catalog: attached } = latest.current
-    return inSql(...objectNameParts({ database, schema, name }, current, attached.map((each) => each.name)))
+  const objectInSql = (database: string, schema: string, name: string, table = false): string => {
+    const { currentDatabase: current, currentSchema, temporary, catalog: attached } = latest.current
+    // Only a table or a view is taken for a temporary one of its name.
+    const scope = { schema: currentSchema, temporary: table ? temporary?.map((each) => each.name) : undefined }
+    return inSql(...objectNameParts({ database, schema, name }, current, attached.map((each) => each.name), scope))
   }
   const copyItem = (name: () => string): MenuItem => ({
     label: 'Copy Name',
@@ -751,7 +756,7 @@ export function ObjectExplorer(props: Props) {
 
   const objectNode = (database: string, { object, columns, indexes }: FoundObject, position: number, of: number): ReactNode => {
     const id = nodeId('object', database, object.kind, object.schema, object.name)
-    const sqlName = (): string => objectInSql(database, object.schema, object.name)
+    const sqlName = (): string => objectInSql(database, object.schema, object.name, true)
     // Found by its columns or indexes, it shows those, and is open for them to be seen.
     const startsClosed = columns === null
     const shown = columns ?? object.columns

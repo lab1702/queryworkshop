@@ -3,9 +3,9 @@ import type { Ref } from 'react'
 import * as monaco from 'monaco-editor/editor/editor.api.js'
 import 'monaco-editor/features/register.all.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
-import { complete, describeItem, enterTakes, filterText, givingWay, offeredUnasked } from '../../../shared/completion'
-import type { Completion, CompletionItem, CompletionKind } from '../../../shared/completion'
-import type { AppCommand, CatalogDatabase, FormatProblem, FormatResult, PieceLine, ScriptPlace, Vocabulary } from '../../../shared/protocol'
+import { complete, describeItem, enterTakes, filterText, givingWay, offeredUnasked, sortText } from '../../../shared/completion'
+import type { Completion, CompletionContext, CompletionItem, CompletionKind } from '../../../shared/completion'
+import type { AppCommand, CatalogDatabase, CatalogObject, FormatProblem, FormatResult, PieceLine, ScriptPlace, Vocabulary } from '../../../shared/protocol'
 import { statementAt } from '../../../shared/statementAt'
 import { scanSql } from '../../../shared/tokens'
 import { leftByComment, withCommentMarks } from '../commentSelections'
@@ -141,6 +141,9 @@ interface Props {
   /** What the editor suggests names from: the attached databases, the active tab's database, DuckDB's own words. */
   catalog: CatalogDatabase[]
   database: string
+  /** The active tab's current schema where that is not main, and its own temporary tables and views. */
+  schema?: string
+  temporary?: CatalogObject[]
   vocabulary: Vocabulary
   /** Whether a tab had unsaved changes when the app was last closed. Asked once, when its text is first shown. */
   startsDirty(tabId: string): boolean
@@ -442,7 +445,7 @@ function across(change: TextChange | null, place: monaco.IPosition): monaco.Posi
 
 /** One Monaco editor showing the active tab; each tab keeps its own model and scroll position. */
 export function Editor(props: Props) {
-  const { ref, tabIds, activeId, formatSql, onFormatted, catalog, database, vocabulary } = props
+  const { ref, tabIds, activeId, formatSql, onFormatted, catalog, database, schema, temporary, vocabulary } = props
   const dirtyRef = useRef({ startsDirty: props.startsDirty, onDirty: props.onDirty })
   dirtyRef.current = { startsDirty: props.startsDirty, onDirty: props.onDirty }
   const tabFocusRef = useRef(props.onTabMovesFocus)
@@ -460,8 +463,8 @@ export function Editor(props: Props) {
   const commented = useRef(new WeakSet<monaco.editor.ITextModel>())
   const reportDirty = (tabId: string, model: monaco.editor.ITextModel): void =>
     dirtyRef.current.onDirty(tabId, model.getAlternativeVersionId() !== savedVersions.current.get(tabId))
-  const completionRef = useRef({ catalog, database, vocabulary })
-  completionRef.current = { catalog, database, vocabulary }
+  const completionRef = useRef<CompletionContext>({ catalog, database, schema, temporary, vocabulary })
+  completionRef.current = { catalog, database, schema, temporary, vocabulary }
   const formatRef = useRef({ formatSql, onFormatted })
   formatRef.current = { formatSql, onFormatted }
   const hostRef = useRef<HTMLDivElement>(null)
@@ -825,7 +828,7 @@ export function Editor(props: Props) {
             command: item.snippet ? { id: 'editor.action.triggerParameterHints', title: '' } : undefined,
             filterText: lower ? filterText(item, typed, giving).toLowerCase() : filterText(item, typed, giving).toUpperCase(),
             // What fits the place best first: see `RANK`.
-            sortText: `${item.rank}${item.label.toLowerCase()}`,
+            sortText: sortText(item),
             range
           }))
         }

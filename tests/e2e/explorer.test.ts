@@ -30,6 +30,18 @@ async function writeScript(sql: string): Promise<void> {
   if (sql !== '') await page.keyboard.insertText(sql)
 }
 
+/** Drags a row of the tree to the end of the script's first line. */
+async function dragToScript(dragged: Locator): Promise<void> {
+  const from = (await dragged.boundingBox())!
+  const editor = (await page.locator('.monaco-editor').first().boundingBox())!
+  await page.mouse.move(from.x + 60, from.y + from.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(from.x + 90, from.y + from.height / 2 + 4, { steps: 3 })
+  // On the first line, past its end, so that it lands there.
+  await page.mouse.move(editor.x + 500, editor.y + 10, { steps: 8 })
+  await page.mouse.up()
+}
+
 async function run(sql: string): Promise<void> {
   await writeScript(sql)
   await runToEnd(page)
@@ -241,15 +253,41 @@ describe('names', () => {
     await writeScript('select * from ')
     // Where the name lands is worked out from the text as it is drawn.
     await expect.poll(editorText).toContain('select * from')
-    const from = (await row('main.My Table').boundingBox())!
-    const editor = (await page.locator('.monaco-editor').first().boundingBox())!
-    await page.mouse.move(from.x + 60, from.y + from.height / 2)
-    await page.mouse.down()
-    await page.mouse.move(from.x + 90, from.y + from.height / 2 + 4, { steps: 3 })
-    // On the first line, past its end, so that it lands there.
-    await page.mouse.move(editor.x + 500, editor.y + 10, { steps: 8 })
-    await page.mouse.up()
+    await dragToScript(row('main.My Table'))
     await expect.poll(editorText).toBe('select * from "My Table"')
+  })
+})
+
+describe('names in a query window whose schema is not main', () => {
+  const shown = (): Promise<string> => page.locator('.status-item.is-database').innerText()
+
+  it('have the main schema, which the status bar tells, and read the table they were copied and dragged from', async () => {
+    await run(
+      "create schema shop.stock; create table shop.main.lots as select 'of main' as place; " +
+        "create table shop.stock.lots as select 'of stock' as place; use shop.stock"
+    )
+    expect(await shown()).toBe('shop.stock')
+    await row('stock.lots').waitFor()
+    await row('main.lots').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Copy Name', exact: true }).click()
+    await expectCopied('main.lots')
+    await writeScript('select * from ')
+    await expect.poll(editorText).toContain('select * from')
+    await dragToScript(row('main.lots'))
+    await expect.poll(editorText).toBe('select * from main.lots')
+    await runToEnd(page)
+    await succeeded(page)
+    await expect.poll(() => page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['of main'])
+    // Back in main, by the dropdown, the name alone is enough again.
+    await page.getByLabel('Current database').selectOption('memory')
+    await expect.poll(shown).toBe('memory')
+    await page.getByLabel('Current database').selectOption('shop')
+    await expect.poll(shown).toBe('shop')
+    await row('main.lots').focus()
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied('lots')
+    await run('drop schema shop.stock cascade; drop table shop.main.lots; use memory')
+    await row('main.lots').waitFor({ state: 'detached' })
   })
 })
 

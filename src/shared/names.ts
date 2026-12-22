@@ -37,19 +37,36 @@ export function nameInSql(name: string, reserved: ReadonlySet<string> | null): s
 /** The databases DuckDB has in every session, which are not listed among those attached. */
 const BUILT_IN_DATABASES = ['system', 'temp']
 
+/** What else decides what a name means in a query window than the database it is in. */
+export interface NameScope {
+  /** The window's current schema; main where it is left out. */
+  schema?: string
+  /** The names of the window's temporary tables and views, for the name of a table or a view. */
+  temporary?: readonly string[]
+}
+
 /**
  * The parts of the name a table, view or macro is called by in a script that runs in the database `current`, given
  * the names of the databases attached. Its schema is left out where it is main, and its database where it is the
  * current one, but not where the schema has the name of a database: DuckDB will not guess whether "sales.orders"
  * means the schema sales or the database, and refuses the name.
+ *
+ * In a window whose current schema is another than main, main is written too: DuckDB looks in the current schema
+ * first. It would find one that is only in main by its name alone, but whether there is another of that name need not
+ * be known here, as of one made in a transaction that is still open. And where the window has a temporary table of the
+ * name, its database is written as well: the temporary ones are in a main of their own, where DuckDB looks before it
+ * looks in that of the database.
  */
 export function objectNameParts(
   object: { database: string; schema: string; name: string },
   current: string | undefined,
-  databases: readonly string[]
+  databases: readonly string[],
+  scope: NameScope = {}
 ): string[] {
   const { database, schema, name } = object
   const ambiguous = [...databases, ...BUILT_IN_DATABASES].some((each) => sameName(each, schema))
   if ((current !== undefined && !sameName(current, database)) || ambiguous) return [database, schema, name]
-  return sameName(schema, 'main') ? [name] : [schema, name]
+  if (!sameName(schema, 'main')) return [schema, name]
+  if (scope.temporary?.some((each) => sameName(each, name))) return [database, schema, name]
+  return sameName(scope.schema ?? 'main', 'main') ? [name] : [schema, name]
 }

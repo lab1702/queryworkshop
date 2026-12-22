@@ -139,6 +139,12 @@ async function reply(requestId: string, task: () => Promise<unknown>, refresh?: 
   }
 }
 
+/** Tells the page which schema a query window is in. */
+function postSchema(session: EngineSession, tabId: string): void {
+  const place = session.schemaOf(tabId)
+  if (place) post({ type: 'tabSchema', tabId, ...place })
+}
+
 async function handle(request: EngineRequest): Promise<void> {
   let session: EngineSession
   try {
@@ -205,6 +211,7 @@ async function handle(request: EngineRequest): Promise<void> {
       break
     case 'useDatabase':
       await reply(request.requestId, () => session.useDatabase(request.tabId, request.database))
+      postSchema(session, request.tabId)
       break
     case 'exportParquet': {
       // Counted as a run is: a save goes on after its page has crashed, and closing would lose the file.

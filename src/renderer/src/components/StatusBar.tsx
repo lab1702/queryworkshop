@@ -190,8 +190,12 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
           Tab moves focus
         </span>
       )}
-      <span className="status-item is-database" title={`Current database of this query window: ${tab.database}`}>
-        {tab.database}
+      {/* Its schema too where that is not main, as after USE: there a table of main is not found by its name alone. */}
+      <span
+        className="status-item is-database"
+        title={`Current database of this query window: ${tab.database}${tab.schema === undefined ? '' : `, in its schema ${tab.schema}`}`}
+      >
+        {tab.schema === undefined ? tab.database : `${tab.database}.${tab.schema}`}
       </span>
       {engine.version ? (
         <span className="status-item is-version" title={`DuckDB ${engine.version}`}>

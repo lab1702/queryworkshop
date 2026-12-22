@@ -31,6 +31,11 @@ export interface CompletionItem {
   bare?: string
   /** Lower comes first. */
   rank: number
+  /**
+   * Which comes first of those of one rank, as DuckDB looks for a bare name in the query window: 0 for its temporary
+   * tables, 1 for what is in its current schema where that is not main. Left out for the others, which come after.
+   */
+  near?: 0 | 1
 }
 
 export interface Completion {
@@ -63,6 +68,10 @@ export interface CompletionContext {
   catalog: CatalogDatabase[]
   /** The query window's current database. */
   database: string
+  /** Its current schema; main where it is left out. */
+  schema?: string
+  /** Its temporary tables and views, which are in none of the databases of the catalog. */
+  temporary?: CatalogObject[]
   vocabulary: Vocabulary
 }
 
@@ -798,12 +807,18 @@ const same = sameName
 /** The schema objects without a schema name are looked up in. */
 const DEFAULT_SCHEMA = 'main'
 
+/** The database DuckDB has a query window's temporary tables in. */
+const TEMPORARY = 'temp'
+
 /** Completion for one request: the catalog lookups and the list being built. */
 export class Suggestions {
   readonly items: CompletionItem[] = []
   private readonly seen = new Set<string>()
   private readonly reserved: Set<string>
   private readonly current: CatalogDatabase | undefined
+  /** The schema a bare name is looked up in first, after the temporary tables. */
+  private readonly schema: string
+  private readonly temporary: CatalogObject[]
 
   constructor(
     private readonly context: CompletionContext,
@@ -811,6 +826,8 @@ export class Suggestions {
   ) {
     this.reserved = new Set(context.vocabulary.keywords.filter((keyword) => keyword.reserved).map((k) => k.name))
     this.current = this.database(context.database)
+    this.schema = context.schema ?? DEFAULT_SCHEMA
+    this.temporary = context.temporary ?? []
   }
 
   get reservedWords(): Set<string> {
@@ -839,29 +856,43 @@ export class Suggestions {
   /**
    * The table or view a name in the script most likely refers to from this
    * window. A name with its schema is found as DuckDB finds it. A bare name is
-   * looked for in the default schema first. Failing that, it is taken from
-   * another schema of the database, the first by schema name, though DuckDB
-   * may not find it there: which schemas it searches (USE db.schema, the
-   * search_path setting) is not known here, and a guess that may be wrong is
-   * more use while typing than nothing.
+   * looked for among the window's temporary tables first, then in its current
+   * schema and then in main. Failing that, it is taken from another schema of
+   * the database, the first by schema name, though DuckDB may not find it
+   * there: what else the search_path setting names is not known here, and a
+   * guess that may be wrong is more use while typing than nothing.
    */
   resolve(parts: string[]): CatalogObject | undefined {
     const find = (database: CatalogDatabase | undefined, schema: string | null, name: string): CatalogObject | undefined => {
       const objects = database?.objects.filter((object) => same(object.name, name)) ?? []
       if (schema !== null) return objects.find((object) => same(object.schema, schema))
-      const others = objects.filter((object) => !same(object.schema, DEFAULT_SCHEMA))
       return (
+        objects.find((object) => same(object.schema, this.schema)) ??
         objects.find((object) => same(object.schema, DEFAULT_SCHEMA)) ??
-        others.sort((a, b) => a.schema.localeCompare(b.schema))[0]
+        objects.sort((a, b) => a.schema.localeCompare(b.schema))[0]
       )
     }
-    if (parts.length === 1) return find(this.current, null, parts[0])
+    if (parts.length === 1) return this.temporaryOf(parts[0]) ?? find(this.current, null, parts[0])
     if (parts.length === 2) {
-      // schema.table in this database, or database.table in that database's main schema.
-      return find(this.current, parts[0], parts[1]) ?? find(this.database(parts[0]), DEFAULT_SCHEMA, parts[1])
+      const [first, name] = parts
+      // The temporary tables are in a main schema of their own, which comes before that of the database.
+      const temporary = same(first, DEFAULT_SCHEMA) || same(first, TEMPORARY) ? this.temporaryOf(name) : undefined
+      // schema.table in this database, or database.table: in the current schema of this one, and in the main schema of another.
+      const database = this.database(first)
+      const own = database === this.current ? find(database, this.schema, name) : undefined
+      return temporary ?? find(this.current, first, name) ?? own ?? find(database, DEFAULT_SCHEMA, name)
     }
-    if (parts.length === 3) return find(this.database(parts[0]), parts[1], parts[2])
-    return undefined
+    if (parts.length !== 3) return undefined
+    if (same(parts[0], TEMPORARY)) return same(parts[1], DEFAULT_SCHEMA) ? this.temporaryOf(parts[2]) : undefined
+    return find(this.database(parts[0]), parts[1], parts[2])
+  }
+
+  private temporaryOf(name: string): CatalogObject | undefined {
+    return this.temporary.find((object) => same(object.name, name))
+  }
+
+  isTemporary(object: CatalogObject): boolean {
+    return this.temporary.includes(object)
   }
 
   /** Those without a name, as `count(*)` of a subquery is, are left out. */
@@ -879,47 +910,99 @@ export class Suggestions {
     }
   }
 
-  /** Tables and views of one schema, by bare name. */
-  objects(database: CatalogDatabase, schema: string, rank: number): void {
-    for (const object of database.objects) {
-      if (!same(object.schema, schema)) continue
-      this.add({
-        label: object.name,
-        kind: object.kind,
-        insertText: this.quote(object.name),
-        detail: `${object.kind} in ${database.name}.${object.schema}`,
-        rank
-      })
+  /** The window's own temporary tables and views, which DuckDB finds by their bare name before any other. */
+  temporaryObjects(rank: number): void {
+    for (const { kind, name } of this.temporary) {
+      this.add({ label: name, kind, insertText: this.quote(name), detail: `temporary ${kind}`, rank, near: 0 })
     }
   }
 
   /**
-   * Every table and view of the current database; those outside the default schema with their schema, and with
-   * their database too where DuckDB would not know them by that, as Object Explorer names them: see `objectNameParts`.
+   * Tables and views of one schema, by bare name, as after its name and a dot. After "main." the window's temporary ones
+   * come before those of its database, and hide those of the same name.
    */
-  currentObjects(rank: number): void {
-    const current = this.current
-    if (!current) return
-    this.objects(current, DEFAULT_SCHEMA, rank)
-    for (const object of current.objects) {
-      if (same(object.schema, DEFAULT_SCHEMA)) continue
-      const path = this.pathOf(current, object)
-      this.add({
-        label: path.join('.'),
-        kind: object.kind,
-        insertText: path.map((part) => this.quote(part)).join('.'),
-        bare: object.name,
-        detail: `${object.kind} in ${current.name}`,
-        rank
-      })
+  objects(database: CatalogDatabase, schema: string, rank: number): void {
+    const hides = database === this.current && same(schema, DEFAULT_SCHEMA)
+    if (hides) this.temporaryObjects(rank)
+    this.listed(database, schema, rank, hides ? (name) => this.temporaryOf(name) !== undefined : undefined)
+  }
+
+  /** The tables and views of one schema that are not `hidden`. */
+  private listed(database: CatalogDatabase, schema: string, rank: number, hidden?: (name: string) => boolean): void {
+    for (const { kind, name, schema: own } of database.objects) {
+      if (!same(own, schema) || hidden?.(name)) continue
+      this.add({ label: name, kind, insertText: this.quote(name), detail: `${kind} in ${database.name}.${own}`, rank, ...this.nearness(database, own) })
     }
   }
 
-  /** The parts of the name a table, view or macro of `database` is called by in a script in the current database. */
-  private pathOf(database: CatalogDatabase, { schema, name }: { schema: string; name: string }): string[] {
+  /** A table or view by a name of several parts, which is found by its own as well. */
+  private qualified(database: CatalogDatabase, object: CatalogObject, path: string[], rank: number): void {
+    this.add({
+      label: path.join('.'),
+      kind: object.kind,
+      insertText: path.map((part) => this.quote(part)).join('.'),
+      bare: object.name,
+      detail: `${object.kind} in ${database.name}`,
+      rank,
+      ...this.nearness(database, object.schema)
+    })
+  }
+
+  /** See `CompletionItem.near`, for what is in a schema of `database`. */
+  private nearness(database: CatalogDatabase, schema: string): { near?: 1 } {
+    return database === this.current && !same(schema, DEFAULT_SCHEMA) && same(schema, this.schema) ? { near: 1 } : {}
+  }
+
+  /**
+   * Every table and view a query in the window can name without another database: its temporary ones, and those of the
+   * current database, each with its schema, and with its database too, where DuckDB would not know it without, as
+   * Object Explorer names them: see `objectNameParts`.
+   */
+  currentObjects(rank: number): void {
+    this.temporaryObjects(rank)
+    const current = this.current
+    if (!current) return
+    const hidden = this.temporary.map((object) => object.name)
+    for (const inMain of [true, false]) {
+      for (const object of current.objects) {
+        if (same(object.schema, DEFAULT_SCHEMA) !== inMain) continue
+        const path = this.pathOf(current, object, hidden)
+        if (path.length > 1) this.qualified(current, object, path, rank)
+        else {
+          const detail = `${object.kind} in ${current.name}.${object.schema}`
+          this.add({ label: object.name, kind: object.kind, insertText: this.quote(object.name), detail, rank })
+        }
+      }
+    }
+  }
+
+  /**
+   * What "database." alone leads to: the tables, views and macros of its main schema. In the window's own database DuckDB
+   * looks in the current schema there, so where that is another, those of main are written with their schema.
+   */
+  inDatabase(database: CatalogDatabase, rank: number, macros: { asTable: boolean; called: boolean; rank: number } | null): void {
+    const add = (schema: string, before: string[]): void => {
+      if (before.length === 0) this.listed(database, schema, rank)
+      else {
+        for (const object of database.objects) {
+          if (same(object.schema, schema)) this.qualified(database, object, [...before, object.name], rank)
+        }
+      }
+      if (macros) this.macros(database, schema, macros.asTable, macros.called, macros.rank, before)
+    }
+    if (database !== this.current || same(this.schema, DEFAULT_SCHEMA)) return add(DEFAULT_SCHEMA, [])
+    add(this.schema, [])
+    add(DEFAULT_SCHEMA, [DEFAULT_SCHEMA])
+  }
+
+  /**
+   * The parts of the name a table, view or macro of `database` is called by in a script in the current database.
+   * `hidden` are the names of the temporary tables, for a table or a view.
+   */
+  private pathOf(database: CatalogDatabase, { schema, name }: { schema: string; name: string }, hidden?: string[]): string[] {
     if (database !== this.current) return [database.name, schema, name]
     const attached = this.context.catalog.map((each) => each.name)
-    return objectNameParts({ database: database.name, schema, name }, database.name, attached)
+    return objectNameParts({ database: database.name, schema, name }, database.name, attached, { schema: this.schema, temporary: hidden })
   }
 
   schemas(database: CatalogDatabase, rank: number): void {
@@ -962,12 +1045,17 @@ export class Suggestions {
 
   /**
    * The user's macros of one schema, by bare name, as after "schema." or "database.": table
-   * macros where a table goes, the others where a value does.
+   * macros where a table goes, the others where a value does. `before` is what is written in front of the name.
    */
-  macros(database: CatalogDatabase, schema: string, asTable: boolean, called: boolean, rank: number): void {
+  macros(database: CatalogDatabase, schema: string, asTable: boolean, called: boolean, rank: number, before: string[] = []): void {
     for (const macro of database.macros) {
       if (macro.table !== asTable || !same(macro.schema, schema)) continue
-      this.function(macro.name, this.quote(macro.name), called, macroDetail(macro, database), rank)
+      const path = [...before, macro.name]
+      const name = path.map((part) => this.quote(part)).join('.')
+      this.function(path.join('.'), name, called, macroDetail(macro, database), rank, {
+        ...(before.length > 0 ? { bare: macro.name } : {}),
+        ...this.nearness(database, schema)
+      })
     }
   }
 
@@ -975,9 +1063,8 @@ export class Suggestions {
    * Functions usable as a table (after FROM) or as a value. `called` says the
    * brackets are already there, as when the name of an existing call is retyped.
    * The user's macros come from the catalog, not the vocabulary, which holds only
-   * DuckDB's own. A bare macro name is sure to be found only in the main schema of
-   * the window's database. DuckDB also looks among the temporary macros and in the
-   * schema made current by USE, but which schema that is is not known here. So a
+   * DuckDB's own. A bare macro name is used only for the main schema of the window's
+   * database, while that is the window's current schema: see `objectNameParts`. So a
    * macro anywhere else is written with its schema, and one in another database, or
    * in a schema named as a database is, with its database and schema too. `rank` is for the macros, and `rankOf` gives that of a function of DuckDB's.
    */
@@ -988,7 +1075,7 @@ export class Suggestions {
         const path = this.pathOf(database, macro)
         const name = path.map((part) => this.quote(part)).join('.')
         const bare = path.length > 1 ? { bare: macro.name } : {}
-        this.function(path.join('.'), name, called, macroDetail(macro, database), rank, bare)
+        this.function(path.join('.'), name, called, macroDetail(macro, database), rank, { ...bare, ...this.nearness(database, macro.schema) })
       }
     }
     for (const fn of this.context.vocabulary.functions) {
@@ -1029,7 +1116,7 @@ export class Suggestions {
   /** Whether some table or view of an attached database has a column of this name. */
   isColumn(name: string): boolean {
     const wanted = foldName(name)
-    return this.context.catalog.some(({ objects }) =>
+    return [{ objects: this.temporary }, ...this.context.catalog].some(({ objects }) =>
       objects.some(({ columns }) => columns.some((column) => foldName(column.name) === wanted))
     )
   }
@@ -1964,10 +2051,9 @@ export function complete(sql: string, offset: number, context: CompletionContext
       const database = suggestions.database(qualifiers[0])
       if (database) {
         suggestions.schemas(database, 2)
-        if (!wantsDatabase) {
-          suggestions.objects(database, DEFAULT_SCHEMA, 1)
-          if (callable) suggestions.macros(database, DEFAULT_SCHEMA, wantsTable, called, 3)
-        }
+        if (!wantsDatabase) suggestions.inDatabase(database, 1, callable ? { asTable: wantsTable, called, rank: 3 } : null)
+      } else if (same(qualifiers[0], TEMPORARY) && !wantsDatabase) {
+        suggestions.temporaryObjects(1)
       }
     } else if (qualifiers.length === 2 && !wantsDatabase) {
       const database = suggestions.database(qualifiers[0])
@@ -2125,6 +2211,11 @@ export function givingWay(items: readonly CompletionItem[]): ReadonlySet<Complet
     }
   }
   return giving
+}
+
+/** What Monaco puts the suggestions in order by that match what is typed as well as each other: see `RANK`. */
+export function sortText({ rank, near, label }: CompletionItem): string {
+  return `${rank}${near ?? 2}${label.toLowerCase()}`
 }
 
 /** What there is to say of a suggestion besides its detail, as Markdown; undefined when there is nothing. */

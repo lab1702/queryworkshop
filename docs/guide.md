@@ -39,7 +39,9 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   USE, or it is running a query when the file is open. Of several files opened together, the window
   ends in the last one that opens
 - A database dropdown per query window, as in SSMS; `USE` in a script moves it too. A new query
-  window, and one for a script you open, starts in the database of the window you were in
+  window, and one for a script you open, starts in the database of the window you were in. After a
+  `USE` of a schema, as `USE shop.sales`, the status bar says `shop.sales`; a new query window, and
+  any window at the next launch, starts in the schema `main`
 - Right-click a database to reopen it read-only or read-write, or to detach it, which releases the
   file so other programs can open it. Query windows that are in a database you detach stay in it,
   and the status bar says how many there are: they run nothing until you open the file again, or
@@ -96,10 +98,12 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   tables when its first tables show starts closed; it is not closed or opened for you as tables are
   made or dropped
 - Drag a database, schema, table, view, column, index, sequence or macro into a query to write its
-  name there, in quotes where it needs them, and with its database where its schema has the name of
-  a database, which DuckDB would not know it by otherwise. Copy Name on the right-click menu, or
-  Ctrl+C on the row, copies it. A database file, also one that is not available, has Copy Full Path
-  and Open Containing Folder there too
+  name there, in quotes where it needs them, and with its schema and database where DuckDB would not
+  know it by its name alone in that query window: with its database where that is not the window's,
+  or where its schema has the name of a database, and `main.orders` for a table of `main` while the
+  window is in another schema. Copy Name on the right-click menu, or Ctrl+C on the row, copies it. A
+  database file, also one that is not available, has Copy Full Path and Open Containing Folder there
+  too
 - Right-click a table or view in Object Explorer: Select Top 1000 Rows and Summarize run in a new
   query window; Script as CREATE, SELECT or DROP, and for a table Script as INSERT, writes the
   statement there for you to read first. Script as CREATE has a table's indexes too, and what
@@ -115,7 +119,9 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   take, which it turns down before it looks at the macro's body: nothing the macro reads is opened.
   When DuckDB will not say, the script says so at the top
 - Temporary tables, views and macros work, but Object Explorer does not list them yet: they are
-  private to the tab that made them.
+  private to the tab that made them. Completion knows the tables and views there. A table of `main`
+  is dragged and copied with its database, as `shop.main.orders`, into a query window that has a
+  temporary table of the same name, as DuckDB takes `orders` and `main.orders` for that one
 
 ## Writing queries
 
@@ -149,6 +155,11 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   opens it there too. After `SELECT DISTINCT ON (...)` comes the first expression of the select
   list, so the list opens there as after `SELECT`. A table or view whose schema has the name of a
   database is suggested with its database, as Copy Name writes it
+- After `USE sales`, where DuckDB looks in the schema `sales` first, completion writes the tables,
+  views and macros of `main` with their schema as well, as `main.orders`, and lists those of
+  `sales` before them. The temporary tables and views of a query window, with their columns, are
+  suggested in that window alone, from the end of the run that made them, and come before the other
+  tables, as they do in DuckDB
 - Help with a function's arguments: beside its name in the list are its parameters, and once its
   bracket is open (typed, or written by Tab) a hint shows them with their types, the one you are at
   marked, what the function does and an example. Up and Down page through the ways to call it, where
