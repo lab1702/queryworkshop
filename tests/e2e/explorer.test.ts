@@ -397,7 +397,7 @@ describe('a page of the tree', () => {
 })
 
 describe('a row too long for the tree', () => {
-  it('has all of its text in its tooltip, and its colour at the far end, from where a key goes back to the names', async () => {
+  it('has all of its text in its tooltip, and its colour at the far end, from where the keyboard goes back to the names', async () => {
     const type = `STRUCT(${Array.from({ length: 30 }, (_, at) => `field_${at} INTEGER`).join(', ')})`
     await run(`create table wide(short integer, long ${type.replaceAll(', ', ',\n')});\ncomment on column wide.long is 'A comment'`)
     await row('main.wide').click()
@@ -416,7 +416,18 @@ describe('a row too long for the tree', () => {
       return { scrolled: box.scrollLeft > 0, right: line.right >= right - 1, same: element.contains(document.elementFromPoint(right - 4, line.top + 10)) }
     })
     expect(at).toEqual({ scrolled: true, right: true, same: true })
+    // Its name is out of sight now, so the tooltip has it, also where the pointer never left the row.
+    const [line, box] = [(await row('short').boundingBox())!, (await tree.boundingBox())!]
+    await page.mouse.move(box.x + 60, line.y + 10)
+    await expect.poll(() => row('short').getAttribute('title')).toBe('short (INTEGER, null)')
     await page.keyboard.press('ArrowUp')
+    await expect.poll(focused).toBe('main.wide')
+    expect(await tree.evaluate((element) => element.scrollLeft)).toBe(0)
+    // The same where the Tab key comes back to the tree.
+    await page.keyboard.press('Shift+Tab')
+    await expect.poll(focused).not.toBe('main.wide')
+    await tree.evaluate((element) => (element.scrollLeft = element.scrollWidth))
+    await page.keyboard.press('Tab')
     await expect.poll(focused).toBe('main.wide')
     expect(await tree.evaluate((element) => element.scrollLeft)).toBe(0)
     await run('drop table wide')
@@ -425,7 +436,7 @@ describe('a row too long for the tree', () => {
 })
 
 describe('a database that is opened again read-only', () => {
-  it('stays where it is in the tree and in the database box, and in sight', async () => {
+  it('stays where it is in the tree and in the database box', async () => {
     const path = (name: string): string => join(dataDir, `${name}.duckdb`).replaceAll('\\', '/')
     await run(`attach '${path('Alpha')}' as "Alpha"; attach '${path('zulu')}' as zulu`)
     await row('zulu').waitFor()

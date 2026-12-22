@@ -242,14 +242,21 @@ export function textIsSelected(): boolean {
 const nodeId = (...parts: string[]): string => JSON.stringify(parts)
 
 /**
- * Puts the keyboard on a row, with its name in sight. A row is as wide as the longest, so a tree that is scrolled to
- * the right shows a part of every row, and would stay where it is with nothing of a short one to be seen.
+ * Scrolls the tree back to the names when that of a row is out of sight to the left. A row is as wide as the longest, so
+ * a tree that is scrolled to the right shows a part of every row, and would stay where it is with nothing of a short one
+ * to be seen.
  */
-function goTo(row: HTMLElement | null | undefined): void {
-  row?.focus()
-  const tree = row?.closest('[role="tree"]')
-  const name = row?.querySelector('.tree-label')
+function showName(row: HTMLElement): void {
+  const tree = row.closest('[role="tree"]')
+  const name = row.querySelector('.tree-label')
   if (tree && name && name.getBoundingClientRect().left < tree.getBoundingClientRect().left) tree.scrollLeft = 0
+}
+
+/** Puts the keyboard on a row, with its name in sight. */
+function goTo(row: HTMLElement | null | undefined): void {
+  if (!row) return
+  row.focus()
+  showName(row)
 }
 
 /** Moves the keyboard from a row to the one the key leads to, when it leads anywhere. */
@@ -348,6 +355,13 @@ function TreeNode(props: NodeProps) {
     event.preventDefault()
   }
 
+  const setTooltip = ({ currentTarget: row }: ReactMouseEvent<HTMLDivElement>): void => {
+    const said = titleHasLabel ? (title ?? '') : tooltipOf(row, detail ? `${label} (${detail})` : label, title)
+    if (said === (row.getAttribute('title') ?? '')) return
+    if (said === '') row.removeAttribute('title')
+    else row.title = said
+  }
+
   const onContextMenu = (event: ReactMouseEvent<HTMLDivElement>): void => {
     if (!menu) return
     event.preventDefault()
@@ -376,12 +390,14 @@ function TreeNode(props: NodeProps) {
           lastClick.current = id
           if (expandable && togglesOnClick(event.detail, id, previous)) onToggle(id, !open)
         }}
-        onFocus={() => tabStop.move(id)}
-        onMouseEnter={({ currentTarget: row }) => {
-          const said = titleHasLabel ? (title ?? '') : tooltipOf(row, detail ? `${label} (${detail})` : label, title)
-          if (said === '') row.removeAttribute('title')
-          else row.title = said
+        onFocus={({ currentTarget: row }) => {
+          tabStop.move(id)
+          // Come to with the Tab key, that is. A click leaves the tree where it was scrolled to, as to read a long type.
+          if (row.matches(':focus-visible')) showName(row)
         }}
+        onMouseEnter={setTooltip}
+        // Also on the row it is on already: the tree may have been scrolled to the right under it, with the name now out of sight.
+        onMouseMove={setTooltip}
         onKeyDown={onKeyDown}
         onContextMenu={onContextMenu}
         // Edit > Copy arrives here rather than as a key press.
