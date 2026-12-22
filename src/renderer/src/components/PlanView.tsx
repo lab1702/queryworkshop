@@ -257,7 +257,7 @@ interface PlanProps {
   plan: NumberedPlan
   kept: KeptView
   habits: PlanHabits
-  onMenu(menu: MenuState): void
+  onMenu(menu: MenuState, plan: NumberedPlan): void
 }
 
 /** One plan: the operators as boxes, the result on the left, and what is known about the chosen one beside them. */
@@ -398,7 +398,7 @@ const Plan = memo(function Plan({ plan, kept, habits, onMenu }: PlanProps) {
       box.focus({ preventScroll: true })
     }
     const text = on.closest('.plan-details') && textIsSelected() ? window.getSelection()!.toString() : ''
-    onMenu({ x: event.clientX, y: event.clientY, items: menuItems(placed.node, text) })
+    onMenu({ x: event.clientX, y: event.clientY, items: menuItems(placed.node, text) }, plan)
   }
   // Tab stops once in a plan, at the chosen operator, and the arrow keys go between operators, so
   // a plan of many operators is not as many presses of Tab to get past.
@@ -406,7 +406,7 @@ const Plan = memo(function Plan({ plan, kept, habits, onMenu }: PlanProps) {
     if (asksForMenu(event)) {
       event.preventDefault()
       const box = (event.target as Element).getBoundingClientRect()
-      onMenu({ x: box.left, y: box.bottom, items: menuItems(chosen.node) })
+      onMenu({ x: box.left, y: box.bottom, items: menuItems(chosen.node) }, plan)
       return
     }
     const mod = event.ctrlKey || event.metaKey
@@ -568,31 +568,95 @@ interface Props {
   panel?: PanelProps
 }
 
+/** How the plans were left that others take the place of. */
+interface LeftView {
+  /** Those others. */
+  plans: NumberedPlan[]
+  /** The number of the query whose plan had the keyboard, also by its menu, and is not among them. */
+  held?: number
+  /** What was at the top: the number of the query, how much of its plan was above, and how far all was scrolled. */
+  top?: { number: number; above: number; scrolled: number }
+}
+
+/** How the plans in `body` are left, as far as `others` go on from it. */
+function leftView(body: HTMLElement | null, before: NumberedPlan[], menuOf: NumberedPlan | undefined, others: NumberedPlan[]): LeftView {
+  if (!body) return { plans: others }
+  const sections = [...body.children]
+  const active = document.activeElement
+  const held = menuOf && active?.closest('.context-menu') ? menuOf : active?.closest('.plan-node') && before[sections.indexOf(active.closest('.plan')!)]
+  const { top } = body.getBoundingClientRect()
+  const tops = sections.map((section) => section.getBoundingClientRect().top)
+  // Half a pixel to spare, as places on a zoomed page are not whole ones.
+  const index = tops.findLastIndex((each) => each <= top + 0.5)
+  return {
+    plans: others,
+    ...(held && !others.includes(held) ? { held: held.number } : {}),
+    ...(before[index] ? { top: { number: before[index].number, above: top - tops[index], scrolled: body.scrollTop } } : {})
+  }
+}
+
+/** Whether `inner` is all within what shows of `outer`, or with `part`, whether anything of it is. */
+function within(outer: Element, inner: Element, part = false): boolean {
+  const view = outer.getBoundingClientRect()
+  const { left, right, top, bottom } = inner.getBoundingClientRect()
+  if (part) return top < view.bottom && bottom > view.top
+  return left >= view.left && right <= view.right && top >= view.top && bottom <= view.bottom
+}
+
+/**
+ * Scrolls plans that took the place of others to where those were, and gives them the keyboard if those had it. It goes
+ * to the plan of the same query, or where the user had scrolled that out of view, to one that is in view: never to an
+ * operator that cannot be seen, and never by scrolling to another query.
+ */
+function takeOver(body: HTMLElement, { plans, held, top }: LeftView): void {
+  const sectionOf = (number: number): Element | undefined => body.children[plans.findIndex((plan) => plan.number === number)]
+  const atTop = top && sectionOf(top.number)
+  if (top) body.scrollTop = atTop ? body.scrollTop + atTop.getBoundingClientRect().top - body.getBoundingClientRect().top + top.above : top.scrolled
+  const active = document.activeElement
+  if (held === undefined || (active && active !== document.body && !body.contains(active))) return
+  const chosenIn = (section: Element | undefined): HTMLElement | null | undefined => section?.querySelector<HTMLElement>('.plan-node[tabindex="0"]')
+  let section = sectionOf(held) ?? body.children[0]
+  if (section && !within(body, section, true)) {
+    const seen = [...body.children].find((each) => {
+      const node = chosenIn(each)
+      return node && within(body, node) && within(node.closest('.plan-diagram')!, node)
+    })
+    section = seen ?? atTop ?? section
+  }
+  const node = chosenIn(section)
+  node?.focus({ preventScroll: true })
+  node?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+}
+
 /** The Execution Plan tab: one diagram per statement that has a plan. */
 export function PlanView({ tabId, plans, earlier = false, panel }: Props) {
   const habits = habitsOf(tabId)
-  const [menu, setMenu] = useState<MenuState | null>(null)
+  const [opened, setOpened] = useState<{ menu: MenuState; plan: NumberedPlan } | null>(null)
+  const openMenu = useCallback((menu: MenuState, plan: NumberedPlan) => setOpened({ menu, plan }), [setOpened])
+  // The menu goes with its plan, which it would otherwise copy while another is shown.
+  const menu = opened && plans.includes(opened.plan) ? opened.menu : null
   const body = useRef<HTMLDivElement>(null)
-  // The keyboard goes from an operator to the one chosen in the plan that takes the place of its own, and not to
-  // nothing. Which plan it is in is asked as the render begins, before that has gone.
-  const heldIn = useRef(-1)
-  const held = document.activeElement?.closest('.plan-node') ? document.activeElement.closest('.plan') : null
-  heldIn.current = held && body.current ? [...body.current.children].indexOf(held) : -1
+  // Asked as the render begins that brings other plans, before those that were there have gone.
+  const left = useRef<LeftView>({ plans })
+  if (left.current.plans !== plans) left.current = leftView(body.current, left.current.plans, opened?.plan, plans)
+  const [settled, setSettled] = useState(plans)
   useLayoutEffect(() => {
-    if (heldIn.current === -1 || document.activeElement !== document.body) return
-    const now = body.current!.children[heldIn.current] ?? body.current!.children[0]
-    now?.querySelector<HTMLElement>('.plan-node[tabindex="0"]')?.focus({ preventScroll: true })
+    setSettled(plans)
+    setOpened((now) => (now && plans.includes(now.plan) ? now : null))
+    takeOver(body.current!, left.current)
   }, [plans])
+  // Again once a plan that is made to fit as it opens has its size, and with it those below it their place.
+  useLayoutEffect(() => takeOver(body.current!, left.current), [settled])
   return (
     <>
       <div className={'plans-body' + (earlier ? ' is-earlier' : '')} data-testid="plans" aria-busy={earlier} ref={body} {...panel}>
         {plans.map((plan) => {
           const kept = viewOf(plan, habits)
-          return <Plan key={kept.key} plan={plan} kept={kept} habits={habits} onMenu={setMenu} />
+          return <Plan key={kept.key} plan={plan} kept={kept} habits={habits} onMenu={openMenu} />
         })}
       </div>
       {earlier && <div className="plans-earlier">Executing query… This is the plan from before.</div>}
-      {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
+      {menu && <ContextMenu menu={menu} onClose={() => setOpened(null)} />}
     </>
   )
 }
