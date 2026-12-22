@@ -323,6 +323,8 @@ describe('the mouse in the script', () => {
       ['total', true, "select coalesce(name, 'New York') from orgs where (id, Z)"]
     ] as const) {
       await put(sql)
+      // Once all of it is drawn: the word was somewhere else in what the last round left.
+      await pointAt(sql)
       const { x, y } = await pointAt(word, end)
       // Just inside the word, where the bracket is nearer than its next letter.
       await page.mouse.dblclick(end ? x - 1 : x + 1, y)

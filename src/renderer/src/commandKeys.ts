@@ -37,9 +37,9 @@ export function commandForKey(event: KeyboardEvent, mac: boolean): AppCommand | 
     if (letterOf(event) === 's') return 'saveFileAs'
     if (letterOf(event) === 't') return 'reopenQuery'
   }
-  // The keys the Edit and View menus show for Find, Replace, Go to Line, Toggle Line Comment, Make Uppercase,
-  // Make Lowercase and Tab Moves Focus, from a grid, a tree, a tab or a splitter as from the menu. In the editor, its find box and Go to Line among
-  // them, it has these keys itself and they are left to it, or they would be done twice.
+  // The keys the Edit and View menus show for Find, Replace, Go to Line, Toggle Line Comment, Make Uppercase, Make
+  // Lowercase and Tab Moves Focus, from a grid, a tree, a tab or a splitter as from the menu. In the editor, its find
+  // box and Go to Line among them, it has these keys itself and they are left to it, or they would be done twice.
   const forEditor = editorKey(event, mac)
   if (forEditor && forEditor !== 'undo' && forEditor !== 'redo' && !inEditor(event.target)) return forEditor
   return null

@@ -168,7 +168,7 @@ export const RESULT_FILTERS: { name: string; extensions: string[] }[] = [
 
 /**
  * Whether a link the page asks to open is a web page, for the browser to show.
- * Monaco opens http and https links on Ctrl+click; any other kind of address,
+ * Monaco opens http and https links on Alt+click; any other kind of address,
  * such as `file:` or the name of a program, is not passed on.
  */
 export function isWebAddress(url: string): boolean {

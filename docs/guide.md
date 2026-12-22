@@ -159,10 +159,11 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - Brackets and quotes are closed as you open them, but not inside a string, a comment or a name in
   quotes, where they are characters like any other
 - Drag with Alt held (Option on macOS) to select a column block, as in SSMS. Ctrl+click (Cmd+click on
-  macOS) adds a cursor, and Alt+click on a web address in a script opens it in the browser. A
-  double-click selects the word under the mouse
-- Ctrl+Shift+U and Ctrl+Shift+L, or Make Uppercase and Make Lowercase in the Edit menu, change the
-  selection, or the word at the cursor when nothing is selected
+  macOS) adds a cursor, and Alt+click (Option+click on macOS) on a web address in a script opens it in
+  the browser. A double-click selects the word under the mouse
+- Ctrl+Shift+U and Ctrl+Shift+L (Cmd+Shift+U and Cmd+Shift+L on macOS), or Make Uppercase and Make
+  Lowercase in the Edit menu, change the case of the selection, or of the word at the cursor when
+  nothing is selected
 - Format SQL (Shift+Alt+F, or Ctrl+K Ctrl+D) with DuckDB's own formatter, the one the DuckDB CLI
   ships with; formats the whole lines the selection is on if there is one, keeps `GO` lines, and
   leaves SQL that does not parse alone. A column block, or selections on lines next to each other,
