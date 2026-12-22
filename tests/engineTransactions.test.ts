@@ -99,9 +99,9 @@ describe('which query windows are inside a transaction, as a page that has just 
     const running = run('begin; select count(*) from range(400000000) t(i) where i % 7 = 3', 'busy')
     let answered: string[] | undefined
     const asked = session.tabsInTransaction(before).then((tabIds) => (answered = tabIds))
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    // Whichever is first, however slow the machine.
+    await Promise.race([asked, running])
     expect(answered).toEqual(['kept'])
-    await asked
     // The engine asks as the run ends, and says so with its end.
     expect(end(await running).status).toBe('ok')
     expect(await session.openTransaction('busy')).toBe(true)
