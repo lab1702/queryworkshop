@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
-import { complete } from '../src/shared/completion'
+import { complete, sortText } from '../src/shared/completion'
 import type { CompletionContext, CompletionItem } from '../src/shared/completion'
 
 let session: EngineSession
@@ -49,7 +49,7 @@ const labels = (sql: string, kind?: CompletionItem['kind'], overrides?: Partial<
 
 /** Labels in the order the editor would show them. */
 const ranked = (sql: string): string[] =>
-  [...at(sql).items].sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label)).map((item) => item.label)
+  [...at(sql).items].sort((a, b) => (sortText(a) < sortText(b) ? -1 : 1)).map((item) => item.label)
 
 describe('the engine vocabulary', () => {
   it('lists keywords and functions by kind', () => {
@@ -106,8 +106,9 @@ describe('where a table is expected', () => {
     expect(labels('select * from |', 'table', { database: 'ARCHIVE' })).toEqual(['old_orders', 'y2020.totals'])
   })
 
-  it('suggests only databases after USE', () => {
-    expect(labels('use |')).toEqual(['memory', 'archive', 'my db'])
+  it('suggests only databases after USE, and then the schemas of the one the window is in', () => {
+    expect(labels('use |')).toEqual(['memory', 'archive', 'my db', 'staging'])
+    expect(labels('use |', undefined, { database: 'archive' })).toEqual(['memory', 'archive', 'my db', 'y2020'])
   })
 
   it('quotes names that need it', () => {
@@ -203,7 +204,7 @@ describe('after a dot', () => {
 describe('in an expression', () => {
   it('puts the columns of the tables in the query first, then aliases, tables, functions, keywords', () => {
     const order = ranked('select | from orders o join customers c on c.id = o.customer_id')
-    expect(order.slice(0, 7)).toEqual(['customer_id', 'id', 'name', 'order date', 'select', 'total', 'c'])
+    expect(order.slice(0, 7)).toEqual(['customer_id', 'c.id', 'o.id', 'name', 'order date', 'select', 'total'])
     expect(order.indexOf('o')).toBeLessThan(order.indexOf('orders'))
     expect(order.indexOf('orders')).toBeLessThan(order.indexOf('lower'))
     expect(order.indexOf('lower')).toBeLessThan(order.indexOf('WHERE'))
@@ -247,8 +248,8 @@ describe('in an expression', () => {
   it('suggests the columns of the table an INSERT fills', () => {
     const columns = ['id', 'customer_id', 'total', 'order date']
     expect(labels('insert into orders (|', 'column')).toEqual(columns)
-    expect(labels('insert into orders (id, cu|', 'column')).toEqual(columns)
-    expect(labels('insert into orders(id, |) values (1, 2)', 'column')).toEqual(columns)
+    expect(labels('insert into orders (id, cu|', 'column')).toEqual(columns.slice(1))
+    expect(labels('insert into orders(id, |) values (1, 2)', 'column')).toEqual(columns.slice(1))
     expect(labels('insert into staging.raw_orders (|', 'column')).toEqual(['line', 'loaded_at'])
     expect(labels('insert into orders (id) select | from customers', 'column')).toEqual(
       expect.arrayContaining(['total', 'name'])
@@ -386,7 +387,7 @@ describe('in an expression', () => {
 })
 
 describe('where names are not wanted', () => {
-  it('suggests nothing inside strings, comments and quoted names', () => {
+  it('suggests nothing inside strings and comments', () => {
     for (const sql of [
       "select 'from |' from orders",
       "select 'unterminated |",
@@ -394,7 +395,6 @@ describe('where names are not wanted', () => {
       'select 1 -- from |\nfrom orders',
       'select /* from | */ 1',
       'select /* never closed |',
-      'select "from |" from orders',
       'select $$ from | $$',
       "select e'it\\'s |' from orders"
     ]) {

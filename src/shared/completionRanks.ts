@@ -143,13 +143,16 @@ const UNFINISHED_WORDS = words(
 /** The functions people write most, of all the kinds. */
 const COMMON_FUNCTIONS = words(
   'count sum avg min max median mode stddev quantile_cont first last any_value arg_min arg_max list array_agg string_agg ' +
-    'row_number rank dense_rank lag lead first_value last_value ntile coalesce nullif ifnull greatest least if abs round ' +
+    'row_number rank dense_rank lag lead first_value last_value ntile coalesce cast try_cast nullif ifnull greatest least if abs round ' +
     'floor ceil sqrt power random length lower upper trim ltrim rtrim lpad rpad left right substring replace concat ' +
     'concat_ws contains starts_with ends_with split_part string_split regexp_matches regexp_replace regexp_extract ' +
     'format printf now today date_trunc date_part date_diff date_add strftime strptime year month week day hour ' +
-    'unnest len json_extract json_extract_string current_date ' +
+    'extract unnest len json_extract json_extract_string current_date ' +
     'current_time current_timestamp'
 )
+
+/** Of those, the ones written most of all, which come before the others: "su" is SUM more often than SUBSTRING. */
+export const AGGREGATES = words('count sum avg min max')
 
 /**
  * What SQL has for the time now, which is written without brackets. DuckDB lists only the first of them, as a function,

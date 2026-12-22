@@ -119,7 +119,7 @@ describe('completion', () => {
     await expect.poll(editorText).toMatch(/^select upper\(full/)
   })
 
-  it('stays quiet inside a string, a comment and a quoted name, even after a dot', async () => {
+  it('stays quiet inside a string, a comment and a name in quotes that nothing has, even after a dot', async () => {
     // A dot always asks for suggestions: outside a string it lists the table's columns.
     await type('select people.')
     expect(await suggestions()).toContain('full_name')
@@ -133,6 +133,25 @@ describe('completion', () => {
       await rows.or(widget().getByText('No suggestions.')).first().waitFor()
       expect(await rows.count(), sql).toBe(0)
     }
+  })
+
+  it('lists the names that fit from the first quote of one, and puts the whole name in the quotes', async () => {
+    await type('select  from people')
+    for (let i = 0; i < 12; i++) await page.keyboard.press('ArrowLeft')
+    // The editor adds the second quote.
+    await page.keyboard.type('"')
+    expect((await suggestions()).slice(0, 3)).toEqual(['birth date', 'full_name', 'id'])
+    await page.keyboard.type('bi')
+    await expect.poll(async () => (await suggestions())[0]).toBe('birth date')
+    await page.keyboard.press('Tab')
+    await expect.poll(editorText).toBe('select "birth date" from people')
+  })
+
+  it('writes a column of two tables with the one it is of', async () => {
+    await type('select * from people p join places q on p.id = q.id where i')
+    await expect.poll(async () => (await suggestions()).slice(0, 2)).toEqual(['p.id', 'q.id'])
+    await page.keyboard.press('Tab')
+    await expect.poll(editorText).toBe('select * from people p join places q on p.id = q.id where p.id')
   })
 
   it('ranks a column above functions and keywords whatever case is typed', async () => {

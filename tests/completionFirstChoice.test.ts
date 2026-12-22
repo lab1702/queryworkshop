@@ -3,15 +3,9 @@
  * own scorer is asked here, and then by the order completion gives.
  */
 import { describe, expect, it } from 'vitest'
-import { filterText, complete, describeItem, givingWay, offeredUnasked } from '../src/shared/completion'
-import type { CompletionItem } from '../src/shared/completion'
+import { complete, describeItem, filterText } from '../src/shared/completion'
 import { completionOver } from './helpers/completionOver'
-
-type Scorer = (word: string, low: string, at: number, text: string, textLow: string, from: number, options: object) => [number] | undefined
-const { fuzzyScoreGracefulAggressive: score, FuzzyScoreOptions } = (await import('monaco-editor/base/common/filters.js' as string)) as {
-  fuzzyScoreGracefulAggressive: Scorer
-  FuzzyScoreOptions: { default: object }
-}
+import { score, shownItems } from './helpers/firstChoice'
 
 const { at, labels, opened } = completionOver(`
   create table customers(customer_id integer, first_name varchar, city varchar);
@@ -31,24 +25,7 @@ const { at, labels, opened } = completionOver(`
 `)
 
 /** The labels of the list that opens by itself at the end of what is typed, top first. */
-function shown(sql: string, asked = false): string[] {
-  const text = sql.replace('|', '')
-  const offset = sql.includes('|') ? sql.indexOf('|') : text.length
-  const result = complete(text, offset, opened().context)
-  const typed = text.slice(result.from, offset)
-  const items = asked ? result.items : offeredUnasked(result, typed)
-  const giving = givingWay(items)
-  const matched = (item: CompletionItem): number => {
-    if (typed === '') return 0
-    const text = filterText(item, typed, giving).toLowerCase()
-    return score(typed, typed.toLowerCase(), 0, text, text, 0, FuzzyScoreOptions.default)?.[0] ?? -Infinity
-  }
-  return items
-    .map((item) => ({ label: item.label, matched: matched(item), order: `${item.rank}${item.label.toLowerCase()}` }))
-    .filter((each) => each.matched !== -Infinity)
-    .sort((a, b) => b.matched - a.matched || (a.order < b.order ? -1 : 1))
-    .map(({ label }) => label.toLowerCase())
-}
+const shown = (sql: string, asked = false): string[] => shownItems(sql, opened().context, asked).map(({ label }) => label.toLowerCase())
 const first = (sql: string): string | undefined => shown(sql)[0]
 
 describe('a type', () => {
@@ -92,8 +69,8 @@ describe('a table outside the main schema', () => {
   it('stays in the list as the schema is typed on, though its own name starts with the same letter', () => {
     const stores = at('select * from s|').find(({ label }) => label === 'sales.stores')!
     const text = filterText(stores, 's')
-    expect(score('sales', 'sales', 0, text, text, 0, FuzzyScoreOptions.default)).toBeDefined()
-    expect(score('store', 'store', 0, text, text, 0, FuzzyScoreOptions.default)).toBeDefined()
+    expect(score('sales', text)).toBeDefined()
+    expect(score('store', text)).toBeDefined()
   })
 
   it('has macros beside it that are found by their own names too', () => {

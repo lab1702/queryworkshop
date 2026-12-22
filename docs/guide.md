@@ -154,6 +154,16 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   opens it there too. After `SELECT DISTINCT ON (...)` comes the first expression of the select
   list, so the list opens there as after `SELECT`. A table or view whose schema has the name of a
   database is suggested with its database, as Copy Name writes it
+- A column that more than one table of the query has is listed once for each, as `o.customer_id` and
+  `c.customer_id`, since DuckDB would not know which one the name alone means. After a join with
+  `USING` or a `NATURAL` one it is a single column again. In the columns `INSERT INTO t (` lists, and
+  before the `=` in `UPDATE t SET`, only the columns of `t` that are not named yet are offered
+- Type `"` for a name that needs quotes, and the columns, tables, schemas and databases whose names
+  fit are listed. Tab puts the whole name in the quotes. A dot after a struct column lists its fields,
+  and one after such a field the fields in that
+- The options of `COPY`, and those of `read_csv`, `read_parquet` and the like after the file, are
+  listed in the brackets, less those already given: `he` and Tab gives `header = `. After `USE` come
+  the databases and the schemas of the one the window is in
 - After `USE sales`, where DuckDB looks in the schema `sales` first, completion writes the tables,
   views and macros of `main` with their schema as well, as `main.orders`, and lists those of
   `sales` before them. The temporary tables and views of a query window, with their columns, are

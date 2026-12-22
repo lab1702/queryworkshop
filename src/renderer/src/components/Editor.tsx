@@ -734,6 +734,8 @@ export function Editor(props: Props) {
       multiCursorModifier: 'ctrlCmd',
       // Suggestions come from the catalog, not from words that happen to be in the script.
       wordBasedSuggestions: 'off',
+      // Monaco counts a name in double quotes as a string. In one in single quotes there is nothing to suggest.
+      quickSuggestions: { other: true, comments: false, strings: true },
       // Tab takes a suggestion, and Enter starts a new line: a short alias at the end of a line
       // ("FROM orders ord") would otherwise turn into whatever matched it. Only once the user has
       // gone to a suggestion with the arrow keys does Enter take it: see suggestionKeys.
@@ -799,13 +801,15 @@ export function Editor(props: Props) {
     })
     suggestingRef.current = suggesting
     const completion = monaco.languages.registerCompletionItemProvider('sql', {
-      triggerCharacters: ['.'],
-      provideCompletionItems(model, position) {
+      triggerCharacters: ['.', '"'],
+      provideCompletionItems(model, position, { triggerCharacter }) {
         // Only the window being typed in has a current database to go by.
         if (model !== editor.getModel()) return { suggestions: [] }
         const text = model.getValue()
         const offset = model.getOffsetAt(position)
         const result = complete(text, offset, completionRef.current)
+        // The second quote ends a name, which is no reason for a list.
+        if (triggerCharacter === '"' && !result.quoted) return { suggestions: [] }
         // Monaco ranks a match in the same letter case above one in another, ahead
         // of the order asked for here. Matching in the case being typed keeps
         // "Name" the column above "nan" the function when "na" is typed.
