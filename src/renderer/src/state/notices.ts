@@ -11,6 +11,13 @@ export const STORAGE_FULL: Notice = {
   error: true
 }
 
+/** What is said when text could not be put on the clipboard. */
+export const notCopiedNotice = (why: string): Notice => ({
+  text: `Nothing was copied: ${why}. The clipboard is as it was. Try again.`,
+  error: true,
+  notCopied: true
+})
+
 /**
  * What is said in place of an estimated plan where the query window is inside a transaction, which a statement that
  * cannot be planned would make DuckDB abort. `failed` says that it has been aborted already.

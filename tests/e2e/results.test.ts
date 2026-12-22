@@ -84,12 +84,21 @@ beforeAll(async () => {
     env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
   })
   await app.evaluate(({ clipboard }) => {
-    const state = globalThis as { copiedText?: string; copies?: number; realWriteText?: (text: string) => void }
+    const state = globalThis as {
+      copiedText?: string
+      copies?: number
+      realWriteText?: (text: string) => void
+      realReadText?: () => Promise<string>
+    }
     // Kept for the one test that touches the real clipboard, to put back what was on it.
-    const realWriteText = clipboard.writeText
-    state.realWriteText = (text) => void realWriteText.call(clipboard, text)
+    const { writeText, readText } = clipboard
+    state.realWriteText = (text) => void writeText.call(clipboard, text)
+    state.realReadText = () => readText.call(clipboard)
+    // Read back by the app on Windows, to see that it got there. Kept apart, as a test takes the other away once it has seen it.
+    let last = ''
+    clipboard.readText = async () => last
     clipboard.writeText = ((text: string) => {
-      state.copiedText = text
+      state.copiedText = last = text
       state.copies = (state.copies ?? 0) + 1
     }) as typeof clipboard.writeText
   })
@@ -463,7 +472,9 @@ describe('copying from the grid', () => {
   it('still copies text from the editor the usual way', async () => {
     await page.locator('.monaco-editor').first().click()
     // The editor uses the real clipboard, so what was on it is put back afterwards.
-    const before = await app.evaluate(({ clipboard }) => clipboard.readText())
+    const onClipboard = (): Promise<string> =>
+      app.evaluate(() => (globalThis as unknown as { realReadText(): Promise<string> }).realReadText())
+    const before = await onClipboard()
     const copies = await copyCount()
     // Text that cannot already be on the clipboard, so that finding it there shows the editor copied it.
     const text = `select ${Date.now()} as copied_from_the_editor`
@@ -472,7 +483,7 @@ describe('copying from the grid', () => {
       await page.keyboard.insertText(text)
       await page.keyboard.press('ControlOrMeta+A')
       await page.keyboard.press('ControlOrMeta+C')
-      await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toBe(text)
+      await expect.poll(onClipboard).toBe(text)
       // Nothing may have come through the grid's path. A copy from the grid after it is
       // the only one counted, which shows that the editor's went another way.
       await cell(2, 1).click()
@@ -519,6 +530,27 @@ describe('a grid with nothing selected', () => {
     await expectCopied(`id\tname${eol}2\tbob`)
     await menu(page.locator('.grid-corner'), 'Copy')
     await expectCopied('2\tbob')
+  })
+})
+
+describe('a copy that fails', () => {
+  it('is said in the status bar, until one gets through', async () => {
+    await run("select 'ann' as name")
+    // The clipboard refuses, as where the system does; what was there is put back below.
+    await app.evaluate(({ clipboard }) => {
+      const state = globalThis as unknown as { workingWriteText: typeof clipboard.writeText }
+      state.workingWriteText = clipboard.writeText
+      clipboard.writeText = () => Promise.reject(new Error('it is held'))
+    })
+    await cell(0, 0).click()
+    await page.keyboard.press('ControlOrMeta+C')
+    await status('Nothing was copied: it is held. The clipboard is as it was. Try again.')
+    await app.evaluate(({ clipboard }) => {
+      clipboard.writeText = (globalThis as unknown as { workingWriteText: typeof clipboard.writeText }).workingWriteText
+    })
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied('ann')
+    await status('Query executed successfully.')
   })
 })
 

@@ -313,7 +313,8 @@ differences met first:
   number, or the corner for everything. Drag along the headers or the row numbers for several
   columns or rows. Ctrl+C copies, Ctrl+Shift+C copies with the column names; both are on the
   right-click menu too. Right-clicking a column header selects that column, unless it is in the
-  selection already. With nothing selected nothing is copied, and the status bar says so. A NUL
+  selection already. With nothing selected nothing is copied, and the status bar says so, as it does
+  when another program keeps the clipboard to itself. A NUL
   character is copied as `␀`, since on Windows a paste would stop at it. Edit > Select All selects
   all of what has the keyboard: the cells of a grid, the script in the editor, the messages, the
   value in the value viewer

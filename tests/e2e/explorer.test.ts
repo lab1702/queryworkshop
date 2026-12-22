@@ -59,6 +59,8 @@ async function launch(): Promise<void> {
     clipboard.writeText = ((text: string) => {
       ;(globalThis as { copiedText?: string }).copiedText = text
     }) as typeof clipboard.writeText
+    // Read back by the app on Windows, to see that it got there.
+    clipboard.readText = async () => (globalThis as { copiedText?: string }).copiedText ?? ''
   })
   page = await app.firstWindow()
   await page.locator('.monaco-editor').first().waitFor()

@@ -213,6 +213,8 @@ export interface Notice {
    * it is not a problem, but stays until the next action as one does, and not only for a moment.
    */
   stays?: true
+  /** Set for the problem that text could not be put on the clipboard, which is taken back once text can. */
+  notCopied?: true
   /**
    * Set for news found as the app gets the keyboard back, of scripts other programs changed meanwhile. The action that
    * brought the user back, a click on a tab or on Execute, likely comes just after it, before it could be read: that
