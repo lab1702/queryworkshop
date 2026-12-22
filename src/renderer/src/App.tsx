@@ -35,6 +35,7 @@ import { Toolbar, databaseChoices, runButtons } from './toolbar'
 import { useFileDrop } from './useFileDrop'
 import { usePaneSizes } from './usePaneSizes'
 import { windowClosing } from './windowClosing'
+import { useWindowTitle } from './windowTitle'
 
 /**
  * The page: its state, what does its work, and what is drawn. The work is done in modules of its own, which
@@ -126,6 +127,7 @@ export function App() {
   })
 
   const activeTab = state.tabs.find((tab) => tab.id === state.activeId) ?? state.tabs[0]
+  useWindowTitle(state.tabs, activeTab)
   // Also while a result is being saved as Parquet: the engine is running its query again.
   const running = activeTab.status === 'running' || activeTab.exporting !== null
 
