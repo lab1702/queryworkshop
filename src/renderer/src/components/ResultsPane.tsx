@@ -128,7 +128,21 @@ export function stackedHeights(results: Pick<ResultSet, 'rowCount' | 'truncated'
  */
 export function cutOffNote(result: Pick<ResultSet, 'rowCount' | 'source'>): string {
   const rows = `Cut off at the row limit: only the first ${result.rowCount.toLocaleString('en-US')} rows are here.`
-  return result.source && !result.source.changes ? `${rows} To save all of them, use Save Results As with a name that ends in .parquet, which runs the query again.` : rows
+  if (!result.source || result.source.changes) return rows
+  return (
+    `${rows} To save all of them, use Save Results As with a name that ends in .parquet, which runs the query again, ` +
+    "or for a CSV file run COPY (your query) TO 'folder/file.csv'."
+  )
+}
+
+/** What is said in the place of the grids while there are none. */
+export function noResultsText({ status, planOnly }: Pick<QueryTab, 'status' | 'planOnly'>): string {
+  if (status === 'running') return planOnly ? 'Estimating plan…' : 'Executing query…'
+  // An estimated plan executes nothing, so the query is still to be executed.
+  if (status === 'idle' || planOnly) return 'Press F5 to execute the query.'
+  if (status === 'error') return 'The query completed with errors. See Messages.'
+  if (status === 'cancelled') return 'The query was cancelled. See Messages.'
+  return 'The query was executed and gave no result to show. See Messages.'
 }
 
 /** What a screen reader calls a grid. */
@@ -436,9 +450,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
         <div key="results" className={'results-body' + (single ? ' is-single' : '')} ref={bodyRef} onKeyDown={onGridKey} {...panel}>
           {tab.results.length === 0 && tab.status === 'idle' && onOpen && <Beginning onOpen={onOpen} />}
           {tab.results.length === 0 && !(tab.status === 'idle' && onOpen) && (
-            <div className="results-empty">
-              {tab.status === 'running' ? 'Executing query…' : 'Press F5 to execute the query.'}
-            </div>
+            <div className="results-empty">{noResultsText(tab)}</div>
           )}
           {tab.results.map((result, index) => (
             <div

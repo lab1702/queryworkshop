@@ -1,5 +1,9 @@
 /** A result cut off at the row limit says so where its rows are looked at, not only in Messages. */
 /// <reference path="../src/renderer/src/env.d.ts" />
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DuckDBInstance } from '@duckdb/node-api'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -39,6 +43,26 @@ describe('a result that was cut off', () => {
     const drawn = pane(tabWith(result('a', 5, false), result('b', 200_000, true)))
     expect(drawn.match(/result-cut-off/g)).toHaveLength(1)
     expect(drawn).toContain('only the first 200,000 rows are here')
+  })
+
+  it('names a statement that writes all of the rows as CSV, which DuckDB takes as it is written', async () => {
+    const copy = /COPY \(your query\) TO 'folder\/file\.csv'/.exec(cutOffNote(result('a', 200_000, true)))![0]
+    const folder = mkdtempSync(join(tmpdir(), 'queryworkshop-copy-'))
+    const database = await DuckDBInstance.create(':memory:')
+    const connection = await database.connect()
+    try {
+      const file = join(folder, 'file.csv')
+      for (const query of ['select range as i from range(3)', 'from range(3) t(i)', 'with a as (from range(3) t(i)) from a']) {
+        await connection.run(copy.replace('your query', query).replace('folder/file.csv', () => file.replaceAll("'", "''")))
+        expect(readFileSync(file, 'utf8').split(/\r?\n/)).toEqual(['i', '0', '1', '2', ''])
+      }
+    } finally {
+      connection.closeSync()
+      database.closeSync()
+      rmSync(folder, { recursive: true, force: true, maxRetries: 5 })
+    }
+    expect(cutOffNote({ rowCount: 200_000 })).not.toContain('COPY')
+    expect(cutOffNote({ rowCount: 200_000, source: { sql: '', changes: true } as ResultSet['source'] })).not.toContain('COPY')
   })
 
   it('names Parquet as the way to all of the rows only where the query can be run again', () => {

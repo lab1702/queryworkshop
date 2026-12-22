@@ -103,7 +103,8 @@ databases, and has `~` for your home folder.
 - Query Workshop does not update itself or say when there is a new version. Help > Downloads and
   Release Notes opens the page to look on
 - There are no installers for Intel Macs, or for Windows and Linux on ARM
-- The grid holds at most 200,000 rows of a result; Save Results As Parquet saves all of them
+- The grid holds at most 200,000 rows of a result. Save Results As Parquet saves all of them, and
+  `COPY (your query) TO 'folder/file.csv'` writes all of them as CSV
 - Object Explorer does not list temporary tables, views and macros
 - Format SQL upper-cases unquoted names that are also keywords, such as `first` or `key`
 

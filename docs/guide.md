@@ -321,6 +321,13 @@ differences met first:
 ## Saving results
 
 - Save Results As (right-click a grid, or the File menu) writes the grid to CSV, tab-separated text
+- To save all the rows of such a result, use Save Results As with a name that ends in `.parquet`.
+  For a CSV file of all of them, run `COPY (your query) TO 'folder/file.csv'`, with the query
+  without its semicolon. Give the whole path: a relative one starts from your home folder, and a
+  file that is there already is written over without a question. Such a file does not start with the
+  mark that tells Excel it is UTF-8, so Excel may show accented and other letters wrong when you
+  double-click it: open it there with Data > From Text/CSV and choose UTF-8. An Excel sheet holds
+  1,048,576 rows at most
   or JSON, going by the file name you give: `.json` is one array of objects, `.jsonl` or `.ndjson`
   one object per line, `.tsv`, `.tab` or `.txt` tab-separated, and any other name CSV.
 - Of several results the one whose grid you used last is saved, or the first. The title of the dialog
