@@ -181,6 +181,53 @@ describe('text in the light and the dark theme', () => {
     })
   })
 
+  it('has an edge that can be seen round what is typed or chosen in, and round Actual Plan while it is on', async () => {
+    const plan = page.getByRole('button', { name: 'Actual Plan' })
+    await plan.click()
+    await expect.poll(() => plan.getAttribute('aria-pressed')).toBe('true')
+    await inBothThemes(async (theme) => {
+      const boxes = { database: page.getByLabel('Current database'), filter: page.getByLabel('Filter objects'), plan }
+      for (const [name, box] of Object.entries(boxes)) {
+        const { border, background } = await painted(box)
+        const around = (await painted(box.locator('xpath=..'))).background
+        const edge = border.replace(/^\S+ /, '')
+        expect(contrast(edge, background), `${theme} ${name}, inside`).toBeGreaterThanOrEqual(3)
+        expect(contrast(edge, around), `${theme} ${name}, outside`).toBeGreaterThanOrEqual(3)
+      }
+      // Under the pointer it is still told from the buttons that are off.
+      const { border } = await painted(plan)
+      await page.locator('.status-bar').hover()
+      expect((await painted(plan)).border).toBe(border)
+      await plan.hover()
+    })
+    await plan.click()
+    await expect.poll(() => plan.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('has buttons of its own in a dialog, with the focus ring that all else has', async () => {
+    await cell(0, 1).dblclick()
+    const viewer = page.locator('dialog.value-viewer')
+    await viewer.waitFor()
+    // The keys are what a focus ring is for.
+    await page.keyboard.press('Tab')
+    const [copy, close] = ['Copy', 'Close'].map((name) => viewer.getByRole('button', { name }))
+    await inBothThemes(async (theme) => {
+      const colours = await resolved('var(--accent)', 'var(--surface)', 'var(--control-border)', 'var(--text)')
+      await close.focus()
+      expect(await painted(copy), theme).toEqual({
+        text: colours['var(--text)'],
+        background: colours['var(--surface)'],
+        border: `1px ${colours['var(--control-border)']}`,
+        outline: 'none'
+      })
+      expect((await painted(close)).outline, theme).toBe(`2px ${colours['var(--accent)']}`)
+    })
+    await page.keyboard.press('Escape')
+    await viewer.waitFor({ state: 'detached' })
+    // The grid has the keyboard again, and would have its frame.
+    await page.locator('.monaco-editor').first().click()
+  })
+
   it('has another colour in each theme for all that the app draws but the icons of Object Explorer', async () => {
     const { names, literal } = await page.evaluate(() => {
       // Not the sheets the editor makes as it runs.

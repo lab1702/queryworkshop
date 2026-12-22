@@ -30,7 +30,8 @@ export function runButtons(tab: QueryTab, waiting: boolean): { run: boolean; can
 
 /**
  * The buttons above the query windows, and the box that says which database the active one is in. `ref` is for
- * the page to tell whether a control that has just been disabled had the keyboard.
+ * the page to tell whether a control that has just been disabled had the keyboard. In a narrow window the buttons
+ * are icons alone: the stylesheet hides their labels (`tool-label`), which name them all the same.
  */
 export function Toolbar({ ref, database, running, buttons, actualPlan, onCommand, onDatabase }: {
   ref: Ref<HTMLDivElement>
@@ -71,7 +72,7 @@ export function Toolbar({ ref, database, running, buttons, actualPlan, onCommand
         title={`New Query (${isMac() ? '⌘' : 'Ctrl+'}N)`}
       >
         <span className="tool-glyph glyph-new" aria-hidden="true" />
-        New Query
+        <span className="tool-label is-plain">New Query</span>
       </button>
       <span className="toolbar-separator" />
       <select
@@ -99,7 +100,7 @@ export function Toolbar({ ref, database, running, buttons, actualPlan, onCommand
         title="Execute (F5)"
       >
         <span className="tool-glyph glyph-run" aria-hidden="true" />
-        Execute
+        <span className="tool-label is-execute">Execute</span>
       </button>
       <button
         className="tool-button"
@@ -118,7 +119,7 @@ export function Toolbar({ ref, database, running, buttons, actualPlan, onCommand
         title={`Display Estimated Execution Plan (${isMac() ? '⌘' : 'Ctrl+'}L). The statements are not executed.`}
       >
         <span className="tool-glyph glyph-plan" aria-hidden="true" />
-        Estimated Plan
+        <span className="tool-label is-plan">Estimated Plan</span>
       </button>
       <button
         className={'tool-button' + (actualPlan ? ' is-on' : '')}
@@ -126,8 +127,8 @@ export function Toolbar({ ref, database, running, buttons, actualPlan, onCommand
         onClick={() => onCommand('toggleActualPlan')}
         title={`Include Actual Execution Plan (${isMac() ? '⇧⌘' : 'Ctrl+'}M). Each query you execute also shows its plan, if DuckDB makes one.`}
       >
-        <span className="tool-glyph glyph-plan" aria-hidden="true" />
-        Actual Plan
+        <span className="tool-glyph glyph-plan is-actual" aria-hidden="true" />
+        <span className="tool-label is-plan">Actual Plan</span>
       </button>
       <span className="toolbar-separator" />
       <button
@@ -135,7 +136,8 @@ export function Toolbar({ ref, database, running, buttons, actualPlan, onCommand
         onClick={() => onCommand('format')}
         title="Format SQL (Shift+Alt+F), using DuckDB's own formatter"
       >
-        Format
+        <span className="tool-glyph glyph-format" aria-hidden="true" />
+        <span className="tool-label is-plain">Format</span>
       </button>
       <span className="toolbar-spacer" />
       <button
