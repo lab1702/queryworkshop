@@ -1784,6 +1784,45 @@ button {
     border-color: CanvasText transparent transparent;
   }
 
+  /* The icons are drawn with backgrounds and borders, and would be gone, or boxes, like Execute's triangle. */
+  .tool-glyph,
+  .tree-icon,
+  .toolbar-separator {
+    forced-color-adjust: none;
+  }
+
+  .tool-glyph {
+    --icon: ButtonText;
+    --glyph: var(--icon);
+    --glyph-run: var(--icon);
+    --glyph-stop: var(--icon);
+    --surface: ButtonFace;
+  }
+
+  /* The theme has a colour for what cannot be pressed, which need not be made fainter as well. */
+  .tool-button:disabled {
+    opacity: 1;
+    color: GrayText;
+  }
+
+  .tool-button:disabled .tool-glyph {
+    --icon: GrayText;
+  }
+
+  .toolbar-separator {
+    background: GrayText;
+  }
+
+  .tree-icon {
+    background: CanvasText;
+  }
+
+  /* Hollow, as it holds no rows itself: without its colour it would be a table. */
+  .icon-view {
+    background: Canvas;
+    border: 2px solid CanvasText;
+  }
+
   /* Monaco draws the edge of its menus this wide, but never says how wide, and then draws none. */
   .editor-host {
     --vscode-strokeThickness: 1px;

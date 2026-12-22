@@ -354,4 +354,34 @@ describe('a contrast theme, which takes the colours of the app away', () => {
     expect(ring.outline).toMatch(/^2px /)
     await button.click()
   })
+
+  it('draws the icons of the toolbar and the tree in the colours of the theme, also of what cannot be pressed', async () => {
+    const { ButtonText: text, GrayText: gray, CanvasText: canvas } = await resolved('ButtonText', 'GrayText', 'CanvasText')
+    /** What an icon is drawn with: its background, the picture on it, and its left and top edges. */
+    const drawn = (what: Locator): Promise<{ fill: string; picture: string; left: string; top: string }> =>
+      what.evaluate((element) => {
+        const { backgroundColor, backgroundImage, borderLeftColor, borderTopColor } = getComputedStyle(element)
+        return { fill: backgroundColor, picture: backgroundImage, left: borderLeftColor, top: borderTopColor }
+      })
+    const execute = page.locator('.glyph-run')
+    const cancel = page.locator('.glyph-stop')
+    const plan = page.locator('.glyph-plan').first()
+    // A triangle: its other edges stay clear.
+    expect(await drawn(execute)).toMatchObject({ left: text, top: 'rgba(0, 0, 0, 0)' })
+    expect((await drawn(cancel)).fill).toBe(gray)
+    expect((await drawn(plan)).picture).toContain(text)
+    expect((await drawn(page.locator('.glyph-theme'))).picture).toContain(text)
+    expect((await drawn(page.locator('.tree-icon.icon-database').first())).fill).toBe(canvas)
+
+    await type('select count(*) from range(10000000) a, range(10000000) b')
+    await page.keyboard.press('F5')
+    const button = page.getByRole('button', { name: 'Cancel Executing Query' })
+    await expect.poll(() => button.isEnabled()).toBe(true)
+    expect((await drawn(cancel)).fill).toBe(text)
+    expect((await drawn(execute)).left).toBe(gray)
+    expect((await drawn(plan)).picture).toContain(gray)
+    expect(await page.locator('.tool-button:disabled').first().evaluate((element) => getComputedStyle(element).opacity)).toBe('1')
+    await button.click()
+    await status('Query was cancelled.')
+  })
 })
