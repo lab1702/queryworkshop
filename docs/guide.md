@@ -166,9 +166,11 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   keywords, so `select a as first` becomes `SELECT a AS FIRST` and the column is then called
   `FIRST`. Quote the name to keep its spelling.
 - When something could not be formatted, the status bar names the line and the reason. Click it to
-  read all of it, with the place marked under the line; its `LINE` goes there
+  read all of it, with the place marked under the line; its `LINE` goes there, also when another query
+  window is in front by then
 - Alt+Z, or View > Word Wrap, wraps lines that are longer than the editor is wide, and shows them on
-  one line again. It is so for all query windows, and stays so for the next launch
+  one line again. It is so for all query windows, and stays so for the next launch. On macOS it has no
+  key, as Option+Z types a letter on some keyboards: it is in the View menu and in the F1 list
 - Ctrl and the mouse wheel (Cmd or Ctrl on macOS) make the text of the queries larger or smaller, and
   so does View > Query Text Size, which has Normal too. That size is kept for the next launch. Zoom
   Window In and Out, in the same menu, are for everything in the window
@@ -371,10 +373,12 @@ differences met first:
   there when it is done, and until then the plan from before. One that gives no plan, or fails, goes
   to Results or Messages as usual. The next plans of a query window have the size you chose last. After
   Fit they are fitted too, though no smaller than half size, at which they can still be read. A plan
-  of the same shape as the one before keeps the operator you chose.
+  of the same shape as the one before keeps the operator you chose, and of several plans the one you
+  were looking at stays in view.
 - The right-click menu of a plan, or Shift+F10 on an operator, has Copy Plan as Text: the query and
   all operators, indented, with their rows, times and details, to send to someone or keep with a
   ticket. Copy Operator Details, or Ctrl+C on an operator, copies what the panel says of that one.
+  Lists have commas between their entries there; a line break inside a quoted text stays one.
 - Not every statement has an actual plan. DuckDB runs the simplest ones without one, such as a
   `SELECT count(*)` of a whole table, an `INSERT ... VALUES`, a `DESCRIBE` or a `SET`, and it writes
   none for a result that was cut off at the row limit. Messages says which statements had no plan and
@@ -502,7 +506,7 @@ differences met first:
 - On macOS the shortcuts above are pressed with Cmd where they say Ctrl (Cmd+O, Cmd+L, Cmd+K Cmd+D
   and so on), with these exceptions: Ctrl+Tab and Ctrl+Shift+Tab stay as they are, and so does
   Ctrl+Shift+M; Include Actual Execution Plan is Cmd+Shift+M, because Cmd+M minimizes the window;
-  Close Query is Cmd+W; on the query tabs the key labelled delete closes the one that has the
+  Close Query is Cmd+W; Word Wrap has no key; on the query tabs the key labelled delete closes the one that has the
   keyboard, as Delete does; and since a Mac keyboard has no Break key, a query is cancelled from the
   toolbar or the Query menu.
 - In a narrow window, as at a large zoom, the buttons of the toolbar are icons alone: first New Query
