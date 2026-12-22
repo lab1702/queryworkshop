@@ -17,7 +17,7 @@
   --border-soft: light-dark(#dcdfe6, #3a3c43);
   --surface: light-dark(#ffffff, #1e1e1e);
   --text: light-dark(#1e1e1e, #e2e2e4);
-  --text-dim: light-dark(#6b6f78, #a0a4ad);
+  --text-dim: light-dark(#666a73, #a0a4ad);
   --accent: light-dark(#0066b8, #4aa3ff);
   --hover: light-dark(#dbe6f7, #2d3c52);
   --hover-border: light-dark(#a9c1e8, #4f6a92);
@@ -431,6 +431,12 @@ button {
 
 .monaco-editor .parameter-hints-widget.multiple:has(.docs.empty) .controls {
   flex-direction: row;
+}
+
+/* Its theme has a colour for the names of empty boxes, but the editor leaves them in the browser's own, too dim on dark. */
+.monaco-inputbox .input::placeholder {
+  color: var(--vscode-input-placeholderForeground);
+  opacity: 1;
 }
 
 /* The statement that was just run by itself. It is there for a moment, and so has no fading of its own. */

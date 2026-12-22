@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { isTheme, readTheme, writeTheme } from '../src/main/theme'
-import { currentTheme, editorTheme, onThemeChange } from '../src/renderer/src/theme'
+import { CONTRAST_COLOURS, currentTheme, editorTheme, onThemeChange } from '../src/renderer/src/theme'
 
 describe('the saved theme', () => {
   let dir: string
@@ -95,8 +95,9 @@ describe('the theme the page is in', () => {
   it('has the editor in a theme to match', () => {
     expect(editorTheme('light', false)).toBe('queryworkshop-light')
     expect(editorTheme('dark', false)).toBe('queryworkshop-dark')
-    // In a contrast theme, Monaco's own high-contrast themes, so that the system's colours stay.
-    expect(editorTheme('light', true)).toBe('hc-light')
-    expect(editorTheme('dark', true)).toBe('hc-black')
+    // In a contrast theme, those made from Monaco's high-contrast themes, so that the system's colours stay.
+    expect(editorTheme('light', true)).toBe('queryworkshop-contrast-light')
+    expect(editorTheme('dark', true)).toBe('queryworkshop-contrast-dark')
+    expect([CONTRAST_COLOURS.light.base, CONTRAST_COLOURS.dark.base]).toEqual(['hc-light', 'hc-black'])
   })
 })
