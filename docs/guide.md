@@ -601,6 +601,8 @@ differences met first:
   while it is on
 - The title of the window, which the taskbar and Alt+Tab show, is the query tab in front and its
   database, as in `report.sql* - sales - Query Workshop`, with the `*` of unsaved changes
+- The status bar says where the cursor is in the script, as `Ln 4, Col 12`, and how many characters
+  are selected. Click it to go to another line. Where the bar is narrow this is the first to go
 - What went wrong is said in the status bar, with the reason first. Click it to read all of it, and
   to copy it. With the keyboard, F6 to the results and then Tab goes there, and Enter opens it;
   Ctrl+Shift+M leaves it there too

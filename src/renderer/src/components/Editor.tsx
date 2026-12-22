@@ -19,6 +19,7 @@ import { placeNow } from '../places'
 import { keepUnkeptSql, loadSql, saveSql, stageSql, unstageSql } from '../state/storage'
 import { registerSqlHelp } from '../sqlHelp'
 import { suggestionKeys } from '../suggestionKeys'
+import { setCursorPlace } from '../cursorPlace'
 import { duckdbConfiguration, duckdbLanguage } from '../sqlLanguage'
 import { changeBetween } from '../textChange'
 import type { TextChange } from '../textChange'
@@ -771,6 +772,23 @@ export function Editor(props: Props) {
         })
       }
     ]
+    // Said in the status bar once the editor is drawn, and not for each key of several: typing must not wait for it.
+    let saying = 0
+    const sayPlace = (): void => {
+      saying = 0
+      const model = editor.getModel()
+      const at = editor.getPosition()
+      if (!model || !at) return setCursorPlace(null)
+      const selected = (editor.getSelections() ?? []).reduce((sum, range) => sum + model.getValueLengthInRange(range, LF), 0)
+      setCursorPlace({ line: at.lineNumber, column: at.column, selected })
+    }
+    const placeMoved = (): void => void (saying ||= requestAnimationFrame(sayPlace))
+    viewing.push(editor.onDidChangeCursorSelection(placeMoved), editor.onDidChangeModel(placeMoved), {
+      dispose() {
+        cancelAnimationFrame(saying)
+        setCursorPlace(null)
+      }
+    })
     // The user has seen where the cursor is once they move it, or anything else does but the text it is in.
     editor.onDidChangeCursorSelection(({ source }) => {
       const tabId = shownTab.current

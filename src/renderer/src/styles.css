@@ -2169,6 +2169,30 @@ button {
   flex-shrink: 0;
 }
 
+/* Digits of one width: the items beside it do not move with each key. */
+.status-item.is-place {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.status-go {
+  padding: 0;
+  line-height: 20px;
+  color: inherit;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+
+.status-go:hover {
+  text-decoration: underline;
+}
+
+.status-go:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 /* The word after the row count where the count of one result is not said before it. */
 .status-alone {
   display: none;
@@ -2185,6 +2209,20 @@ button {
 
   .status-alone {
     display: inline;
+  }
+}
+
+/* Beside the count of one of several results there is no room for how much is selected as well. */
+@container status-bar (width < 170ch) {
+  .status-item.is-place:has(~ .is-rows .status-own) .status-selection {
+    display: none;
+  }
+}
+
+/* Where the cursor is goes before any other item does. */
+@container status-bar (width < 110ch) {
+  .status-item.is-place {
+    display: none;
   }
 }
 

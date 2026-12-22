@@ -412,6 +412,7 @@ export function App() {
             tabMovesFocus={state.tabMovesFocus}
             waitingFor={waitingTabs.has(activeTab.id) ? switching.get(activeTab.id) : undefined}
             onKeyboardLost={() => editorRef.current?.focus()}
+            onGoToLine={() => editorRef.current?.command('goToLine')}
             onOpenQuery={files.openOffered}
             isOpen={(id) => state.tabs.some((tab) => tab.id === id)}
             onPlace={(place, script, id) => {
