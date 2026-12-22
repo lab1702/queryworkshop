@@ -369,11 +369,11 @@ differences met first:
   that cannot be planned would make DuckDB abort the transaction and lose its changes; commit it or
   roll it back first. The status bar then says so, and the results stay. With Include Actual
   Execution Plan on (Ctrl+M), each query you execute also shows its plan with the rows and time of
-  every operator. The time of an operator is added up over all threads, so it can be more than the
-  time above the plan, which is how long the query took. "Slowest" above such a plan goes to the
-  operator that took the most time. A large plan zooms with the buttons beside that, or with Ctrl
-  and the mouse wheel (Cmd or Ctrl on macOS), Fit shows all of it, and dragging its background moves
-  it.
+  every operator; the status bar says when you turn it on or off. The time of an operator is added
+  up over all threads, so it can be more than the time above the plan, which is how long the query
+  took. "Slowest" above such a plan goes to the operator that took the most time. A large plan zooms
+  with the buttons beside that, or with Ctrl and the mouse wheel (Cmd or Ctrl on macOS), Fit shows
+  all of it, and dragging its background moves it.
 - For tuning a query, run after run: a run started while Execution Plan is showing shows its plan
   there when it is done, and until then the plan from before. One that gives no plan, or fails, goes
   to Results or Messages as usual. The next plans of a query window have the size you chose last.
