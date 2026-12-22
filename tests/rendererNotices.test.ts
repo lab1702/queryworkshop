@@ -1,7 +1,7 @@
 // What the status bar says when several files are opened one after the other.
 /// <reference path="../src/renderer/src/env.d.ts" />
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { combinedNotice, noticesInTurns } from '../src/renderer/src/state/notices'
+import { combinedNotice, noticesInTurns, oneColumnNotice } from '../src/renderer/src/state/notices'
 import { reducer } from '../src/renderer/src/state/reducer'
 import { initialState } from '../src/renderer/src/state/storage'
 import type { AppState, Notice } from '../src/renderer/src/state/model'
@@ -97,5 +97,23 @@ describe('files opened one after the other, as when several are given at launch'
     notices.begin()
     notices.end(news('Opened "sales".'))
     expect(state().notice).toEqual(news('Opened "sales".'))
+  })
+})
+
+describe('news found as the user comes back', () => {
+  const gone: Notice = { text: '"report.sql" was deleted.', detail: 'No longer there:\nC:\\report.sql', error: false, onReturn: true }
+  /** What the status bar says once `gone` is found while it says `shown`. */
+  const found = (shown: Notice): Notice | null =>
+    [shown, gone].reduce((state, notice) => reducer(state, { type: 'notice', notice }), initialState()).notice
+
+  it('is said beside news that stays, which goes on offering its query', () => {
+    const offered = oneColumnNotice(['C:\\ragged.csv'])
+    const both = found(offered)
+    expect(both).toMatchObject({ text: `${offered.text} ${gone.text}`, query: offered.query, error: false, stays: true })
+    expect(both?.detail).toBe(`${offered.detail}\n\n${gone.detail}`)
+  })
+
+  it('takes the place of news that is only for a moment', () => {
+    expect(found(news('Formatted.'))).toEqual(gone)
   })
 })

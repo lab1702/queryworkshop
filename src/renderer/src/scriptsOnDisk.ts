@@ -311,11 +311,16 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
   }
   /** Takes back that a file is gone once it is there again, if the status bar still says so. The rest of what it says stays. */
   const takeBackGone = (): void => {
-    if (!toldGone || state().notice?.text !== toldGone.text) return
+    const shown = state().notice
+    // Said beside a problem, it comes after that: see `Notice.besides`.
+    if (!toldGone || !shown || shown.text !== [...(shown.besides ? [shown.besides.text] : []), toldGone.text].join(' ')) return
     const { news, reloadsTold } = toldGone
     const files = state().tabs.map(({ id }) => fileNow(id))
     const left = news.filter(({ path, what }) => what !== 'gone' || files.some((file) => file?.path === path && file.gone))
-    if (left.length < news.length) dispatch({ type: 'notice', notice: noticeOf(left, reloadsTold) })
+    if (left.length === news.length) return
+    const notice = noticeOf(left, reloadsTold)
+    // What is left goes beside the problem again, which stays also where nothing is.
+    dispatch({ type: 'notice', notice: shown.besides ? (notice ? { ...notice, onReturn: true } : shown.besides) : notice })
   }
 
   let looking = false

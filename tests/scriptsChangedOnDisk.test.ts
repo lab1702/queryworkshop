@@ -470,6 +470,23 @@ describe('a script whose file is deleted, moved or renamed', () => {
     expect(app.notice()).toBeNull()
   })
 
+  it('leaves the problem it was said beside when it is not said to be gone any more', async () => {
+    const { app, files, comeBack } = await deletable(['a', 'b'])
+    const [a, b] = ['a', 'b'].map((id) => ({ ...files.get(pathOf(id))! }))
+    app.told.open!(pathOf('nowhere'), false)
+    await settle()
+    const problem = app.notice()!.text
+    files.clear()
+    await comeBack()
+    expect(app.notice()?.text).toContain(`${problem} 2 scripts were deleted`)
+    files.set(pathOf('b'), b)
+    await comeBack()
+    expect(app.notice()?.text).toBe(`${problem} ${GONE}`)
+    files.set(pathOf('a'), a)
+    await comeBack()
+    expect(app.notice()).toMatchObject({ text: problem, error: true })
+  })
+
   it('still counts as changed when the file comes back empty, as its text is nowhere else, until it has text again', async () => {
     const { app, files, change, tab, text, comeBack } = await deletable()
     files.delete(pathOf('a'))

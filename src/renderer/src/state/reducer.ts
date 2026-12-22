@@ -80,19 +80,19 @@ function untilRun(notice: Notice | null, runId: string): Notice | null {
 }
 
 /**
- * News found as the user came back, said where the status bar has a problem to say that the user has not dealt with
- * yet: both are said, as either would otherwise take the place of the other.
+ * News found as the user came back, said where the status bar has something to say that stays until the next action, as
+ * a problem does: both are said, as either would otherwise take the place of the other.
  */
 function besideProblem(shown: Notice | null, news: Notice | null): Notice | null {
   // News said beside a problem already is replaced by the newer news, and the problem stays. So does news that is a
   // problem itself, as of a file that saving will put in another encoding, when the user comes back again: only that
   // one problem is ever said beside the news, so that what the bar says does not grow each time.
   const problem = shown?.besides ?? (shown?.onReturn && !shown.error ? null : shown)
-  if (!news?.onReturn || !problem?.error || problem.text === news.text) return news
+  if (!news?.onReturn || !(problem?.error || problem?.stays) || problem.text === news.text) return news
   const detail = [problem.detail ?? problem.text, news.detail ?? news.text].join('\n\n')
   const places = problem.places ? { places: problem.places } : {}
   const query = problem.query === undefined ? {} : { query: problem.query }
-  return { text: `${problem.text} ${news.text}`, detail, ...places, ...query, error: true, onReturn: true, besides: problem }
+  return { text: `${problem.text} ${news.text}`, detail, ...places, ...query, error: problem.error || news.error, stays: true, onReturn: true, besides: problem }
 }
 
 /** The state once the window in front has been seen, and how its last run ended with it. */

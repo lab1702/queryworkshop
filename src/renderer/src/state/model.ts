@@ -215,8 +215,8 @@ export interface Notice {
    */
   onReturn?: true
   /**
-   * Of news said beside a problem, the problem, which news found later is said beside again: the user has not dealt
-   * with it yet, whatever else has happened to the files meanwhile.
+   * Of news said beside a problem, or beside other news that stays, what that said, which news found later is said
+   * beside again: the user has not dealt with it yet, whatever else has happened to the files meanwhile.
    */
   besides?: Notice
   /**
