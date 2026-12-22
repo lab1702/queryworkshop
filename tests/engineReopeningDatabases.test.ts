@@ -33,6 +33,20 @@ describe('whether a database can be reopened by its path', () => {
   })
 })
 
+describe('the order the databases are listed in', () => {
+  it("is the session's own first, then the others by name whatever the case, also after one is reopened", async () => {
+    for (const alias of ['zebra', 'Berlin', 'aachen', 'ålesund', 'Zagreb']) {
+      await session.attach({ path: join(dir, `${alias}.duckdb`), readOnly: false, create: true, alias })
+    }
+    const listed = async (): Promise<string[]> => (await session.catalog()).map(({ name, readOnly }) => (readOnly ? `${name} read-only` : name))
+    expect(await listed()).toEqual(['memory', 'aachen', 'Berlin', 'Zagreb', 'zebra', 'ålesund'])
+    await session.setReadOnly('Berlin', true)
+    expect(await listed()).toEqual(['memory', 'aachen', 'Berlin read-only', 'Zagreb', 'zebra', 'ålesund'])
+    await session.setReadOnly('Berlin', false)
+    expect(await listed()).toEqual(['memory', 'aachen', 'Berlin', 'Zagreb', 'zebra', 'ålesund'])
+  })
+})
+
 describe('a write to a database attached read-only', () => {
   it('is refused in the name of the statement the user wrote', async () => {
     const { name } = await session.attach({ path: join(dir, 'db.duckdb'), readOnly: false, create: true, alias: 'db' })

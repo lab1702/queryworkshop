@@ -70,12 +70,13 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 ## Object Explorer
 
 - Object Explorer lists databases, tables, views, columns and macros, and is refreshed after each
-  run. F5 refreshes it while the keyboard is in it, as in SSMS, to show what another program has
-  changed; Ctrl+E runs the script from there too. A database that cannot be read, as when another
-  program has it locked, says so in its place and does not keep the others from being shown; until
-  it can be read, new keys and indexes of the others are not shown, and an index you drop there
-  stays listed. In a database that is not DuckDB's own, as a SQLite file, a table you drop and make
-  again under the same name then stays listed with its old keys and indexes too
+  run. `memory` comes first, then the other databases by name, and what is in them is by name too,
+  whatever the case. F5 refreshes it while the keyboard is in it, as in SSMS, to show what another
+  program has changed; Ctrl+E runs the script from there too. A database that cannot be read, as
+  when another program has it locked, says so in its place and does not keep the others from being
+  shown; until it can be read, new keys and indexes of the others are not shown, and an index you
+  drop there stays listed. In a database that is not DuckDB's own, as a SQLite file, a table you
+  drop and make again under the same name then stays listed with its old keys and indexes too
 - A column says whether it is in the primary key (PK), which table a foreign key of it is to (`FK ->
   sales.customer`), and whether it is generated, and then its type. A table's indexes are in a
   folder after its columns. A database that has sequences, or schemas besides `main`, has a folder

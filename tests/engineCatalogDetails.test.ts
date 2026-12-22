@@ -81,6 +81,27 @@ describe('the catalog', () => {
     expect(await database('other')).toMatchObject({ schemas: ['fresh'], sequences: [{ schema: 'fresh', name: 'numbers' }] })
   })
 
+  it('has everything by name whatever the case, as DuckDB compares names, and columns as they were made', async () => {
+    const names = ['"Customer"', 'address', '"Zone"', 'orders']
+    await made(
+      ['b_schema', '"Sales Data"', 'crm'].map((schema) => `create schema ${schema}; create table ${schema}.t(i int);`).join('') +
+        names.map((name) => `create table ${name}("Z" int, a int, "B" int); create view ${name.replace(/\w+/, 'v_$&')} as select 1 as x;`).join('') +
+        names.map((name) => `create macro ${name}(x) as x; create sequence ${name.replace(/\w+/, 's_$&')};`).join('') +
+        names.map((name) => `create index ${name.replace(/\w+/, 'i_$&')} on address(a);`).join('')
+    )
+    const { objects, macros, sequences, schemas } = await database()
+    const listed = (kind: string): string[] => objects.filter((each) => each.kind === kind).map(({ schema, name }) => (schema === 'main' ? name : `${schema}.${name}`))
+    const sorted = ['address', 'Customer', 'orders', 'Zone']
+    expect(schemas).toEqual(['b_schema', 'crm', 'Sales Data'])
+    expect(listed('table')).toEqual(['b_schema.t', 'crm.t', ...sorted, 'Sales Data.t'])
+    expect(listed('view')).toEqual(['v_address', 'v_Customer', 'v_orders', 'v_Zone'])
+    expect(macros.map(({ name }) => name)).toEqual(sorted)
+    expect(sequences!.map(({ name }) => name)).toEqual(['s_address', 's_Customer', 's_orders', 's_Zone'])
+    const address = await object('address')
+    expect(address.indexes!.map(({ name }) => name)).toEqual(['i_address', 'i_Customer', 'i_orders', 'i_Zone'])
+    expect(address.columns.map(({ name }) => name)).toEqual(['Z', 'a', 'B'])
+  })
+
   it('has the keys of a table of the same name in each database', async () => {
     await made("attach ':memory:' as other; create table t(a int primary key, b int); create table other.t(a int, b int primary key)")
     const keys = async (of: string): Promise<string[]> => (await object('t', of)).columns.filter((column) => column.primaryKey).map(({ name }) => name)
