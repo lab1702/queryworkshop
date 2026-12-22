@@ -15,7 +15,7 @@ import {
 import type { EngineEvent, EngineRequest, RunEvent } from '../shared/protocol'
 import type { Asking } from './catalog'
 import { openTransaction, shutDown } from './closing'
-import { errorText, logFailure, takeLogMark, wasUntouched } from './errors'
+import { errorText, logFailure, takeLogMark, transactionsInTheWay, wasUntouched } from './errors'
 import { EngineSession } from './session'
 import { touchedBy } from './touched'
 
@@ -134,7 +134,8 @@ async function reply(requestId: string, task: () => Promise<unknown>, refresh?: 
     // Said where the engine knows it, so that the page does not take a database that was gone before the
     // request, as one detached ahead of a reopen, for one that the request closed and could not open again.
     const untouched = wasUntouched(error) ? { untouched: true as const } : {}
-    post({ type: 'reply', requestId, ok: false, error: errorText(error), ...untouched })
+    const transactions = transactionsInTheWay(error)
+    post({ type: 'reply', requestId, ok: false, error: errorText(error), ...untouched, ...(transactions ? { transactions } : {}) })
   }
 }
 

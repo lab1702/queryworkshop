@@ -413,9 +413,10 @@ export type EngineEvent =
   /**
    * `untouched` is set where the request was turned down before it changed anything: a reopen
    * refused before its database's file was closed, say. Without it, a failed request may have
-   * changed something on its way, and the page asks the catalog what is left.
+   * changed something on its way, and the page asks the catalog what is left. `transactions` are the
+   * query windows whose open transactions are why, which the page has the names of.
    */
-  | { type: 'reply'; requestId: string; ok: false; error: string; untouched?: true }
+  | { type: 'reply'; requestId: string; ok: false; error: string; untouched?: true; transactions?: string[] }
 
 /** How a script file is stored. The ones with a mark at the start of the file are kept that way. */
 export type TextEncoding = 'utf8' | 'utf8bom' | 'utf16le' | 'utf16be'
@@ -501,6 +502,12 @@ export type AppCommand =
 /** The window's colours. The page reads which is on from `prefers-color-scheme`. */
 export type Theme = 'light' | 'dark'
 
+/**
+ * What to do with a query window that would lose something by being closed: close it all the same, commit its
+ * transaction and then close it, or leave it open.
+ */
+export type CloseAnswer = 'close' | 'commit' | 'cancel'
+
 /** Exposed on `window.queryWorkshop` by the preload script. */
 export interface QueryWorkshopApi {
   platform: string
@@ -537,8 +544,11 @@ export interface QueryWorkshopApi {
    * an earlier save left the file incomplete, which the question then tells.
    */
   confirmSave(name: string, incomplete?: boolean): Promise<'save' | 'discard' | 'cancel'>
-  /** Asks whether to close a query window although closing it loses what `warnings` say. True to close. */
-  confirmClose(name: string, warnings: string[]): Promise<boolean>
+  /**
+   * Asks whether to close a query window although closing it loses what `warnings` say. With `mayCommit`, what it
+   * would lose is an open transaction, and committing that first is one of the answers.
+   */
+  confirmClose(name: string, warnings: string[], mayCommit?: boolean): Promise<CloseAnswer>
   /** Tells the main process whether Query > Include Actual Execution Plan is ticked. */
   setActualPlan(on: boolean): void
   /** Tells the main process whether Tab moves out of the editor, for the tick in the View menu. */

@@ -143,6 +143,8 @@ describe('the kinds of file Save Results As offers', () => {
 
   it('offers CSV first, and each kind under the format its names are saved in', () => {
     expect(RESULT_FILTERS[0].extensions).toEqual(['csv'])
+    // Those that are refused say so in the list already.
+    expect(RESULT_FILTERS.slice(-2).map((filter) => filter.name)).toEqual(['Compressed files (not supported)', 'Excel workbooks (not supported)'])
     const formats = RESULT_FILTERS.map((filter) => [...new Set(filter.extensions.map((extension) => formatOrRefused(`results.${extension}`)))])
     expect(formats).toEqual([['csv'], ['tsv'], ['json'], ['ndjson'], ['parquet'], ['refused'], ['refused']])
   })

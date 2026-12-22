@@ -114,7 +114,7 @@ describe('closing several queries', () => {
 
   it('asks by the names the tabs had, also once the other window of that name is gone', async () => {
     const confirmSave = vi.fn(async (_name: string) => 'discard' as const)
-    const confirmClose = vi.fn(async (_name: string) => true)
+    const confirmClose = vi.fn(async (_name: string) => 'close' as const)
     const report = (id: string): Kept => ({ id, title: 'r.sql', path: `C:\\${id}\\r.sql`, sql: 'x', dirty: true })
     const app = await withTabs([...scratch('a'), report('n'), report('s')], { confirmSave, confirmClose })
     await app.goTo('s')

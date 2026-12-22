@@ -54,7 +54,7 @@ describe('the main process', () => {
     for (const channel of ['dialog:database', 'dialog:memoryFile', 'dialog:saveScript', 'file:stamp', 'export:start']) expect(await refused(channel, path)).toBeNull()
     expect(await refused('dialog:confirmSave', 'a.sql')).toBe('cancel')
     expect(await refused('dialog:confirmOverwrite', 'a.sql')).toBe('cancel')
-    expect(await refused('dialog:confirmClose', 'a.sql', [])).toBe(false)
+    expect(await refused('dialog:confirmClose', 'a.sql', [])).toBe('cancel')
     await expect(refused('file:read', path)).rejects.toThrow('Not allowed.')
     await expect(refused('file:write', path, 'x', 'utf8')).rejects.toThrow('Not allowed.')
     expect(readFileSync(path, 'utf8')).toBe('select 1;')
@@ -116,7 +116,7 @@ describe('the dialog of Save to Database File', () => {
     const path = join(real, 'my shop.duckdb')
     dialogs.picked = [path]
     expect(await ask('dialog:memoryFile', 'memory')).toBe(path)
-    expect(dialogs.saved[0]).toMatchObject({ title: 'Save memory to Database File', buttonLabel: 'Save' })
+    expect(dialogs.saved[0]).toMatchObject({ title: 'Save memory to Database File', buttonLabel: 'Save', defaultPath: 'memory.duckdb' })
     writeFileSync(path, 'x')
     expect(await ask('dialog:memoryFile', 'memory')).toBeNull()
     const [{ message, detail }] = dialogs.boxes
@@ -130,8 +130,14 @@ describe('the dialog of Save to Database File', () => {
     expect(await ask('dialog:memoryFile', 'memory')).toBeNull()
     expect(dialogs.boxes[1].detail).toContain('CREATE TABLE "order".t AS FROM "memory".t')
     expect(dialogs.boxes[1].detail).toContain('If Object Explorer shows the file under another name than that of the file, use the one it shows.')
-    dialogs.picked = []
+    // The one it is saved to a second time, which is not open as memory: that is the database it is copied from.
+    dialogs.picked = [join(real, 'memory.duckdb')]
+    writeFileSync(dialogs.picked[0], 'x')
     expect(await ask('dialog:memoryFile', 'memory')).toBeNull()
+    expect(dialogs.boxes[2].detail).toContain('CREATE TABLE "memory_2".t AS FROM "memory".t')
+    dialogs.picked = []
+    expect(await ask('dialog:memoryFile', 'a/b')).toBeNull()
+    expect(dialogs.saved.at(-1)!.defaultPath).toBe('a_b.duckdb')
   })
 })
 
@@ -152,10 +158,16 @@ describe('the question before a query window with changes closes', () => {
 describe('the question before a query window with something under way closes', () => {
   it('says what would be lost, and stays open unless Close is chosen', async () => {
     dialogs.response = 1
-    expect(await ask('dialog:confirmClose', 'a.sql', ['It will be cancelled.', 5, 'Another.'])).toBe(false)
-    expect(dialogs.boxes[0]).toMatchObject({ message: 'Close a.sql?', detail: 'It will be cancelled.\nAnother.', defaultId: 1, cancelId: 1 })
+    expect(await ask('dialog:confirmClose', 'a.sql', ['It will be cancelled.', 5, 'Another.'])).toBe('cancel')
+    expect(dialogs.boxes[0]).toMatchObject({ message: 'Close a.sql?', detail: 'It will be cancelled.\nAnother.', buttons: ['Close', 'Cancel'], defaultId: 1, cancelId: 1 })
     dialogs.response = 0
-    expect(await ask('dialog:confirmClose', 'a.sql', [])).toBe(true)
+    expect(await ask('dialog:confirmClose', 'a.sql', [])).toBe('close')
+  })
+
+  it.each([[0, 'commit'], [1, 'close'], [2, 'cancel']])('answers button %i with %s where a transaction can be committed', async (button, answer) => {
+    dialogs.response = button
+    expect(await ask('dialog:confirmClose', 'a.sql', ['It is open.'], true)).toBe(answer)
+    expect(dialogs.boxes[0]).toMatchObject({ buttons: ['Commit and Close', 'Roll Back and Close', 'Cancel'], defaultId: 2, cancelId: 2 })
   })
 })
 

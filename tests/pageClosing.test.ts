@@ -3,6 +3,7 @@
 // after a reload, and closing one twice.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { UNKNOWN_TRANSACTION_WARNING } from '../src/renderer/src/state/closing'
+import type { CloseAnswer } from '../src/shared/protocol'
 import { settle, startPage, stopPage } from './helpers/page'
 
 afterEach(stopPage)
@@ -32,9 +33,9 @@ describe('what the page tells the main process that closing the app would lose',
 describe('closing a query window before the engine has said whether it is in a transaction', () => {
   it('waits for the word, and asks with it', async () => {
     const asked: [string, string[]][] = []
-    const confirmClose = async (name: string, warnings: string[]): Promise<boolean> => {
+    const confirmClose = async (name: string, warnings: string[]): Promise<'cancel'> => {
       asked.push([name, warnings])
-      return false
+      return 'cancel'
     }
     const app = await startPage({ stored, transactions: null, main: { confirmClose } })
     await app.command('closeQuery')
@@ -49,7 +50,7 @@ describe('closing a query window before the engine has said whether it is in a t
   })
 
   it('closes it without a question when it is in none', async () => {
-    const confirmClose = vi.fn(async () => false)
+    const confirmClose = vi.fn(async () => 'cancel' as const)
     const app = await startPage({ stored, transactions: null, main: { confirmClose } })
     await app.command('closeQuery')
     expect(app.active()).toBe('kept')
@@ -59,7 +60,7 @@ describe('closing a query window before the engine has said whether it is in a t
   })
 
   it('waits only so long, and then says that it may have one', async () => {
-    const confirmClose = vi.fn(async () => false)
+    const confirmClose = vi.fn(async () => 'cancel' as const)
     const app = await startPage({ stored, transactions: null, main: { confirmClose } })
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     await app.command('closeQuery')
@@ -68,7 +69,7 @@ describe('closing a query window before the engine has said whether it is in a t
     expect(confirmClose).not.toHaveBeenCalled()
     vi.advanceTimersByTime(200)
     await settle()
-    expect(confirmClose).toHaveBeenCalledExactlyOnceWith('kept.sql', [UNKNOWN_TRANSACTION_WARNING])
+    expect(confirmClose).toHaveBeenCalledExactlyOnceWith('kept.sql', [UNKNOWN_TRANSACTION_WARNING], false)
   })
 
   it('does not wait for one made since the page started, nor for one that has run something', async () => {
@@ -88,13 +89,13 @@ describe('closing a query window before the engine has said whether it is in a t
 
 describe('closing a query window that is being asked about already', () => {
   it('asks nothing more until that is answered, and can be tried again then', async () => {
-    const questions: ((close: boolean) => void)[] = []
+    const questions: ((answer: CloseAnswer) => void)[] = []
     const app = await startPage({ main: { confirmClose: () => new Promise((resolve) => questions.push(resolve)) } })
     await app.command('execute')
     await app.command('closeQuery')
     await app.command('closeQuery')
     expect(questions).toHaveLength(1)
-    questions[0](false)
+    questions[0]('cancel')
     await settle()
     await app.command('closeQuery')
     expect(questions).toHaveLength(2)

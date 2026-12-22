@@ -68,3 +68,28 @@ describe('a script on the recent list', () => {
     expect(recentReadOnly('C:\\work\\b.sql')).toBe(false)
   })
 })
+
+describe('a data file on the recent list', () => {
+  it('is known as one, also beside a script of the same kind of name', () => {
+    noteRecent('C:\\data\\big.csv', 'data')
+    noteRecent('C:\\work\\notes.txt', 'sql')
+    expect(recentFiles()).toEqual([{ path: 'C:\\work\\notes.txt', kind: 'sql' }, { path: 'C:\\data\\big.csv', kind: 'data' }])
+    expect(recentKind('c:\\data\\BIG.csv')).toBe('data')
+    expect(recentKind('C:\\work\\notes.txt')).toBe('sql')
+    expect(recentKind('C:\\data\\never.parquet')).toBe('data')
+    expect(setRecentFiles).toHaveBeenLastCalledWith(['C:\\work\\notes.txt', 'C:\\data\\big.csv'])
+  })
+
+  it('leaves the list of an earlier version as it is, and junk out', () => {
+    const old = [{ path: 'C:\\a.sql', kind: 'sql' }, { path: 'C:\\b.duckdb', kind: 'database' }]
+    const junk = [null, 5, 'x', [], {}, { path: 5, kind: 'data' }, { path: 'C:\\a.exe', kind: 'data' }, { path: 'C:\\c.csv', kind: 'csv' }]
+    stored.set('queryworkshop.recent', JSON.stringify([...junk, ...old]))
+    expect(recentFiles()).toEqual(old)
+    noteRecent('C:\\d.csv', 'data')
+    expect(recentFiles().slice(1)).toEqual(old)
+    for (const broken of ['{', '{}', 'null', '7']) {
+      stored.set('queryworkshop.recent', broken)
+      expect(recentFiles()).toEqual([])
+    }
+  })
+})

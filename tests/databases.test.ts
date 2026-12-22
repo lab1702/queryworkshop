@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { transactionsInTheWay, wasUntouched } from '../src/engine/errors'
 import { EngineSession } from '../src/engine/session'
 import type { RunEvent } from '../src/shared/protocol'
 
@@ -503,6 +504,15 @@ describe('detach', () => {
     await expect(session.detach('sales')).rejects.toThrow(/open transaction/)
     await expect(session.setReadOnly('sales', true)).rejects.toThrow(/open transaction/)
     expect(await names()).toEqual(['memory', 'sales'])
+    // All the windows in the way are told of, in whatever database they are, and none that is not.
+    await run('select 1', 'idle')
+    await run('begin; select 1', 'elsewhere')
+    const inTheWay = (failed: Promise<unknown>): Promise<unknown> => failed.then(() => undefined, transactionsInTheWay)
+    expect(await inTheWay(session.detach('sales'))).toEqual(['reader', 'elsewhere'])
+    expect(await inTheWay(session.setReadOnly('sales', true))).toEqual(['reader', 'elsewhere'])
+    await expect(session.setReadOnly('sales', true)).rejects.toSatisfy(wasUntouched)
+    await run('rollback', 'elsewhere')
+    expect(await inTheWay(session.detach('sales'))).toEqual(['reader'])
     await run('commit', 'reader')
     await session.setReadOnly('sales', true)
     expect((await session.catalog())[1]).toMatchObject({ name: 'sales', readOnly: true })

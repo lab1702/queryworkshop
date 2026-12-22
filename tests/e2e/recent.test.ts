@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, closeForRelaunch, launchApp, succeeded } from './app'
+import { closeAndRemove, closeForRelaunch, launchApp, runToEnd, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -97,11 +97,13 @@ describe('Open Recent', () => {
     expect(await recent()).toEqual(['No Recent Files'])
   })
 
-  it('lists scripts and databases as they are opened, most recent first, but not data files', async () => {
+  it('lists scripts, data files and databases as they are opened, most recent first', async () => {
     await open(file('one.sql'))
     await expect.poll(recent).toEqual([file('one.sql'), 'Clear Recent Files'])
     await open(file('two & more.sql'), file('data.csv'))
-    await expect.poll(recent).toEqual([file('two & more.sql'), file('one.sql'), 'Clear Recent Files'])
+    await expect.poll(recent).toEqual([file('data.csv'), file('two & more.sql'), file('one.sql'), 'Clear Recent Files'])
+    // Its preview is run, and is over before the next file is opened, whose news would else be cleared by it.
+    await succeeded(page)
     await open(file('made.duckdb'))
     // A database file that is not there is not opened by Open, so make one.
     await status('Could not open "made.duckdb"')
@@ -110,7 +112,7 @@ describe('Open Recent', () => {
     }, file('made.duckdb'))
     await clickFileMenu('New Database…')
     await status('Opened "made"')
-    await expect.poll(recent).toEqual([file('made.duckdb'), file('two & more.sql'), file('one.sql'), 'Clear Recent Files'])
+    await expect.poll(recent).toEqual([file('made.duckdb'), file('data.csv'), file('two & more.sql'), file('one.sql'), 'Clear Recent Files'])
   })
 
   it('moves a file to the top when it is opened again or saved under a new name', async () => {
@@ -127,6 +129,20 @@ describe('Open Recent', () => {
   })
 
   it('opens the file picked from the menu', async () => {
+    await clickRecent(file('one.sql'))
+    await expect.poll(activeTitle).toBe('one.sql')
+    await expect.poll(async () => (await recent())[0]).toBe(file('one.sql'))
+  })
+
+  it('shows a data file picked from the menu, as opening it does', async () => {
+    const before = await tabTitles()
+    await runToEnd(page, () => clickRecent(file('data.csv')))
+    await succeeded(page)
+    await expect.poll(tabTitles).toEqual([...before, 'data.csv (2)'])
+    expect(await activeTitle()).toBe('data.csv (2)')
+    await expect.poll(() => page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['1'])
+    await expect.poll(async () => (await recent())[0]).toBe(file('data.csv'))
+    // The tests after this one go on from the script.
     await clickRecent(file('one.sql'))
     await expect.poll(activeTitle).toBe('one.sql')
     await expect.poll(async () => (await recent())[0]).toBe(file('one.sql'))
@@ -164,7 +180,7 @@ describe('Open Recent', () => {
   it('is still there after a restart, and goes to a database that is open', async () => {
     await closeForRelaunch(app)
     await launch()
-    const expected = [file('one.sql'), file('three.sql'), file('made.duckdb'), file('two & more.sql'), 'Clear Recent Files']
+    const expected = ['one.sql', 'data.csv', 'three.sql', 'made.duckdb', 'two & more.sql'].map(file).concat('Clear Recent Files')
     await expect.poll(recent).toEqual(expected)
     // The database was open when the app closed, so it is open again; picking it says so.
     await page.locator('.explorer-tree .tree-label', { hasText: /^made$/ }).waitFor()
@@ -263,6 +279,11 @@ describe('Open Recent', () => {
     await clickRecent(file('two & more.sql'))
     await status('"two & more.sql" is no longer there')
     await expect.poll(recent).not.toContain(file('two & more.sql'))
+    // A data file too, also while a window shows what was in it.
+    rmSync(file('data.csv'))
+    await clickRecent(file('data.csv'))
+    await status('"data.csv" is no longer there')
+    await expect.poll(recent).not.toContain(file('data.csv'))
     expect(await tabTitles()).toEqual(tabs)
   })
 

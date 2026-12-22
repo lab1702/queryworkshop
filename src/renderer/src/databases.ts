@@ -13,6 +13,7 @@ import {
 } from './databaseOpening'
 import type { ModeReopen, OpenMode } from './databaseOpening'
 import type { Page } from './page'
+import { whyNotClosed } from './openTransactions'
 import { errorText, problemNotice, reasonOf } from './problems'
 import { noteDatabase } from './recent'
 import { databaseFileOf, reservedDatabases } from './state/databaseLists'
@@ -167,7 +168,7 @@ export function attachedDatabases(page: Page, waits: (tabId: string) => boolean)
       // Not when the engine refused before closing the file, as for a database detached ahead of this.
       const lost = reopenFailure(before, error)
       if (lost) dispatch(lost)
-      return errorText(error)
+      return whyNotClosed(error, state().tabs, 'reopening', name)
     }
   }
 

@@ -2,11 +2,13 @@
 // said which windows are in a transaction, and what is asked again when the window was used while it was saved.
 /// <reference path="../src/renderer/src/env.d.ts" />
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { EngineEvent } from '../src/shared/protocol'
+import type { CloseAnswer, EngineEvent } from '../src/shared/protocol'
 import {
   closeRisks,
+  mayCommit,
   pageCloseRisks,
   tabCloseWarnings,
+  TRANSACTION_WARNING,
   UNKNOWN_TRANSACTION_WARNING
 } from '../src/renderer/src/state/closing'
 import { reducer } from '../src/renderer/src/state/reducer'
@@ -47,13 +49,24 @@ describe('closing one query window', () => {
 
   it('warns that an open transaction will be rolled back', () => {
     expect(tabCloseWarnings(tab({ status: 'ok', transaction: true }))).toEqual([
-      '1 query window has an open transaction. It will be rolled back.'
+      'This query window has an open transaction. Closing rolls it back.'
     ])
+  })
+
+  it('says of a transaction that has failed that it is lost anyway, and does not offer to commit it', () => {
+    const failed = tab({ status: 'error', transaction: true, transactionFailed: true })
+    expect(tabCloseWarnings(failed)).toEqual([
+      'The transaction in this query window has failed. Its changes are lost, whether you close the window or not.'
+    ])
+    expect(mayCommit(failed)).toBe(false)
+    expect(mayCommit(tab({ status: 'ok', transaction: true }))).toBe(true)
+    expect(mayCommit(tab({ status: 'running', transaction: true }))).toBe(false)
+    expect(mayCommit(tab({ status: 'ok', transaction: true, exporting: 'e' }))).toBe(false)
   })
 
   it('warns that a running query will be cancelled', () => {
     expect(tabCloseWarnings(tab({ status: 'running', transaction: true }))).toEqual([
-      '1 query window is running a query. It will be cancelled.'
+      'This query window is running a query. Closing cancels it.'
     ])
   })
 })
@@ -77,10 +90,14 @@ describe('asking before one query window is closed', () => {
   it('asks the main process, which shows the system dialog, with the window and what would be lost', async () => {
     // Not the page's own confirm box, which looks like no other question the app asks.
     await import('../src/preload/index')
-    const api = electron.exposed.queryWorkshop as { confirmClose(name: string, warnings: string[]): Promise<boolean> }
-    const warnings = ['1 query window is running a query. It will be cancelled.']
-    await expect(api.confirmClose('SQLQuery1.sql', warnings)).resolves.toBe(true)
-    expect(electron.invoke).toHaveBeenCalledWith('dialog:confirmClose', 'SQLQuery1.sql', warnings)
+    const api = electron.exposed.queryWorkshop as { confirmClose(name: string, warnings: string[], mayCommit?: boolean): Promise<string> }
+    const warnings = ['This query window is running a query. Closing cancels it.']
+    electron.invoke.mockResolvedValueOnce('close')
+    await expect(api.confirmClose('SQLQuery1.sql', warnings)).resolves.toBe('close')
+    expect(electron.invoke).toHaveBeenCalledWith('dialog:confirmClose', 'SQLQuery1.sql', warnings, false)
+    electron.invoke.mockResolvedValueOnce('commit')
+    await expect(api.confirmClose('SQLQuery1.sql', warnings, true)).resolves.toBe('commit')
+    expect(electron.invoke).toHaveBeenLastCalledWith('dialog:confirmClose', 'SQLQuery1.sql', warnings, true)
   })
 })
 
@@ -139,19 +156,32 @@ describe('a query window on a file that is saved as it is closed', () => {
   function questions(
     window: { tab: QueryTab | undefined },
     answers: {
-      close?: boolean[]
+      close?: CloseAnswer[]
+      commit?: SaveResult[]
       save?: ('save' | 'discard' | 'cancel')[]
       saved?: SaveResult[]
       whileSaving?: ((tab: QueryTab) => QueryTab)[]
     }
   ) {
     const asked: { close: string[][]; save: number; saved: number; incomplete?: boolean } = { close: [], save: 0, saved: 0 }
+    /** Whether each question offered to commit, and what was done to the text and the transaction, in turn. */
+    const offered: boolean[] = []
+    const done: string[] = []
     return {
       asked,
+      offered,
+      done,
       ask: {
-        confirmClose: async (_name: string, warnings: string[]) => {
+        confirmClose: async (_name: string, warnings: string[], mayCommit: boolean) => {
           asked.close.push(warnings)
-          return answers.close?.shift() ?? true
+          offered.push(mayCommit)
+          return answers.close?.shift() ?? 'close'
+        },
+        commit: async (): Promise<SaveResult> => {
+          done.push('commit')
+          const went = answers.commit?.shift() ?? 'saved'
+          if (went && window.tab) window.tab = { ...window.tab, transaction: false, runId: 'commit' }
+          return went
         },
         confirmSave: async (_name: string, incomplete: boolean) => {
           asked.save++
@@ -161,6 +191,7 @@ describe('a query window on a file that is saved as it is closed', () => {
         },
         save: async (): Promise<SaveResult> => {
           asked.saved++
+          done.push('save')
           const meanwhile = answers.whileSaving?.shift()
           if (meanwhile && window.tab) window.tab = meanwhile(window.tab)
           return answers.saved?.shift() ?? 'saved'
@@ -187,7 +218,7 @@ describe('a query window on a file that is saved as it is closed', () => {
 
   it('says it may have a transaction when the engine has not said yet whether it has', async () => {
     const window = { tab: tab() }
-    const { asked, ask } = questions(window, { close: [false] })
+    const { asked, ask } = questions(window, { close: ['cancel'] })
     expect(await askToCloseTab(() => window.tab, false, ask)).toBe(false)
     expect(asked.close).toEqual([[UNKNOWN_TRANSACTION_WARNING]])
   })
@@ -217,7 +248,7 @@ describe('a query window on a file that is saved as it is closed', () => {
   it('is asked about again when a query was started in it while it was saved', async () => {
     const window = { tab: tab({ file, dirty: true }) }
     const started = (now: QueryTab): QueryTab => ({ ...now, status: 'running', runId: 'r' })
-    const { asked, ask } = questions(window, { close: [false], whileSaving: [started] })
+    const { asked, ask } = questions(window, { close: ['cancel'], whileSaving: [started] })
     expect(await askToCloseTab(() => window.tab, true, ask)).toBe(false)
     expect(asked.close).toEqual([tabCloseWarnings(started(tab()))])
     expect(asked.close[0]).not.toEqual([])
@@ -225,7 +256,7 @@ describe('a query window on a file that is saved as it is closed', () => {
 
   it('is asked about again when a Parquet save was started in it while it was saved', async () => {
     const window = { tab: tab({ file, dirty: true }) }
-    const { asked, ask } = questions(window, { close: [true], whileSaving: [(now) => ({ ...now, exporting: 'e' })] })
+    const { asked, ask } = questions(window, { close: ['close'], whileSaving: [(now) => ({ ...now, exporting: 'e' })] })
     expect(await askToCloseTab(() => window.tab, true, ask)).toBe(true)
     expect(asked.close).toHaveLength(1)
   })
@@ -238,6 +269,66 @@ describe('a query window on a file that is saved as it is closed', () => {
     expect(asked.save).toBe(1)
   })
 
+  it('has its transaction committed last, once its text is saved', async () => {
+    const window = { tab: tab({ file, dirty: true, transaction: true, runId: 'r' }) }
+    const { asked, offered, done, ask } = questions(window, { close: ['commit'] })
+    expect(await askToCloseTab(() => window.tab, true, ask)).toBe(true)
+    expect(asked.close).toEqual([[TRANSACTION_WARNING]])
+    expect(offered).toEqual([true])
+    expect(done).toEqual(['save', 'commit'])
+  })
+
+  it('is committed also where its changes are let go, and not where that question is called off', async () => {
+    const window = { tab: tab({ file, dirty: true, transaction: true, runId: 'r' }) }
+    const called = questions(window, { close: ['commit'], save: ['cancel'] })
+    expect(await askToCloseTab(() => window.tab, true, called.ask)).toBe(false)
+    expect(called.done).toEqual([])
+    // What is typed while it commits is let go with the rest.
+    const letGo = questions(window, { close: ['commit'], save: ['discard'], commit: ['changedSince'] })
+    expect(await askToCloseTab(() => window.tab, true, letGo.ask)).toBe(true)
+    expect(letGo.done).toEqual(['commit'])
+    expect(letGo.asked.save).toBe(1)
+  })
+
+  it('stays when the commit fails, and is asked about when its text was changed during it', async () => {
+    const failing = { tab: tab({ transaction: true, runId: 'r' }) }
+    expect(await askToCloseTab(() => failing.tab, true, questions(failing, { close: ['commit'], commit: [false] }).ask)).toBe(false)
+    const typing = { tab: tab({ file, transaction: true, runId: 'r' }) }
+    const { asked, done, ask } = questions(typing, { close: ['commit'], commit: ['changedSince'] })
+    expect(await askToCloseTab(() => typing.tab, true, ask)).toBe(true)
+    expect(done).toEqual(['commit', 'save'])
+    expect(asked.close).toHaveLength(1)
+  })
+
+  it('is asked about again, and not committed, when something was run in it while it was saved', async () => {
+    const start = (): QueryTab => tab({ file, dirty: true, transaction: true, runId: 'r' })
+    const during = (changes: Partial<QueryTab>) => ({ close: ['commit', 'cancel'] as CloseAnswer[], whileSaving: [(now: QueryTab) => ({ ...now, ...changes })] })
+    // More in the same transaction, a query still running, and a transaction that has failed since.
+    for (const [changes, offer] of [
+      [{ runId: 'later' }, true],
+      [{ runId: 'later', status: 'running' }, false],
+      [{ runId: 'later', transactionFailed: true }, false]
+    ] as [Partial<QueryTab>, boolean][]) {
+      const window = { tab: start() }
+      const { offered, done, ask } = questions(window, during(changes))
+      expect(await askToCloseTab(() => window.tab, true, ask)).toBe(false)
+      expect(offered).toEqual([true, offer])
+      expect(done).toEqual(['save'])
+    }
+    // Ended there by the user: nothing is left to commit.
+    const ended = { tab: start() }
+    const { offered, done, ask } = questions(ended, during({ runId: 'later', transaction: false }))
+    expect(await askToCloseTab(() => ended.tab, true, ask)).toBe(true)
+    expect([offered, done]).toEqual([[true], ['save']])
+  })
+
+  it('stays when its transaction went with the engine before it was committed', async () => {
+    const window = { tab: tab({ file, dirty: true, transaction: true, runId: 'r' }) }
+    const { done, ask } = questions(window, { close: ['commit'], whileSaving: [(now) => ({ ...now, transaction: false })] })
+    expect(await askToCloseTab(() => window.tab, true, ask)).toBe(false)
+    expect(done).toEqual(['save'])
+  })
+
   it('is left open when a question is called off or the save fails, and closed when its changes are let go', async () => {
     const dirty = { tab: tab({ file, dirty: true }) }
     expect(await askToCloseTab(() => dirty.tab, true, questions(dirty, { save: ['cancel'] }).ask)).toBe(false)
@@ -245,7 +336,7 @@ describe('a query window on a file that is saved as it is closed', () => {
     const failing = { ...questions(dirty, {}).ask, save: async (): Promise<SaveResult> => false }
     expect(await askToCloseTab(() => dirty.tab, true, failing)).toBe(false)
     const running = { tab: tab({ status: 'running', runId: 'r' }) }
-    expect(await askToCloseTab(() => running.tab, true, questions(running, { close: [false] }).ask)).toBe(false)
+    expect(await askToCloseTab(() => running.tab, true, questions(running, { close: ['cancel'] }).ask)).toBe(false)
     // A query that was never a file is closed without asking about its text.
     const scratch = { tab: tab({ dirty: true }) }
     const plain = questions(scratch, {})

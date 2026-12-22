@@ -2,9 +2,9 @@
 import { stat } from 'node:fs/promises'
 import { basename, dirname, parse } from 'node:path'
 import type { Dialog } from 'electron'
-import { OPENABLE_EXTENSIONS } from '../shared/files'
-import { quotedName } from '../shared/names'
-import type { FileStamp, TextFile, WriteOutcome } from '../shared/protocol'
+import { OPENABLE_EXTENSIONS, databaseFileName } from '../shared/files'
+import { quotedName, sameName } from '../shared/names'
+import type { CloseAnswer, FileStamp, TextFile, WriteOutcome } from '../shared/protocol'
 import { notAllowed } from './fromPage'
 import type { FromPage } from './fromPage'
 import { realPath, saveDialogPath } from './paths'
@@ -72,13 +72,16 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
     const result = await dialog.showSaveDialog(window, {
       title: `Save ${database} to Database File`,
       buttonLabel: 'Save',
-      defaultPath: 'database.duckdb',
+      defaultPath: databaseFileName(database),
       filters: DATABASE_FILTERS
     })
     if (result.canceled || !result.filePath) return null
     if ((await fileStamp(result.filePath)) === null) return result.filePath
     // Not replaced, for the reason New Database does not. Whoever saves for a second time is told how to go on.
     const file = basename(result.filePath)
+    // The name the file is opened under: with a number where it is that of the database in memory, as the name suggested is.
+    const own = parse(file).name
+    const opened = sameName(own, database) ? `${own}_2` : own
     // Always in quotes: a plain name can be a reserved word, as order is.
     const table = (of: string): string => `${quotedName(of)}.t`
     await dialog.showMessageBox(window, {
@@ -86,9 +89,9 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
       message: `${file} already exists.`,
       detail:
         'Save to Database File always makes a new file, and nothing was changed. Give it a name that is not taken.\n\n' +
-        `To add a table to this file instead, use Open Database to open it, and run CREATE TABLE ${table(parse(file).name)} AS FROM ${table(database)} ` +
+        `To add a table to this file instead, use Open Database to open it, and run CREATE TABLE ${table(opened)} AS FROM ${table(database)} ` +
         'with the name of the table in place of t. ' +
-        // Not known here: DuckDB may have a database of that name already, as memory, and the file is then given another.
+        // Not known here: another database may have that name already, and the file is then given another.
         'If Object Explorer shows the file under another name than that of the file, use the one it shows.',
       buttons: ['OK'],
       noLink: true
@@ -143,21 +146,26 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
   )
 
   // Asked as closing the app is asked, for the one query window, with what closing it would lose.
-  page.answer<boolean>(
+  // Cancel is what Enter and Escape give: neither a commit nor a rollback can be taken back.
+  page.answer<CloseAnswer>(
     'dialog:confirmClose',
-    () => false,
-    async (window, name, warnings) => {
+    () => 'cancel',
+    async (window, name, warnings, mayCommit) => {
+      const ways: [string, CloseAnswer][] =
+        mayCommit === true
+          ? [['Commit and Close', 'commit'], ['Roll Back and Close', 'close'], ['Cancel', 'cancel']]
+          : [['Close', 'close'], ['Cancel', 'cancel']]
       const lines = Array.isArray(warnings) ? warnings.filter((line): line is string => typeof line === 'string') : []
       const { response } = await dialog.showMessageBox(window, {
         type: 'warning',
         message: `Close ${typeof name === 'string' ? name : 'this query window'}?`,
         detail: lines.join('\n'),
-        buttons: ['Close', 'Cancel'],
-        defaultId: 1,
-        cancelId: 1,
+        buttons: ways.map(([label]) => label),
+        defaultId: ways.length - 1,
+        cancelId: ways.length - 1,
         noLink: true
       })
-      return response === 0
+      return ways[response]?.[1] ?? 'cancel'
     }
   )
 

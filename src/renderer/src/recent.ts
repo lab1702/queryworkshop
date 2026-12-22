@@ -1,11 +1,11 @@
-/** The files File > Open Recent lists: scripts and database files, most recent first. */
-import { MAX_RECENT_FILES, fileKind, withRecent } from '../../shared/files'
+/** The files File > Open Recent lists: scripts, data files and database files, most recent first. */
+import { fileKind, isDataFile, mostRecent, withRecent } from '../../shared/files'
 import { samePath } from './state/paths'
 
 export interface RecentFile {
   path: string
   /** What it was opened as. The name alone does not say: a database may be called anything. */
-  kind: 'sql' | 'database'
+  kind: 'sql' | 'database' | 'data'
   /** Set for a database that was open read-only, so that Open Recent does not open it for writing. */
   readOnly?: boolean
 }
@@ -16,13 +16,15 @@ export function recentFiles(): RecentFile[] {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]')
     if (!Array.isArray(saved)) return []
-    return saved
+    const known = saved
       .filter(
         (entry): entry is RecentFile =>
-          typeof entry?.path === 'string' && (entry.kind === 'sql' || entry.kind === 'database')
+          typeof entry?.path === 'string' &&
+          // A data file is read as its name says, so one whose name does not say it could not be shown.
+          (entry.kind === 'sql' || entry.kind === 'database' || (entry.kind === 'data' && isDataFile(entry.path)))
       )
       .map(({ path, kind, readOnly }) => (kind === 'database' && readOnly === true ? { path, kind, readOnly } : { path, kind }))
-      .slice(0, MAX_RECENT_FILES)
+    return mostRecent(known)
   } catch {
     return []
   }
@@ -81,7 +83,7 @@ export function recentKind(path: string): RecentFile['kind'] | null {
   const listed = recentFiles().find((entry) => samePath(entry.path, path))
   if (listed) return listed.kind
   const kind = fileKind(path)
-  return kind === 'sql' || kind === 'database' ? kind : null
+  return kind === null || kind === 'sql' || kind === 'database' ? kind : 'data'
 }
 
 /** True for a listed database that was open read-only the last time it was opened. */

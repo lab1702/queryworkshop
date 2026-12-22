@@ -21,7 +21,9 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   gone when Query Workshop closes, which asks first when there are tables in it, and Object Explorer
   says "not saved" beside it. To keep it, right-click `memory` and choose Save to Database File,
   which copies it to a new database file and says so in the status bar: the query window it opens
-  for that is in the file, and your other windows are still in `memory`. It always makes a new file.
+  for that is in the file, and your other windows are still in `memory`. The name suggested for the
+  file is `memory.duckdb`, which is open as `memory_2` while there is a `memory`. It always makes a
+  new file.
   To add a table to one you saved before, open that file and run `CREATE TABLE saved.t AS FROM
   memory.t`, with the name Object Explorer shows for the file and that of the table. What an open
   transaction has not committed is not copied. DuckDB cannot copy some databases, such as one with a
@@ -55,7 +57,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   the same file opened again, is still the window's own; to run in another file attached under the
   name, pick another database in the window's dropdown and then that one again
 - A file cannot be detached or reopened while a query is running or a query window has an open
-  transaction, because DuckDB would keep the file locked
+  transaction, because DuckDB would keep the file locked. The transaction may be in a window that is
+  in another database, so the message names the windows that have one
 - The databases you had open are opened again, in the same mode, on the next launch; one whose file
   cannot be opened stays listed as "not available" until you try again, open its file again or
   forget it. This is for database files on this computer: one a script attached by address
@@ -382,8 +385,9 @@ differences met first:
 - Saving to a name that is a link to a file that is gone makes the file the link leads to. A file
   that another query window is on, or is still being saved to, cannot be saved to with Save As;
   opening it goes to that window
-- File > Open Recent lists the last ten scripts and database files you opened or saved; a database
-  that was open read-only is opened read-only again from there
+- File > Open Recent lists the last ten scripts and database files you opened or saved, and the last
+  five data files you opened or dropped on the window. A data file chosen there is shown in a new
+  query window, as Open shows it; a database that was open read-only is opened read-only again
 - Query text is saved as you type and restored on the next launch, whether or not it is in a file; a
   query that was never saved to a file closes without asking about its text. File > Reopen Closed
   Query (Ctrl+Shift+T) brings back the one closed last, and then those before it, up to 20 of them,
@@ -392,6 +396,13 @@ differences met first:
   the file is gone, each in the database it was in. Closing a query window that is running a query
   or saving results, or that has an open transaction, asks first, since the query would be cancelled
   and the transaction rolled back
+- When you close one query window with an open transaction, Commit and Close commits it first. Only
+  the `COMMIT` is run, not what is in the window, and only once you have answered whether to save the
+  window's text too. If the commit fails, the window stays open, and the status bar and Messages say
+  why; DuckDB has then rolled the transaction back, as where another window has added the same key.
+  Where the transaction has failed already there is nothing to commit, and the question says that its
+  changes are lost either way. Close Others and Close All only ask whether to close, which rolls it
+  back
 - Drag `.sql` files onto the window to open them; drag CSV, TSV, JSON or Parquet files onto the
   window to get a new query window with a `SELECT * FROM system.main.read_csv('...') LIMIT 1000`
   query for each, already run (the full name means a database you have open cannot put a `read_csv`
@@ -446,6 +457,8 @@ differences met first:
   and Format, then the two plan buttons, and Execute last. Each still has its name in its tooltip.
   The plan button with the small triangle is Include Actual Execution Plan, which has a blue edge
   while it is on
+- The title of the window, which the taskbar and Alt+Tab show, is the query tab in front and its
+  database, as in `report.sql* - sales - Query Workshop`, with the `*` of unsaved changes
 - What went wrong is said in the status bar, with the reason first. Click it to read all of it, and
   to copy it
 - Dark mode: the button at the right-hand end of the toolbar, or View > Dark Mode, switches the

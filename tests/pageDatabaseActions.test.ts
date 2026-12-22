@@ -45,6 +45,30 @@ describe('Detach', () => {
     expect(app.notice()).toEqual({ text: 'Detached "other". Its file is released.', error: false })
   })
 
+  it('names the query windows whose transactions are in the way, also where the page has not heard of them', async () => {
+    const app = await withShop()
+    const [first, second] = app.tabs().map(({ id }) => id)
+    const refuse = async (transactions: string[]): Promise<string> => {
+      const { requestId } = app.sent.findLast(({ type }) => type === 'detach') as { requestId: string }
+      await app.say({ type: 'reply', requestId, ok: false, error: 'A query window has one.', transactions })
+      return app.notice()!.text
+    }
+    await app.explorer('shop', 'Detach (Release File)')
+    expect(await refuse([second])).toBe(
+      'Could not detach "shop": SQLQuery2.sql has an open transaction. Commit it or roll it back before detaching "shop".'
+    )
+    await app.explorer('shop', 'Detach (Release File)')
+    expect(await refuse([second, first])).toBe(
+      'Could not detach "shop": SQLQuery1.sql and SQLQuery2.sql have open transactions. Commit them or roll them back before detaching "shop".'
+    )
+    await app.explorer('shop', 'Reopen Read-Only')
+    const { requestId } = app.sent.findLast(({ type }) => type === 'setReadOnly') as { requestId: string }
+    await app.say({ type: 'reply', requestId, ok: false, error: 'A query window has one.', untouched: true, transactions: [first] })
+    expect(app.notice()?.text).toBe(
+      'Could not reopen "shop": SQLQuery1.sql has an open transaction. Commit it or roll it back before reopening "shop".'
+    )
+  })
+
   it('does not have the database opened at the next launch', async () => {
     const app = await withShop()
     expect(app.kept.get('queryworkshop.databases')).toContain('shop')

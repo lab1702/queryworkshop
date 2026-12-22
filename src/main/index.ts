@@ -9,7 +9,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, MessageChannelMain, nativeTheme, session, shell, utilityProcess } from 'electron'
 import type { UtilityProcess } from 'electron'
-import { MAX_RECENT_FILES } from '../shared/files'
+import { MAX_RECENT_DATA_FILES, MAX_RECENT_FILES } from '../shared/files'
 import type { Theme } from '../shared/protocol'
 import { createCloseFlow, drivesHoldTheEnd } from './closeFlow'
 import { engineForkOptions } from './engineEnv'
@@ -200,6 +200,7 @@ function createWindow(): void {
     minWidth: 720,
     minHeight: 400,
     show: false,
+    // Until the page is drawn, which has the window called after its query window: see windowTitle.ts.
     title: 'Query Workshop',
     backgroundColor: WINDOW_BACKGROUND[menuState.dark ? 'dark' : 'light'],
     // Elsewhere the icon comes with the executable.
@@ -271,7 +272,9 @@ page.on('theme:set', (_window, theme) => {
 // The page keeps the list of recent files; the menu that shows it is built here.
 page.on('recent:set', (_window, paths) => {
   if (!Array.isArray(paths)) return
-  menuState.recent = paths.filter((path): path is string => typeof path === 'string').slice(0, MAX_RECENT_FILES)
+  menuState.recent = paths
+    .filter((path): path is string => typeof path === 'string')
+    .slice(0, MAX_RECENT_FILES + MAX_RECENT_DATA_FILES)
   showMenu()
 })
 

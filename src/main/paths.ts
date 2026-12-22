@@ -12,8 +12,8 @@ import { fileKind } from '../shared/files'
  * The script and database files among the arguments the app was started with,
  * as full paths. Everything else is left out: switches, the folder a
  * development build is started from, and names that are not files. A data
- * file is left out too, because the page opens a path it is sent as a script
- * or a database, and a CSV file is neither.
+ * file is left out too: Query Workshop is not offered for those, and opens the
+ * ones it is asked for from its own window.
  *
  * A file may be given by its address, `file:///home/me/report.sql`: that is
  * how "Open with" passes it on Linux desktops.
@@ -162,8 +162,8 @@ export const RESULT_FILTERS: { name: string; extensions: string[] }[] = [
   { name: 'JSON', extensions: ['json'] },
   { name: 'JSON Lines (one row per line)', extensions: ['jsonl', 'ndjson'] },
   { name: 'Parquet', extensions: ['parquet', 'parq'] },
-  { name: 'Compressed (not written)', extensions: ['gz', 'zst'] },
-  { name: 'Excel workbook (not written)', extensions: ['xlsx', 'xls'] }
+  { name: 'Compressed files (not supported)', extensions: ['gz', 'zst'] },
+  { name: 'Excel workbooks (not supported)', extensions: ['xlsx', 'xls'] }
 ]
 
 /**

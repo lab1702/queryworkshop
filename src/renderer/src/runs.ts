@@ -11,6 +11,15 @@ import { stageSql } from './state/storage'
 
 export type QueryRuns = ReturnType<typeof queryRuns>
 
+/** How the commit of a query window that is being closed went, with why it failed if it did. */
+export interface CommitEnd {
+  runId: string
+  status: RunStatus | 'stopped'
+  why?: string
+  /** Whether the window still has its transaction. */
+  open: boolean
+}
+
 /**
  * The runs of the query windows. `isClosing` says whether a window is being closed, and `onWaiting` is told
  * which windows have a run waiting for their database switches.
@@ -21,8 +30,13 @@ export function queryRuns(
 ) {
   const { state, dispatch, engine, switches } = page
 
-  /** What is to be told how a run ends, by the run: `stopped` when the engine stopped with it. */
-  const awaited = new Map<string, (status: RunStatus | 'stopped') => void>()
+  /**
+   * What is to be told how a run ends, by the run: `stopped` when the engine stopped with it. `why` is the first error
+   * it had, and `open` whether it left the window inside a transaction.
+   */
+  const awaited = new Map<string, (status: RunStatus | 'stopped', why?: string, open?: boolean) => void>()
+  /** The first error of each run in `awaited` that has had one. */
+  const errors = new Map<string, string>()
   /**
    * The run of each query window that waits for its database switches to be over, as when F5 is
    * pressed just after a database is chosen. One at a time: pressing F5 again meanwhile sends no
@@ -142,8 +156,24 @@ export function queryRuns(
     return kept
   }
 
+  /**
+   * Commits the transaction open in a query window that is being closed. A run of the window like any other, so that it
+   * is seen, can be cancelled, and has Messages say why where it fails. It is only a COMMIT, whatever the window's text is.
+   */
+  const commit = (tab: QueryTab): Promise<CommitEnd> =>
+    new Promise((resolve) => {
+      const runId = crypto.randomUUID()
+      const sql = 'COMMIT;'
+      awaited.set(runId, (status, why, open) => resolve({ runId, status, why, open: open === true }))
+      dropRows(tab)
+      dispatch({ type: 'runStarted', tabId: tab.id, runId, now: Date.now(), script: sql })
+      // In whatever database the window is by now: the transaction is the connection's, and need not be of that one.
+      engine.send({ type: 'run', tabId: tab.id, runId, sql })
+    })
+
   return {
     execute,
+    commit,
     cancel,
     openQueryWindow,
     /** Whether a run of the query window waits for its database switches to be over. */
@@ -155,11 +185,16 @@ export function queryRuns(
       if (event.type === 'fatal') {
         const stopped = [...awaited.values()]
         awaited.clear()
-        for (const ended of stopped) ended('stopped')
+        errors.clear()
+        for (const ended of stopped) ended('stopped', event.text)
+      } else if (event.type === 'message') {
+        if (event.severity === 'error' && awaited.has(event.runId) && !errors.has(event.runId)) errors.set(event.runId, event.text)
       } else if (event.type === 'runEnd') {
         const ended = awaited.get(event.runId)
+        const why = errors.get(event.runId)
         awaited.delete(event.runId)
-        ended?.(event.status)
+        errors.delete(event.runId)
+        ended?.(event.status, why, event.transaction)
       }
     }
   }

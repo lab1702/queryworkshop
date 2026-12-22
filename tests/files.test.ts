@@ -5,7 +5,9 @@ import { gzipSync } from 'node:zlib'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
 import {
+  MAX_RECENT_DATA_FILES,
   MAX_RECENT_FILES,
+  databaseFileName,
   editorText,
   fileKind,
   fileName,
@@ -217,18 +219,43 @@ describe('withRecent', () => {
 
   it('puts the file first and lists it once', () => {
     const paths = (list: { path: string }[]): string[] => list.map((entry) => entry.path)
-    const of = (...names: string[]): { path: string }[] => names.map((path) => ({ path }))
-    expect(paths(withRecent([], { path: 'a.sql' }, same))).toEqual(['a.sql'])
-    expect(paths(withRecent(of('a.sql', 'b.sql'), { path: 'c.sql' }, same))).toEqual(['c.sql', 'a.sql', 'b.sql'])
-    expect(paths(withRecent(of('a.sql', 'b.sql', 'c.sql'), { path: 'B.SQL' }, same))).toEqual(['B.SQL', 'a.sql', 'c.sql'])
+    const kind = 'sql'
+    const of = (...names: string[]): { path: string; kind: string }[] => names.map((path) => ({ path, kind }))
+    expect(paths(withRecent([], { path: 'a.sql', kind }, same))).toEqual(['a.sql'])
+    expect(paths(withRecent(of('a.sql', 'b.sql'), { path: 'c.sql', kind }, same))).toEqual(['c.sql', 'a.sql', 'b.sql'])
+    expect(paths(withRecent(of('a.sql', 'b.sql', 'c.sql'), { path: 'B.SQL', kind }, same))).toEqual(['B.SQL', 'a.sql', 'c.sql'])
   })
 
   it('drops the oldest once the list is full', () => {
-    const full = Array.from({ length: MAX_RECENT_FILES }, (_, index) => ({ path: `${index}.sql` }))
-    const next = withRecent(full, { path: 'new.sql' }, same).map((entry) => entry.path)
+    const full = Array.from({ length: MAX_RECENT_FILES }, (_, index) => ({ path: `${index}.sql`, kind: 'sql' }))
+    const next = withRecent(full, { path: 'new.sql', kind: 'database' }, same).map((entry) => entry.path)
     expect(next).toHaveLength(MAX_RECENT_FILES)
     expect(next[0]).toBe('new.sql')
     expect(next).not.toContain(`${MAX_RECENT_FILES - 1}.sql`)
+  })
+
+  it('counts data files apart, so that neither kind pushes the other out', () => {
+    let list = Array.from({ length: MAX_RECENT_FILES }, (_, index) => ({ path: `${index}.sql`, kind: 'sql' }))
+    for (let each = 0; each < 20; each++) list = withRecent(list, { path: `${each}.csv`, kind: 'data' }, same)
+    expect(list.filter(({ kind }) => kind === 'sql')).toHaveLength(MAX_RECENT_FILES)
+    expect(list.slice(0, MAX_RECENT_DATA_FILES).map(({ path }) => path)).toEqual(['19.csv', '18.csv', '17.csv', '16.csv', '15.csv'])
+    expect(list).toHaveLength(MAX_RECENT_FILES + MAX_RECENT_DATA_FILES)
+    for (let each = 0; each < 20; each++) list = withRecent(list, { path: `new${each}.sql`, kind: 'sql' }, same)
+    expect(list.filter(({ kind }) => kind === 'data')).toHaveLength(MAX_RECENT_DATA_FILES)
+  })
+})
+
+describe('databaseFileName', () => {
+  it('is the name of the database, made one a file can have on every system', () => {
+    expect(databaseFileName('memory')).toBe('memory.duckdb')
+    expect(databaseFileName('Größe 2024')).toBe('Größe 2024.duckdb')
+    expect(databaseFileName('a/b\\c:d*?"<>|e\nf')).toBe('a_b_c_d______e_f.duckdb')
+    expect(databaseFileName('CON')).toBe('_CON.duckdb')
+    expect(databaseFileName('lpt1.x')).toBe('_lpt1.x.duckdb')
+    expect(databaseFileName('console')).toBe('console.duckdb')
+    expect(databaseFileName('..')).toBe('_...duckdb')
+    expect(databaseFileName('')).toBe('_.duckdb')
+    expect(databaseFileName('\u{1f600}'.repeat(300))).toBe(`${'\u{1f600}'.repeat(100)}.duckdb`)
   })
 })
 
