@@ -47,7 +47,7 @@ type Props = Parameters<typeof ObjectExplorer>[0]
 let root: Root | null = null
 let host: HTMLElement
 const copied = vi.fn<(text: string) => void>()
-const actions = { refresh: vi.fn() } as unknown as DatabaseActions
+const actions = { refresh: vi.fn(), showInFolder: vi.fn() } as unknown as DatabaseActions
 
 const shop = (): CatalogDatabase =>
   database(
@@ -106,6 +106,7 @@ beforeEach(() => {
   localStorage.clear()
   copied.mockClear()
   vi.mocked(actions.refresh).mockClear()
+  vi.mocked(actions.showInFolder).mockClear()
   window.queryWorkshop = { platform: 'win32', copyText: copied } as unknown as typeof window.queryWorkshop
   host = document.body.appendChild(document.createElement('div'))
   given = {
@@ -465,6 +466,142 @@ describe('the current row of Object Explorer', () => {
   })
 })
 
+describe('the filter box and databases', () => {
+  it('finds a database by its name and shows what is in it as it is otherwise', () => {
+    draw()
+    const before = labels()
+    filter('shop')
+    expect(labels()).toEqual([before[0], ...before.slice(before.indexOf('shop'), before.indexOf('gone'))])
+    expect(says()).toBe('1 match')
+    expect(detail('Tables')).toBe('3')
+    act(() => box().focus())
+    press('ArrowDown')
+    expect(focused()).toBe('shop')
+  })
+
+  it('has one row for a database that only a part of the name is typed of, which opens', () => {
+    draw()
+    filter('memo')
+    expect(labels()).toEqual(['Local (DuckDB 1.2.3)', 'memory'])
+    act(() => box().focus())
+    press('ArrowDown')
+    expect(focused()).toBe('memory')
+    press('ArrowRight')
+    expect(labels()).toContain('main.people')
+  })
+
+  it('finds one that could not be opened as well', () => {
+    draw()
+    filter('gone')
+    expect(labels()).toEqual(['Local (DuckDB 1.2.3)', 'gone'])
+    expect(says()).toBe('1 match')
+    filter('orders')
+    expect(labels()).not.toContain('gone')
+  })
+
+  it('starts a folder of hundreds of tables closed in a database found by its name', () => {
+    draw({ catalog: [database('big', Array.from({ length: 153 }, (_each, index) => table(`t${index}`)))] })
+    filter('big')
+    expect(labels().slice(1)).toEqual(['big', 'Tables', 'Views', 'Macros'])
+    expect(detail('Tables')).toBe('153')
+  })
+
+  it('finds a table by the name the tree itself copies', () => {
+    draw()
+    act(() => row('sales.order').focus())
+    press('c', { ctrlKey: true, code: 'KeyC' })
+    filter(String(copied.mock.calls[0][0]))
+    expect(labels().slice(1)).toEqual(['shop', 'Tables', 'sales.order'])
+  })
+})
+
+describe('the folders of Object Explorer', () => {
+  it('say how many are in them, and how many of those were found', () => {
+    draw()
+    expect(['Tables', 'Views', 'Macros'].map(detail)).toEqual(['3', '0', '0'])
+    draw({ catalog: [database('big', Array.from({ length: 1530 }, (_each, index) => table(`t${index}`)))] })
+    expect(detail('Tables')).toBe('1,530')
+    filter('t152')
+    expect(detail('Tables')).toBe('11 of 1,530')
+  })
+
+  it('have nothing to open where nothing is in them, for the mouse, the keyboard and a screen reader', () => {
+    draw({ catalog: [database('memory', [])] })
+    const tables = row('Tables')
+    expect(tables.hasAttribute('aria-expanded')).toBe(false)
+    expect(tables.querySelector('.tree-caret path')).toBeNull()
+    const before = labels()
+    click(tables)
+    act(() => tables.focus())
+    for (const key of ['Enter', ' ', 'ArrowRight']) press(key)
+    expect(focused()).toBe('Tables')
+    press('ArrowLeft')
+    expect(focused()).toBe('memory')
+    expect(labels()).toEqual(before)
+    // With the first table it is open, as it would have been.
+    draw({ catalog: [database('memory', [table('people')])] })
+    expect(row('Tables').getAttribute('aria-expanded')).toBe('true')
+    expect(labels()).toContain('main.people')
+  })
+
+  it('have another arrow open than closed', () => {
+    draw()
+    const arrow = (): string => row('Tables').querySelector('.tree-caret path')!.getAttribute('d')!
+    const open = arrow()
+    click(row('Tables'))
+    expect(arrow()).not.toBe(open)
+  })
+
+  it('have a menu with Refresh', () => {
+    draw()
+    const items = menuItems('Tables')
+    expect(items.map((each) => each.textContent)).toEqual(['Refresh'])
+    click(items[0])
+    expect(actions.refresh).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the file of a database', () => {
+  it.each([
+    ['shop', 'C:/data/shop.duckdb'],
+    ['gone', '/tmp/gone.duckdb']
+  ])('is copied and shown from the menu of %s', (label, path) => {
+    draw()
+    const item = (text: string): HTMLElement => menuItems(label).find((each) => each.textContent === text)!
+    click(item('Copy Path'))
+    expect(copied.mock.calls).toEqual([[path]])
+    click(item('Show in Folder'))
+    expect(vi.mocked(actions.showInFolder).mock.calls).toEqual([[path]])
+  })
+
+  it('is not there for one in memory, and is in no folder where it is an address', () => {
+    draw({ catalog: [database('memory', []), database('remote', [], { path: 'https://example.com/a.duckdb' })] })
+    const items = (label: string): (string | null)[] => {
+      const found = menuItems(label).map((each) => each.textContent)
+      press('Escape')
+      return found
+    }
+    expect(items('memory')).not.toContain('Copy Path')
+    expect(items('remote').slice(-2)).toEqual(['Copy Name', 'Copy Path'])
+  })
+})
+
+describe('Script as CREATE OR REPLACE', () => {
+  it('is in the menus of views and macros right after Script as CREATE, and not in that of a table', () => {
+    draw()
+    const items = (label: string): (string | null)[] => {
+      const found = menuItems(label).map((each) => each.textContent)
+      press('Escape')
+      return found
+    }
+    for (const label of ['main.recent_orders', 'main.order_total']) {
+      const all = items(label)
+      expect(all[all.indexOf('Script as CREATE') + 1]).toBe('Script as CREATE OR REPLACE')
+    }
+    expect(items('main.people')).not.toContain('Script as CREATE OR REPLACE')
+  })
+})
+
 describe('Refresh in Object Explorer', () => {
   it('shows its key on the button and in the menu', () => {
     draw()
@@ -606,7 +743,7 @@ describe('what is open in Object Explorer', () => {
   it('leaves out the tables when there are more than a hundred, until the user opens the folder', () => {
     draw({ catalog: many(101) })
     expect(row('Tables').getAttribute('aria-expanded')).toBe('false')
-    expect(row('Views').getAttribute('aria-expanded')).toBe('true')
+    expect(detail('Tables')).toBe('101')
     click(row('Tables'))
     expect(labels()).toContain('main.t100')
     // The choice was to have it open, which it stays also where it starts open.

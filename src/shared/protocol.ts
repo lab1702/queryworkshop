@@ -242,11 +242,11 @@ export interface Vocabulary {
   pragmas: { name: string; arguments: boolean }[]
 }
 
-/** The scripts Object Explorer can write for a table or view. */
-export type ScriptAction = 'selectTop' | 'summarize' | 'create' | 'select' | 'insert' | 'drop'
+/** The scripts Object Explorer can write for a table or view. Only a view has `createOrReplace`: a table's rows would go with it. */
+export type ScriptAction = 'selectTop' | 'summarize' | 'create' | 'createOrReplace' | 'select' | 'insert' | 'drop'
 
 /** The scripts Object Explorer can write for a macro. */
-export type MacroScriptAction = 'create' | 'select' | 'drop'
+export type MacroScriptAction = 'create' | 'createOrReplace' | 'select' | 'drop'
 
 /** Requests about databases and connections. Each is answered by one `reply` event. */
 export type AdminRequest =

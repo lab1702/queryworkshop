@@ -22,7 +22,8 @@ const actions: DatabaseActions = {
   scriptMacro: never,
   retry: never,
   forget: never,
-  refresh: never
+  refresh: never,
+  showInFolder: never
 }
 
 describe('ObjectExplorer', () => {

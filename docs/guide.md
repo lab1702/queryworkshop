@@ -63,7 +63,9 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   cannot be opened stays listed as "not available" until you try again, open its file again or
   forget it. This is for database files on this computer: one a script attached by address
   (`https://`, `s3://`, `md:`) is not opened again, and neither is one it attached with an
-  encryption key or other `ATTACH` options, which the app cannot repeat
+  encryption key or other `ATTACH` options, which the app cannot repeat. A file that is encrypted
+  cannot be opened from the File menu, which has no place for its key: run
+  `ATTACH 'path' (ENCRYPTION_KEY '...')` in a query window
 
 ## Object Explorer
 
@@ -78,27 +80,35 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   sales.customer`), and whether it is generated, and then its type. A table's indexes are in a
   folder after its columns. A database that has sequences, or schemas besides `main`, has a folder
   for each, so that a schema with nothing in it yet is seen as well. What `COMMENT ON` says of a
-  table, column, view, macro, index or sequence is in the tooltip of its row
+  table, column, view, macro, index or sequence is in the tooltip of its row. A folder says how many
+  are in it, as Tables (153), and Refresh is on its right-click menu too
 - The box at the top of Object Explorer shows only what has the text you type in its name; Ctrl+F in
-  the tree goes to it. A table is also found by its columns and indexes. The row you clicked or went
-  to last stays marked, more faintly while the keyboard is elsewhere. Typing letters in the tree
-  goes to the next row that starts with them. What you open and close is remembered for the next
-  launch, and a Tables folder that has more than 100 tables when its first tables show starts
-  closed; it is not closed or opened for you as tables are made or dropped
+  the tree goes to it. A table is also found by its columns and indexes. A name can be typed or
+  pasted as SQL has it, in quotes or not and with its schema and database, as in
+  `warehouse.sales."Order Details"`, and `orders.am` finds the columns of `orders` that start with
+  `am`. A database is found by its own name, with all that is in it. The row you clicked or went to
+  last stays marked, more faintly while the keyboard is elsewhere. Typing letters in the tree goes
+  to the next row that starts with them. What you open and close is remembered for the next launch,
+  and a Tables folder that has more than 100 tables when its first tables show starts closed; it is
+  not closed or opened for you as tables are made or dropped
 - Drag a database, schema, table, view, column, index, sequence or macro into a query to write its
   name there, in quotes where it needs them, and with its database where its schema has the name of
   a database, which DuckDB would not know it by otherwise. Copy Name on the right-click menu, or
-  Ctrl+C on the row, copies it
+  Ctrl+C on the row, copies it. A database file, also one that is not available, has Copy Path and
+  Show in Folder there too
 - Right-click a table or view in Object Explorer: Select Top 1000 Rows and Summarize run in a new
   query window; Script as CREATE, SELECT or DROP, and for a table Script as INSERT, writes the
-  statement there for you to read first. Summarize is written out as the query DuckDB's SUMMARIZE
+  statement there for you to read first. To change a view, use Script as CREATE OR REPLACE, which
+  runs while the view is still there; the comments on it and its columns, which DuckDB drops with
+  the old view, are set again at the end. Summarize is written out as the query DuckDB's SUMMARIZE
   runs, with DuckDB's own functions named in full, so a macro named min, avg or the like cannot
   answer in their place
 - Macros made with `CREATE MACRO` are listed under each database's Macros folder, table macros
-  marked as such; open one to see how it is called. Right-click it for Script as CREATE, SELECT or
-  DROP. DuckDB's catalog does not keep a parameter's default, so Script as CREATE and SELECT ask
-  DuckDB for it with a call no overload can take, which it turns down before it looks at the macro's
-  body: nothing the macro reads is opened. When DuckDB will not say, the script says so at the top
+  marked as such; open one to see how it is called. Right-click it for Script as CREATE, CREATE OR
+  REPLACE, SELECT or DROP. DuckDB's catalog does not keep a parameter's default, so Script as CREATE
+  and SELECT ask DuckDB for it with a call no overload can take, which it turns down before it looks
+  at the macro's body: nothing the macro reads is opened. When DuckDB will not say, the script says
+  so at the top
 - Temporary tables, views and macros work, but Object Explorer does not list them yet: they are
   private to the tab that made them.
 

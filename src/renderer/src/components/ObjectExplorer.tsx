@@ -23,7 +23,7 @@ import type {
   Vocabulary
 } from '../../../shared/protocol'
 import { asksForMenu, letterOf } from '../keys'
-import { countFound, objectFinder } from '../objectFilter'
+import { countFound, databaseIsNamed, everythingIn, objectFinder } from '../objectFilter'
 import type { FoundDatabase, FoundIn, FoundObject } from '../objectFilter'
 import { loadOpenNodes, saveOpenNodes, withChoice } from '../openNodes'
 import type { OpenNodes } from '../openNodes'
@@ -46,6 +46,8 @@ export interface DatabaseActions {
   retry(database: UnavailableDatabase): void
   /** Stops trying to open it on each launch. */
   forget(database: UnavailableDatabase): void
+  /** Shows a database file in the system's file manager. */
+  showInFolder(path: string): void
   refresh(): void
 }
 
@@ -353,7 +355,10 @@ function TreeNode(props: NodeProps) {
           event.dataTransfer.effectAllowed = 'copy'
         }}
       >
-        <span className="tree-caret" aria-hidden="true">{expandable ? (open ? '▾' : '▸') : ''}</span>
+        {/* Drawn, as the triangles there are in a font are too small to tell apart. */}
+        <svg className="tree-caret" viewBox="0 0 10 10" aria-hidden="true">
+          {expandable && <path d={open ? 'M1 3l4 4 4-4' : 'M3 1l4 4-4 4'} />}
+        </svg>
         {icon !== 'none' && <span className={`tree-icon icon-${icon}`} aria-hidden="true" />}
         {problem && <span className="problem-mark" aria-hidden="true" />}
         <span className="tree-label">{label}</span>
@@ -390,20 +395,8 @@ export function indexDetail({ unique, on }: CatalogIndex): string | undefined {
 
 const inWords = (count: number): string => count.toLocaleString('en-US')
 
-/** Everything in a database, listed as if it had all been found. */
-function allOf(database: CatalogDatabase): FoundDatabase {
-  const all = <T,>(listed: T[]): FoundIn<T> => ({ count: listed.length, listed })
-  const objects = (kind: CatalogObject['kind']): FoundIn<FoundObject> =>
-    all(database.objects.filter((object) => object.kind === kind).map((object) => ({ object, columns: null, indexes: null })))
-  return {
-    database,
-    tables: objects('table'),
-    views: objects('view'),
-    macros: all(database.macros),
-    sequences: all(database.sequences ?? []),
-    schemas: all(database.schemas ?? [])
-  }
-}
+/** Whether a database's path is one of a file on this computer or its network, and not an address such as https:// or md:. */
+const isFilePath = (path: string): boolean => /^(?:[a-z]:)?[\\/]/i.test(path)
 
 /** The SSMS-style tree on the left: connection, databases, tables, views and macros, columns and indexes. */
 export function ObjectExplorer(props: Props) {
@@ -484,6 +477,14 @@ export function ObjectExplorer(props: Props) {
     label: 'Copy Name',
     run: () => window.queryWorkshop.copyText(name())
   })
+  /** What there is for the file of a database, also of one that could not be opened. */
+  const fileItems = (path: string): MenuItem[] => [
+    { label: 'Copy Path', run: () => window.queryWorkshop.copyText(path) },
+    ...(isFilePath(path) ? [{ label: 'Show in Folder', run: () => act().showInFolder(path) }] : [])
+  ]
+  const refreshItem: MenuItem = { label: 'Refresh', shortcut: 'F5', run: () => act().refresh() }
+  /** All there is to do with a folder, so that a right-click on it is not without an answer. */
+  const folderMenu = (): MenuItem[] => [refreshItem]
 
   const common = { isOpen, onToggle: toggle, onMenu: setMenu, tabStop, lastClick, typed }
   const connectionLabel =
@@ -497,7 +498,7 @@ export function ObjectExplorer(props: Props) {
   const connectionMenu = (): MenuItem[] => [
     ...openItems,
     'separator',
-    { label: 'Refresh', shortcut: 'F5', run: () => act().refresh() }
+    refreshItem
   ]
   const databaseMenu = (database: CatalogDatabase, name: () => string): MenuItem[] => {
     const items: MenuItem[] = [{ label: 'New Query', run: () => act().newQuery(database.name) }]
@@ -512,7 +513,7 @@ export function ObjectExplorer(props: Props) {
       )
     }
     if (database.path === null) items.push('separator', { label: 'Save to Database File…', run: () => act().saveToFile(database.name) })
-    items.push('separator', copyItem(name))
+    items.push('separator', copyItem(name), ...(database.path === null ? [] : fileItems(database.path)))
     return items
   }
 
@@ -526,6 +527,8 @@ export function ObjectExplorer(props: Props) {
       item('Summarize', 'summarize'),
       'separator',
       item('Script as CREATE', 'create'),
+      // As SSMS has ALTER for: Script as CREATE fails for what is there. Not for a table, whose rows it would delete.
+      ...(object.kind === 'view' ? [item('Script as CREATE OR REPLACE', 'createOrReplace')] : []),
       item('Script as SELECT', 'select'),
       // Rows go into tables, not views.
       ...(object.kind === 'table' ? [item('Script as INSERT', 'insert')] : []),
@@ -542,6 +545,7 @@ export function ObjectExplorer(props: Props) {
     })
     return [
       item('Script as CREATE', 'create'),
+      item('Script as CREATE OR REPLACE', 'createOrReplace'),
       item('Script as SELECT', 'select'),
       item('Script as DROP', 'drop'),
       'separator',
@@ -589,11 +593,30 @@ export function ObjectExplorer(props: Props) {
     )
   }
 
-  /** The folder of a table's indexes, after its columns. */
-  const indexFolder = (database: string, object: CatalogObject, objectId: string, indexes: CatalogIndex[], position: number): ReactNode => {
+  /** The folder of a table's indexes, after its columns: of those in `found` where it was found by its parts. */
+  const indexFolder = (
+    database: string,
+    object: CatalogObject,
+    objectId: string,
+    found: CatalogIndex[] | null,
+    position: number
+  ): ReactNode => {
     const id = nodeId('indexes', objectId)
+    const all = object.indexes ?? []
+    const indexes = found ?? all
     return (
-      <TreeNode key="indexes" id={id} depth={4} position={position} of={position} icon="folder" label="Indexes" {...common}>
+      <TreeNode
+        key="indexes"
+        id={id}
+        depth={4}
+        position={position}
+        of={position}
+        icon="folder"
+        label="Indexes"
+        detail={found ? `${inWords(found.length)} of ${inWords(all.length)}` : inWords(all.length)}
+        menu={folderMenu}
+        {...common}
+      >
         {isOpen(id)
           ? indexes.map((index, at) => {
               const sqlName = (): string => objectInSql(database, object.schema, index.name)
@@ -709,14 +732,16 @@ export function ObjectExplorer(props: Props) {
                 />
               )
             })}
-            {shownIndexes.length > 0 && indexFolder(database, object, id, shownIndexes, parts)}
+            {shownIndexes.length > 0 && indexFolder(database, object, id, indexes, parts)}
           </>
         ) : null}
       </TreeNode>
     )
   }
 
-  const folderNodes = ({ database, tables, views, macros, sequences, schemas }: FoundDatabase): ReactNode => {
+  const folderNodes = ({ database, whole, tables, views, macros, sequences, schemas }: FoundDatabase): ReactNode => {
+    // With all that is in it, also while filtering, where the database was found by its own name.
+    const partly = filtering && !whole
     interface Folder {
       kind: string
       label: string
@@ -732,11 +757,13 @@ export function ObjectExplorer(props: Props) {
     const objects = (from: FoundIn<FoundObject>) => (of: number) =>
       from.listed.map((each, index) => objectNode(database.name, each, index + 1, of))
     // What is found is shown open; anything else as the folder first showed with tables in it. A database listed
-    // before it has any, as one not read yet, is decided when they come, so that hundreds then start closed.
-    const ofMany = (kind: string, count: number): boolean | undefined => {
+    // before it has any, as one not read yet, is decided when they come, so that hundreds then start closed. In a
+    // database found by its name it goes by how many there are now.
+    const ofMany = (kind: string, { count, matched }: FoundIn<unknown>): boolean | undefined => {
       const id = nodeId('folder', database.name, kind)
       if (!filtering && !startedClosed.current.has(id) && count > 0) startedClosed.current.set(id, count > MANY_TABLES)
-      return !filtering && startedClosed.current.get(id)
+      if (filtering) return whole && matched === 0 && count > MANY_TABLES
+      return startedClosed.current.get(id)
     }
     const folders: Folder[] = [
       {
@@ -745,7 +772,7 @@ export function ObjectExplorer(props: Props) {
         total: totalOf('table'),
         found: tables,
         nodes: objects(tables),
-        startsClosed: ofMany('tables', tables.count)
+        startsClosed: ofMany('tables', tables)
       },
       { kind: 'views', label: 'Views', total: totalOf('view'), found: views, nodes: objects(views) },
       {
@@ -761,7 +788,7 @@ export function ObjectExplorer(props: Props) {
         total: database.sequences?.length ?? 0,
         found: sequences,
         nodes: (of) => sequences.listed.map((sequence, index) => sequenceNode(database.name, sequence, index + 1, of)),
-        startsClosed: ofMany('sequences', sequences.count),
+        startsClosed: ofMany('sequences', sequences),
         ifAny: true
       },
       {
@@ -771,11 +798,11 @@ export function ObjectExplorer(props: Props) {
         total: database.schemas?.length ?? 0,
         found: schemas,
         nodes: (of) => schemas.listed.map((schema, index) => schemaNode(database.name, schema, index + 1, of)),
-        startsClosed: ofMany('schemas', schemas.count),
+        startsClosed: ofMany('schemas', schemas),
         ifAny: true
       }
     ]
-    const shown = folders.filter((folder) => folder.found.count > 0 || (!filtering && !folder.ifAny))
+    const shown = folders.filter((folder) => folder.found.count > 0 || (!partly && !folder.ifAny))
     return shown.map((folder, index) => {
       const id = nodeId('folder', database.name, folder.kind)
       const listed = folder.found.listed.length
@@ -790,12 +817,13 @@ export function ObjectExplorer(props: Props) {
           of={shown.length}
           icon="folder"
           label={folder.label}
-          detail={filtering ? `${inWords(folder.found.count)} of ${inWords(folder.total)}` : undefined}
+          detail={partly ? `${inWords(folder.found.count)} of ${inWords(folder.total)}` : inWords(folder.total)}
+          menu={folderMenu}
           startsClosed={folder.startsClosed}
           {...common}
         >
           {/* Built only while it is open as well: closed, a folder of thousands costs nothing. */}
-          {isOpen(id, folder.startsClosed) ? (
+          {folder.found.count === 0 ? undefined : isOpen(id, folder.startsClosed) ? (
             <>
               {folder.nodes(of)}
               {rest > 0 && (
@@ -831,13 +859,17 @@ export function ObjectExplorer(props: Props) {
     />
   )
 
+  // Those that could not be opened have nothing but their names to find them by.
+  const missing = useMemo(
+    () => (drawnFor === '' ? unavailable : unavailable.filter(({ name }) => databaseIsNamed(name, drawnFor))),
+    [unavailable, drawnFor]
+  )
+
   // The app renders again for every batch of rows a query sends. The tree is only built again
   // when what it shows has changed: for a catalog of thousands of tables it is a lot of work.
   const tree = useMemo(
     () => {
-      const databases = found ?? catalog.map(allOf)
-      // Those that could not be opened have nothing in them to find.
-      const missing = found ? [] : unavailable
+      const databases = found ?? catalog.map(everythingIn)
       return (
         <TreeNode
           id={nodeId('connection')}
@@ -850,7 +882,7 @@ export function ObjectExplorer(props: Props) {
           {...common}
         >
           {databases.map((each, index) => {
-            const { database } = each
+            const { database, startsClosed } = each
             const { problem } = database
             const details = [
               // Said in the tree and not only in the tooltip: what is made in it is lost without a question.
@@ -872,6 +904,7 @@ export function ObjectExplorer(props: Props) {
                 detail={details.length > 0 ? details.join(', ') : undefined}
                 title={problem === undefined ? place : `${place}\nCould not be read: ${problem}`}
                 problem={problem !== undefined}
+                startsClosed={startsClosed}
                 sqlName={sqlName}
                 menu={() => databaseMenu(database, sqlName)}
                 {...common}
@@ -893,7 +926,9 @@ export function ObjectExplorer(props: Props) {
               title={`${database.path}\n${database.error}`}
               menu={() => [
                 { label: 'Try Again', run: () => act().retry(database) },
-                { label: 'Forget', run: () => act().forget(database) }
+                { label: 'Forget', run: () => act().forget(database) },
+                'separator',
+                ...fileItems(database.path)
               ]}
               {...common}
             />
@@ -903,7 +938,7 @@ export function ObjectExplorer(props: Props) {
     },
     // The menus and labels are made from these and from nothing else that changes.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-    [catalog, unavailable, found, nodes, engine.state, engine.version, engine.database]
+    [catalog, missing, found, nodes, engine.state, engine.version, engine.database]
   )
 
   // Whether focus is in here, on the tree or its menu, as this render begins. A row that goes takes
@@ -965,8 +1000,9 @@ export function ObjectExplorer(props: Props) {
     goingToTree.current = null
     const rows = Array.from(treeRef.current?.querySelectorAll<HTMLElement>('.tree-row') ?? [])
     const row = (id: string | null | undefined): HTMLElement | undefined => rows.find((each) => each.dataset.id === id)
-    // What was found is listed in the folders; the rows above those only lead to it.
-    const wanted = to?.found ? rows.find((each) => each.getAttribute('aria-level') === '4') : (row(tabStop.current()) ?? row(to?.id))
+    // What was found is listed in the folders; the rows above those only lead to it, unless a database was itself found.
+    const atLevel = (level: string): HTMLElement | undefined => rows.find((each) => each.getAttribute('aria-level') === level)
+    const wanted = to?.found ? ((found?.[0]?.whole && !found[0].startsClosed ? undefined : atLevel('4')) ?? atLevel('2')) : (row(tabStop.current()) ?? row(to?.id))
     ;(wanted ?? rows[0])?.focus()
   }
   /** Goes to the tree, once that shows what is asked for in the box, which it may not yet do. */
@@ -998,7 +1034,7 @@ export function ObjectExplorer(props: Props) {
     focusFilter()
   }
 
-  const count = found?.reduce((sum, each) => sum + countFound(each), 0)
+  const count = found?.reduce((sum, each) => sum + countFound(each), missing.length)
   const foundText =
     count === undefined ? '' : count === 0 ? '(no matches)' : `${inWords(count)} ${count === 1 ? 'match' : 'matches'}`
 
@@ -1050,7 +1086,7 @@ export function ObjectExplorer(props: Props) {
           aria-label="Filter objects"
           aria-controls={treeId}
           placeholder="Filter objects"
-          title="Shows the tables, views, macros, sequences and schemas with this in their names, and the tables and views with it in the name of a column or an index"
+          title={'Shows the databases, tables, views, macros, sequences and schemas with this in their names, and the tables and views with it in the name of a column or an index. Names can have quotes, and dots between them, as in sales."Order Details"'}
           autoComplete="off"
           spellCheck={false}
           onChange={(event) => {

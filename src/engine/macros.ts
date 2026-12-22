@@ -3,12 +3,13 @@ import type { DuckDBConnection } from '@duckdb/node-api'
 import { quotedName as ident } from '../shared/names'
 import type { CellValue, MacroParameter, MacroScriptAction } from '../shared/protocol'
 import { errorText } from './errors'
+import { commentsAgain, orReplace } from './replacing'
 import { formatted, placeholderName, placeholderType, quoter, schemaIsDatabase, separatorsQuoted } from './scripting'
 
 /**
  * Writes a script for a macro, as Object Explorer's right-click menu offers. SELECT and DROP name
  * it in full, as `scriptObject` does; CREATE names it relative to its database, so that it can make the
- * macro again in another. Every overload is written, as DuckDB makes and drops them together.
+ * macro again in another, also with OR REPLACE. Every overload is written, as DuckDB makes and drops them together.
  */
 export async function scriptMacro(
   connection: DuckDBConnection,
@@ -18,7 +19,7 @@ export async function scriptMacro(
   // DuckDB's own functions are named in full, for the reason `readVocabulary` gives.
   const found = (
     await connection.runAndReadAll(
-      `SELECT parameters, parameter_types, macro_definition FROM system.main.duckdb_functions()
+      `SELECT parameters, parameter_types, macro_definition, comment FROM system.main.duckdb_functions()
        WHERE database_name = $1 AND schema_name = $2 AND function_name = $3 AND function_type = $4 AND NOT internal`,
       [database, schema, name, table ? 'table_macro' : 'macro']
     )
@@ -59,7 +60,9 @@ export async function scriptMacro(
 
   // DuckDB writes "schema.name" for a table or view; the same is written here, and for the same
   // reason the database is named too when a database has the schema's name.
-  const relative = (await schemaIsDatabase(connection, schema)) ? target : [schema, name].map(quote).join('.')
+  // A temporary one DuckDB only makes where it is said to be, and named alone.
+  const temporary = database === 'temp'
+  const relative = temporary ? quote(name) : (await schemaIsDatabase(connection, schema)) ? target : [schema, name].map(quote).join('.')
   const definitions = written.map(({ overload, parameters }) => {
     const list = parameters
       .map(
@@ -74,11 +77,14 @@ export async function scriptMacro(
     return `(${list}) AS ${table ? `TABLE ${written.length > 1 ? `(${body})` : body}` : body}`
   })
   // A table macro's query is laid out as a query; the formatter only crowds an expression.
-  const statement = `CREATE MACRO ${relative}${definitions.join(',\n    ')};`
+  const statement = `CREATE ${temporary ? 'TEMP ' : ''}MACRO ${relative}${definitions.join(',\n    ')};`
   const create = table ? await formatted(connection, statement) : statement
   // The body is written as DuckDB keeps it, with the names in it as they were typed, and the formatter
   // may put one of them on a line of its own: a name "go" could be left alone there.
-  return note + separatorsQuoted(create)
+  if (action === 'create') return note + separatorsQuoted(create)
+  // One comment is on all the overloads.
+  const comments = commentsAgain([{ on: `${table ? 'MACRO TABLE' : 'MACRO'} ${target}`, comment: found[0][3] }])
+  return note + separatorsQuoted([orReplace(create), ...comments].join('\n\n'))
 }
 
 /**

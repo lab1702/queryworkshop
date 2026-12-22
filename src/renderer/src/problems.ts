@@ -1,5 +1,6 @@
 /** How a failure is told in the status bar: why comes first, as the bar has room for little of a long text. */
 import { fileName } from '../../shared/files'
+import { databaseReason } from './databaseProblems'
 import type { Notice } from './state/model'
 
 /** Stands for the file a problem is about while a line is shortened: a character for private use, so none has it. */
@@ -194,6 +195,10 @@ function lineReason(line: string, files: string[], about: About): string {
  */
 export function reasonOf(text: string, ...files: string[]): string {
   const lines = text.split(/[\r\n]+/).filter((line) => line.trim() !== '')
+  if (files.length > 0 && lines.length > 0) {
+    const known = databaseReason(shortened(lines[0], files, aboutOf(lines[0]) ?? 'any').replaceAll(FILE, '\0'), files[0])
+    if (known !== null) return known
+  }
   // A line that names no class goes on with the one before it, as the line of the script a failure shows does.
   let about: About = 'any'
   const reasons = lines.map((line) => {

@@ -419,6 +419,7 @@ describe('a contrast theme, which takes the colours of the app away', () => {
     expect((await drawn(plan)).picture).toContain(text)
     expect((await drawn(page.locator('.glyph-theme'))).picture).toContain(text)
     expect((await drawn(page.locator('.tree-icon.icon-database').first())).fill).toBe(canvas)
+    expect(await page.locator('.tree-row[aria-selected="false"] .tree-caret').first().evaluate((element) => getComputedStyle(element).stroke)).toBe(canvas)
 
     await type('select count(*) from range(10000000) a, range(10000000) b')
     await page.keyboard.press('F5')

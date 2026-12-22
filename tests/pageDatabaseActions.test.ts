@@ -173,3 +173,16 @@ describe('Save to Database File', () => {
     expect(app.notice()).toMatchObject({ text: expect.stringContaining('Nothing was saved to "saved.duckdb"'), error: true })
   })
 })
+
+describe('Show in Folder', () => {
+  it('says so where the folder of a database is not there', async () => {
+    const showInFolder = vi.fn(async () => {
+      throw new Error('The folder is not there.')
+    })
+    const app = await startPage({ main: { showInFolder } })
+    await app.catalog('shop')
+    await app.explorer('shop', 'Show in Folder')
+    expect(showInFolder).toHaveBeenCalledWith(pathOf('shop'))
+    await vi.waitFor(() => expect(app.notice()?.text).toBe('Could not open the folder of "shop.duckdb": The folder is not there.'))
+  })
+})

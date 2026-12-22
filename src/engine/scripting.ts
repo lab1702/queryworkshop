@@ -6,13 +6,14 @@ import { quotedName as ident } from '../shared/names'
 import type { CellValue, ScriptAction } from '../shared/protocol'
 import { sameTokens, trimBlanks, withoutBlanks } from '../shared/tokens'
 import { errorText } from './errors'
+import { commentsAgain, orReplace } from './replacing'
 import { literal } from './text'
 
 /**
  * Writes a script for a table or view, as Object Explorer's right-click menu
  * offers. Names are qualified with database and schema, so the script means
- * the same whichever database it is run in. CREATE is the exception: DuckDB
- * reports it relative to the object's database.
+ * the same whichever database it is run in. CREATE is the exception, also with
+ * OR REPLACE: DuckDB reports it relative to the object's database.
  */
 export async function scriptObject(
   connection: DuckDBConnection,
@@ -24,14 +25,14 @@ export async function scriptObject(
 
   // DuckDB's own functions are named in full throughout, for the reason `readVocabulary` gives.
   const found = await rows(
-    `SELECT 'table', sql FROM system.main.duckdb_tables() WHERE database_name = $1 AND schema_name = $2 AND table_name = $3
+    `SELECT 'table', sql, comment FROM system.main.duckdb_tables() WHERE database_name = $1 AND schema_name = $2 AND table_name = $3
      UNION ALL
-     SELECT 'view', sql FROM system.main.duckdb_views() WHERE database_name = $1 AND schema_name = $2 AND view_name = $3`
+     SELECT 'view', sql, comment FROM system.main.duckdb_views() WHERE database_name = $1 AND schema_name = $2 AND view_name = $3`
   )
   if (found.length === 0) {
     throw new Error(`"${schema}.${name}" no longer exists in "${database}". Refresh Object Explorer.`)
   }
-  const [kind, createSql] = found[0] as [string, string | null]
+  const [kind, createSql, comment] = found[0] as [string, string | null, string | null]
 
   const quote = await quoter(connection)
   const target = [database, schema, name].map(quote).join('.')
@@ -77,7 +78,10 @@ export async function scriptObject(
       const values = writable.map((column) => `<${placeholderName(column.name)}, ${placeholderType(column.type)}>`).join(', ')
       return separatorsQuoted(`INSERT INTO ${target} (${names})\nVALUES (${values});`)
     }
-    case 'create': {
+    case 'create':
+    case 'createOrReplace': {
+      const replacing = action === 'createOrReplace'
+      if (replacing && kind !== 'view') throw new Error(`"${schema}.${name}" is a table; replacing it would delete its rows.`)
       if (typeof createSql !== 'string' || createSql.trim() === '') {
         throw new Error(`DuckDB has no CREATE statement for "${schema}.${name}".`)
       }
@@ -111,6 +115,18 @@ export async function scriptObject(
       }
       const laidOut: string[] = []
       for (const statement of statements) laidOut.push(await format(statement))
+      if (replacing) {
+        laidOut[0] = orReplace(laidOut[0])
+        const commented = await rows(
+          `SELECT column_name, comment FROM system.main.duckdb_columns()
+           WHERE database_name = $1 AND schema_name = $2 AND table_name = $3 AND comment IS NOT NULL ORDER BY column_index ASC`
+        )
+        const comments = commentsAgain([
+          { on: `VIEW ${target}`, comment },
+          ...commented.map(([column, said]) => ({ on: `COLUMN ${target}.${quote(String(column))}`, comment: said }))
+        ])
+        if (comments.length > 0) laidOut.push(comments.join('\n'))
+      }
       // DuckDB writes the names in its CREATE statements as they were typed, and the formatter
       // puts a column of a view's query on a line of its own: a name "go" could be left alone there.
       return separatorsQuoted(laidOut.join('\n\n'))
