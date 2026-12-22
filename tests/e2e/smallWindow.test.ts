@@ -35,6 +35,9 @@ async function across(width: number): Promise<void> {
   await expect.poll(async () => Math.abs((await page.evaluate(() => window.innerWidth)) - width)).toBeLessThanOrEqual(1)
 }
 
+/** What edges that touch can be apart by, in pixels, as a zoomed page has them at parts of a pixel. */
+const ROUNDING = 0.5
+
 const NAMES = ['New Query', 'Execute', 'Cancel Executing Query', 'Estimated Plan', 'Actual Plan', 'Format', 'Dark Mode']
 const button = (name: string): Locator => page.getByRole('toolbar').getByRole('button', { name, exact: true })
 
@@ -54,7 +57,7 @@ describe('the toolbar', () => {
   it.each([640, 533, 400])('has every button in a window %i pixels wide, with its name', async (width) => {
     await across(width)
     // The last of them is the one the others would push out.
-    await expect.poll(() => button('Dark Mode').evaluate((element) => element.getBoundingClientRect().right <= innerWidth)).toBe(true)
+    await expect.poll(() => button('Dark Mode').evaluate((element) => element.getBoundingClientRect().right <= innerWidth + 0.5)).toBe(true)
     let end = 0
     for (const name of NAMES) {
       const at = await button(name).evaluate((element) => {
@@ -62,9 +65,9 @@ describe('the toolbar', () => {
         const inside = element.contains(document.elementFromPoint(left + wide / 2, top + height / 2))
         return { left, right, wide, high: height, inside, tip: (element as HTMLElement).title, all: innerWidth }
       })
-      expect(at.left, name).toBeGreaterThanOrEqual(end)
-      expect(at.right, name).toBeLessThanOrEqual(at.all)
-      expect(at.wide, name).toBeGreaterThanOrEqual(20)
+      expect(at.left, name).toBeGreaterThanOrEqual(end - ROUNDING)
+      expect(at.right, name).toBeLessThanOrEqual(at.all + ROUNDING)
+      expect(at.wide, name).toBeGreaterThanOrEqual(20 - ROUNDING)
       expect(at.inside, name).toBe(true)
       expect(at.tip, name).not.toBe('')
       end = at.right
@@ -80,9 +83,9 @@ describe('the toolbar', () => {
       const box = element.getBoundingClientRect()
       return { text: text.height, high: box.height, room: buttons.left - text.right, out: buttons.right - box.right }
     })
-    expect(title.text).toBeLessThanOrEqual(title.high)
-    expect(title.room).toBeGreaterThanOrEqual(0)
-    expect(title.out).toBeLessThanOrEqual(0)
+    expect(title.text).toBeLessThanOrEqual(title.high + ROUNDING)
+    expect(title.room).toBeGreaterThanOrEqual(-ROUNDING)
+    expect(title.out).toBeLessThanOrEqual(ROUNDING)
   })
 })
 
@@ -97,6 +100,11 @@ describe('the mouse', () => {
       const inside = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getContentSize()[0])
       const wide = await page.evaluate(() => window.innerWidth)
       if (Math.abs(wide - inside) > 1) throw new Error(`The page is ${wide} pixels wide, and the window ${inside}.`)
+      // The panes take their sizes after the page has: until then Object Explorer is still as wide as it could be at the narrowest.
+      const [now, most] = await page
+        .getByRole('separator', { name: 'Object Explorer width' })
+        .evaluate((splitter) => [splitter.ariaValueNow, splitter.ariaValueMax].map(Number))
+      if (now >= most) throw new Error(`Object Explorer is ${now} pixels wide, and can be ${most}.`)
     }, 10_000)
   })
 
@@ -129,23 +137,27 @@ describe('the mouse', () => {
   it('drags a splitter from beside it', async () => {
     const splitter = page.getByRole('separator', { name: 'Object Explorer width' })
     const said = async (): Promise<number> => Number(await splitter.getAttribute('aria-valuenow'))
-    const before = await said()
-    const { x, y, height } = await box(splitter)
-    await page.mouse.move(x - 2, y + height / 2)
-    await page.mouse.down()
-    await page.mouse.move(x - 32, y + height / 2, { steps: 3 })
-    await page.mouse.up()
-    await expect.poll(said).toBe(before - 30)
+    // Again where it was cut short: the computer's own pointer, when it is over the window, can have the browser take
+    // the button for let go in the middle of a drag.
+    await vi.waitFor(async () => {
+      const before = await said()
+      const { x, y, height } = await box(splitter)
+      await page.mouse.move(x - 2, y + height / 2)
+      await page.mouse.down()
+      await page.mouse.move(x - 32, y + height / 2, { steps: 3 })
+      await page.mouse.up()
+      await expect.poll(said, { timeout: 3000 }).toBe(before - 30)
+    }, 30_000)
   })
 
   it('closes a tab right to the edges of its button, and nowhere on the name', async () => {
     const button = page.locator('.doc-tab.is-active .doc-tab-close')
     const close = await box(button)
-    expect(close.width).toBeGreaterThanOrEqual(20)
-    expect(close.height).toBeGreaterThanOrEqual(20)
+    expect(close.width).toBeGreaterThanOrEqual(20 - ROUNDING)
+    expect(close.height).toBeGreaterThanOrEqual(20 - ROUNDING)
     const tab = await box(page.locator('.doc-tab.is-active'))
-    expect(close.y).toBeGreaterThanOrEqual(tab.y)
-    expect(close.y + close.height).toBeLessThanOrEqual(tab.y + tab.height)
+    expect(close.y).toBeGreaterThanOrEqual(tab.y - ROUNDING)
+    expect(close.y + close.height).toBeLessThanOrEqual(tab.y + tab.height + ROUNDING)
     expect(await around(button, [[1, 10], [{ end: -2 }, 10], [-2, 10]])).toEqual(['.doc-tab-close', '.doc-tab-close', '.doc-tab-title'])
   })
 

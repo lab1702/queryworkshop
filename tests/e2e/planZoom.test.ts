@@ -167,10 +167,11 @@ describe('A large execution plan', () => {
     await page.locator('.plan-node').last().click()
     const chosen = await page.locator('.plan-node[aria-pressed="true"]').getAttribute('aria-label')
     await zoomButton('Fit').click()
-    const fitted = await size()
+    const fitted = parseInt(await size())
     await run(summed(2000))
     await shows(2000).waitFor()
-    expect(await size()).toBe(fitted)
+    // In a small window Fit makes a plan smaller than the next one opens at, which can still be read.
+    expect(parseInt(await size())).toBe(Math.max(50, fitted))
     const again = await page.locator('.plan-node[aria-pressed="true"]').getAttribute('aria-label')
     expect(again!.split(',')[0]).toBe(chosen!.split(',')[0])
     expect(await page.locator('.plan-node').last().getAttribute('aria-pressed')).toBe('true')
