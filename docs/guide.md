@@ -7,6 +7,7 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - [Object Explorer](#object-explorer)
 - [Writing queries](#writing-queries)
 - [Running queries](#running-queries)
+- [Coming from SQL Server](#coming-from-sql-server)
 - [Results](#results)
 - [Saving results](#saving-results)
 - [Execution plans](#execution-plans)
@@ -150,6 +151,11 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - F5 or Ctrl+E runs the selection, or the whole script when nothing is selected. In Object Explorer
   F5 refreshes that instead. Running or
   cancelling from the toolbar leaves the keyboard in the editor
+- Ctrl+Enter, or Execute Statement in the Query menu and on the editor's right-click menu, runs only
+  the statement the cursor is in, marks it for a moment, and leaves the cursor where it is. With
+  something selected it runs the selection, as F5 does. Between two statements it runs the one that
+  ends on the cursor's line, or else the next one, so that it works from a comment above a
+  statement too; after the last statement it runs the last
 - Multi-statement scripts with one grid per result set, which share the height of the pane: a small
   result has the height its rows need and a large one the rest. Two or three all show at least their
   header and a few rows; of more than three each has a height to work in, and the pane scrolls. `GO`
@@ -164,20 +170,56 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   looked at another tab of the pane or at another query window
 - Cancel a running query (toolbar, Query menu, or Alt+Break)
 - Messages tab with row counts and DuckDB's error text. It follows a running script, and shows the
-  first error when it fails, unless you have scrolled it yourself
+  first error when it fails, from its first line where it is longer than the pane, unless you have
+  scrolled it yourself. The last line is the time the run took. The status bar has that time too: it
+  counts in seconds while a query runs, and then says `28 ms`, `1.96 s` or, from a minute on,
+  `00:01:05`
+- Running, or asking for a plan, closes the list of suggestions
+- Under an error that a habit from SQL Server makes, such as `TOP 10`, `[name]` or `GETDATE()`, a line
+  that starts with "Hint:" says how DuckDB has it. The hint is Query Workshop's, the rest DuckDB's
 - Query tabs, each with its own connection (temporary tables stay per tab). Long queries in several
   windows do not keep another window, or Object Explorer, waiting to begin. A `*` after a tab's name
   marks changes that are not saved in its file, and a green triangle before it a query that is
   running. When a query ends while you are in another window, its tab has a mark until you go to it:
   a tick when it was executed, and an exclamation mark in a red disc when it had errors. A query you
   cancelled leaves none. The status bar says "Open transaction" for as long as the window has one, or where it is
-  narrow shows the ring the tab has (its tooltip says what it is). When there are more tabs than fit,
+  narrow shows the ring the tab has (its tooltip says what it is). When an error or a cancel has made
+  DuckDB abort the transaction, it says "Failed transaction" instead, in red, and Messages says so
+  too: the changes made in it are lost, and nothing but `ROLLBACK` runs until it is ended. When there are more tabs than fit,
   the row scrolls, and the arrow at its end lists all of them, each with its first line of SQL that is
   not a comment and its database
 - If the database engine stops, Messages says how it ended, and so does the log (Help > Open Log
   Folder). When it stops, the query window you are in, those that were running and those that had a
   transaction open say so in Messages, and that the open transaction was rolled back, or, in one
   that was running, that it was unless the run had committed it already
+
+## Coming from SQL Server
+
+Plain queries, with their joins, groups and `WITH`, are written as for SQL Server. These are the
+differences met first:
+
+| In SQL Server | In DuckDB |
+|---|---|
+| `SELECT TOP 10 * FROM orders` | `SELECT * FROM orders LIMIT 10` |
+| `[Order Details]` | `SELECT * FROM "Order Details"`. In brackets, `[id, quantity]` makes a list of values |
+| `"Oslo"` as text, where the server is set to take it | `'Oslo'`. Double quotes are for names only |
+| `city = 'oslo'` also finds Oslo, on most servers | `city ILIKE 'oslo'`. `=` and `LIKE` tell capitals from small letters |
+| `first_name + ' ' + last_name` | `first_name \|\| ' ' \|\| last_name` |
+| `ISNULL(city, 'none')` | `coalesce(city, 'none')` |
+| `GETDATE()` | `now()`, or `current_date` for the date alone |
+| `DATEADD(day, 7, ordered)` | `ordered + INTERVAL 7 DAY` |
+| `DATEDIFF(day, ordered, GETDATE())` | `datediff('day', ordered, current_date)`, with the unit in quotes |
+| `CONVERT(varchar, id)` | `CAST(id AS VARCHAR)` or `id::VARCHAR`; there is `TRY_CAST(city AS INTEGER)` too |
+| `IIF(quantity > 1, 'many', 'one')` | `if(quantity > 1, 'many', 'one')` |
+| `CHARINDEX('s', city)` | `instr(city, 's')`, with what is looked for last |
+| `7 / 2` is 3 | `7 // 2` is 3; `7 / 2` is 3.5 |
+| `DECLARE @n int = 5`, then `@n` | `SET VARIABLE n = 5`, then `getvariable('n')` |
+| `SELECT * INTO copied FROM orders` | `CREATE TABLE copied AS SELECT * FROM orders` |
+| `SELECT * INTO #recent FROM orders` | `CREATE TEMP TABLE recent AS SELECT * FROM orders`, which only its query window sees |
+| `BEGIN TRAN`, `COMMIT TRAN` | `BEGIN`, `COMMIT`. After an error in a transaction only `ROLLBACK` runs, and its changes are lost |
+| `CROSS APPLY (SELECT id + 1 AS n) x` | `SELECT * FROM orders o, LATERAL (SELECT o.id + 1 AS n) x` |
+| `sp_help 'orders'` | `DESCRIBE orders` |
+| The schema `dbo` | The schema `main`, as in `SELECT * FROM main.orders` |
 
 ## Results
 
@@ -258,7 +300,7 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - Graphical query plans, as in SSMS: Ctrl+L draws the estimated plan without executing the
   statements. It plans nothing while the query window has a transaction open, because a statement
   that cannot be planned would make DuckDB abort the transaction and lose its changes; commit it or
-  roll it back first. With Include Actual Execution Plan on (Ctrl+M), each query you execute also
+  roll it back first. The status bar then says so, and the results stay. With Include Actual Execution Plan on (Ctrl+M), each query you execute also
   shows its plan with the rows and time of every operator. The time of an operator is added up over
   all threads, so it can be more than the time above the plan, which is how long the query took.
   "Slowest" above such a plan goes to the operator that took the most time. A large plan zooms with

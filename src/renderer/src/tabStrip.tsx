@@ -45,6 +45,10 @@ export function queryTabKey(
 
 /** What a tab and the list of queries say of a window that has BEGIN behind it, and no COMMIT or ROLLBACK yet. */
 const OPEN_TRANSACTION = 'Open transaction'
+/** The same where DuckDB has aborted it for an error. */
+const FAILED_TRANSACTION = 'Failed transaction'
+
+const transactionOf = (tab: QueryTab): string => (tab.transactionFailed ? FAILED_TRANSACTION : OPEN_TRANSACTION)
 
 /** Whether a query's file does not have its text as it is now. One without a file is not marked: it never has. */
 const changed = (tab: QueryTab): boolean => tab.file !== null && tab.dirty
@@ -219,7 +223,7 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
                   ...(changed(tab) ? ['Unsaved changes'] : []),
                   ...(running ? ['Executing'] : []),
                   ...(tab.unseen ? [ENDED[tab.unseen]] : []),
-                  ...(tab.transaction ? [OPEN_TRANSACTION] : [])
+                  ...(tab.transaction ? [transactionOf(tab)] : [])
                 ].join('\n')}
                 onPointerDown={(e) => drag.start(e, tab.id, index)}
                 onClick={() => !drag.moved() && onActivate(tab.id, false)}
@@ -229,7 +233,13 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
                 {tab.unseen && <RunMark ended={tab.unseen} />}
                 <span className="doc-tab-name">{nameOf(tab)}</span>
                 {changed(tab) && <span className="doc-tab-changed">*</span>}
-                {tab.transaction && <span className="doc-tab-transaction" role="img" aria-label={OPEN_TRANSACTION} />}
+                {tab.transaction && (
+                  <span
+                    className={'doc-tab-transaction' + (tab.transactionFailed ? ' is-failed' : '')}
+                    role="img"
+                    aria-label={transactionOf(tab)}
+                  />
+                )}
               </button>
             )}
             <button
@@ -271,7 +281,7 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
               label:
                 `${nameOf(tab)}${changed(tab) ? '*' : ''}${tab.status === 'running' ? ' (executing)' : ''}` +
                 (tab.unseen ? ` (${ENDED[tab.unseen].toLowerCase()})` : '') +
-                (tab.transaction ? ' (open transaction)' : ''),
+                (tab.transaction ? ` (${transactionOf(tab).toLowerCase()})` : ''),
               title: tab.file?.path,
               details: [firstSqlLine(actions.sqlOf(tab.id)), tab.database],
               current: tab.id === activeId,

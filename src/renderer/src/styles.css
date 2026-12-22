@@ -41,6 +41,8 @@
   --plan-heat-color: light-dark(#ff9a3c, #b35400);
   /* Text in a tree, as the editor colours a string. */
   --value-string: light-dark(#a31515, #ce9178);
+  /* Behind text in the editor's colours, and unlike its selection. */
+  --ran-statement: light-dark(#fff0a6, #57501f);
   --close-hover: light-dark(rgb(0 0 0 / 0.12), rgb(255 255 255 / 0.14));
   --shadow: light-dark(rgb(0 0 0 / 0.2), rgb(0 0 0 / 0.5));
   --shadow-deep: light-dark(rgb(0 0 0 / 0.3), rgb(0 0 0 / 0.6));
@@ -334,6 +336,11 @@ button {
 .editor-host {
   position: absolute;
   inset: 0;
+}
+
+/* The statement that was just run by itself. It is there for a moment, and so has no fading of its own. */
+.ran-statement {
+  background: var(--ran-statement);
 }
 
 .results-wrap {
@@ -805,6 +812,12 @@ button {
   border-radius: 50%;
 }
 
+/* One that failed is the same ring in red, with a gap: it is told apart without the colour too. */
+.doc-tab-transaction.is-failed {
+  border-color: var(--error);
+  border-top-color: transparent;
+}
+
 .doc-tab-title.is-changed .doc-tab-transaction {
   margin: 0 -19px 0 11px;
 }
@@ -1031,6 +1044,10 @@ button {
 
 .message.is-error {
   color: var(--error);
+}
+
+.message-time {
+  font-family: Consolas, 'Cascadia Mono', Menlo, 'DejaVu Sans Mono', monospace;
 }
 
 .message-place {
@@ -1736,6 +1753,16 @@ button {
   text-overflow: ellipsis;
 }
 
+/* What a screen reader is told, in place of what is said and with more of how a run went. */
+.status-announced {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* What is said, when there is more to it than the bar has room for: pressed, it shows all of it. */
 .status-more {
   display: block;
@@ -1820,6 +1847,10 @@ button {
   font-weight: 600;
 }
 
+.status-item.is-transaction.is-failed {
+  color: var(--error);
+}
+
 /*
  * Each item says all of itself in its tooltip, so the long or less needed ones are cut off first where there is
  * no room: the name of the database and the version most, the time only where nothing else is left, and the row
@@ -1885,6 +1916,11 @@ button {
     vertical-align: -1px;
     border: 2px solid var(--accent);
     border-radius: 50%;
+  }
+
+  .status-item.is-transaction.is-failed::before {
+    border-color: var(--error);
+    border-top-color: transparent;
   }
 }
 
@@ -2009,6 +2045,20 @@ button {
 
   .doc-tab.is-active .doc-tab-transaction {
     border-color: HighlightText;
+  }
+
+  .doc-tab-transaction.is-failed,
+  .status-item.is-transaction.is-failed::before {
+    forced-color-adjust: none;
+    border-color: transparent CanvasText CanvasText;
+  }
+
+  .doc-tab.is-active .doc-tab-transaction.is-failed {
+    border-color: transparent HighlightText HighlightText;
+  }
+
+  .ran-statement {
+    outline: 1px solid Highlight;
   }
 
   .doc-tab-list::before {

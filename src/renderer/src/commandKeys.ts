@@ -7,6 +7,8 @@ export function commandForKey(event: KeyboardEvent, mac: boolean): AppCommand | 
   const plain = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
   const modOnly = mod && !event.altKey && !event.shiftKey
   if (event.key === 'F5' && plain) return 'executeOrRefresh'
+  // Not from the boxes the editor opens: those of Find and Replace have it for a new line and, on macOS, for Replace All.
+  if (event.key === 'Enter' && modOnly && !inEditorBox(event.target)) return 'executeStatement'
   // As in Windows programs: F6 goes on to the next pane, also out of the editor, where Tab indents.
   if (event.key === 'F6' && !event.ctrlKey && !event.metaKey && !event.altKey) {
     return event.shiftKey ? 'previousPane' : 'nextPane'
@@ -44,6 +46,11 @@ export function commandForKey(event: KeyboardEvent, mac: boolean): AppCommand | 
 /** Whether a key is pressed in the editor, which includes the boxes it opens for finding and going to a line. */
 function inEditor(target: EventTarget | null): boolean {
   return (target as Element | null)?.closest?.('.monaco-editor') != null
+}
+
+/** Whether a key is pressed in one of those boxes, and not in the script. */
+function inEditorBox(target: EventTarget | null): boolean {
+  return (target as Element | null)?.closest?.('.monaco-editor .editor-widget, .quick-input-widget') != null
 }
 
 /**

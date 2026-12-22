@@ -47,7 +47,8 @@ export function databaseActions(
       const path = await api.chooseMemoryFile(name)
       if (path === null) return
       // What a transaction has not committed no other connection sees, and so neither does the copy.
-      const open = state().tabs.filter((tab) => tab.transaction).map((tab) => tab.title.replace(/[\r\n]/g, ' '))
+      // Of one that has failed there is nothing left to commit.
+      const open = state().tabs.filter((tab) => tab.transaction && !tab.transactionFailed).map((tab) => tab.title.replace(/[\r\n]/g, ' '))
       try {
         const result = await engine.request<AttachResult>(() => ({
           type: 'attach',

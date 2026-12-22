@@ -185,6 +185,7 @@ export function installMenu(
           click: (_item, _window, event) =>
             send('app:command', process.platform === 'darwin' && event?.triggeredByAccelerator ? 'executeOrRefresh' : 'execute')
         },
+        command('Execute &Statement', 'executeStatement', 'CmdOrCtrl+Enter'),
         command(CANCEL_LABEL, 'cancel'),
         { type: 'separator' },
         command('Display &Estimated Execution Plan', 'estimatedPlan', 'CmdOrCtrl+L'),
@@ -228,6 +229,7 @@ export function installMenu(
       submenu: [
         command('&Keyboard Shortcuts', 'showShortcuts'),
         webLink('Documen&tation', `${PROJECT_URL}/blob/main/docs/guide.md`),
+        webLink('Coming from &SQL Server', `${PROJECT_URL}/blob/main/docs/guide.md#coming-from-sql-server`),
         { type: 'separator' },
         webLink('&Report a Problem', problemReportUrl(PROJECT_URL, app.getVersion())),
         { label: 'Open &Log Folder', click: () => openLogFolder() },

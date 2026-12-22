@@ -100,6 +100,9 @@ export function pageCommands(page: Page, parts: CommandParts) {
         }
         runs.execute(tab, actualPlan ? 'actual' : undefined)
         break
+      case 'executeStatement':
+        runs.execute(tab, actualPlan ? 'actual' : undefined, true)
+        break
       case 'estimatedPlan':
         runs.execute(tab, 'estimated')
         break

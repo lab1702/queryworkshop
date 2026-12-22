@@ -155,6 +155,7 @@ function fakeEditor(state: { loadSql(tabId: string): string; keepUnkeptSql(textO
   const focus = vi.fn(() => document.querySelector<HTMLElement>('.fake-editor')?.focus())
   const handle = {
     // A run needs something to run, which most tests do not care about.
+    runStarts: vi.fn(),
     getRunText: (): RunText => ({ sql: models.get(current().activeId)?.text || 'select 1' }),
     format: vi.fn(),
     focus,

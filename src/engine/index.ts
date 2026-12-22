@@ -107,7 +107,8 @@ async function pushTransactions(session: EngineSession, to: MessagePortMain, unw
     if (port === to && databases.length > 0) post({ type: 'tabDatabases', databases })
     // The new page's own runs are not waited for: each says at its end whether its window is in one.
     const tabIds = await session.tabsInTransaction(before)
-    if (port === to) post({ type: 'transactions', tabIds })
+    const failed = tabIds.filter((tabId) => session.transactionFailed(tabId))
+    if (port === to) post({ type: 'transactions', tabIds, ...(failed.length > 0 ? { failed } : {}) })
   } catch (error) {
     // Left unanswered, this would never count as finished, and closing would wait on it for good.
     logFailure('Could not tell which query windows are inside a transaction', error)
@@ -166,7 +167,10 @@ async function handle(request: EngineRequest): Promise<void> {
         })
         .finally(stopRunning)
       // Asking gives the tab no connection: one that was closed meanwhile, or refused its database, stays without.
-      if (end) post({ ...end, transaction: await openTransaction(session, request.tabId) })
+      if (end) {
+        const transaction = await openTransaction(session, request.tabId)
+        post({ ...end, transaction, ...(transaction && session.transactionFailed(request.tabId) ? { transactionFailed: true } : {}) })
+      }
       // A database left alone for having failed is asked again once a statement that read it has run to its
       // end, or failed with an error that shows DuckDB read it: the lock has been let go of, and the tree should
       // show what the user has just done in it.

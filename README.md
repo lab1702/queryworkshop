@@ -55,6 +55,7 @@ The [guide](docs/guide.md) has all of it in detail.
 | Does | Windows and Linux | macOS |
 |---|---|---|
 | Execute the selection, or the whole script | `F5` or `Ctrl+E` | `F5` or `Cmd+E` |
+| Execute the selection, or the statement the cursor is in | `Ctrl+Enter` | `Cmd+Enter` |
 | Cancel the executing query | `Alt+Break` | the toolbar or the Query menu |
 | Display the estimated execution plan | `Ctrl+L` | `Cmd+L` |
 | Include the actual execution plan | `Ctrl+M` | `Cmd+Shift+M` |

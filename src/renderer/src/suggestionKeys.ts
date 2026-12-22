@@ -6,6 +6,7 @@ interface SuggestController {
     onDidTrigger(listener: (event: { auto: boolean }) => void): monaco.IDisposable
     onDidCancel(listener: () => void): monaco.IDisposable
   }
+  cancelSuggestWidget?(): void
 }
 
 /** True once the user has moved the highlight in the list of suggestions that is open. */
@@ -36,17 +37,18 @@ function moves(mac: boolean): [string, number[]][] {
  * word and goes on to the next line. There Enter takes the suggestion only where `unaskedTakes` says it may, at the
  * time the key is pressed: see `enterTakes`.
  *
- * Also tells whether the list that is open was asked for, as with Ctrl+Space, or opened by itself.
+ * Also tells whether the list that is open was asked for, as with Ctrl+Space, or opened by itself, and closes it.
  */
 export function suggestionKeys(
   editor: monaco.editor.IStandaloneCodeEditor,
   mac: boolean,
   unaskedTakes: () => boolean
-): { asked(): boolean; dispose(): void } {
+): { asked(): boolean; close(): void; dispose(): void } {
   const moved = editor.createContextKey<boolean>(MOVED, false)
   let asked = true
   const settle = (): void => moved.set(false)
-  const { model } = (editor.getContribution('editor.contrib.suggestController') ?? {}) as unknown as SuggestController
+  const controller = (editor.getContribution('editor.contrib.suggestController') ?? {}) as unknown as SuggestController
+  const { model } = controller
   const parts: (monaco.IDisposable | undefined)[] = [
     // Typing narrows the list and highlights the first again.
     editor.onDidChangeModelContent(settle),
@@ -79,6 +81,11 @@ export function suggestionKeys(
   parts.push(monaco.editor.addKeybindingRules(rules))
   return {
     asked: () => asked,
+    close() {
+      // Not Monaco's command for it, which does nothing before the list shows: one still being made would then open.
+      controller.cancelSuggestWidget?.()
+      editor.trigger('run', 'closeParameterHints', null)
+    },
     dispose() {
       for (const part of parts) part?.dispose()
     }

@@ -157,6 +157,7 @@ async function startEngine(
     catalog: async () => [],
     vocabulary: async () => ({ keywords: [], functions: [], types: [] }),
     tabsInTransaction,
+    transactionFailed: () => false,
     askedSoFar,
     tabDatabaseList
   }

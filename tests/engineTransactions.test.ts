@@ -118,6 +118,39 @@ describe('which query windows are inside a transaction, as a page that has just 
   })
 })
 
+describe('a transaction that has failed', () => {
+  const ABORTED = expect.stringContaining('DuckDB has aborted the transaction that is open in this query window.')
+
+  it('is said once, after the error that made it fail, and known until it is rolled back', async () => {
+    const failed = await run('begin; select * from nope')
+    expect(texts(failed).at(-1)).toEqual(ABORTED)
+    expect(errors(failed)).toHaveLength(1)
+    expect(await session.openTransaction('tab')).toBe(true)
+    expect(session.transactionFailed('tab')).toBe(true)
+    // DuckDB says so itself from then on.
+    expect(texts(await run('select 1'))).toEqual([expect.stringContaining('Current transaction is aborted')])
+    await run('rollback')
+    expect(await session.openTransaction('tab')).toBe(false)
+    expect(session.transactionFailed('tab')).toBe(false)
+  })
+
+  it('is not said of one that is healthy, nor where there is none', async () => {
+    expect(texts(await run('select * from nope'))).toEqual([expect.stringContaining('nope')])
+    await run('begin')
+    expect(await session.openTransaction('tab')).toBe(true)
+    expect(session.transactionFailed('tab')).toBe(false)
+    // One that DuckDB cannot read, of which it runs nothing, ends it as well.
+    expect(texts(await run('selec 1'))).toEqual([expect.stringContaining('syntax error'), ABORTED])
+  })
+
+  it('is told by an estimated plan that is refused, which says it was', async () => {
+    expect(end(await run('begin')).refused).toBeUndefined()
+    const refused = await run('select 1', 'tab', { plan: 'estimated' })
+    expect(end(refused)).toMatchObject({ status: 'error', refused: true })
+    expect(texts(refused)).toHaveLength(1)
+  })
+})
+
 describe('COMMIT of a failed transaction', () => {
   it('is reported as the rollback DuckDB made of it, and stops the script there', async () => {
     expect(end(await run('create table t(i int)', 'a')).status).toBe('ok')

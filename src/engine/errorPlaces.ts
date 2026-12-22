@@ -5,6 +5,7 @@ import { codeStart } from '../shared/plans'
 import type { StatementPiece } from '../shared/plans'
 import type { PieceLine, ScriptPlace } from '../shared/protocol'
 import { errorText } from './errors'
+import { sqlServerHint, withHint } from './sqlServerHints'
 
 /** Where DuckDB says an error is, which it puts last: the line, its text, and under it a mark. */
 const ERROR_PLACE = /\n\nLINE (\d+): ?([^\n]*)\n([ \t]*\^+)\s*$/
@@ -71,6 +72,16 @@ function indexAtWidth(text: string, width: number): number {
   return index
 }
 
+/** Where line `line` of `text` begins, counted from 1, as an index into it. */
+function lineStart(text: string, line: number): number {
+  let start = 0
+  for (const { 0: end, index } of text.matchAll(/\r\n|\r|\n/g)) {
+    if (--line < 1) break
+    start = index + end.length
+  }
+  return start
+}
+
 /** What is put in front of an error that names no line, and the place in the script it then has. */
 export interface Whereabouts {
   text: string
@@ -99,7 +110,7 @@ export function whereabouts(
  * The text of an error of a batch that starts at line `startLine` of what was run, as the user is shown it, and
  * where in the script the error is. DuckDB counts the lines from the start of the batch: they are given as the
  * script's own, also when only a selection was run. `where` says where an error is that names no
- * line of it.
+ * line of it. An error that a habit from SQL Server makes comes with a hint: see `sqlServerHint`.
  */
 export function errorInScript(
   error: unknown,
@@ -119,6 +130,8 @@ export function errorInScript(
   // Of a long line DuckDB shows only the part around the error.
   const cut = shown.startsWith('...') && !line.startsWith('...') ? line.indexOf(shown.replace(/^\.\.\.|\.\.\.$/g, '')) - 3 : 0
   const index = cut < -3 ? 0 : cut + indexAtWidth(shown, mark.indexOf('^') - `LINE ${number}: `.length)
-  const place = scriptPlace({ line: startLine + Number(number) - 1, column: missing + Math.max(index, 0) + 1 }, pieces)
-  return { text: text.replace(ERROR_PLACE, () => placeText(place.line, number, shown, mark)), place }
+  const column = missing + Math.max(index, 0)
+  const place = scriptPlace({ line: startLine + Number(number) - 1, column: column + 1 }, pieces)
+  const hint = sqlServerHint(text, sql, lineStart(sql, Number(number)) + column)
+  return { text: withHint(text.replace(ERROR_PLACE, () => placeText(place.line, number, shown, mark)), hint), place }
 }

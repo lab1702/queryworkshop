@@ -6,6 +6,7 @@ import type { Page } from './page'
 import { databaseFileOf } from './state/databaseLists'
 import type { QueryTab } from './state/model'
 import { dropRows } from './state/rows'
+import { noPlanNotice } from './state/notices'
 import { stageSql } from './state/storage'
 
 export type QueryRuns = ReturnType<typeof queryRuns>
@@ -48,19 +49,27 @@ export function queryRuns(
 
   /**
    * Runs the script of a query window, or what is selected of it, or shows its estimated plan. Not in one that
-   * is busy, or has a run waiting already.
+   * is busy, or has a run waiting already. `statement` has only the statement the cursor is in run where nothing
+   * is selected.
    */
-  const execute = (tab: QueryTab, plan: RunRequest['plan']): void => {
+  const execute = (tab: QueryTab, plan: RunRequest['plan'], statement = false): void => {
     if (tab.status === 'running' || tab.exporting || waitingRuns.has(tab.id)) return
-    const script = page.editor()?.getRunText()
+    // The engine would refuse it, and by then the results on screen would be gone. A window whose transaction is not
+    // known of yet, after a reload, has none.
+    if (plan === 'estimated' && tab.transaction) {
+      dispatch({ type: 'notice', notice: noPlanNotice(tab.transactionFailed) })
+      return
+    }
+    const script = page.editor()?.getRunText(statement)
     if (script?.unselected) {
       const text =
         'Nothing was run: reloading the script let go of the selection, as the text in it changed. Select what to ' +
-        'run, or press F5 again to run the whole script.'
+        `run, or ${statement ? 'do this again to run the statement the cursor is in' : 'press F5 again to run the whole script'}.`
       dispatch({ type: 'notice', notice: { text, error: true } })
       return
     }
     if (!script || trimBlanks(script.sql) === '') return
+    page.editor()?.runStarts(script)
     if (!switches.pending(tab.id)) {
       startRun(tab, script, plan, tab.database)
       return

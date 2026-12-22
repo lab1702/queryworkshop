@@ -11,6 +11,7 @@ const ACTIONS: { [command in AppCommand]?: string } = {
   execute: 'Execute the selection, or the whole script',
   // F5 while the keyboard is in Object Explorer has a row of its own.
   executeOrRefresh: 'Execute the selection, or the whole script',
+  executeStatement: 'Execute the selection, or the statement the cursor is in',
   cancel: 'Cancel the executing query',
   estimatedPlan: 'Display the estimated execution plan',
   toggleActualPlan: 'Include the actual execution plan',

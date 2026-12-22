@@ -4,6 +4,7 @@ import type { CatalogDatabase, EngineEvent } from '../../../shared/protocol'
 import { databaseFileOf, notAttached, withLastRead } from './databaseLists'
 import { blankTab, updateTab } from './model'
 import type { AppState, LogMessage, Notice, QueryTab, ResultPane, TabFile, UnavailableDatabase } from './model'
+import { noPlanNotice } from './notices'
 import { isLocalPath, samePath } from './paths'
 import { resultKey } from './rows'
 
@@ -133,7 +134,9 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
         ...state,
         transactionsKnown: true,
         tabs: state.tabs.map((tab) =>
-          tab.runId === null && event.tabIds.includes(tab.id) ? { ...tab, transaction: true } : tab
+          tab.runId === null && event.tabIds.includes(tab.id)
+            ? { ...tab, transaction: true, transactionFailed: event.failed?.includes(tab.id) === true }
+            : tab
         )
       }
     case 'tabDatabases':
@@ -164,6 +167,7 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
           return {
             ...tab,
             transaction: false,
+            transactionFailed: false,
             status: interrupted || tab.transaction ? 'error' : tab.status,
             ...(tab.id === state.activeId ? {} : { unseen: 'error' as const }),
             elapsedMs: interrupted && tab.startedAt !== null ? now - tab.startedAt : tab.elapsedMs,
@@ -225,10 +229,12 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
       case 'runEnd':
         return {
           ...inDatabase(tab, event.database, event.file),
-          status: event.status,
-          unseen: tab.id === state.activeId || event.status === 'cancelled' ? undefined : event.status,
-          elapsedMs: event.elapsedMs,
+          // An estimated plan that was refused was never begun: the status bar has a notice of it.
+          status: event.refused ? 'idle' : event.status,
+          unseen: tab.id === state.activeId || event.refused || event.status === 'cancelled' ? undefined : event.status,
+          elapsedMs: event.refused ? null : event.elapsedMs,
           transaction: event.transaction === true,
+          transactionFailed: event.transactionFailed === true,
           // Like SSMS: show Messages when something went wrong or there is no grid to show.
           // A run that only made plans shows those.
           pane:
@@ -261,7 +267,10 @@ export function reducer(state: AppState, action: Action): AppState {
       // How the run ends is said in place of the news kept as it started, also when it ended with the engine.
       const { event } = action
       const ended = event.type === 'fatal' || (event.type === 'runEnd' && next.notice?.untilRun === event.runId)
-      return ended && next.notice?.untilRun !== undefined ? { ...next, notice: null } : next
+      const told = ended && next.notice?.untilRun !== undefined ? { ...next, notice: null } : next
+      // Known here only now, as after a reload: what the page knows of itself it does not ask the engine for.
+      const refused = event.type === 'runEnd' && event.refused && event.tabId === state.activeId
+      return refused ? { ...told, notice: noPlanNotice(event.transactionFailed) } : told
     }
     case 'unavailable':
       return { ...state, unavailable: notAttached(action.databases, state.catalog) }
