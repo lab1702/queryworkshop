@@ -24,13 +24,19 @@ export function movedTo(index: number, gap: number): number | null {
  * Moves query tabs with the mouse. Followed by the pointer and not as a drag of the browser's: what the window takes
  * of those are files and text, neither of which a tab is, and Escape or letting go elsewhere leaves all as it was.
  * `gap` is where the tab would go, for the mark there. `start` is for the press on the tab at `index`, and `moved` says
- * whether the click just made was the end of a drag.
+ * whether the last press became a drag, also one that was called off: the click it ends with is then none.
  */
 export function useTabDrag(strip: RefObject<HTMLElement | null>, onMove: (id: string, to: number) => void) {
   const [gap, setGap] = useState<number | null>(null)
   const justMoved = useRef(false)
   const stop = useRef<(() => void) | null>(null)
   useEffect(() => () => stop.current?.(), [])
+  // Until the next press, and not for a time: the button can be held for long after Escape.
+  useEffect(() => {
+    const onPress = (): void => void (justMoved.current = false)
+    window.addEventListener('pointerdown', onPress, true)
+    return () => window.removeEventListener('pointerdown', onPress, true)
+  }, [])
 
   const start = (event: ReactPointerEvent, id: string, index: number): void => {
     // A finger scrolls the strip.
@@ -67,9 +73,7 @@ export function useTabDrag(strip: RefObject<HTMLElement | null>, onMove: (id: st
       setGap(null)
       if (!dragging) return
       if (held instanceof HTMLElement) held.focus({ preventScroll: true })
-      // The click comes right after the button is let go.
       justMoved.current = true
-      setTimeout(() => (justMoved.current = false))
     }
     const onPointerUp = (): void => {
       end()

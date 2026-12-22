@@ -197,8 +197,34 @@ describe('moving a tab', () => {
     await page.locator('.doc-tab.is-drop-before').waitFor()
     await page.keyboard.press('Escape')
     await page.locator('.doc-tab.is-drop-before').waitFor({ state: 'detached' })
+    // The button is held until all that the page had put off is done.
+    await page.evaluate(() => new Promise((done) => setTimeout(done)))
     await page.mouse.up()
     expect(await names()).toEqual(['load.sql', 'report.sql (x)', 'report.sql (y)', 'big orders'])
+    // Letting go does not go to it either, and the next click on it does.
+    expect(await activeName()).toBe('load.sql')
+    await tab('big orders').click()
+    await expect.poll(activeName).toBe('big orders')
+    await tab('load.sql').click()
+    await expect.poll(activeName).toBe('load.sql')
+  })
+
+  it('does not rename it when the drag comes right after a click on it, which makes a double-click of the two', async () => {
+    const [from, to] = [(await tab('big orders').boundingBox())!, (await tab('report.sql (y)').boundingBox())!]
+    const y = from.y + from.height / 2
+    await page.mouse.click(from.x + from.width / 2, y)
+    await expect.poll(activeName).toBe('big orders')
+    await page.mouse.down({ clickCount: 2 })
+    await page.mouse.move(to.x + 3, y, { steps: 8 })
+    await page.locator('.doc-tab.is-drop-before').waitFor()
+    await page.mouse.up({ clickCount: 2 })
+    await expect.poll(names).toEqual(['load.sql', 'report.sql (x)', 'big orders', 'report.sql (y)'])
+    expect(await page.locator('.doc-tab-rename').count()).toBe(0)
+    // As the tests after this one know it.
+    await drag('big orders', 'report.sql (y)', 'right')
+    await page.locator('.doc-tab.is-drop-after').waitFor()
+    await page.mouse.up()
+    await expect.poll(names).toEqual(['load.sql', 'report.sql (x)', 'report.sql (y)', 'big orders'])
   })
 
   it('is done with the keys, and is there at the next launch as the new names are', async () => {

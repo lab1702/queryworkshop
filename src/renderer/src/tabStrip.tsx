@@ -186,12 +186,15 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
       // For the whole strip, as a click on a name goes to that window wherever it ends, and so does a double-click.
       onClick={(event) => {
         const at = event.target as Element
-        if (drag.moved() || at.closest('input')) return
         // Without a press it is from a key or a screen reader, and on the tab it is for.
-        const id = (event.detail === 0 ? null : pressed.current.tab) ?? tabAt(at)
+        const byPress = event.detail > 0
+        if ((byPress && drag.moved()) || at.closest('input')) return
+        const id = (byPress ? pressed.current.tab : null) ?? tabAt(at)
         if (tabs.some((tab) => tab.id === id)) onActivate(id!, false)
       }}
       onDoubleClick={() => {
+        // A click and a drag right after it are one to the browser, wherever the tab is let go.
+        if (drag.moved()) return
         const tab = tabs.find(({ id }) => id === pressed.current.tab)
         if (tab && !tab.file) setRenaming({ id: tab.id, byKeys: false })
       }}
