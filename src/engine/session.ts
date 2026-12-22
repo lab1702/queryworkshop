@@ -7,7 +7,7 @@ import { checkReplaceable, finishFile } from '../main/finishFile'
 import type { Batch } from '../shared/batches'
 import { splitBatches } from '../shared/batches'
 import type { MemoryTables } from '../shared/closing'
-import { foldName, quotedName as ident, sameName } from '../shared/names'
+import { foldName, quotedName as ident, sameName, unquotedName } from '../shared/names'
 import { firstWord, statementPieces } from '../shared/plans'
 import type {
   AttachResult,
@@ -28,6 +28,7 @@ import type {
   Vocabulary,
   WindowPlace
 } from '../shared/protocol'
+import { scanSql } from '../shared/tokens'
 import { ActualPlans } from './actualPlans'
 import { attachesOf } from './attachOptions'
 import type { AttachOptions } from './attachOptions'
@@ -147,6 +148,8 @@ interface Tab {
    * set, null when it is not known.
    */
   strandedPath: string | null
+  /** The variables its scripts have set: the page tells that they go with the engine, should that stop. */
+  readonly variables: Set<string>
   /** Whether the transaction the tab is inside had failed when it was last asked about: see `openTransaction`. */
   transactionFailed?: boolean
 }
@@ -609,6 +612,11 @@ export class EngineSession {
   private async sayMore({ connection, batch, request, info }: ScriptRun, statements: BatchStatements, index: number, type: StatementType): Promise<void> {
     const piece = statements.pieceOf(index)
     if (piece === undefined) return
+    if (type === StatementType.SET) {
+      const [verb, what, name] = scanSql(piece.text).tokens
+      const variables = this.tabs.get(request.tabId)?.variables
+      if (what === 'variable') variables?.[verb === 'set' ? 'add' : 'delete'](unquotedName(name))
+    }
     const path = writtenTo(type, piece.text)
     if (path !== null) info(`Written to ${path}`)
     for (const { text, at, length } of await ranHints(connection, type, piece.text)) {
@@ -1660,7 +1668,7 @@ export class EngineSession {
       connection.closeSync()
       throw error
     }
-    this.tabs.set(tabId, { connection, stranded: false, strandedPath: '' })
+    this.tabs.set(tabId, { connection, stranded: false, strandedPath: '', variables: new Set() })
     await this.syncDatabase(tabId, connection)
     return connection
   }
@@ -1839,7 +1847,8 @@ export class EngineSession {
       database: this.databaseOf(tabId),
       ...this.fileOf(tabId),
       ...schemaBesidesMain(tab.schema),
-      ...(temporary.length > 0 ? { temporary } : {})
+      ...(temporary.length > 0 ? { temporary } : {}),
+      ...(tab.variables.size > 0 ? { variables: true } : {})
     }
   }
 

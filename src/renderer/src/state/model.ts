@@ -143,6 +143,10 @@ export interface QueryTab {
   schema?: string
   /** The temporary tables and views of the window, which no other window sees; undefined when it has none. */
   temporary?: CatalogObject[]
+  /** Set when it has run a SET VARIABLE. */
+  variables?: true
+  /** Set once the engine has stopped and this window was told so, until its next run. */
+  stopped?: true
   runId: string | null
   status: TabStatus
   /**

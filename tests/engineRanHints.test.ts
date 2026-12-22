@@ -174,3 +174,11 @@ describe('an EXPLAIN', () => {
     expect(events.find((event) => event.type === 'resultStart')).not.toHaveProperty('explained')
   })
 })
+
+it('tells the page whether a query window has variables', async () => {
+  expect(end(await run('select 1'))).not.toHaveProperty('variables')
+  expect(end(await run('set variable n = 1; set threads = 2')).variables).toBe(true)
+  expect(end(await run('select 1', 'other'))).not.toHaveProperty('variables')
+  expect(end(await run('select 1')).variables).toBe(true)
+  expect(end(await run('reset variable N'))).not.toHaveProperty('variables')
+})

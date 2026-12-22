@@ -278,7 +278,10 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - If the database engine stops, Messages says how it ended, and so does the log (Help > Open Log
   Folder). When it stops, the query window you are in, those that were running and those that had a
   transaction open say so in Messages, and that the open transaction was rolled back, or, in one
-  that was running, that it was unless the run had committed it already
+  that was running, that it was unless the run had committed it already. So do those that had
+  temporary tables, variables or another schema than main, which are gone with it, and each names
+  the tables and the rest that were only in memory. The next query you run starts the engine again,
+  and your database files are opened as before
 
 ## Coming from SQL Server
 

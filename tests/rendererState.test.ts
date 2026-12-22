@@ -188,6 +188,23 @@ describe('the engine stopping', () => {
     })
   })
 
+  it('says no more of what is gone where it never opened, or nothing was in memory', () => {
+    const none = engine(initialState(), { type: 'fatal', text: 'It did not start.' })
+    expect(none.tabs[0]).toMatchObject({ status: 'idle', messages: [{ text: 'It did not start.' }] })
+    expect(none.tabs[0].stopped).toBeUndefined()
+    const state = engine(initialState(), { ...stopped, stopped: true })
+    expect(state.tabs[0]).toMatchObject({ status: 'error', stopped: true, messages: [{ text: stopped.text }] })
+  })
+
+  it('names ten of what was only in memory, and says how many more there were', () => {
+    const objects = Array.from({ length: 12 }, (_, n) => ({ schema: 'main', name: `t${n}`, kind: 'table' as const, columns: [] }))
+    let state = engine(initialState(), { type: 'ready', duckdbVersion: 'v1', database: 'memory' })
+    state = engine(state, { type: 'catalog', catalog: [{ name: 'memory', path: null, readOnly: false, objects: [], macros: [] }, { name: 'scratch', path: null, readOnly: false, objects, macros: [] }] })
+    state = engine(state, { ...stopped, stopped: true })
+    const names = objects.slice(0, 10).map(({ name }) => `scratch.${name}`)
+    expect(state.tabs[0].messages.at(-1)!.text).toBe(`These were only in memory and are gone: ${names.join(', ')} and 2 more.`)
+  })
+
   it('leaves a result that had all its rows as it was', () => {
     let state = withResult('one', 2)
     state = engine(state, { ...of('one'), type: 'resultEnd', resultId: 0, rowCount: 2, truncated: false })

@@ -31,6 +31,7 @@ interface Props {
 function statusText(engine: EngineInfo, tab: QueryTab): string {
   if (isCancelling(tab)) return 'Cancelling query…'
   if (tab.exporting) return 'Running the query again to save its result as Parquet…'
+  if (tab.stopped) return 'The database engine stopped. See Messages.'
   switch (tab.status) {
     case 'running':
       return tab.planOnly ? 'Estimating plan…' : 'Executing query…'

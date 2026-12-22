@@ -305,10 +305,10 @@ describe('the engine stopping', () => {
     const { LOST_TRANSACTION } = await import('../src/renderer/src/state/reducer')
     const stopped = 'The database engine stopped unexpectedly (exit code 1). Run a query to restart it.'
     // The one that is showing says so at once.
-    expect(app.status()).toBe('Disconnected.')
+    expect(app.status()).toBe('The database engine stopped. See Messages.')
     expect(await app.messages()).toEqual([stopped])
     await app.goTo(inTransaction.id)
-    expect(app.status()).toBe('Query completed with errors.')
+    expect(app.status()).toBe('The database engine stopped. See Messages.')
     expect(app.one('.messages-body')).toBeTruthy()
     expect(await app.messages()).toEqual([stopped, LOST_TRANSACTION])
     // Nor would closing it lose anything any more.
@@ -316,6 +316,28 @@ describe('the engine stopping', () => {
     await app.goTo(idle.id)
     expect(app.status()).toBe('Query executed successfully.')
     expect(await app.messages()).toEqual([])
+  })
+
+  it('is said with what went with it, until the next run', async () => {
+    const app = await startPage()
+    const table = (name: string, schema = 'main') => ({ schema, name, kind: 'table' as const, columns: [] })
+    await app.command('execute')
+    await app.end({ schema: 's2', temporary: [table('tmp1')], variables: true })
+    await app.say({ type: 'catalog', catalog: [{ ...listed('memory'), objects: [table('orders'), table('deep', 's2')] }, { ...listed('sales'), objects: [table('kept')] }] })
+    await app.command('newQuery')
+    app.told.exited!('exit code 1')
+    await settle()
+    const inMemory = 'These were only in memory and are gone: orders and s2.deep.'
+    expect((await app.messages()).slice(1)).toEqual([inMemory])
+    await app.goTo(app.tabs()[0].id)
+    expect((await app.messages()).slice(1)).toEqual([
+      'The temporary table of this query window is gone: tmp1. The variables set in this query window are gone. This query window was in the schema s2, and is in main of memory again.',
+      inMemory
+    ])
+    await app.command('execute')
+    expect(app.status()).toBe('Executing query…')
+    await app.end()
+    expect(app.status()).toBe('Query executed successfully.')
   })
 
   it('is not said to have rolled back what the run it interrupted may have committed', async () => {

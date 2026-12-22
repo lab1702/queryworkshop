@@ -381,6 +381,8 @@ export interface WindowPlace {
   schema?: string
   /** Its temporary tables and views, which no other window sees; left out when it has none. */
   temporary?: CatalogObject[]
+  /** Set when it has run a SET VARIABLE. */
+  variables?: true
 }
 
 /** What is in the way of a change that failed as another transaction has changed the same rows or table. */
@@ -466,7 +468,8 @@ export type EngineEvent =
    * main one, but for a window that was in the database already, or is back in it. Left out where it is main.
    */
   | { type: 'tabSchema'; tabId: string; database: string; schema?: string }
-  | { type: 'fatal'; text: string }
+  /** `stopped` is set for an engine that had started, and took what was only in it along. */
+  | { type: 'fatal'; text: string; stopped?: true }
   | { type: 'catalog'; catalog: CatalogDatabase[] }
   /** The catalog could not be read, so the page has an old one. The next `catalog` says that it can be again. */
   | { type: 'catalogFailed'; text: string }
