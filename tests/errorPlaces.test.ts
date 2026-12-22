@@ -202,9 +202,10 @@ describe('the line of an error, where only what was selected is run or formatted
 
   it("is the script's line in what could not be formatted", async () => {
     const { problems } = await session.format(sql, pieces)
-    expect(problems).toEqual([expect.stringMatching(/^Batch starting at line 7: /), expect.stringMatching(/^Batch starting at line 22: /)])
-    expect(problems[1]).toContain('\nLINE 22: select from from\n')
-    expect((await session.format(sql)).problems[0]).toMatch(/^Batch starting at line 3: /)
+    expect(problems.map(({ where }) => where)).toEqual(['Batch starting at line 7: ', 'Batch starting at line 22: '])
+    expect(problems[1].text).toContain('\nLINE 22: select from from\n')
+    expect(problems[1].place).toEqual({ line: 22, column: 13 })
+    expect((await session.format(sql)).problems[0].where).toBe('Batch starting at line 3: ')
   })
 })
 

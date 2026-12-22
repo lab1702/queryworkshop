@@ -69,6 +69,8 @@ export interface MenuState {
   dark: boolean
   /** Whether View > Tab Moves Focus is ticked: Tab then leaves the editor instead of indenting. */
   tabMovesFocus: boolean
+  /** Whether View > Word Wrap is ticked. */
+  wordWrap: boolean
 }
 
 /** Passes a command, or a recent file to open, on to the page. */
@@ -79,7 +81,7 @@ export type SetDark = (on: boolean) => void
 
 export function installMenu(
   send: SendToPage,
-  { recent, actualPlan, dark, tabMovesFocus }: MenuState = { recent: [], actualPlan: false, dark: false, tabMovesFocus: false },
+  { recent, actualPlan, dark, tabMovesFocus, wordWrap }: MenuState = { recent: [], actualPlan: false, dark: false, tabMovesFocus: false, wordWrap: false },
   setDark: SetDark = () => {},
   openLogFolder: () => void = () => {}
 ): void {
@@ -204,6 +206,7 @@ export function installMenu(
         command('&Results Pane', 'toggleResults', 'CmdOrCtrl+R'),
         // The same as the button at the right of the toolbar.
         { label: '&Dark Mode', type: 'checkbox', checked: dark, click: (item) => setDark(item.checked) },
+        { ...command('&Word Wrap', 'toggleWordWrap', 'Alt+Z'), type: 'checkbox', checked: wordWrap },
         { type: 'separator' },
         command('&Next Pane', 'nextPane', 'F6'),
         command('&Previous Pane', 'previousPane', 'Shift+F6'),
@@ -214,9 +217,14 @@ export function installMenu(
           checked: tabMovesFocus
         },
         { type: 'separator' },
-        { role: 'resetZoom' },
-        { role: 'zoomIn' },
-        { role: 'zoomOut' },
+        {
+          label: '&Query Text Size',
+          submenu: [command('&Larger', 'largerText'), command('&Smaller', 'smallerText'), command('&Normal', 'normalText')]
+        },
+        // Named for what they are of, to be told from the size of the query text alone.
+        { role: 'zoomIn', label: 'Zoom Window &In' },
+        { role: 'zoomOut', label: 'Zoom Window &Out' },
+        { role: 'resetZoom', label: 'Reset Window &Zoom' },
         { type: 'separator' },
         { role: 'togglefullscreen' },
         { role: 'toggleDevTools' }

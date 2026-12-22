@@ -158,7 +158,7 @@ const launches = createLaunches({
 // --- The menu and the theme ---
 
 /** What the page has said the menu should show. */
-const menuState: MenuState = { recent: [], actualPlan: false, dark: false, tabMovesFocus: false }
+const menuState: MenuState = { recent: [], actualPlan: false, dark: false, tabMovesFocus: false, wordWrap: false }
 
 function showMenu(): void {
   installMenu(queue.send, menuState, setDark, () => void openLogFolder())
@@ -285,6 +285,11 @@ page.on('menu:actualPlan', (_window, on) => {
 page.on('menu:tabMovesFocus', (_window, on) => {
   menuState.tabMovesFocus = on === true
   // Also when nothing changed: the item has ticked itself as it was clicked, whatever the page made of it.
+  showMenu()
+})
+
+page.on('menu:wordWrap', (_window, on) => {
+  menuState.wordWrap = on === true
   showMenu()
 })
 

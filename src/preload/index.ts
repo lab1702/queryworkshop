@@ -38,6 +38,7 @@ const api: QueryWorkshopApi = {
   showInFolder: (path) => invoke('file:showInFolder', path),
   setActualPlan: (on) => ipcRenderer.send('menu:actualPlan', on),
   setTabMovesFocus: (on) => ipcRenderer.send('menu:tabMovesFocus', on),
+  setWordWrap: (on) => ipcRenderer.send('menu:wordWrap', on),
   setTheme: (theme) => ipcRenderer.send('theme:set', theme),
   setRecentFiles: (paths) => ipcRenderer.send('recent:set', paths),
   onOpenRecent: (callback) => {

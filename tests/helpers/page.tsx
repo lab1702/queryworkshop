@@ -160,6 +160,7 @@ function fakeEditor(state: { loadSql(tabId: string): string; keepUnkeptSql(textO
     format: vi.fn(),
     focus,
     goTo: vi.fn(),
+    markErrors: vi.fn(),
     snapshot: (tabId: string) => {
       const model = models.get(tabId)
       return model ? { text: model.text, version: model.version } : { text: state.loadSql(tabId), version: null }
@@ -294,6 +295,7 @@ export async function startPage({ stored = {}, session = {}, room, main = {}, tr
     confirmClose: async () => true,
     setActualPlan: vi.fn(),
     setTabMovesFocus: vi.fn(),
+    setWordWrap: vi.fn(),
     setTheme: vi.fn(),
     setRecentFiles: vi.fn(),
     onOpenRecent: (call) => {

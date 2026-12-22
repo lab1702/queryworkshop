@@ -154,6 +154,52 @@ describe('A large execution plan', () => {
     expect(await size()).toBe('90%')
     expect(await scrolled()).toEqual(left)
   })
+
+  it('stays on the plan from run to run, at its size and with its operator', async () => {
+    const summed = (most: number): string => `select g, sum(id) as total from big where id < ${most} group by g`
+    const zoomed = await size()
+    await run(summed(1000))
+    // The query it is of tells the new plan from the one that showed until the run was over.
+    const shows = (most: number) => page.locator('.plan-head-sql', { hasText: `id < ${most} ` })
+    await shows(1000).waitFor()
+    expect(await page.getByRole('tab', { name: 'Execution Plan' }).getAttribute('aria-selected')).toBe('true')
+    expect(await size()).toBe(zoomed)
+    await page.locator('.plan-node').last().click()
+    const chosen = await page.locator('.plan-node[aria-pressed="true"]').getAttribute('aria-label')
+    await zoomButton('Fit').click()
+    const fitted = await size()
+    await run(summed(2000))
+    await shows(2000).waitFor()
+    expect(await size()).toBe(fitted)
+    const again = await page.locator('.plan-node[aria-pressed="true"]').getAttribute('aria-label')
+    expect(again!.split(',')[0]).toBe(chosen!.split(',')[0])
+    expect(await page.locator('.plan-node').last().getAttribute('aria-pressed')).toBe('true')
+    // One that fails goes to what went wrong.
+    await run('select nothing from big')
+    await page.getByRole('tab', { name: 'Messages', selected: true }).waitFor()
+    expect(await page.getByRole('tab', { name: 'Execution Plan' }).count()).toBe(0)
+  })
+
+  it('is copied as text from its right-click menu, by the keyboard too', async () => {
+    await app.evaluate(({ clipboard }) => {
+      const kept = globalThis as { copiedText?: string }
+      clipboard.writeText = ((text: string) => {
+        kept.copiedText = text
+      }) as typeof clipboard.writeText
+    })
+    const copied = (): Promise<string | undefined> => app.evaluate(() => (globalThis as { copiedText?: string }).copiedText)
+    await run('select count(*) as n from big where id > 5 group by g')
+    await page.getByRole('tab', { name: 'Execution Plan' }).click()
+    const scan = page.locator('.plan-node', { hasText: 'Seq Scan' })
+    await scan.click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Copy Plan as Text' }).click()
+    await expect.poll(copied).toMatch(/^Query 1: actual plan, .+\r?\nselect count\(\*\) as n from big where id > 5 group by g\r?\n[^]*-> Seq Scan: /)
+    await expect.poll(() => scan.evaluate((node) => node === document.activeElement)).toBe(true)
+    await page.keyboard.press('Shift+F10')
+    await page.getByRole('menuitem', { name: 'Copy Operator Details' }).click()
+    await expect.poll(copied).toMatch(/^Seq Scan\r?\nActual rows: /)
+  })
+
   it('answers at once with 500 operators', async () => {
     const parts = Array.from({ length: 260 }, (_each, n) => `select count(*) as n from big where id > ${n}`)
     await page.locator('.monaco-editor').first().click()

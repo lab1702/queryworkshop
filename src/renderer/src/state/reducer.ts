@@ -84,7 +84,8 @@ function besideProblem(shown: Notice | null, news: Notice | null): Notice | null
   const problem = shown?.besides ?? (shown?.onReturn && !shown.error ? null : shown)
   if (!news?.onReturn || !problem?.error || problem.text === news.text) return news
   const detail = [problem.detail ?? problem.text, news.detail ?? news.text].join('\n\n')
-  return { text: `${problem.text} ${news.text}`, detail, error: true, onReturn: true, besides: problem }
+  const places = problem.places ? { places: problem.places } : {}
+  return { text: `${problem.text} ${news.text}`, detail, ...places, error: true, onReturn: true, besides: problem }
 }
 
 /** The state once the window in front has been seen, and how its last run ended with it. */
@@ -184,6 +185,7 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
             // A result that was still arriving is short of its rows, and saving it must say so.
             results: tab.results.map((result) => (result.done ? result : { ...result, done: true, partial: true })),
             messages: [...tab.messages, { severity: 'error', text: event.text }, ...lost],
+            earlierPlans: undefined,
             pane: 'messages'
           }
         })
@@ -197,7 +199,7 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
       case 'resultStart':
         return {
           ...tab,
-          pane: 'results',
+          pane: tab.earlierPlans && tab.pane === 'plan' ? 'plan' : 'results',
           results: [
             ...tab.results,
             {
@@ -245,13 +247,16 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
           elapsedMs: event.refused ? null : event.elapsedMs,
           transaction: event.transaction === true,
           transactionFailed: event.transactionFailed === true,
+          earlierPlans: undefined,
           // Like SSMS: show Messages when something went wrong or there is no grid to show.
-          // A run that only made plans shows those.
+          // A run that only made plans shows those, and so does one that made some while plans were showing already.
           pane:
             event.status === 'error'
               ? 'messages'
               : tab.results.length > 0
-                ? tab.pane
+                ? tab.pane === 'plan' && (tab.plans.length === 0 || (tab.earlierPlans && event.status !== 'ok'))
+                  ? 'results'
+                  : tab.pane
                 : tab.plans.length > 0
                   ? 'plan'
                   : 'messages'
@@ -391,6 +396,7 @@ export function reducer(state: AppState, action: Action): AppState {
           planOnly: action.planOnly === true,
           actualPlans: action.actualPlans === true,
           plans: [],
+          earlierPlans: tab.pane === 'plan' && tab.plans.length > 0 && (action.planOnly || action.actualPlans) ? tab.plans : undefined,
           messages: [],
           script: action.script,
           startedAt: action.now,

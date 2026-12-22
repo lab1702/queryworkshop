@@ -5,6 +5,7 @@
 /// <reference types="vite/client" />
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { scriptLine } from '../src/shared/batches'
+import type { FormatOutcome } from '../src/renderer/src/components/Editor'
 import type { FormatResult, PieceLine } from '../src/shared/protocol'
 import { startPage, stopPage } from './helpers/page'
 
@@ -47,6 +48,7 @@ describe('Format with a column block or several selections', () => {
     const offset = (line: number, column: number): number =>
       lines.slice(0, line - 1).reduce((sum, each) => sum + each.length + 1, 0) + column - 1
     return {
+      getValue: () => text,
       getLineMaxColumn: (line: number) => lines[line - 1].length + 1,
       getValueInRange: (r: Range) => text.slice(offset(r.startLineNumber, r.startColumn), offset(r.endLineNumber, r.endColumn)),
       isDisposed: () => false
@@ -56,15 +58,15 @@ describe('Format with a column block or several selections', () => {
   /** A formatter that upper-cases what parses, and says a line that ends in a comma does not. */
   function formatter() {
     const asked: string[] = []
-    const outcomes: { changed: boolean; problems: string[] }[] = []
+    const outcomes: FormatOutcome[] = []
     return {
       asked,
       outcomes,
       formatSql: async (sql: string): Promise<FormatResult> => {
         asked.push(sql)
-        return /,$/.test(sql) ? { sql, problems: ['Parser Error: syntax error at end of input'] } : { sql: sql.toUpperCase(), problems: [] }
+        return /,$/.test(sql) ? { sql, problems: [{ text: 'Parser Error: syntax error at end of input' }] } : { sql: sql.toUpperCase(), problems: [] }
       },
-      onFormatted: (outcome: { changed: boolean; problems: string[] }) => void outcomes.push(outcome)
+      onFormatted: (outcome: FormatOutcome) => void outcomes.push(outcome)
     }
   }
 
@@ -98,7 +100,7 @@ describe('Format with a column block or several selections', () => {
     expect(again.asked).toEqual(['select 1,\nselect 2'])
     const apart = formatter()
     await editorModule.formatSelections(model(script), [range(5, 1, 5, 4), range(3, 1, 3, 3)], going, apart)
-    expect(apart.outcomes).toEqual([{ changed: true, problems: ['Line 5: Parser Error: syntax error at end of input'] }])
+    expect(apart.outcomes).toEqual([{ changed: true, problems: [{ where: 'Line 5: ', text: 'Parser Error: syntax error at end of input' }] }])
   })
 
   it('leaves a piece that starts inside a string alone, and formats the others', async () => {
@@ -108,7 +110,7 @@ describe('Format with a column block or several selections', () => {
     expect(format.asked).toEqual(['select 3'])
     expect(edits).toEqual([{ range: range(4, 1, 4, 9), text: 'SELECT 3' }])
     expect(format.outcomes).toEqual([
-      { changed: true, problems: ['Line 2: The selection starts or ends inside a string or comment.'] }
+      { changed: true, problems: [{ where: 'Line 2: ', text: 'The selection starts or ends inside a string or comment.' }] }
     ])
   })
 

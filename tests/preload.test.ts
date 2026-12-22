@@ -66,6 +66,11 @@ it('the page says when Tab moves out of the editor, for the tick in the menu', (
   expect(electron.sent).toEqual([['menu:tabMovesFocus', true], ['menu:tabMovesFocus', false]])
 })
 
+it('the page says whether the editor wraps long lines, for the tick in the menu', () => {
+  api.setWordWrap(true)
+  expect(electron.sent).toEqual([['menu:wordWrap', true]])
+})
+
 describe('what the page is told', () => {
   it('has how the engine ended', () => {
     const heard: string[] = []

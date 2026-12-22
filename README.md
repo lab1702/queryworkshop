@@ -67,6 +67,7 @@ The [guide](docs/guide.md) has all of it in detail.
 | Find | `Ctrl+F` | `Cmd+F` |
 | Replace | `Ctrl+H` | `Cmd+Option+F` |
 | Go to line | `Ctrl+G` | `Ctrl+G` |
+| Wrap long lines, or not | `Alt+Z` | `Option+Z` |
 | New query | `Ctrl+N` | `Cmd+N` |
 | Open a script, data file or database | `Ctrl+O` | `Cmd+O` |
 | Save | `Ctrl+S` | `Cmd+S` |

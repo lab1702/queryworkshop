@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { ScriptPlace } from '../../../shared/protocol'
 import type { EngineInfo, Notice, QueryTab } from '../state/model'
 import { clock, runSummary, timeTaken } from '../runSummary'
 import { NoticeDetail } from './NoticeDetail'
@@ -16,6 +17,8 @@ interface Props {
   waitingFor?: string
   /** Called when the panel with the whole of a message closes and what had the keyboard before has gone meanwhile. */
   onKeyboardLost?(): void
+  /** A line named in the whole of a message was chosen, to go to its place in `script`, which the script was then. */
+  onPlace?(place: ScriptPlace, script: string): void
 }
 
 function statusText(engine: EngineInfo, tab: QueryTab): string {
@@ -40,7 +43,7 @@ function statusText(engine: EngineInfo, tab: QueryTab): string {
 }
 
 /** The yellow SSMS-style bar under the query window. */
-export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKeyboardLost }: Props) {
+export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKeyboardLost, onPlace }: Props) {
   const running = tab.status === 'running'
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -85,7 +88,7 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
   })
 
   // Kept as it was when it was opened: a message that comes meanwhile must not take it from under the reader.
-  const [read, setRead] = useState<{ text: string; at: { left: number; bottom: number } } | null>(null)
+  const [read, setRead] = useState<{ text: string; at: { left: number; bottom: number }; places: Notice['places'] } | null>(null)
   const barRef = useRef<HTMLDivElement>(null)
 
   return (
@@ -105,7 +108,7 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
             onClick={(event) => {
               const { left } = event.currentTarget.getBoundingClientRect()
               const { top } = barRef.current!.getBoundingClientRect()
-              setRead({ text: whole, at: { left, bottom: Math.max(0, window.innerHeight - top) + 2 } })
+              setRead({ text: whole, at: { left, bottom: Math.max(0, window.innerHeight - top) + 2 }, places: shown?.places })
             }}
           >
             {text}
@@ -118,6 +121,8 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
         <NoticeDetail
           text={read.text}
           at={read.at}
+          places={read.places?.at}
+          onPlace={onPlace && ((place) => onPlace(place, read.places!.script))}
           onClose={() => {
             setRead(null)
             // The browser gives the keyboard back to what had it, if that is still there.

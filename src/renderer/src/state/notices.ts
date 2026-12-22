@@ -1,4 +1,5 @@
 import { fileName } from '../../../shared/files'
+import type { FormatOutcome } from '../components/Editor'
 import type { Notice } from './model'
 
 /** What is said when a query window's text did not fit in the space kept between sessions. */
@@ -25,13 +26,24 @@ export function noPlanNotice(failed = false): Notice {
       }
 }
 
-/** What is said once a format request is done: how it went, or the first thing that was in its way. */
-export function formattedNotice({ changed, problems }: { changed: boolean; problems: string[] }): Notice {
+/**
+ * What is said once a format request is done: how it went, or the first thing that was in its way, by its line where
+ * that is known. The detail goes on from there, and has the other problems whole.
+ */
+export function formattedNotice({ changed, problems, script }: FormatOutcome): Notice {
   const [problem] = problems
   if (!problem) return { text: changed ? 'Formatted.' : 'Already formatted.', error: false }
+  const { text, place, where = '' } = problem
+  const [first] = text.split('\n', 1)
+  // The line says better which batch it is in, and that it is an error of the parser goes without saying.
+  const said = place ? `line ${place.line}: ${first.replace(/^(?:Failed to extract statements: )?(?:Parser|Syntax) Error: /, '')}` : where + first
+  const more = [text.slice(first.length).trim(), ...problems.slice(1).map((other) => (other.where ?? '') + other.text)]
+  const detail = more.filter((part) => part !== '').join('\n\n')
+  const places = problems.flatMap((each) => each.place ?? [])
   return {
-    text: `${changed ? 'Partly formatted' : 'Not formatted'}: ${problem.split('\n')[0]}`,
-    detail: problems.join('\n\n'),
+    text: `${changed ? 'Partly formatted' : 'Not formatted'}: ${said}`,
+    ...(detail === '' ? {} : { detail }),
+    ...(script !== undefined && places.length > 0 ? { places: { script, at: places } } : {}),
     error: true
   }
 }

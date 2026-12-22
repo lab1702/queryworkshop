@@ -881,6 +881,7 @@ button {
 
 /* --- results --- */
 .results-pane {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -1087,6 +1088,36 @@ button {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
+}
+
+/* The plans from before, while a run may bring new ones. Most runs end before anything of this is seen. */
+.plans-body.is-earlier {
+  animation: plans-earlier-body 0.2s 0.5s both;
+}
+
+.plans-earlier {
+  position: absolute;
+  right: 20px;
+  bottom: 20px;
+  padding: 6px 12px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 3px 10px var(--shadow);
+  pointer-events: none;
+  animation: plans-earlier-note 0.2s 0.5s both;
+}
+
+@keyframes plans-earlier-body {
+  to {
+    opacity: 0.45;
+  }
+}
+
+@keyframes plans-earlier-note {
+  from {
+    opacity: 0;
+  }
 }
 
 .plan {
@@ -1838,7 +1869,9 @@ button {
   margin: 0;
   padding: 10px 12px;
   overflow: auto;
-  font: inherit;
+  /* The font of Messages, in which the mark under the line of an error is under what it is meant for. */
+  font-family: Consolas, 'Cascadia Mono', Menlo, 'DejaVu Sans Mono', monospace;
+  font-size: 12px;
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

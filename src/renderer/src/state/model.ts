@@ -141,6 +141,11 @@ export interface QueryTab {
   actualPlans?: boolean
   /** The plans of the last run, when it was asked for them. */
   plans: NumberedPlan[]
+  /**
+   * While a run asked for plans goes on that was started with the plans of the one before showing: those, which stay
+   * until it has ended, so that the pane does not go back and forth.
+   */
+  earlierPlans?: NumberedPlan[]
   messages: LogMessage[]
   /** The whole script as it was when the last run began, which the places in `messages` are in. */
   script?: string
@@ -160,6 +165,8 @@ export interface Notice {
   text: string
   /** Shown as a tooltip after the text, with what the bar has no room for. */
   detail?: string
+  /** The places in the script of the window in front that the detail names after a "LINE", in their order, and the script they are in. */
+  places?: { script: string; at: ScriptPlace[] }
   error: boolean
   /**
    * Set for news that also warns, as of a file that was saved but does not hold all of a result:

@@ -102,6 +102,8 @@ describe('Execution plans', () => {
     await expect.poll(menuTicked).toBe(true)
     expect(await page.getByRole('button', { name: 'Actual Plan' }).getAttribute('aria-pressed')).toBe('true')
 
+    // From the results: on Execution Plan, where the last test left it, a run stays there.
+    await page.getByRole('tab', { name: 'Results' }).click()
     await execute('select g, count(*) as n from plan_t where id >= 1000 group by g order by g')
     // The results stay in front; the plan is a tab beside them.
     expect(await paneTabs()).toEqual(['Results', 'Messages', 'Execution Plan'])

@@ -147,7 +147,7 @@ describe('the engine process ending', () => {
     expect(heard).toEqual([{ type: 'fatal', text: STOPPED }])
     await expect(attached).rejects.toThrow(STOPPED)
     // The script comes back as it was, with the reason.
-    await expect(formatted).resolves.toEqual({ sql: 'select  1', problems: [STOPPED] })
+    await expect(formatted).resolves.toEqual({ sql: 'select  1', problems: [{ text: STOPPED }] })
   })
 
   it('starts a new engine with the next request, which gets only what was sent after', () => {
@@ -172,7 +172,7 @@ describe('the engine process ending', () => {
 
     engineExited()
     await expect(waiting).rejects.toThrow(STOPPED)
-    await expect(formatted).resolves.toEqual({ sql: 'select  1', problems: [STOPPED] })
+    await expect(formatted).resolves.toEqual({ sql: 'select  1', problems: [{ text: STOPPED }] })
 
     // Not asked for again: the main process still answers the one that was on its way, with a new engine.
     engine.send(run('next'))
@@ -335,6 +335,6 @@ describe('an engine that could not open its database', () => {
     port.say({ type: 'fatal', text: 'Could not start DuckDB.' })
     expect(heard).toEqual([{ type: 'fatal', text: 'Could not start DuckDB.' }])
     await expect(attached).rejects.toThrow('Could not start DuckDB.')
-    await expect(formatted).resolves.toEqual({ sql: 'select  1', problems: ['Could not start DuckDB.'] })
+    await expect(formatted).resolves.toEqual({ sql: 'select  1', problems: [{ text: 'Could not start DuckDB.' }] })
   })
 })
