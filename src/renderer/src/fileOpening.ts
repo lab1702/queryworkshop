@@ -157,6 +157,10 @@ export function fileOpening(
       await dialogsClosed(dialogOpen)
       // A script that is open in a window is gone to, whatever has become of its file.
       const shown = kind !== 'data' && tabOnFile(state().tabs, path) !== undefined
+      // One the app was given need not have been there: its name can be mistyped, or be of another folder.
+      if (!shown && launched && (await api.fileIsMissing(path).catch(() => false))) {
+        return { text: `"${fileName(path)}" was not found.`, detail: path, error: true }
+      }
       if (!shown && (await api.fileIsGone(path).catch(() => false))) {
         forgetRecent(path)
         const text = `"${fileName(path)}" is no longer there. It has been taken off the recent list.`

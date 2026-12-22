@@ -10,6 +10,7 @@ import { realPath, saveDialogPath } from './paths'
 import {
   confirmSaveDetail,
   fileIsGone,
+  fileIsMissing,
   fileStamp,
   isFileStamp,
   isTextEncoding,
@@ -193,6 +194,12 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
     'file:gone',
     () => false,
     async (_window, path) => typeof path === 'string' && fileIsGone(path)
+  )
+
+  page.answer<boolean>(
+    'file:missing',
+    () => false,
+    async (_window, path) => typeof path === 'string' && fileIsMissing(path)
   )
 
   // Script files are read and written at the path the page gives. The page can

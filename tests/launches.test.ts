@@ -48,7 +48,7 @@ describe('starting the app a second time', () => {
     window!.minimized = true
     launches.secondInstance(['--flag', 'a.sql', 'shop.duckdb', 'missing.sql'], dir)
     expect(window!.done).toEqual(['restore', 'focus'])
-    await vi.waitFor(() => expect(opened).toEqual([file('shop.duckdb'), file('a.sql')]))
+    await vi.waitFor(() => expect(opened).toEqual([file('shop.duckdb'), file('a.sql'), file('missing.sql')]))
     expect(made).toBe(0)
   })
 

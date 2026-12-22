@@ -88,6 +88,13 @@ describe('the Open dialog', () => {
   })
 })
 
+it('a file is missing also where its folder is, which is not to say that it is gone', async () => {
+  writeFileSync(join(real, 'a.sql'), '')
+  const paths = [join(real, 'a.sql'), join(real, 'b.sql'), join(real, 'none', 'c.sql')]
+  expect(await Promise.all(paths.map((path) => ask('file:missing', path)))).toEqual([false, true, true])
+  expect(await Promise.all(paths.map((path) => ask('file:gone', path)))).toEqual([false, true, false])
+})
+
 describe('the Save As dialog', () => {
   it('gives the real path, also of a file that is not there yet, and nothing on Cancel', async () => {
     dialogs.picked = [join(link, 'new.sql')]

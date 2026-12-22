@@ -642,6 +642,8 @@ export interface QueryWorkshopApi {
    * that cannot be looked at right now, such as one on a drive that is not connected.
    */
   fileIsGone(path: string): Promise<boolean>
+  /** Whether nothing is found at a path, also where its folder is not there either or cannot be reached. */
+  fileIsMissing(path: string): Promise<boolean>
   /** Shows a file in its folder, in the system's file manager. Fails, saying why, when the folder cannot be shown. */
   showInFolder(path: string): Promise<void>
   /** Puts text on the clipboard. */

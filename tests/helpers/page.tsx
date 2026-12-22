@@ -306,6 +306,7 @@ export async function startPage({ stored = {}, session = {}, room, main = {}, tr
       return () => undefined
     },
     fileIsGone: async () => false,
+    fileIsMissing: async () => false,
     showInFolder: async () => undefined,
     copyText: vi.fn(),
     startExport: async () => null,

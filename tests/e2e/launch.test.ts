@@ -132,6 +132,14 @@ describe('files the app is started with', () => {
   })
 })
 
+it('says of a file that is not there that it was not found, and where it was looked for', async () => {
+  const before = await tabTitles()
+  await startAgain('nosuch.sql')
+  await status('"nosuch.sql" was not found.')
+  expect(await page.locator('.status-text').getAttribute('title')).toContain(file('nosuch.sql'))
+  expect(await tabTitles()).toEqual(before)
+})
+
 describe('the page of the app as it is built', () => {
   it('has its Content-Security-Policy, and runs no script put into it', async () => {
     const policy = await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content')

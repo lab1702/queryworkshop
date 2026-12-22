@@ -38,9 +38,18 @@ describe('launchFiles', () => {
     expect(await launchFiles([address, 'shop.duckdb', 'report.sql'], dir)).toEqual([join(dir, 'shop.duckdb'), join(dir, 'data.csv'), join(dir, 'report.sql')])
   })
 
-  it('leaves out switches, folders and files that are not there', async () => {
-    const args = ['--inspect=0', '--user-data-dir=x.sql', '--log-file=notes.log', '.', dir, '', 'gone.sql', 'gone.log', 'folder.sql', 'sub', 'report.sql']
+  it('leaves out switches and folders', async () => {
+    const args = ['--inspect=0', '--user-data-dir=x.sql', '--log-file=notes.log', '.', dir, '', 'folder.sql', 'sub', 'report.sql']
     expect(await launchFiles(args, dir)).toEqual([join(dir, 'report.sql')])
+  })
+
+  it('has the paths of files that are not there, for the page to say so', async () => {
+    expect(await launchFiles(['gone.sql', 'report.sql', join('no folder', 'gone.csv'), 'gone.duckdb'], dir)).toEqual([
+      join(dir, 'gone.duckdb'),
+      join(dir, 'gone.sql'),
+      join(dir, 'report.sql'),
+      join(dir, 'no folder', 'gone.csv')
+    ])
   })
 
   it('has files of kinds the app does not open too, for the page to say so', async () => {
@@ -69,9 +78,9 @@ describe('launchFiles', () => {
     expect(await launchFiles([address, join(dir, 'my query.sql')], dir)).toEqual([join(dir, 'my query.sql')])
   })
 
-  it('leaves out an address that is not of a file here, or of one that is not there', async () => {
-    const args = ['file://%zz/report.sql', 'file:report.sql', pathToFileURL(join(dir, 'gone.sql')).href]
-    expect(await launchFiles(args, dir)).toEqual([])
+  it('leaves out an address that is not of a file here, and has that of one that is not there', async () => {
+    const args = ['file://%zz/report.sql', pathToFileURL(join(dir, 'gone.sql')).href]
+    expect(await launchFiles(args, dir)).toEqual([join(dir, 'gone.sql')])
   })
 
   it('finds nothing when there is nothing', async () => {
