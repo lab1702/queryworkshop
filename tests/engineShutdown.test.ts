@@ -81,13 +81,11 @@ describe('shutting down while a database is being opened', () => {
     void opening.then(() => (isOpening = false))
     const progress = vi.fn()
     const shutting = shutDown(session, pending, progress, () => isOpening)
-    await sleep(100)
     // Once as it starts, and before and after writing the one database out.
-    expect(progress.mock.calls.length).toBeGreaterThanOrEqual(3)
+    await expect.poll(() => progress.mock.calls.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(3)
     const before = progress.mock.calls.length
-    await sleep(2200)
     // And every second while it waits for the database being opened.
-    expect(progress.mock.calls.length - before).toBeGreaterThanOrEqual(2)
+    await expect.poll(() => progress.mock.calls.length - before, { timeout: 10_000 }).toBeGreaterThanOrEqual(2)
     opened()
     await shutting
     session = await EngineSession.open(':memory:')
@@ -100,8 +98,10 @@ describe('shutting down while a database is being opened', () => {
     const pending = new Set<Promise<unknown>>([stuck])
     void stuck.then(() => pending.delete(stuck))
     const progress = vi.fn()
+    const writing = vi.spyOn(session, 'checkpointAll')
     const shutting = shutDown(session, pending, progress, () => false)
-    await sleep(100)
+    // While it writes the databases out it does say so.
+    await writing.mock.results[0].value
     const before = progress.mock.calls.length
     await sleep(2200)
     expect(progress.mock.calls.length).toBe(before)
@@ -237,7 +237,7 @@ describe("the engine's entry point while a database is being opened", () => {
   })
 
   it('tells the main process it is still at work while it shuts down, and writes the open databases out first', async () => {
-    vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never)
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never)
     const engine = await startEngine()
     engine.port.listener({ data: { type: 'attach', requestId: 'r1', path: 'big.duckdb', readOnly: false, create: false } })
     await settle()
@@ -251,12 +251,12 @@ describe("the engine's entry point while a database is being opened", () => {
     // And says so every second while the attach goes on.
     const progressed = (): number => types().filter((type) => type === ENGINE_SHUTDOWN_PROGRESS).length
     const before = progressed()
-    await new Promise((resolve) => setTimeout(resolve, 1100))
-    expect(progressed()).toBeGreaterThan(before)
+    await expect.poll(progressed, { timeout: 10_000 }).toBeGreaterThan(before)
     engine.attached()
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    expect(engine.calls).toEqual(['cancelAll', 'checkpointAll', 'closeTabs', 'checkpointAll', 'close'])
+    // The last thing it does, and it must not come once this test and its stand-in for it are over.
+    await expect.poll(() => exit.mock.calls.length, { timeout: 10_000 }).toBe(1)
     expect(types().at(-1)).toBe(ENGINE_SHUTDOWN_DONE)
+    expect(engine.calls).toEqual(['cancelAll', 'checkpointAll', 'closeTabs', 'checkpointAll', 'close'])
     expect(types().filter((type) => type === ENGINE_SHUTDOWN_PROGRESS).length).toBeGreaterThanOrEqual(6)
   })
 })

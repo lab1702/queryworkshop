@@ -260,7 +260,7 @@ describe('a page that connects to the engine', () => {
     const third = pages[2]
     expect(third.posted).not.toContainEqual(expect.objectContaining({ type: 'transactions' }))
     release(['tab'])
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await expect.poll(() => third.posted.some((event) => event.type === 'transactions'), { timeout: 10_000 }).toBe(true)
     expect(asked).toBe(3)
     expect(third.posted.filter((event) => event.type === 'tabDatabases')).toEqual([{ type: 'tabDatabases', databases }])
     expect(third.posted.filter((event) => event.type === 'transactions')).toEqual([{ type: 'transactions', tabIds: ['tab'] }])
