@@ -400,11 +400,14 @@ export async function saveTextFile(
 /**
  * What the question before a query window with changes closes says under it. After a save
  * that left the file incomplete, not saving leaves it so, and that is said. So is that the file
- * is `gone`: the user may have changed nothing, and is asked because the text is nowhere else.
+ * is `gone` or was `emptied`: the user may have changed nothing, and is asked because the text is nowhere else.
  */
-export function confirmSaveDetail(incomplete: boolean, gone = false): string {
+export function confirmSaveDetail(incomplete: boolean, gone = false, emptied = false): string {
   if (gone) {
     return 'The file was deleted, moved or renamed outside Query Workshop. Save writes it again. If you do not save, the text in this query window is lost.'
+  }
+  if (emptied) {
+    return 'The file was emptied outside Query Workshop. If you do not save, the text in this query window is lost.'
   }
   return incomplete
     ? 'An earlier save failed part-way, and the file may now hold only part of the text. If you do not save, the file stays that way and your changes are lost.'

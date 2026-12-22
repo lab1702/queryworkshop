@@ -1,11 +1,16 @@
 import { samePath } from './state/paths'
-import type { QueryTab } from './state/model'
+import type { QueryTab, TabFile } from './state/model'
 
 /**
  * A query window that was closed. One that was on a file is opened again from it (`path`), and with
- * the text it had only when the file is gone; any other with its text, which nothing else has once it is closed.
+ * the text it had only when the file is gone or has been emptied; any other with its text, which nothing else has once it is closed.
  */
-export type ClosedQuery = Pick<QueryTab, 'title' | 'previewOf' | 'database' | 'databaseFile' | 'dirty'> & { sql: string; path?: string }
+export type ClosedQuery = Pick<QueryTab, 'title' | 'previewOf' | 'database' | 'databaseFile' | 'dirty'> & {
+  sql: string
+  path?: string
+  /** What the window knew of the file at `path`. */
+  file?: TabFile
+}
 
 export interface ClosedQueries {
   /**

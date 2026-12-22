@@ -33,7 +33,8 @@ const api: QueryWorkshopApi = {
   fileStamp: (path) => invoke('file:stamp', path),
   writeTextFile: (path, text, encoding, expected) => invoke('file:write', path, text, encoding, expected),
   confirmOverwrite: (name, unfinished) => invoke('dialog:confirmOverwrite', name, unfinished === true),
-  confirmSave: (name, incomplete, gone) => invoke('dialog:confirmSave', name, incomplete === true, ...(gone ? [true] : [])),
+  confirmSave: (name, incomplete, gone, emptied) =>
+    invoke('dialog:confirmSave', name, incomplete === true, ...(emptied ? [gone === true, true] : gone ? [true] : [])),
   confirmClose: (name, warnings, mayCommit) => invoke('dialog:confirmClose', name, warnings, mayCommit === true),
   showInFolder: (path) => invoke('file:showInFolder', path),
   setActualPlan: (on) => ipcRenderer.send('menu:actualPlan', on),

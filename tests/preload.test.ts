@@ -52,10 +52,12 @@ describe('what the page asks', () => {
     await api.confirmSave('a.sql', true)
     await api.confirmSave('a.sql')
     await api.confirmSave('a.sql', false, true)
+    await api.confirmSave('a.sql', false, false, true)
     expect(electron.invoked).toEqual([
       ['dialog:confirmSave', 'a.sql', true],
       ['dialog:confirmSave', 'a.sql', false],
-      ['dialog:confirmSave', 'a.sql', false, true]
+      ['dialog:confirmSave', 'a.sql', false, true],
+      ['dialog:confirmSave', 'a.sql', false, false, true]
     ])
   })
 

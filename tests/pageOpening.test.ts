@@ -17,6 +17,9 @@ const read = (text: string, more: Partial<TextFile> = {}): TextFile => ({
   ...more
 })
 
+/** A file found empty is looked at again a moment later, which a slow machine may take a while over. */
+const WHILE_EMPTY = { timeout: 10_000 }
+
 describe('a data file in the page', () => {
   const csv = 'C:\\data\\big.csv'
   const recentOf = (app: StartedPage): { path: string; kind: string }[] => JSON.parse(app.kept.get('queryworkshop.recent') ?? '[]')
@@ -114,7 +117,7 @@ describe('a query window kept from the last session', () => {
   })
 
   it('keeps its text when its file is found empty, which is said once, and saving asks first', async () => {
-    const EMPTIED = '"report.sql" was emptied outside Query Workshop. Its query window keeps its text. Saving asks which text to keep.'
+    const EMPTIED = '"report.sql" was emptied outside Query Workshop. Its query window keeps the text as unsaved changes. Saving asks which text to keep.'
     const confirmOverwrite = vi.fn(async () => 'cancel' as const)
     const app = await start({}, false, {
       fileStamp: async () => read('').stamp,
@@ -124,10 +127,9 @@ describe('a query window kept from the last session', () => {
       // The file is not the one the window was on: a save that expects that one writes nothing.
       writeTextFile: async (_path, _text, _encoding, stamp) => (stamp?.mtimeMs === 2 ? { written: true, stamp } : { written: false })
     })
-    await settle()
+    await vi.waitFor(() => expect(app.notice()).toMatchObject({ text: EMPTIED, error: false }), WHILE_EMPTY)
     expect(app.editor.handle.snapshot('q').text).toBe('select 1')
-    expect(app.tabs()[0]).toMatchObject({ dirty: false, file: { path, stamp: { mtimeMs: 1 } } })
-    expect(app.notice()).toMatchObject({ text: EMPTIED, error: false })
+    expect(app.tabs()[0]).toMatchObject({ dirty: true, file: { path, stamp: { mtimeMs: 1 } } })
 
     await app.command('newQuery')
     await app.command('newQuery')
@@ -150,7 +152,7 @@ describe('a query window kept from the last session', () => {
   it('says of another file that it is not UTF-8 beside one found empty, whichever is read first', async () => {
     const [conv, empty] = ['H:\\c.sql', 'H:\\w.sql']
     const CONVERTED = '"c.sql" is not UTF-8. It was read as Windows-1252 and will be saved as UTF-8.'
-    const EMPTIED = '"w.sql" was emptied outside Query Workshop. Its query window keeps its text. Saving asks which text to keep.'
+    const EMPTIED = '"w.sql" was emptied outside Query Workshop. Its query window keeps the text as unsaved changes. Saving asks which text to keep.'
     for (const first of [conv, empty]) {
       const reads = new Map<string, () => void>()
       const app = await startPage({
@@ -183,6 +185,7 @@ describe('a query window kept from the last session', () => {
         reads.get(path)?.()
         await settle()
       }
+      await vi.waitFor(() => expect(app.notice()).not.toBeNull(), WHILE_EMPTY)
       expect(app.editor.handle.reload).toHaveBeenCalledWith('t0', "select 'café';")
       expect(app.notice()).toMatchObject({ text: `${EMPTIED} ${CONVERTED}`, error: true })
       expect(app.notice()?.detail).toContain(`Not UTF-8, to be saved as UTF-8:\n${conv}`)
@@ -212,10 +215,10 @@ describe('a query window kept from the last session', () => {
         readTextFile: async (path) => (path === paths[2] ? read('') : read("select 'café';", { converted: true }))
       }
     })
-    await settle()
+    await vi.waitFor(() => expect(app.notice()).not.toBeNull(), WHILE_EMPTY)
     expect(app.notice()).toMatchObject({
       text:
-        '"w.sql" was emptied outside Query Workshop. Its query window keeps its text. Saving asks which text to keep. ' +
+        '"w.sql" was emptied outside Query Workshop. Its query window keeps the text as unsaved changes. Saving asks which text to keep. ' +
         '2 scripts are not UTF-8. They were read as Windows-1252 and will be saved as UTF-8.',
       error: true
     })

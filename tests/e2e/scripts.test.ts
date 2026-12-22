@@ -416,9 +416,10 @@ describe('script files', () => {
     // As a program that writes the file again leaves it for a moment.
     writeFileSync(file('kept.sql'), '')
     await launch()
-    await status('"kept.sql" was emptied outside Query Workshop. Its query window keeps its text. Saving asks which text to keep.')
+    await status('"kept.sql" was emptied outside Query Workshop. Its query window keeps the text as unsaved changes. Saving asks which text to keep.')
     await expect.poll(editorText).toContain('select 41 as kept;')
-    expect(await activeTitle()).toBe('kept.sql')
+    // The file has nothing any more, so that the window has the only copy.
+    await expect.poll(activeTitle).toBe('kept.sql*')
 
     // 2 is Cancel.
     await answer(2)
@@ -441,7 +442,7 @@ describe('script files', () => {
     await launch()
     await expect.poll(editorText).toContain("select 'café';")
     await status(
-      '"kept.sql" was emptied outside Query Workshop. Its query window keeps its text. Saving asks which text to keep. ' +
+      '"kept.sql" was emptied outside Query Workshop. Its query window keeps the text as unsaved changes. Saving asks which text to keep. ' +
         '"latin.sql" is not UTF-8. It was read as Windows-1252 and will be saved as UTF-8.'
     )
   })

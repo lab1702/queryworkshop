@@ -487,15 +487,16 @@ differences met first:
   back. When you come back to Query Workshop or open the file again, a window with no changes of its
   own shows the file as it is now, and the status bar says so; when you start the app, it just shows
   it. One with unsaved changes keeps them, and so does one with text selected that the new text
-  would change. One whose file is found empty, as a file is while a program writes it again, keeps
-  its text too, also when you start the app: the status bar says so once, and saving asks which
-  text to keep. Where Reload from Disk changes the text that was selected, the selection is let go,
+  would change. Where Reload from Disk changes the text that was selected, the selection is let go,
   and the next F5 runs nothing but says so: F5 again runs the whole script
 - When the file of a query window is deleted, moved or renamed, as going to another branch in git
   may do, the window has the only copy of the text. It then counts as having unsaved changes: its
   tab has the `*`, the status bar says so once when you come back or start the app, closing it asks,
-  and Save writes the file again. Once the file is back as it was, the `*` goes. A file that is only
-  out of reach, as when its drive or its whole folder is not there, leaves the window as it is
+  and Save writes the file again. Once the file is back as it was, the `*` goes. The same holds for
+  a file that another program has emptied, but saving then asks which text to keep. Some programs
+  empty a file only to write it again: once it has text, the `*` goes, and a window with no changes
+  of its own shows the new text. A file that is only out of reach, as when its drive or its whole
+  folder is not there, leaves the window as it is
 - A save that fails part-way, as on a full disk or a network drive that drops, puts back what the
   file held, and removes a file the save was making anew (one that had been deleted, or a new name
   given to Save As). If even that fails, the status bar says the file may now be incomplete, and the
@@ -517,9 +518,9 @@ differences met first:
   Query (Ctrl+Shift+T) brings back the one closed last, and then those before it, up to 20 of them,
   and all that were closed together with Close Others or Close All, until Query Workshop closes: one
   that was never saved with the text it had, and a script from its file, or with the text it had if
-  the file is gone, each in the database it was in. Closing a query window that is running a query
-  or saving results, or that has an open transaction, asks first, since the query would be cancelled
-  and the transaction rolled back
+  the file is gone or has been emptied, each in the database it was in. Closing a query window that
+  is running a query or saving results, or that has an open transaction, asks first, since the query
+  would be cancelled and the transaction rolled back
 - When you close one query window with an open transaction, Commit and Close commits it first. Only
   the `COMMIT` is run, not what is in the window, and only once you have answered whether to save the
   window's text too. If the commit fails, the window stays open, and the status bar and Messages say
