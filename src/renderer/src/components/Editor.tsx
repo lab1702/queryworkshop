@@ -4,7 +4,7 @@ import * as monaco from 'monaco-editor/editor/editor.api.js'
 import 'monaco-editor/features/register.all.js'
 import 'monaco-editor/languages/definitions/sql/register.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
-import { complete, describeItem, enterTakes, filterText, offeredUnasked } from '../../../shared/completion'
+import { complete, describeItem, enterTakes, filterText, offeredUnasked, sortText } from '../../../shared/completion'
 import type { Completion, CompletionContext, CompletionItem, CompletionKind } from '../../../shared/completion'
 import type { AppCommand, CatalogDatabase, CatalogObject, FormatProblem, FormatResult, PieceLine, ScriptPlace, Vocabulary } from '../../../shared/protocol'
 import { statementAt } from '../../../shared/statementAt'
@@ -788,7 +788,7 @@ export function Editor(props: Props) {
             command: item.snippet ? { id: 'editor.action.triggerParameterHints', title: '' } : undefined,
             filterText: lower ? filterText(item, typed).toLowerCase() : filterText(item, typed).toUpperCase(),
             // What fits the place best first: see `RANK`.
-            sortText: `${item.rank}${item.label.toLowerCase()}`,
+            sortText: sortText(item),
             range
           }))
         }

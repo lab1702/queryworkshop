@@ -3,7 +3,7 @@
  * name completion writes is run in DuckDB itself, in such a window, to see that it is the table the list said it was.
  */
 import { beforeAll, describe, expect, it } from 'vitest'
-import { complete } from '../src/shared/completion'
+import { complete, sortText } from '../src/shared/completion'
 import type { CompletionContext, CompletionItem } from '../src/shared/completion'
 import { nameHelp } from '../src/shared/sqlHelp'
 import { completionOver } from './helpers/completionOver'
@@ -76,6 +76,27 @@ describe.each([
     const temporary = (context.temporary ?? []).map(({ name }) => `temp.${name}`)
     const tables = ['main.orders', 'main.people', 'main.places', 'sales.orders', ...temporary]
     expect(Object.keys(await read('select place from ')).sort()).toEqual(tables.sort())
+  })
+})
+
+describe('the order of tables whose names match alike', () => {
+  /** The tables and macros called `name`, as the list has them from the top down. */
+  const inOrder = async (sql: string, name: string, schema: 'main' | 'sales', setup = ''): Promise<string[]> => {
+    const { context } = await windowIn(schema, setup)
+    // Read again, as the setup may have made more.
+    return at(sql, { ...context, catalog: await opened().session.catalog() })
+      .filter(({ label, bare = label, kind }) => bare === name && kind !== 'column')
+      .sort((a, b) => (sortText(a) < sortText(b) ? -1 : 1))
+      .map(({ label }) => label)
+  }
+
+  it('has the temporary one first, then that of the current schema', async () => {
+    const temporary = 'create temp table orders as select 1 as i; create schema w.archive; create table w.archive.orders(i int)'
+    // "main.orders" and "archive.orders" would come first by the alphabet.
+    expect(await inOrder('select * from ord|', 'orders', 'sales')).toEqual(['sales.orders', 'main.orders'])
+    expect(await inOrder('select * from w.ord|', 'orders', 'sales')).toEqual(['orders', 'main.orders'])
+    expect(await inOrder('select ra|', 'rate', 'sales')).toEqual(['sales.rate', 'main.rate'])
+    expect(await inOrder('select * from ord|', 'orders', 'main', temporary)).toEqual(['orders', 'archive.orders', 'sales.orders', 'w.main.orders'])
   })
 })
 

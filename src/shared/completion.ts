@@ -31,6 +31,11 @@ export interface CompletionItem {
   bare?: string
   /** Lower comes first. */
   rank: number
+  /**
+   * Which comes first of those of one rank, as DuckDB looks for a bare name in the query window: 0 for its temporary
+   * tables, 1 for what is in its current schema where that is not main. Left out for the others, which come after.
+   */
+  near?: 0 | 1
 }
 
 export interface Completion {
@@ -908,7 +913,7 @@ export class Suggestions {
   /** The window's own temporary tables and views, which DuckDB finds by their bare name before any other. */
   temporaryObjects(rank: number): void {
     for (const { kind, name } of this.temporary) {
-      this.add({ label: name, kind, insertText: this.quote(name), detail: `temporary ${kind}`, rank })
+      this.add({ label: name, kind, insertText: this.quote(name), detail: `temporary ${kind}`, rank, near: 0 })
     }
   }
 
@@ -926,7 +931,7 @@ export class Suggestions {
   private listed(database: CatalogDatabase, schema: string, rank: number, hidden?: (name: string) => boolean): void {
     for (const { kind, name, schema: own } of database.objects) {
       if (!same(own, schema) || hidden?.(name)) continue
-      this.add({ label: name, kind, insertText: this.quote(name), detail: `${kind} in ${database.name}.${own}`, rank })
+      this.add({ label: name, kind, insertText: this.quote(name), detail: `${kind} in ${database.name}.${own}`, rank, ...this.nearness(database, own) })
     }
   }
 
@@ -938,8 +943,14 @@ export class Suggestions {
       insertText: path.map((part) => this.quote(part)).join('.'),
       bare: object.name,
       detail: `${object.kind} in ${database.name}`,
-      rank
+      rank,
+      ...this.nearness(database, object.schema)
     })
+  }
+
+  /** See `CompletionItem.near`, for what is in a schema of `database`. */
+  private nearness(database: CatalogDatabase, schema: string): { near?: 1 } {
+    return database === this.current && !same(schema, DEFAULT_SCHEMA) && same(schema, this.schema) ? { near: 1 } : {}
   }
 
   /**
@@ -1041,7 +1052,10 @@ export class Suggestions {
       if (macro.table !== asTable || !same(macro.schema, schema)) continue
       const path = [...before, macro.name]
       const name = path.map((part) => this.quote(part)).join('.')
-      this.function(path.join('.'), name, called, macroDetail(macro, database), rank, before.length > 0 ? { bare: macro.name } : {})
+      this.function(path.join('.'), name, called, macroDetail(macro, database), rank, {
+        ...(before.length > 0 ? { bare: macro.name } : {}),
+        ...this.nearness(database, schema)
+      })
     }
   }
 
@@ -1061,7 +1075,7 @@ export class Suggestions {
         const path = this.pathOf(database, macro)
         const name = path.map((part) => this.quote(part)).join('.')
         const bare = path.length > 1 ? { bare: macro.name } : {}
-        this.function(path.join('.'), name, called, macroDetail(macro, database), rank, bare)
+        this.function(path.join('.'), name, called, macroDetail(macro, database), rank, { ...bare, ...this.nearness(database, macro.schema) })
       }
     }
     for (const fn of this.context.vocabulary.functions) {
@@ -2135,6 +2149,11 @@ export function filterText({ label, bare }: CompletionItem, typed: string): stri
   const start = typed.toLowerCase()
   const bySchema = !bare.toLowerCase().startsWith(start) && label.toLowerCase().startsWith(start)
   return bySchema ? label : `${bare} ${label}`
+}
+
+/** What Monaco puts the suggestions in order by that match what is typed as well as each other: see `RANK`. */
+export function sortText({ rank, near, label }: CompletionItem): string {
+  return `${rank}${near ?? 2}${label.toLowerCase()}`
 }
 
 /** What there is to say of a suggestion besides its detail, as Markdown; undefined when there is nothing. */

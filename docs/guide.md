@@ -149,9 +149,10 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   list, so the list opens there as after `SELECT`. A table or view whose schema has the name of a
   database is suggested with its database, as Copy Name writes it
 - After `USE sales`, where DuckDB looks in the schema `sales` first, completion writes the tables,
-  views and macros of `main` with their schema as well, as `main.orders`. The temporary tables and
-  views of a query window, with their columns, are suggested in that window alone, from the end of
-  the run that made them, and come before tables of the same name, as they do in DuckDB
+  views and macros of `main` with their schema as well, as `main.orders`, and lists those of
+  `sales` before them. The temporary tables and views of a query window, with their columns, are
+  suggested in that window alone, from the end of the run that made them, and come before the other
+  tables, as they do in DuckDB
 - Help with a function's arguments: beside its name in the list are its parameters, and once its
   bracket is open (typed, or written by Tab) a hint shows them with their types, the one you are at
   marked, what the function does and an example. Up and Down page through the ways to call it, where
