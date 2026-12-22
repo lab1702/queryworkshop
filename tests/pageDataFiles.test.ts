@@ -70,6 +70,8 @@ describe('the preview of a CSV file that DuckDB did not split', () => {
       error: false
     })
     await app.click(app.one('.status-text button'))
+    // What the button opens can be read before it is opened.
+    expect(app.one('.notice-detail pre').textContent).toContain(`FROM system.main.read_csv('${csv}', null_padding = true)`)
     // The panel has a button for it, and is what the click was for.
     expect(app.one('.notice-detail pre').textContent).not.toContain('Click here')
     const button = [...app.host.querySelectorAll('.notice-detail button')].find((each) => each.textContent === 'Open in New Query')!

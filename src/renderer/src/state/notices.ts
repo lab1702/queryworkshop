@@ -99,13 +99,15 @@ export function unknownFilesNotice(paths: string[]): Notice {
 export function oneColumnNotice(paths: string[]): Notice {
   const [what, whose] =
     paths.length === 1 ? [`"${fileName(paths[0])}" was read as one column`, 'its'] : [`${paths.length} of the files were read as one column each`, 'their']
+  const query = paths.map(paddedStatement).join('\n\n')
   return {
     text: `${what}: ${whose} rows differ in length.`,
     detail:
       `${paths.join('\n')}\n\nSome rows have more values than others, so DuckDB did not split them. ` +
       'With null_padding = true in read_csv, it does, and fills the short ones with NULL. ' +
-      'With ignore_errors = true instead, it leaves out those that do not fit.',
-    query: paths.map(paddedStatement).join('\n\n'),
+      'With ignore_errors = true instead, it leaves out those that do not fit.\n\n' +
+      `Try in a query window:\n${query}`,
+    query,
     error: false,
     stays: true
   }
