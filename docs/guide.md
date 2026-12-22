@@ -301,9 +301,11 @@ differences met first:
   another cell; for a result that was cut off it says so by naming how many rows were searched. Of a
   very long value only the first 1,000 characters are searched, which is what the grid has of it
 - Double-click a cell (or press Enter) to see its whole value: lists, structs, maps and JSON as a
-  tree you can open and close, with the text in them in quotes, long text in full. Beside the type is
-  how long a text is, in characters as `length()` counts them, and how many bytes a BLOB has; a text
-  with nothing in it shows as `(empty text)`. Ctrl+A there selects the value and nothing else
+  tree you can open and close, with the text in them in quotes, long text in full. The items of a
+  list are numbered as SQL counts them, from 1, so the one marked 2 is `l[2]`; those of a JSON array
+  count from 0, as in `j->0`. Beside the type is how long a text is, in characters as `length()`
+  counts them, and how many bytes a BLOB has; a text with nothing in it shows as `(empty text)`.
+  Ctrl+A there selects the value and nothing else
 - When a script gives several results, the status bar has the row count of the one whose grid you used
   last beside that of all of them: `Result 2: 7 rows, 260 in all`. Where it is narrow it shows only
   the count of all, and its tooltip has both

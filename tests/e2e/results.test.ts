@@ -490,7 +490,7 @@ describe('the value viewer', () => {
     await cell(0, 0).dblclick()
     await dialog().waitFor()
     // The first two levels start open.
-    const all = ['person', 'name', 'tags', '0', '1', '2', 'home', 'city']
+    const all = ['person', 'name', 'tags', '1', '2', '3', 'home', 'city']
     expect(await dialog().locator('.value-key').allInnerTexts()).toEqual(all)
     await expect(dialog().innerText()).resolves.toContain('Oslo')
     await dialog().getByRole('button', { name: 'Collapse tags' }).click()
