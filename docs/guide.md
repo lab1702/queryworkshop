@@ -421,8 +421,11 @@ differences met first:
   that cannot be planned would make DuckDB abort the transaction and lose its changes; commit it or
   roll it back first. The status bar then says so, and the results stay. It stops at a `USE`, as
   what follows would be planned in the wrong database: run that first, then select what follows it
-  and press Ctrl+L again. When a statement has no plan, the status bar says to look in Messages,
-  which has why. With Include Actual Execution Plan on (Ctrl+M), each query you execute also shows
+  and press Ctrl+L again. A statement that uses what an earlier one of the script would make, such as
+  a temporary table, a macro or a new column, has no plan until that one has been run. That is no
+  error: Messages says at which line it is made, and the rest of the script is planned. When a
+  statement has no plan, the status bar says to look in Messages, which has why.
+  With Include Actual Execution Plan on (Ctrl+M), each query you execute also shows
   its plan with the rows and time of every operator; the status bar says when you turn it on or off.
   The time of an operator is added up over all threads, so it can be more than the time above the
   plan, which is how long the query took. "Slowest" above such a plan goes to the operator that took

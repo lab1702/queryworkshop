@@ -207,6 +207,19 @@ describe('Execution plans', () => {
     expect(labels.slice(1).every((label) => / to [A-Z]/.test(label))).toBe(true)
   })
 
+  it('tells what the script itself would make from an error', async () => {
+    await type('create temp table made_here as select * from plan_t;\nselect g from made_here')
+    await runToEnd(page, () => page.keyboard.press('ControlOrMeta+L'))
+    await status('Estimated plan displayed, but not for every statement: see Messages.')
+    expect(await page.locator('.status-bar.status-error').count()).toBe(0)
+    await page.getByRole('tab', { name: 'Messages' }).click()
+    const said = page.locator('.message', { hasText: 'made_here is made by the statement at line 1' })
+    expect(await said.innerText()).not.toContain('Did you mean')
+    expect(await page.locator('.message.is-error').count()).toBe(0)
+    await said.getByRole('link', { name: 'line 1' }).click()
+    await expect.poll(() => page.locator('.monaco-editor .line-numbers.active-line-number').innerText()).toBe('1')
+  })
+
   it('says why a statement has no estimated plan', async () => {
     await type('select * from no_such_plan_table')
     await page.keyboard.press('ControlOrMeta+L')
