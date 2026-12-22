@@ -19,33 +19,35 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 
 - In-memory DuckDB session on launch, no connect dialog. What you make in the `memory` database is
   gone when Query Workshop closes, which asks first when there are tables in it, and Object Explorer
-  says "not saved" beside it. To keep it, right-click `memory` and choose Save to Database File, which copies it to a new
-  database file and says so in the status bar: the query window it opens for that is in the file, and
-  your other windows are still in `memory`. It always makes a new file. To add a table to one you
-  saved before, open that file and run `CREATE TABLE saved.t AS FROM memory.t`, with the name Object
-  Explorer shows for the file and that of the table. What an open transaction has not committed is not copied. DuckDB cannot copy some
-  databases, such as one with a table whose rows refer to others of the same table: then nothing is
-  saved, and Query Workshop says so
+  says "not saved" beside it. To keep it, right-click `memory` and choose Save to Database File,
+  which copies it to a new database file and says so in the status bar: the query window it opens
+  for that is in the file, and your other windows are still in `memory`. It always makes a new file.
+  To add a table to one you saved before, open that file and run `CREATE TABLE saved.t AS FROM
+  memory.t`, with the name Object Explorer shows for the file and that of the table. What an open
+  transaction has not committed is not copied. DuckDB cannot copy some databases, such as one with a
+  table whose rows refer to others of the same table: then nothing is saved, and Query Workshop says
+  so
 - Open Database, Open Database Read-Only and New Database, from the File menu or by right-clicking
   in Object Explorer; several files can be open side by side. Open Database Read-Only on a file that
-  is open read-write already reopens it read-only, or says why it could not. New Database does not take the name of
-  a file that is already there. A database you open puts the query window you opened it from in it,
-  also when you have gone to another window while the file was opening, unless you chose another
-  database for that window meanwhile, in its dropdown or with a USE, or it is running a query when
-  the file is open. Of several files opened together, the window ends in the last one that opens
+  is open read-write already reopens it read-only, or says why it could not. New Database does not
+  take the name of a file that is already there. A database you open puts the query window you
+  opened it from in it, also when you have gone to another window while the file was opening, unless
+  you chose another database for that window meanwhile, in its dropdown or with a USE, or it is
+  running a query when the file is open. Of several files opened together, the window ends in the
+  last one that opens
 - A database dropdown per query window, as in SSMS; `USE` in a script moves it too. A new query
   window, and one for a script you open, starts in the database of the window you were in
 - Right-click a database to reopen it read-only or read-write, or to detach it, which releases the
-  file so other programs can open it. Query windows that are in a database you detach stay in it, and
-  the status bar says how many there are: they run nothing until you open the file again, or pick
-  another database for them. With the file open they go on in the schema they were in, also where the file has
-  another name now and you pick that for them. Where they cannot, as when the schema has been dropped
-  meanwhile, the next run is refused and says so, and the one after it runs in the main schema. A
-  database you detach is not opened again at the next launch. A database that a script attached with
-  an encryption key or other `ATTACH` options is not reopened this way, since the app cannot repeat them: it is left as
-  it is, and you are told to `DETACH` and `ATTACH` it again in a query window. If the file cannot be
-  opened again either way, as when a network drive has dropped, the database stays listed as "not
-  available" so you can try again
+  file so other programs can open it. Query windows that are in a database you detach stay in it,
+  and the status bar says how many there are: they run nothing until you open the file again, or
+  pick another database for them. With the file open they go on in the schema they were in, also
+  where the file has another name now and you pick that for them. Where they cannot, as when the
+  schema has been dropped meanwhile, the next run is refused and says so, and the one after it runs
+  in the main schema. A database you detach is not opened again at the next launch. A database that
+  a script attached with an encryption key or other `ATTACH` options is not reopened this way, since
+  the app cannot repeat them: it is left as it is, and you are told to `DETACH` and `ATTACH` it
+  again in a query window. If the file cannot be opened again either way, as when a network drive
+  has dropped, the database stays listed as "not available" so you can try again
 - A query never runs in a different database from the one its window shows: if that database is
   gone, or another file has been attached under its name since, nothing runs (or is saved) and the
   message says so, also in a window that has not run anything yet and in one that came back at
@@ -65,25 +67,25 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - Object Explorer lists databases, tables, views, columns and macros, and is refreshed after each
   run. F5 refreshes it while the keyboard is in it, as in SSMS, to show what another program has
   changed; Ctrl+E runs the script from there too. A database that cannot be read, as when another
-  program has it locked, says so in its place
-  and does not keep the others from being shown; until it can be read, new keys and indexes of the
-  others are not shown, and an index you drop there stays listed. In a database that is not DuckDB's own, as a SQLite
-  file, a table you drop and make again under the same name then stays listed with its old keys and indexes too
-- A column says whether it is in the primary key (PK), which table a foreign key of it is to
-  (`FK -> sales.customer`), and whether it is generated, and then its type. A table's indexes are in a
-  folder after its columns. A database that has sequences, or schemas besides `main`, has a folder for
-  each, so that a schema with nothing in it yet is seen as well. What `COMMENT ON` says of a table, column,
-  view, macro, index or sequence is in the tooltip of its row
+  program has it locked, says so in its place and does not keep the others from being shown; until
+  it can be read, new keys and indexes of the others are not shown, and an index you drop there
+  stays listed. In a database that is not DuckDB's own, as a SQLite file, a table you drop and make
+  again under the same name then stays listed with its old keys and indexes too
+- A column says whether it is in the primary key (PK), which table a foreign key of it is to (`FK ->
+  sales.customer`), and whether it is generated, and then its type. A table's indexes are in a
+  folder after its columns. A database that has sequences, or schemas besides `main`, has a folder
+  for each, so that a schema with nothing in it yet is seen as well. What `COMMENT ON` says of a
+  table, column, view, macro, index or sequence is in the tooltip of its row
 - The box at the top of Object Explorer shows only what has the text you type in its name; Ctrl+F in
   the tree goes to it. A table is also found by its columns and indexes. The row you clicked or went
-  to last stays marked, more faintly while the keyboard is elsewhere. Typing letters in the tree goes to the next row that starts with them. What
-  you open and close is remembered for the next launch, and a Tables folder that has more than 100
-  tables when its first tables show starts closed; it is not closed or opened for you as tables are
-  made or dropped
-- Drag a database, schema, table, view, column, index, sequence or macro into a query to write its name there, in quotes
-  where it needs them, and with its database where its schema has the name of a database, which
-  DuckDB would not know it by otherwise. Copy Name on the right-click menu, or Ctrl+C on the row,
-  copies it
+  to last stays marked, more faintly while the keyboard is elsewhere. Typing letters in the tree
+  goes to the next row that starts with them. What you open and close is remembered for the next
+  launch, and a Tables folder that has more than 100 tables when its first tables show starts
+  closed; it is not closed or opened for you as tables are made or dropped
+- Drag a database, schema, table, view, column, index, sequence or macro into a query to write its
+  name there, in quotes where it needs them, and with its database where its schema has the name of
+  a database, which DuckDB would not know it by otherwise. Copy Name on the right-click menu, or
+  Ctrl+C on the row, copies it
 - Right-click a table or view in Object Explorer: Select Top 1000 Rows and Summarize run in a new
   query window; Script as CREATE, SELECT or DROP, and for a table Script as INSERT, writes the
   statement there for you to read first. Summarize is written out as the query DuckDB's SUMMARIZE
@@ -105,36 +107,37 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   functions and keywords, and your own macros, written with their schema when they are not in the
   main schema of the window's database, and with their database too when they are in another
   database. It also knows the columns of a query in `WITH` or in a subquery, from its select list,
-  the aliases the select list gives in `WHERE`, `GROUP BY`, `HAVING`, `QUALIFY` and `ORDER BY` (those
-  after `AS`, and a bare one that is no keyword), the columns `CREATE TABLE` defines in its `CHECK`,
-  `PRIMARY KEY` and the like, and the types after `::` and `AS` of `CAST`, `date` and `uuid` among
-  them, before any other word. In `USING (` of a join it lists columns only, those both tables have
-  first, and after `SET`, `RESET` and `PRAGMA` DuckDB's settings, with what each is for. What fits
-  where the cursor is comes first: `fr` and Tab after `SELECT *` gives `FROM`. A table outside the
-  main schema is found by its own name as well as by its schema: `reg` and Tab after `JOIN` gives
-  `sales.regions`. In a select list whose `FROM` is not written yet, the columns are not known: only
-  what starts with the letters typed is listed there, and nothing by itself once the word is the name
-  of a column of some table, so Tab puts no function in its place. Ctrl+Space still lists them. Where
-  a table is named, your tables come before the keywords that can stand there, such as `LATERAL`, so
-  `l` and Tab after `FROM` gives `lineitem` if you have it. Tab takes a suggestion; Enter starts a new line,
-  unless you have gone to a suggestion with the arrow keys, which it then takes. In a list that
-  opened by itself it does so only where the word names something that is there and is not typed out
-  whole yet: not where you may be typing an alias or the name of something new, as after `CREATE
-  TABLE`, `WITH`, `CONSTRAINT` or `LAMBDA`, in `struct_pack(`, and at the names `UNPIVOT (v FOR n IN
-  ...)` makes. Right after a table, or after an expression or `*` of the select list, where you may
-  be typing an alias, the list opens by itself only for words such as `WHERE`, `JOIN` and `FROM`,
-  from their second letter; Ctrl+Space opens it there too. After `SELECT DISTINCT ON (...)` comes
-  the first expression of the select list, so the list opens there as after `SELECT`. A table or
-  view whose schema has the name of a database is suggested with its database, as Copy Name writes
-  it
+  the aliases the select list gives in `WHERE`, `GROUP BY`, `HAVING`, `QUALIFY` and `ORDER BY`
+  (those after `AS`, and a bare one that is no keyword), the columns `CREATE TABLE` defines in its
+  `CHECK`, `PRIMARY KEY` and the like, and the types after `::` and `AS` of `CAST`, `date` and
+  `uuid` among them, before any other word. In `USING (` of a join it lists columns only, those both
+  tables have first, and after `SET`, `RESET` and `PRAGMA` DuckDB's settings, with what each is for.
+  What fits where the cursor is comes first: `fr` and Tab after `SELECT *` gives `FROM`. A table
+  outside the main schema is found by its own name as well as by its schema: `reg` and Tab after
+  `JOIN` gives `sales.regions`. In a select list whose `FROM` is not written yet, the columns are
+  not known: only what starts with the letters typed is listed there, and nothing by itself once the
+  word is the name of a column of some table, so Tab puts no function in its place. Ctrl+Space still
+  lists them. Where a table is named, your tables come before the keywords that can stand there,
+  such as `LATERAL`, so `l` and Tab after `FROM` gives `lineitem` if you have it. Tab takes a
+  suggestion; Enter starts a new line, unless you have gone to a suggestion with the arrow keys,
+  which it then takes. In a list that opened by itself it does so only where the word names
+  something that is there and is not typed out whole yet: not where you may be typing an alias or
+  the name of something new, as after `CREATE TABLE`, `WITH`, `CONSTRAINT` or `LAMBDA`, in
+  `struct_pack(`, and at the names `UNPIVOT (v FOR n IN ...)` makes. Right after a table, or after
+  an expression or `*` of the select list, where you may be typing an alias, the list opens by
+  itself only for words such as `WHERE`, `JOIN` and `FROM`, from their second letter; Ctrl+Space
+  opens it there too. After `SELECT DISTINCT ON (...)` comes the first expression of the select
+  list, so the list opens there as after `SELECT`. A table or view whose schema has the name of a
+  database is suggested with its database, as Copy Name writes it
 - Help with a function's arguments: beside its name in the list are its parameters, and once its
   bracket is open (typed, or written by Tab) a hint shows them with their types, the one you are at
   marked, what the function does and an example. Up and Down page through the ways to call it, where
-  there are several; those that differ only in types are one. Down after the last closes the hint, as
-  Escape does, and Ctrl+Shift+Space (Cmd+Shift+Space on macOS) shows it again. Your own macros have
-  it too. A function with many options, such as `read_csv`, has them listed below it. On the first
-  lines of a script the hint is the call alone while you type a name or the list of suggestions is open,
-  as the list would cover more. The hint is not there inside a string or a comment
+  there are several; those that differ only in types are one. Down after the last closes the hint,
+  as Escape does, and Ctrl+Shift+Space (Cmd+Shift+Space on macOS) shows it again. Your own macros
+  have it too. A function with many options, such as `read_csv`, has them listed below it. On the
+  first lines of a script the hint is the call alone while you type a name or the list of
+  suggestions is open, as the list would cover more. The hint is not there inside a string or a
+  comment
 - Rest the mouse on a name to see what it is: a column's type and table, a table's or view's database
   and schema, what an alias stands for, or how a function is called. Ctrl+K Ctrl+I (Cmd+K Cmd+I on
   macOS) shows it for the name at the cursor
@@ -153,27 +156,28 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 ## Running queries
 
 - F5 or Ctrl+E runs the selection, or the whole script when nothing is selected. In Object Explorer
-  F5 refreshes that instead. Running or
-  cancelling from the toolbar leaves the keyboard in the editor
+  F5 refreshes that instead. Running or cancelling from the toolbar leaves the keyboard in the
+  editor
 - Ctrl+Enter, or Execute Statement in the Query menu and on the editor's right-click menu, runs only
   the statement the cursor is in, marks it for a moment, and leaves the cursor where it is. With
   something selected it runs the selection, as F5 does. Between two statements it runs the one that
-  ends on the cursor's line, or else the next one, so that it works from a comment above a
-  statement too; after the last statement it runs the last. A statement goes up to its semicolon, also
-  when that is on a line of its own. A semicolon in front of the next statement on its line, as in
-  `;WITH`, goes with that one, and so do the lines above it. In a text box, such as Find in Results, the key runs nothing
+  ends on the cursor's line, or else the next one, so that it works from a comment above a statement
+  too; after the last statement it runs the last. A statement goes up to its semicolon, also when
+  that is on a line of its own. A semicolon in front of the next statement on its line, as in
+  `;WITH`, goes with that one, and so do the lines above it. In a text box, such as Find in Results,
+  the key runs nothing
 - Multi-statement scripts with one grid per result set, which share the height of the pane: a small
   result has the height its rows need and a large one the rest. Two or three all show at least their
   header and a few rows; of more than three each has a height to work in, and the pane scrolls. `GO`
-  is accepted as a batch separator. The `LINE` of an error is the line of the script, whichever batch
-  or statement it is in and also when only a selection is run. Click it, or double-click the error,
-  to put the cursor at the place, which is still found when you have edited lines above it. An error
-  DuckDB gives no line for, such as a duplicate key, names the line its statement starts at, in a
-  script of several statements. A
-  query that also changes data, in its `WITH`, shows its rows as any other does. A `COMMIT` of a
-  transaction that has failed is reported as the rollback DuckDB makes of it, and the script stops
-  there. The results, the messages and the plans come back scrolled as they were left when you have
-  looked at another tab of the pane or at another query window
+  is accepted as a batch separator. The `LINE` of an error is the line of the script, whichever
+  batch or statement it is in and also when only a selection is run. Click it, or double-click the
+  error, to put the cursor at the place, which is still found when you have edited lines above it.
+  An error DuckDB gives no line for, such as a duplicate key, names the line its statement starts
+  at, in a script of several statements. A query that also changes data, in its `WITH`, shows its
+  rows as any other does. A `COMMIT` of a transaction that has failed is reported as the rollback
+  DuckDB makes of it, and the script stops there. The results, the messages and the plans come back
+  scrolled as they were left when you have looked at another tab of the pane or at another query
+  window
 - Cancel a running query (toolbar, Query menu, or Alt+Break)
 - Messages tab with row counts and DuckDB's error text. It follows a running script, and shows the
   first error when it fails, from its first line where it is longer than the pane, unless you have
@@ -181,19 +185,20 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   counts in seconds while a query runs, and then says `28 ms`, `1.96 s` or, from a minute on,
   `00:01:05`
 - Running, or asking for a plan, closes the list of suggestions
-- Under an error that a habit from SQL Server makes, such as `TOP 10`, `[name]` or `GETDATE()`, a line
-  that starts with "Hint:" says how DuckDB has it, or may have it. The hint is Query Workshop's, the rest DuckDB's
+- Under an error that a habit from SQL Server makes, such as `TOP 10`, `[name]` or `GETDATE()`, a
+  line that starts with "Hint:" says how DuckDB has it, or may have it. The hint is Query
+  Workshop's, the rest DuckDB's
 - Query tabs, each with its own connection (temporary tables stay per tab). Long queries in several
   windows do not keep another window, or Object Explorer, waiting to begin. A `*` after a tab's name
   marks changes that are not saved in its file, and a green triangle before it a query that is
   running. When a query ends while you are in another window, its tab has a mark until you go to it:
   a tick when it was executed, and an exclamation mark in a red disc when it had errors. A query you
-  cancelled leaves none. The status bar says "Open transaction" for as long as the window has one, or where it is
-  narrow shows the ring the tab has (its tooltip says what it is). When an error or a cancel has made
-  DuckDB abort the transaction, it says "Failed transaction" instead, in red, and Messages says so
-  too: the changes made in it are lost, and nothing but `ROLLBACK` runs until it is ended. When there are more tabs than fit,
-  the row scrolls, and the arrow at its end lists all of them, each with its first line of SQL that is
-  not a comment and its database
+  cancelled leaves none. The status bar says "Open transaction" for as long as the window has one,
+  or where it is narrow shows the ring the tab has (its tooltip says what it is). When an error or a
+  cancel has made DuckDB abort the transaction, it says "Failed transaction" instead, in red, and
+  Messages says so too: the changes made in it are lost, and nothing but `ROLLBACK` runs until it is
+  ended. When there are more tabs than fit, the row scrolls, and the arrow at its end lists all of
+  them, each with its first line of SQL that is not a comment and its database
 - If the database engine stops, Messages says how it ended, and so does the log (Help > Open Log
   Folder). When it stops, the query window you are in, those that were running and those that had a
   transaction open say so in Messages, and that the open transaction was rolled back, or, in one
@@ -240,17 +245,17 @@ differences met first:
 - A column starts as wide as its name and first values need, and grows, up to 60 characters, when
   longer values arrive or are scrolled into view. Rest the pointer on a value that is cut short to
   see it. Drag the edge of a column header to size the column, or double-click the edge to fit it to
-  its name and all the values in the grid, up to 800 pixels; Fit Column on the header's right-click menu, and Alt+Enter
-  for the column of the active cell, do the same. A column you have sized by hand keeps its width, also
-  when you run the query again and it gives the same columns in the same place. One that was fitted
-  keeps its width too, but grows, up to the same 800 pixels, when longer values arrive or are scrolled
-  into view
-- Ctrl+F in a grid opens Find in Results beside the pane's tabs. It searches the column names and the
-  cells for what you type, as the grid shows them and whatever the case, and takes the active cell to
-  the match: Enter or F3 goes to the next one, with Shift to the one before, and Escape closes it. The
-  count beside it is of the whole grid, with which match you are at until you go to another cell; for a
-  result that was cut off it says so by naming how many rows were searched. Of a very long value only
-  the first 1,000 characters are searched, which is what the grid has of it
+  its name and all the values in the grid, up to 800 pixels; Fit Column on the header's right-click
+  menu, and Alt+Enter for the column of the active cell, do the same. A column you have sized by
+  hand keeps its width, also when you run the query again and it gives the same columns in the same
+  place. One that was fitted keeps its width too, but grows, up to the same 800 pixels, when longer
+  values arrive or are scrolled into view
+- Ctrl+F in a grid opens Find in Results beside the pane's tabs. It searches the column names and
+  the cells for what you type, as the grid shows them and whatever the case, and takes the active
+  cell to the match: Enter or F3 goes to the next one, with Shift to the one before, and Escape
+  closes it. The count beside it is of the whole grid, with which match you are at until you go to
+  another cell; for a result that was cut off it says so by naming how many rows were searched. Of a
+  very long value only the first 1,000 characters are searched, which is what the grid has of it
 - Double-click a cell (or press Enter) to see its whole value: lists, structs, maps and JSON as a
   tree you can open and close, with the text in them in quotes, long text in full
 - Results are capped at 200,000 rows per result set for now; a line under the grid, the row count in
@@ -308,12 +313,13 @@ differences met first:
 - Graphical query plans, as in SSMS: Ctrl+L draws the estimated plan without executing the
   statements. It plans nothing while the query window has a transaction open, because a statement
   that cannot be planned would make DuckDB abort the transaction and lose its changes; commit it or
-  roll it back first. The status bar then says so, and the results stay. With Include Actual Execution Plan on (Ctrl+M), each query you execute also
-  shows its plan with the rows and time of every operator. The time of an operator is added up over
-  all threads, so it can be more than the time above the plan, which is how long the query took.
-  "Slowest" above such a plan goes to the operator that took the most time. A large plan zooms with
-  the buttons beside that, or with Ctrl and the mouse wheel (Cmd or Ctrl on macOS), Fit shows all of
-  it, and dragging its background moves it.
+  roll it back first. The status bar then says so, and the results stay. With Include Actual
+  Execution Plan on (Ctrl+M), each query you execute also shows its plan with the rows and time of
+  every operator. The time of an operator is added up over all threads, so it can be more than the
+  time above the plan, which is how long the query took. "Slowest" above such a plan goes to the
+  operator that took the most time. A large plan zooms with the buttons beside that, or with Ctrl
+  and the mouse wheel (Cmd or Ctrl on macOS), Fit shows all of it, and dragging its background moves
+  it.
 - Not every statement has an actual plan. DuckDB runs the simplest ones without one, such as a
   `SELECT count(*)` of a whole table, an `INSERT ... VALUES`, a `DESCRIBE` or a `SET`, and it writes
   none for a result that was cut off at the row limit. Messages says which statements had no plan and
@@ -381,22 +387,22 @@ differences met first:
 - Query text is saved as you type and restored on the next launch, whether or not it is in a file; a
   query that was never saved to a file closes without asking about its text. File > Reopen Closed
   Query (Ctrl+Shift+T) brings back the one closed last, and then those before it, up to 20 of them,
-  and all that were closed together with Close Others or Close All, until Query Workshop closes: one that was never saved with the text it had, and a script from its
-  file, or with the text it had if the file is gone, each in the database it was in. Closing a query
-  window that is running a query or saving results, or that has an open transaction, asks first,
-  since the query would be cancelled and the transaction rolled back
+  and all that were closed together with Close Others or Close All, until Query Workshop closes: one
+  that was never saved with the text it had, and a script from its file, or with the text it had if
+  the file is gone, each in the database it was in. Closing a query window that is running a query
+  or saving results, or that has an open transaction, asks first, since the query would be cancelled
+  and the transaction rolled back
 - Drag `.sql` files onto the window to open them; drag CSV, TSV, JSON or Parquet files onto the
   window to get a new query window with a `SELECT * FROM system.main.read_csv('...') LIMIT 1000`
   query for each, already run (the full name means a database you have open cannot put a `read_csv`
-  of its own in place of DuckDB's); drop a DuckDB database file to open it. The query shows the first
-  1,000 rows at most, as the comment above it says: take out `LIMIT 1000` to read all of the file.
-  Under it is a `CREATE TABLE ... AS` for all of its rows, as a comment: select it from `CREATE` on and
-  press F5 to keep the file as a table. The window is named after the file but is not on it: Save asks
-  for the name of a `.sql` file. `.txt` and `.tab` files are read as CSV, and DuckDB finds out what
-  separates their columns. For a file of another kind, click what the status bar says for a query to
-  try. Line-delimited JSON
-  (`.jsonl`, `.ndjson`) and `.parq` count too, and so do CSV, TSV and JSON files compressed with
-  gzip or zstd (`.csv.gz`, `.json.zst`)
+  of its own in place of DuckDB's); drop a DuckDB database file to open it. The query shows the
+  first 1,000 rows at most, as the comment above it says: take out `LIMIT 1000` to read all of the
+  file. Under it is a `CREATE TABLE ... AS` for all of its rows, as a comment: select it from
+  `CREATE` on and press F5 to keep the file as a table. The window is named after the file but is
+  not on it: Save asks for the name of a `.sql` file. `.txt` and `.tab` files are read as CSV, and
+  DuckDB finds out what separates their columns. For a file of another kind, click what the status
+  bar says for a query to try. Line-delimited JSON (`.jsonl`, `.ndjson`) and `.parq` count too, and
+  so do CSV, TSV and JSON files compressed with gzip or zstd (`.csv.gz`, `.json.zst`)
 - `.sql` and database files given on the command line, or through "Open with", are opened, also when
   Query Workshop is already running. A database opened this way, or with a double-click, is opened
   read-write, even if it was open read-only last time. If it is open read-only already, as it is
@@ -416,19 +422,19 @@ differences met first:
   results, to Object Explorer and round again. In the editor Tab indents, so to leave the editor
   with the keyboard press Ctrl+Shift+M: Tab and Shift+Tab then move to the rest of the window, and
   the status bar says so, until Ctrl+Shift+M is pressed again. Ctrl+Shift+M, and the keys of Find,
-  Replace, Go to Line and Toggle Line Comment, work from wherever the keyboard is, and take it to the
-  editor; but Ctrl+F in Object Explorer goes to its filter, and in a grid to Find in Results, and F5
-  in Object Explorer refreshes it. On the query tabs themselves the
-  arrow keys, Home and End move to another tab, Alt+Left and Alt+Right move the tab itself, F2
-  renames a query without a file, and Delete closes the one that has the keyboard. The
-  splitters beside Object Explorer and above the results take the keyboard too: the arrow keys move
-  them, and Home and End make the pane as small or as large as it goes. The sizes you give the two
-  panes are kept for the next launch; until you size the results, they take a little less than half
-  of the height, whatever the size of the window. In a grid, Alt+Right and Alt+Left widen and narrow
-  the column of the active cell, and Alt+Enter fits it to its values. Shift+F10 or the Menu key opens
-  the right-click menu of the row the keyboard is on in Object Explorer, of the active cell in a
-  grid, or of the query tab the keyboard is on, on macOS too. When that row goes, as after Detach, the keyboard moves to the row next to it,
-  or the one it was under.
+  Replace, Go to Line and Toggle Line Comment, work from wherever the keyboard is, and take it to
+  the editor; but Ctrl+F in Object Explorer goes to its filter, and in a grid to Find in Results,
+  and F5 in Object Explorer refreshes it. On the query tabs themselves the arrow keys, Home and End
+  move to another tab, Alt+Left and Alt+Right move the tab itself, F2 renames a query without a
+  file, and Delete closes the one that has the keyboard. The splitters beside Object Explorer and
+  above the results take the keyboard too: the arrow keys move them, and Home and End make the pane
+  as small or as large as it goes. The sizes you give the two panes are kept for the next launch;
+  until you size the results, they take a little less than half of the height, whatever the size of
+  the window. In a grid, Alt+Right and Alt+Left widen and narrow the column of the active cell, and
+  Alt+Enter fits it to its values. Shift+F10 or the Menu key opens the right-click menu of the row
+  the keyboard is on in Object Explorer, of the active cell in a grid, or of the query tab the
+  keyboard is on, on macOS too. When that row goes, as after Detach, the keyboard moves to the row
+  next to it, or the one it was under.
 - On macOS the shortcuts above are pressed with Cmd where they say Ctrl (Cmd+O, Cmd+L, Cmd+K Cmd+D
   and so on), with these exceptions: Ctrl+Tab and Ctrl+Shift+Tab stay as they are, and so does
   Ctrl+Shift+M; Include Actual Execution Plan is Cmd+Shift+M, because Cmd+M minimizes the window;
@@ -447,13 +453,13 @@ differences met first:
 
 - Closing Query Workshop asks first if a query is running, results are being saved, a database file
   is being opened or closed, a query window has an open transaction, the `memory` database has
-  tables, or there are changes too large to keep for the next launch, and also when the window is too busy to say; otherwise it closes
-  without a word
+  tables, or there are changes too large to keep for the next launch, and also when the window is
+  too busy to say; otherwise it closes without a word
 - Tables in `memory` are not asked about once all of it is saved with Save to Database File, until
-  something there may have changed again. "Don't ask again about tables in memory" has closing leave them
-  out from then on. To be asked again, delete `memory-question.json` from the folder Query Workshop
-  keeps its settings in: `%APPDATA%\Query Workshop` on Windows, `~/Library/Application Support/Query
-  Workshop` on macOS and `~/.config/Query Workshop` on Linux
+  something there may have changed again. "Don't ask again about tables in memory" has closing leave
+  them out from then on. To be asked again, delete `memory-question.json` from the folder Query
+  Workshop keeps its settings in: `%APPDATA%\Query Workshop` on Windows, `~/Library/Application
+  Support/Query Workshop` on macOS and `~/.config/Query Workshop` on Linux
 - On the way out every database is closed properly, so what you committed is in the database file
   itself and not left in a `.wal` file beside it. Writing a large database out of its `.wal` file
   can take a while; the window is hidden meanwhile, and Query Workshop waits for as long as the work
