@@ -1,18 +1,27 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { loadPaneSizes, savePaneSizes, startingResultsHeight } from './paneSizes'
+import type { PaneSizes } from './paneSizes'
 import { MIN_DOCUMENT_WIDTH, maxExplorerWidth, maxResultsHeight } from './splitter'
 
 /**
  * The sizes of the two panes the splitters size, and the largest they can be. `documentRef` is for the
  * column the results pane is in, whose height limits it.
+ *
+ * The sizes the user has chosen are kept for the next launch as they were chosen. In a window without room for one
+ * the pane is as large as it can be there, which is not a choice of the user's and does not take its place.
  */
 export function usePaneSizes() {
   const documentRef = useRef<HTMLDivElement>(null)
-  const [explorerWidth, setExplorerWidth] = useState(260)
-  const [resultsHeight, setResultsHeight] = useState(300)
+  const [chosen, setChosen] = useState(loadPaneSizes)
+  const choose = (size: Partial<PaneSizes>): void => {
+    const next = { ...chosen, ...size }
+    setChosen(next)
+    savePaneSizes(next)
+  }
   // The largest the two panes can be, measured when the window or the document column changes
   // size rather than each time the page is drawn, which is as often as rows arrive.
   const [explorerMax, setExplorerMax] = useState(() => maxExplorerWidth(window.innerWidth))
-  const [resultsMax, setResultsMax] = useState(() => maxResultsHeight(800))
+  const [documentHeight, setDocumentHeight] = useState(800)
   useEffect(() => {
     // The stylesheet works out the column's narrowest from the font, which draws figures wider on some systems
     // than on others, so it is read from there rather than assumed: a splitter that said Object Explorer is wider
@@ -32,14 +41,24 @@ export function usePaneSizes() {
     window.addEventListener('resize', measure)
     return () => window.removeEventListener('resize', measure)
   }, [])
-  useEffect(() => {
+  // Before the page is first shown, or the results would be seen to change size.
+  useLayoutEffect(() => {
     const column = documentRef.current
     if (!column) return
-    const measure = (): void => setResultsMax(maxResultsHeight(column.clientHeight))
+    const measure = (): void => setDocumentHeight(column.clientHeight)
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(column)
     return () => observer.disconnect()
   }, [])
-  return { documentRef, explorerWidth, setExplorerWidth, explorerMax, resultsHeight, setResultsHeight, resultsMax }
+  const resultsMax = maxResultsHeight(documentHeight)
+  return {
+    documentRef,
+    explorerWidth: Math.min(chosen.explorerWidth, explorerMax),
+    setExplorerWidth: (explorerWidth: number) => choose({ explorerWidth }),
+    explorerMax,
+    resultsHeight: Math.min(chosen.resultsHeight ?? startingResultsHeight(documentHeight), resultsMax),
+    setResultsHeight: (resultsHeight: number) => choose({ resultsHeight }),
+    resultsMax
+  }
 }

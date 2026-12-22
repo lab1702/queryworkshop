@@ -53,7 +53,8 @@ export function maxExplorerWidth(windowWidth: number, documentWidth = MIN_DOCUME
  * Handle between two panes, which sizes one of them: dragged with the mouse, or with the arrow
  * keys, Home and End once it has the keyboard. `size` is the pane's size and `max` the largest it
  * can be, which the page keeps up to date as the window changes size, so that nothing here has
- * to measure the window while the page is drawn.
+ * to measure the window while the page is drawn. `onResize` hears only of a new size: a click, or a key
+ * at the limit, moves nothing, and is no reason to forget the size chosen in a larger window.
  */
 export function Splitter({ direction, label, grows, size, min, max, onResize }: {
   direction: 'vertical' | 'horizontal'
@@ -64,7 +65,8 @@ export function Splitter({ direction, label, grows, size, min, max, onResize }: 
   max: number
   onResize(size: number): void
 }) {
-  const origin = useRef<{ at: number; size: number } | null>(null)
+  // Where a drag began, how large the pane was then, and how large the drag has made it.
+  const origin = useRef<{ at: number; size: number; last: number } | null>(null)
   const position = (e: ReactPointerEvent): number => (direction === 'vertical' ? e.clientX : e.clientY)
   const clamp = (to: number): number => Math.min(max, Math.max(min, to))
   // As it is shown: a pane sized for a larger window is only as large as this one allows.
@@ -82,10 +84,15 @@ export function Splitter({ direction, label, grows, size, min, max, onResize }: 
       onPointerDown={(e) => {
         e.preventDefault()
         e.currentTarget.setPointerCapture(e.pointerId)
-        origin.current = { at: position(e), size: shown }
+        origin.current = { at: position(e), size: shown, last: shown }
       }}
       onPointerMove={(e) => {
-        if (origin.current !== null) onResize(clamp(origin.current.size + grows * (position(e) - origin.current.at)))
+        const drag = origin.current
+        if (drag === null) return
+        const next = clamp(drag.size + grows * (position(e) - drag.at))
+        if (next === drag.last) return
+        drag.last = next
+        onResize(next)
       }}
       onPointerUp={() => (origin.current = null)}
       onPointerCancel={() => (origin.current = null)}
@@ -94,7 +101,7 @@ export function Splitter({ direction, label, grows, size, min, max, onResize }: 
         const next = splitterSize(direction, grows, e.key, shown, min, max)
         if (next === null) return
         e.preventDefault()
-        onResize(next)
+        if (next !== shown) onResize(next)
       }}
     />
   )

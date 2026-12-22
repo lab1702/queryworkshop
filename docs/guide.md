@@ -294,11 +294,12 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   editor; but Ctrl+F in Object Explorer goes to its filter. On the query tabs themselves the
   arrow keys, Home and End move to another tab, and Delete closes the one that has the keyboard. The
   splitters beside Object Explorer and above the results take the keyboard too: the arrow keys move
-  them, and Home and End make the pane as small or as large as it goes. In a grid, Alt+Right and
-  Alt+Left widen and narrow the column of the active cell. Shift+F10 or the Menu key opens the
-  right-click menu of the row the keyboard is on in Object Explorer, or of the active cell in a
-  grid, on macOS too. When that row goes, as after Detach, the keyboard moves to the row next to it,
-  or the one it was under.
+  them, and Home and End make the pane as small or as large as it goes. The sizes you give the two
+  panes are kept for the next launch; until you size the results, they take a little less than half
+  of the height, whatever the size of the window. In a grid, Alt+Right and Alt+Left widen and narrow
+  the column of the active cell. Shift+F10 or the Menu key opens the right-click menu of the row the
+  keyboard is on in Object Explorer, or of the active cell in a grid, on macOS too. When that row
+  goes, as after Detach, the keyboard moves to the row next to it, or the one it was under.
 - On macOS the shortcuts above are pressed with Cmd where they say Ctrl (Cmd+O, Cmd+L, Cmd+K Cmd+D
   and so on), with these exceptions: Ctrl+Tab and Ctrl+Shift+Tab stay as they are, and so does
   Ctrl+Shift+M; Include Actual Execution Plan is Cmd+Shift+M, because Cmd+M minimizes the window;
