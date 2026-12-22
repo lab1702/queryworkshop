@@ -7,6 +7,7 @@ import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
 import { complete, enterTakes, offeredUnasked } from '../../../shared/completion'
 import type { Completion, CompletionKind } from '../../../shared/completion'
 import type { AppCommand, CatalogDatabase, FormatResult, PieceLine, ScriptPlace, Vocabulary } from '../../../shared/protocol'
+import { statementAt } from '../../../shared/statementAt'
 import { scanSql } from '../../../shared/tokens'
 import { leftByComment, withCommentMarks } from '../commentSelections'
 import { EDIT_EVENT, SELECT_ALL_EVENT } from '../keys'
@@ -30,6 +31,8 @@ export interface RunText {
   pieces?: PieceLine[]
   /** The whole script it is from. */
   script?: string
+  /** Where in the script `sql` is, when it is the one statement the cursor is in. */
+  statement?: monaco.IRange
   /**
    * Set, with nothing to run, where nothing is selected because a reload of the script's file let go of what was: see
    * `EditorHandle.replaceText`. The user may not have seen that, and F5 would run all of the script in place of the part
@@ -41,9 +44,16 @@ export interface RunText {
 export interface EditorHandle {
   /**
    * The selected text, or the whole script when nothing is selected (as F5 does
-   * in SSMS). Several selections, as a column block is, give all of their text.
+   * in SSMS). Several selections, as a column block is, give all of their text. With
+   * `statement`, only the statement the cursor is in when nothing is selected.
    */
-  getRunText(): RunText
+  getRunText(statement?: boolean): RunText
+  /**
+   * Told that a run of `text` starts, or an estimate of its plan. Closes the list of suggestions, which would stay open
+   * over the script and take the next arrow key and Tab. When only the statement the cursor is in is run, which nothing
+   * selected says, that is shown for a moment.
+   */
+  runStarts(text: RunText): void
   /**
    * Reformats the lines the selections are on, those next to each other as one piece, or the
    * whole script when nothing is selected.
@@ -129,6 +139,9 @@ const SUGGESTION_KINDS: Record<CompletionKind, monaco.languages.CompletionItemKi
 }
 
 const SAVE_DELAY_MS = 400
+
+/** How long the statement that is run by itself is marked. */
+const RAN_MS = 800
 
 /** What has the keyboard when the editor's text does: one element or the other, by the browser's abilities. */
 const TEXT_INPUT = '.native-edit-context, .ime-text-area, .inputarea'
@@ -393,6 +406,9 @@ export function Editor(props: Props) {
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
   const viewStates = useRef(new Map<string, monaco.editor.ICodeEditorViewState | null>())
   const shownTab = useRef<string | null>(null)
+  const suggestingRef = useRef<ReturnType<typeof suggestionKeys> | null>(null)
+  /** The mark on the statement that was just run by itself, and when it goes. */
+  const ran = useRef<{ mark: monaco.editor.IEditorDecorationsCollection; timer: number } | null>(null)
   const pendingSaves = useRef(new Map<string, number>())
   /** Text that did not fit when it was last to be kept may fit now, as once another window is closed. */
   const keepUnkept = (): void => keepUnkeptSql((tabId) => monaco.editor.getModel(modelUri(tabId))?.getValue())
@@ -451,7 +467,7 @@ export function Editor(props: Props) {
   }
 
   useImperativeHandle(ref, () => ({
-    getRunText() {
+    getRunText(statement = false) {
       const editor = editorRef.current
       const model = editor?.getModel()
       if (!editor || !model) return { sql: '' }
@@ -461,8 +477,23 @@ export function Editor(props: Props) {
         : selections
       const run = { ...selectedText(model, chosen), script: model.getValue() }
       const tabId = shownTab.current
-      if (tabId === null || !unselected.current.delete(tabId) || run.pieces) return run
-      return { sql: '', unselected: true }
+      if (tabId !== null && unselected.current.delete(tabId) && !run.pieces) return { sql: '', unselected: true }
+      if (!statement || run.pieces) return run
+      const span = statementAt(run.script, model.getOffsetAt(editor.getPosition()!))
+      if (!span) return run
+      const range = monaco.Range.fromPositions(model.getPositionAt(span.start), model.getPositionAt(span.end))
+      return { ...selectedText(model, [range]), script: run.script, statement: range }
+    },
+    runStarts({ statement }) {
+      suggestingRef.current?.close()
+      if (ran.current) {
+        clearTimeout(ran.current.timer)
+        ran.current.mark.clear()
+        ran.current = null
+      }
+      if (!statement) return
+      const mark = editorRef.current!.createDecorationsCollection([{ range: statement, options: { className: 'ran-statement' } }])
+      ran.current = { mark, timer: window.setTimeout(() => mark.clear(), RAN_MS) }
     },
     format,
     focus() {
@@ -661,6 +692,7 @@ export function Editor(props: Props) {
       const typed = model.getValueInRange(monaco.Range.fromPositions(model.getPositionAt(offered.from), position))
       return enterTakes(offered.completion, typed)
     })
+    suggestingRef.current = suggesting
     const completion = monaco.languages.registerCompletionItemProvider('sql', {
       triggerCharacters: ['.'],
       provideCompletionItems(model, position) {
@@ -734,22 +766,25 @@ export function Editor(props: Props) {
     }
 
     // Execute in the command palette among the app's other commands, and at the top of the right-click menu by the name
-    // it has there. The key is the page's, which runs what it is pressed for before the editor hears of it: said here,
-    // it is shown beside both. Both are the one action, as Monaco shows a key beside one action only.
-    if (commandRef.current.onExecute) {
-      const run = (): void => commandRef.current.onExecute?.()
-      const keybindings = [monaco.KeyCode.F5]
-      formatters.push(editor.addAction({ id: 'queryworkshop.execute', label: 'Query Workshop: Execute', keybindings, run }))
+    // it has there, with Execute Statement under it. The keys are the page's, which runs what they are pressed for before
+    // the editor hears of it: said here, each is shown beside both. Both are the one action, as Monaco shows a key
+    // beside one action only. In the boxes of Find and Replace the keys are for those.
+    const addRun = (name: string, label: string, keybinding: number, contextMenuOrder: number, run: () => void): void => {
+      const keybindingContext = keybinding === monaco.KeyCode.F5 ? undefined : 'editorTextFocus'
+      formatters.push(editor.addAction({ id: name, label: `Query Workshop: ${label}`, keybindings: [keybinding], keybindingContext, run }))
       // The menu's item, under the id Monaco gave the action, whose key it then shows. An action of Monaco's as a
       // whole, which its command palette does not have, or Execute would be there twice.
-      const id = editor.getAction('queryworkshop.execute')?.id
+      const id = editor.getAction(name)?.id
       if (id !== undefined) {
-        formatters.push(
-          monaco.editor.addEditorAction({ id, label: 'Execute', contextMenuGroupId: 'navigation', contextMenuOrder: 0, run })
-        )
+        formatters.push(monaco.editor.addEditorAction({ id, label, contextMenuGroupId: 'navigation', contextMenuOrder, run }))
       }
     }
+    if (commandRef.current.onExecute) {
+      addRun('queryworkshop.execute', 'Execute', monaco.KeyCode.F5, 0, () => commandRef.current.onExecute?.())
+    }
     if (commandRef.current.onAppCommand) {
+      const key = monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter
+      addRun('queryworkshop.executeStatement', 'Execute Statement', key, 0.1, () => commandRef.current.onAppCommand?.('executeStatement'))
       for (const [command, label] of PALETTE_COMMANDS) {
         const run = (): void => commandRef.current.onAppCommand?.(command)
         formatters.push(editor.addAction({ id: `queryworkshop.${command}`, label: `Query Workshop: ${label}`, run }))
@@ -800,6 +835,8 @@ export function Editor(props: Props) {
       host.removeEventListener(EDIT_EVENT, onEdit)
       window.removeEventListener('beforeunload', flushSaves)
       flushSaves()
+      clearTimeout(ran.current?.timer)
+      suggestingRef.current = null
       for (const formatter of formatters) formatter.dispose()
       editor.dispose()
       editorRef.current = null

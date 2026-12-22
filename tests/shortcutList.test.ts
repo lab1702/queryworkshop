@@ -9,6 +9,7 @@ import { SHORTCUTS, SHORTCUT_GROUPS } from '../src/shared/shortcutList'
 /** The row of the list that says what a command does. A new command with a key needs one here and in the list. */
 const ACTIONS: { [command in AppCommand]?: string } = {
   execute: 'Execute the selection, or the whole script',
+  executeStatement: 'Execute the selection, or the statement the cursor is in',
   cancel: 'Cancel the executing query',
   estimatedPlan: 'Display the estimated execution plan',
   toggleActualPlan: 'Include the actual execution plan',

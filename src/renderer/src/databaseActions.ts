@@ -76,7 +76,8 @@ export function databaseActions(
           }
         }
         // What a transaction has not committed no other connection sees, and so neither does the copy.
-        const open = state().tabs.filter((tab) => tab.transaction).map((tab) => tab.title.replace(/[\r\n]/g, ' '))
+        // Of one that has failed there is nothing left to commit.
+        const open = state().tabs.filter((tab) => tab.transaction && !tab.transactionFailed).map((tab) => tab.title.replace(/[\r\n]/g, ' '))
         // Run in a query window, where it can be seen and cancelled, and says what went wrong.
         const sql =
           '-- Copies the in-memory database to the new database file. What you change in memory after this is not in the file.\n' +

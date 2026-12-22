@@ -42,6 +42,7 @@ const group = (name: ShortcutGroup, rows: [action: string, keys: string[], macKe
 export const SHORTCUTS: Shortcut[] = [
   ...group('Running queries', [
     ['Execute the selection, or the whole script', ['F5', 'Ctrl+E'], ['F5', 'Cmd+E']],
+    ['Execute the selection, or the statement the cursor is in', ['Ctrl+Enter'], ['Cmd+Enter']],
     // A Mac keyboard has no Break key.
     ['Cancel the executing query', ['Alt+Break'], []],
     ['Display the estimated execution plan', ['Ctrl+L'], ['Cmd+L']],

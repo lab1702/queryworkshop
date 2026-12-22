@@ -35,6 +35,8 @@ const DRAG_SCROLL_MAX = 240
 interface Props {
   /** Identifies the result, to restore its scroll position and column widths after a remount. */
   viewKey: string
+  /** What a screen reader calls it: which of several results it is. */
+  label?: string
   columns: ColumnInfo[]
   /** Appended to in place as rows arrive; `rowCount` is what triggers a re-render. */
   rows: CellValue[][]
@@ -389,7 +391,7 @@ const GridRow = memo(function GridRow(props: RowProps) {
  * a spreadsheet: click, drag, Shift+click, the arrow keys, a column header or
  * a row number.
  */
-export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onView, onSave, onProblem }: Props) {
+export const Grid = memo(function Grid({ viewKey, label = 'Query result', columns, rows, rowCount, onView, onSave, onProblem }: Props) {
   const scrollerRef = useRef<HTMLDivElement>(null)
   // The scroll position is kept as the row at the top and a step sideways, so the grid
   // renders when what is in view changes and not for every pixel scrolled.
@@ -817,7 +819,7 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
         ref={scrollerRef}
         tabIndex={0}
         role="grid"
-        aria-label="Query result"
+        aria-label={label}
         aria-readonly="true"
         aria-multiselectable="true"
         aria-rowcount={rowCount + 1}

@@ -9,6 +9,21 @@ export const STORAGE_FULL: Notice = {
   error: true
 }
 
+/**
+ * What is said in place of an estimated plan where the query window is inside a transaction, which a statement that
+ * cannot be planned would make DuckDB abort. `failed` says that it has been aborted already.
+ */
+export function noPlanNotice(failed = false): Notice {
+  const start = `No plan: this query window has ${failed ? 'a failed' : 'an open'} transaction.`
+  return failed
+    ? { text: `${start} Run ROLLBACK first.`, error: true }
+    : {
+        text: `${start} Commit it or roll it back first.`,
+        detail: 'A statement that cannot be planned would make DuckDB abort the transaction, and its changes would be lost.',
+        error: true
+      }
+}
+
 /** What is said once a format request is done: how it went, or the first thing that was in its way. */
 export function formattedNotice({ changed, problems }: { changed: boolean; problems: string[] }): Notice {
   const [problem] = problems

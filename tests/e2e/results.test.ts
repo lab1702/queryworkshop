@@ -445,7 +445,7 @@ describe('the Messages pane', () => {
     for (const selectAll of [() => page.keyboard.press('ControlOrMeta+A'), () => appMenu('Edit', 'Select All')]) {
       await messages.focus()
       await selectAll()
-      await expect.poll(selected).toMatch(/^\(1 row\)\s+\(1 row affected\)\s*$/)
+      await expect.poll(selected).toMatch(/^\(1 row\)\s+\(1 row affected\)\s+Total time: [\d.]+ m?s\s*$/)
       await page.evaluate(() => window.getSelection()?.removeAllRanges())
     }
   })

@@ -302,9 +302,21 @@ export type RunEvent =
    * `file` is that database's file, or null for one without; absent where the engine could not say.
    *
    * `transaction` is true when the run left the tab inside a transaction: there is work that is
-   * neither committed nor rolled back, and closing the tab or the app will lose it.
+   * neither committed nor rolled back, and closing the tab or the app will lose it. `transactionFailed`
+   * is there when DuckDB has aborted that transaction, so that its changes are lost already.
+   *
+   * `refused` is there for an estimated plan that was not made, nor begun, as the tab is inside a transaction.
    */
-  | (RunScoped & { type: 'runEnd'; status: RunStatus; elapsedMs: number; database: string; file?: string | null; transaction?: boolean })
+  | (RunScoped & {
+      type: 'runEnd'
+      status: RunStatus
+      elapsedMs: number
+      database: string
+      file?: string | null
+      transaction?: boolean
+      transactionFailed?: true
+      refused?: true
+    })
 
 export type EngineEvent =
   | RunEvent
@@ -314,9 +326,9 @@ export type EngineEvent =
    * there are none. A page that was reloaded has the windows it had, and the engine still has
    * their connections and what they left open; the page would otherwise not know until a
    * window's next run ended. Until it has been told, it cannot say which of its windows
-   * closing would roll back.
+   * closing would roll back. `failed` are those of them whose transaction DuckDB has aborted, if any.
    */
-  | { type: 'transactions'; tabIds: string[] }
+  | { type: 'transactions'; tabIds: string[]; failed?: string[] }
   /**
    * The database each query window's connection is in, said to a page as it connects. A run
    * that a reload interrupted may have moved its window with USE, and the page before it was
@@ -384,6 +396,7 @@ export type WriteOutcome =
 
 export type AppCommand =
   | 'execute'
+  | 'executeStatement'
   | 'cancel'
   | 'newQuery'
   | 'closeQuery'

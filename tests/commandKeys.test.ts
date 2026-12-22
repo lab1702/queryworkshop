@@ -32,6 +32,7 @@ describe('the shortcuts', () => {
   it('are those of SSMS on every platform, with Cmd for Ctrl on macOS', () => {
     for (const mac of [false, true]) {
       expect(pressed('F5', '', mac)).toBe('execute')
+      expect(pressed('Enter', 'mod', mac)).toBe('executeStatement')
       expect(pressed('e', 'mod', mac)).toBe('execute')
       expect(pressed('l', 'mod', mac)).toBe('estimatedPlan')
       expect(pressed('r', 'mod', mac)).toBe('toggleResults')
@@ -85,6 +86,18 @@ describe('the keys the editor acts on itself', () => {
     expect(key('f', 'mod alt', true)).toBe('replace')
     expect(key('h', 'mod', true)).toBeNull()
     expect(key('g', 'meta', true)).toBeNull()
+  })
+})
+
+describe('Ctrl+Enter', () => {
+  it('is left to the boxes the editor opens, such as that of Replace', () => {
+    const from = (box: boolean, mac: boolean): string | null => {
+      const target = { closest: (selector: string) => (box === selector.includes('.editor-widget') ? {} : null) }
+      return pressed('Enter', 'mod', mac, (event, onMac) => commandForKey(Object.assign({}, event, { target }) as KeyboardEvent, onMac))
+    }
+    for (const mac of [false, true]) expect([from(false, mac), from(true, mac)]).toEqual(['executeStatement', null])
+    expect(pressed('Enter', 'mod shift', false)).toBeNull()
+    expect(pressed('Enter', '', false)).toBeNull()
   })
 })
 

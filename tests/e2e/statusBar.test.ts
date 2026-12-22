@@ -211,9 +211,9 @@ describe('a status bar with little room', () => {
       expect(at.items.find((item) => item.title.includes(LONG))).toBeDefined()
       // The time and the row count are given way to, not cut off. The count may be the number alone, with the + that
       // says there are more, and has all of itself in its tooltip.
-      const timeAndCount = at.items.filter((item) => /\d\d:\d\d:|200,000\+/.test(item.text))
+      const timeAndCount = at.items.filter((item) => /^[\d.]+ m?s$|200,000\+/.test(item.text))
       expect(timeAndCount.map((item) => [item.shown, item.cut, item.right <= at.bar.right + 0.5]), where).toEqual([
-        [expect.stringMatching(/^\d\d:\d\d:\d\d$/), false, true],
+        [expect.stringMatching(/^[\d.]+ m?s$/), false, true],
         [expect.stringMatching(zoom === 1 ? /^200,000\+ rows$/ : /^200,000\+( rows)?$/), false, true]
       ])
       expect(timeAndCount[1].title, where).toMatch(/^200,000\+ rows \(cut off\)/)

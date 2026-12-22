@@ -55,6 +55,7 @@ export async function startEngine(session: Record<string, unknown>): Promise<{
     askedSoFar: () => 0,
     tabDatabaseList: () => [],
     openTransaction: async () => false,
+    transactionFailed: () => false,
     ...session
   }
   vi.resetModules()

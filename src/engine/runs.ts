@@ -57,6 +57,8 @@ export interface ScriptRun {
   surroundings?: { context: string | null; temporary: string | null; variables: string | null }
   /** The text of each statement that has run to its end before any cancel came: see `RunTrace`. */
   readonly done: string[]
+  /** Set where an estimated plan was not made, as the window is inside a transaction. */
+  refused?: true
   /** The text of the statement under way, or of its batch where which text is its is not certain. */
   under?: string
 }

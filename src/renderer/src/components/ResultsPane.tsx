@@ -6,6 +6,7 @@ import type { LogMessage, QueryTab, ResultPane, ResultSet } from '../state/model
 import type { GridCell } from '../state/rows'
 import { gridViews, rowStore } from '../state/rows'
 import { aroundLine } from '../places'
+import { timeTaken } from '../runSummary'
 import { Grid, naturalGridHeight } from './Grid'
 import { PlanView } from './PlanView'
 import { ValueViewer } from './ValueViewer'
@@ -101,6 +102,15 @@ export function stackedSize(rowCount: number): { flex: string; maxHeight: number
 export function cutOffNote(result: Pick<ResultSet, 'rowCount' | 'source'>): string {
   const rows = `Cut off at the row limit: only the first ${result.rowCount.toLocaleString('en-US')} rows are here.`
   return result.source && !result.source.changes ? `${rows} To save all of them, use Save Results As with a name that ends in .parquet, which runs the query again.` : rows
+}
+
+/**
+ * What a screen reader calls a grid. How many there will be is known once the run is over: until then it would be
+ * another number for every one of them with each that comes.
+ */
+export function resultName(index: number, count: number, running: boolean): string {
+  if (count === 1) return 'Query result'
+  return running ? `Result ${index + 1}` : `Result ${index + 1} of ${count}`
 }
 
 /** One message. An error whose place is known goes there from its "LINE 3", or by a double click as in SSMS. */
@@ -208,6 +218,8 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace }: Props) 
     if (body && top !== undefined) body.scrollTop = top
   }, [pane])
 
+  /** The run whose messages were last followed to their end as they came. */
+  const followed = useRef<object>(undefined)
   // The messages of a run are followed as they come, as in SSMS. When it has failed, its first error is what
   // is brought into view, which after a long script is far from where the messages start.
   useLayoutEffect(() => {
@@ -217,8 +229,14 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace }: Props) 
     if (tab.status === 'running') body.scrollTop = body.scrollHeight
     else if (tab.status === 'error' && !errorShown.has(owner)) {
       errorShown.add(owner)
-      body.querySelector('.message.is-error')?.scrollIntoView?.({ block: 'nearest' })
+      const error = body.querySelector<HTMLElement>('.message.is-error')
+      // One that is taller than the pane says first what it is, and may go on with a long list: it is read from there.
+      error?.scrollIntoView?.({ block: error.offsetHeight > body.clientHeight ? 'start' : 'nearest' })
+    } else if (tab.status === 'ok' && followed.current === owner) {
+      // The time the run took has come under them.
+      body.scrollTop = body.scrollHeight
     }
+    followed.current = tab.status === 'running' ? owner : undefined
     // What else changes in the window, as a row count does, is no reason to move what is being read.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [pane, tab.status, tab.messages])
@@ -291,10 +309,11 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace }: Props) 
               {tab.status === 'running' ? 'Executing query…' : 'Press F5 to execute the query.'}
             </div>
           )}
-          {tab.results.map((result) => (
+          {tab.results.map((result, index) => (
             <div className="result-slot" key={result.key} style={single ? undefined : stackedSize(result.rowCount)}>
               <Grid
                 viewKey={result.key}
+                label={resultName(index, tab.results.length, tab.status === 'running')}
                 columns={result.columns}
                 rows={rowStore.get(result.key) ?? NO_ROWS}
                 rowCount={result.rowCount}
@@ -323,6 +342,10 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace }: Props) 
           {tab.messages.map((message, index) => (
             <Message message={message} onPlace={onPlace} key={index} />
           ))}
+          {/* Not one of the messages, which are the engine's: the page has the time, for the status bar. */}
+          {tab.elapsedMs !== null && tab.messages.length > 0 && tab.status !== 'running' && !tab.planOnly && (
+            <div className="message-time">Total time: {timeTaken(tab.elapsedMs)}</div>
+          )}
         </div>
       )}
       {viewed && <ValueViewer viewed={viewed} onClose={() => setViewed(null)} />}

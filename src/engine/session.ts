@@ -72,6 +72,13 @@ export const DEFAULT_ROW_LIMIT = 200_000
 /** How often a cancelled run's query is interrupted again until it has ended: see `stoppable`. */
 const INTERRUPT_AGAIN_MS = 10
 
+/** What DuckDB answers any statement but a ROLLBACK with inside a transaction that has failed. */
+const ABORTED = /Current transaction is aborted/i
+
+/** Said after an error, or a cancel, that ended more than its own statement, as it seldom does in SQL Server. */
+const TRANSACTION_ABORTED =
+  'DuckDB has aborted the transaction that is open in this query window. Its changes are lost; run ROLLBACK to go on.'
+
 export interface SessionOptions {
   rowLimit?: number
 }
@@ -106,6 +113,8 @@ interface Tab {
    * until that database is back or the window picks another.
    */
   stranded: boolean
+  /** Whether the transaction the tab is inside had failed when it was last asked about: see `openTransaction`. */
+  transactionFailed?: boolean
 }
 
 /** How long putting a saved file in place may go without any of it getting there before it is taken to be stuck. */
@@ -209,6 +218,8 @@ export class EngineSession {
     // Whether the run failed on a lock, and what its error said.
     let locked = false
     let failure = ''
+    // Whether a statement that failed, or was cancelled, took the window's transaction with it.
+    let aborted = false
     // The database the window was in as its statements began, where they look for what they do not name that of.
     let startedIn: string | undefined
     try {
@@ -251,6 +262,10 @@ export class EngineSession {
       run.connection = undefined
       // Also after a run that did not ask for plans: an earlier one may have had to leave profiling on.
       if (connection && !run.closeWhenDone) await this.profiling.stop(connection)
+      // Not of one that had failed before, which DuckDB's own error then says.
+      if (connection && !run.closeWhenDone && request.plan !== 'estimated' && (run.stopped || status === 'error') && !ABORTED.test(failure)) {
+        aborted = await this.failedTransaction(connection)
+      }
       if (connection && !run.closeWhenDone) {
         await this.syncDatabase(tabId, connection)
         place = this.placeOf(request)
@@ -267,7 +282,9 @@ export class EngineSession {
     } else if (status === 'ok' && messageCount === 0) {
       emit({ ...scope, type: 'message', severity: 'info', text: 'Commands completed successfully.' })
     }
-    emit({ ...scope, type: 'runEnd', status, elapsedMs: Math.round(performance.now() - started), ...place })
+    if (aborted) info(TRANSACTION_ABORTED)
+    const refused = script?.refused ? { refused: true as const } : {}
+    emit({ ...scope, type: 'runEnd', status, elapsedMs: Math.round(performance.now() - started), ...place, ...refused })
     const database = startedIn === undefined ? {} : { database: startedIn }
     // Where the run went to its end without error, all of it did, also a script whose plans were only estimated:
     // those are of what its statements name as it is.
@@ -326,6 +343,7 @@ export class EngineSession {
         'would make DuckDB abort the transaction, and its changes would be lost. Commit it or roll it back, ' +
         'and then estimate the plan.'
     emit({ tabId: request.tabId, runId: request.runId, type: 'message', severity: 'error', text })
+    script.refused = true
     return 'error'
   }
 
@@ -990,7 +1008,10 @@ export class EngineSession {
         try {
           // Also where a script has detached the connection's database: DuckDB lets a transaction stay open
           // there, and the window must say so, as the user has to end it before any file can be closed.
-          return await this.inTransaction(connection)
+          const open = await this.inTransaction(connection)
+          const tab = this.tabs.get(tabId)
+          if (tab) tab.transactionFailed = open && (await this.failedTransaction(connection))
+          return open
         } finally {
           this.runs.delete(tabId)
           if (run.closeWhenDone) this.dropConnection(tabId)
@@ -1002,6 +1023,14 @@ export class EngineSession {
     })()
     this.probing.set(tabId, probe)
     return probe
+  }
+
+  /**
+   * Whether the transaction a query window is inside has failed: DuckDB has aborted it, and takes nothing but the
+   * ROLLBACK of it. As it was when `openTransaction` last asked the window.
+   */
+  transactionFailed(tabId: string): boolean {
+    return this.tabs.get(tabId)?.transactionFailed === true
   }
 
   /** For each query window whose saved Parquet file is being put in place, when more of it last was. */
@@ -1651,7 +1680,7 @@ export class EngineSession {
       return false
     } catch (error) {
       // Told by DuckDB's wording, and not by the failure alone: a cancel that interrupts this fails it too.
-      return /Current transaction is aborted/i.test(errorText(error))
+      return ABORTED.test(errorText(error))
     }
   }
 

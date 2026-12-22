@@ -120,6 +120,8 @@ export interface QueryTab {
   exporting: string | null
   /** True when the last run left a transaction open: work that closing the window would roll back. */
   transaction: boolean
+  /** True when DuckDB has aborted that transaction for an error: its changes are lost, and only ROLLBACK can be run. */
+  transactionFailed?: boolean
   /** True when the last run only estimated plans and ran nothing. */
   planOnly: boolean
   /** The plans of the last run, when it was asked for them. */

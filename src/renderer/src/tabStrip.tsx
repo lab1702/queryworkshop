@@ -38,6 +38,10 @@ export function queryTabKey(
 
 /** What a tab and the list of queries say of a window that has BEGIN behind it, and no COMMIT or ROLLBACK yet. */
 const OPEN_TRANSACTION = 'Open transaction'
+/** The same where DuckDB has aborted it for an error. */
+const FAILED_TRANSACTION = 'Failed transaction'
+
+const transactionOf = (tab: QueryTab): string => (tab.transactionFailed ? FAILED_TRANSACTION : OPEN_TRANSACTION)
 
 /** Whether a query's file does not have its text as it is now. One without a file is not marked: it never has. */
 const changed = (tab: QueryTab): boolean => tab.file !== null && tab.dirty
@@ -143,14 +147,20 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
                 tab.file?.path ?? tab.title,
                 ...(changed(tab) ? ['Unsaved changes'] : []),
                 ...(running ? ['Executing'] : []),
-                ...(tab.transaction ? [OPEN_TRANSACTION] : [])
+                ...(tab.transaction ? [transactionOf(tab)] : [])
               ].join('\n')}
               onClick={() => onActivate(tab.id, false)}
             >
               {running && <span className="doc-tab-running" role="img" aria-label="Executing" />}
               <span className="doc-tab-name">{tab.title}</span>
               {changed(tab) && <span className="doc-tab-changed">*</span>}
-              {tab.transaction && <span className="doc-tab-transaction" role="img" aria-label={OPEN_TRANSACTION} />}
+              {tab.transaction && (
+                <span
+                  className={'doc-tab-transaction' + (tab.transactionFailed ? ' is-failed' : '')}
+                  role="img"
+                  aria-label={transactionOf(tab)}
+                />
+              )}
             </button>
             <button
               className="doc-tab-close"
@@ -190,7 +200,7 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
             const items = tabs.map((tab) => ({
               label:
                 `${tab.title}${changed(tab) ? '*' : ''}${tab.status === 'running' ? ' (executing)' : ''}` +
-                (tab.transaction ? ' (open transaction)' : ''),
+                (tab.transaction ? ` (${transactionOf(tab).toLowerCase()})` : ''),
               title: tab.file?.path,
               current: tab.id === activeId,
               run: () => onActivate(tab.id, false)

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { EngineInfo, Notice, QueryTab } from '../state/model'
+import { clock, runSummary, timeTaken } from '../runSummary'
 import { NoticeDetail } from './NoticeDetail'
 
 interface Props {
@@ -15,12 +16,6 @@ interface Props {
   waitingFor?: string
   /** Called when the panel with the whole of a message closes and what had the keyboard before has gone meanwhile. */
   onKeyboardLost?(): void
-}
-
-function clock(ms: number): string {
-  const total = Math.floor(ms / 1000)
-  const pad = (n: number): string => String(n).padStart(2, '0')
-  return `${pad(Math.floor(total / 3600))}:${pad(Math.floor(total / 60) % 60)}:${pad(total % 60)}`
 }
 
 function statusText(engine: EngineInfo, tab: QueryTab): string {
@@ -52,6 +47,8 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
   }, [running])
 
   const elapsed = running && tab.startedAt !== null ? Math.max(0, now - tab.startedAt) : tab.elapsedMs
+  // The clock counts the seconds, which most queries take less than one of: once a run has ended it says how long it took.
+  const time = running || elapsed === null ? clock(elapsed ?? 0) : timeTaken(elapsed)
   const rows = tab.results.reduce((sum, result) => sum + result.rowCount, 0)
   // The count is then of the rows in the grids, and not of the rows the queries have.
   const cutOff = tab.results.some((result) => result.truncated)
@@ -69,15 +66,22 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
       ? `Waiting for this query window to switch to "${waitingFor}".`
       : statusText(engine, tab)
 
+  // A run that has ended is told of all at once, with why it failed or how many rows it gave, which are elsewhere on
+  // the page: a screen reader would otherwise say no more than that it ended.
+  const announced = shown || waitingFor !== undefined || running || tab.exporting ? text : runSummary(tab, text)
+
   // Kept as it was when it was opened: a message that comes meanwhile must not take it from under the reader.
   const [read, setRead] = useState<{ text: string; at: { left: number; bottom: number } } | null>(null)
   const barRef = useRef<HTMLDivElement>(null)
 
   return (
     <div className={`status-bar status-${notice?.error ? 'error' : tab.status}`} ref={barRef}>
-      {/* Only the state is a live region: the clock and row count change too often to announce. The bar may have room
-          for only a few words of it, so all of it is in the tooltip. */}
-      <span className="status-text" role="status" title={whole ?? text}>
+      {/* Only this is a live region: the clock and row count change too often to announce. */}
+      <span className="status-announced" role="status">
+        {announced}
+      </span>
+      {/* The bar may have room for only a few words of it, so all of it is in the tooltip. */}
+      <span className="status-text" title={whole ?? text}>
         {whole !== undefined && whole !== text ? (
           <button
             className="status-more"
@@ -112,10 +116,14 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
       {/* Said for as long as it is so: the last run may have been long ago, and nothing else shows it. */}
       {tab.transaction && (
         <span
-          className="status-item is-transaction"
-          title="Open transaction: this query window has a transaction open. COMMIT keeps what was done in it, ROLLBACK undoes it."
+          className={'status-item is-transaction' + (tab.transactionFailed ? ' is-failed' : '')}
+          title={
+            tab.transactionFailed
+              ? "Failed transaction: DuckDB has aborted this query window's transaction. Its changes are lost; run ROLLBACK to go on."
+              : 'Open transaction: this query window has a transaction open. COMMIT keeps what was done in it, ROLLBACK undoes it.'
+          }
         >
-          <span className="status-shortened">Open transaction</span>
+          <span className="status-shortened">{tab.transactionFailed ? 'Failed transaction' : 'Open transaction'}</span>
         </span>
       )}
       {/* Said for as long as it is so, whatever else the bar has to say meanwhile. */}
@@ -142,9 +150,9 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
       )}
       <span
         className="status-item is-clock"
-        title={`Time taken: ${clock(elapsed ?? 0)}${elapsed !== null ? ` (${elapsed.toLocaleString('en-US')} ms)` : ''}`}
+        title={`Time taken: ${time}${elapsed !== null && !time.endsWith(' ms') ? ` (${elapsed.toLocaleString('en-US')} ms)` : ''}`}
       >
-        {clock(elapsed ?? 0)}
+        {time}
       </span>
       {!tab.planOnly && (
         <span

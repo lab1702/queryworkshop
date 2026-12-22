@@ -32,7 +32,7 @@ function started() {
   const page = pageOf({
     state: () => state,
     dispatch: (action) => void (state = reducer(state, action)),
-    editor: () => ({ getRunText: () => ({ sql: 'select 1' }) }) as EditorHandle,
+    editor: () => ({ getRunText: () => ({ sql: 'select 1' }), runStarts: () => undefined }) as unknown as EditorHandle,
     api: {} as QueryWorkshopApi,
     engine: { send: (request) => void sent.push(request), request: () => new Promise(() => undefined) },
     switches

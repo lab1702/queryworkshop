@@ -1,4 +1,6 @@
 // The application menu: what each item sends the page, the keys it shows, and the letters it is found by.
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MenuState } from '../src/main/menu'
 
@@ -147,6 +149,17 @@ describe('the View menu', () => {
   })
 })
 
+describe('the Query menu', () => {
+  it('runs the script, or the statement the cursor is in, by the keys it shows', async () => {
+    const { menu, sent } = await menuOn('win32')
+    const query = named(menu, 'Query')
+    expect(item(query, 'Execute Statement')).toMatchObject({ accelerator: 'CmdOrCtrl+Enter', registerAccelerator: false })
+    item(query, 'Execute').click!()
+    item(query, 'Execute Statement').click!()
+    expect(sent).toEqual(['execute', 'executeStatement'])
+  })
+})
+
 describe('the Help menu', () => {
   it('has the shortcuts, the documentation and the folder of the log', async () => {
     const { menu, sent, logs } = await menuOn('win32')
@@ -155,6 +168,11 @@ describe('the Help menu', () => {
     expect(sent).toEqual(['showShortcuts'])
     item(help, 'Documentation').click!()
     expect(opened).toEqual(['https://github.com/lab1702/queryworkshop/blob/main/docs/guide.md'])
+    item(help, 'Coming from SQL Server').click!()
+    const [, section] = opened[1].split('#')
+    // GitHub's name for a heading: in lower case, with - for the blanks.
+    const headings = [...readFileSync(join(__dirname, '../docs/guide.md'), 'utf8').matchAll(/^## (.+?)\r?$/gm)]
+    expect(headings.map((heading) => heading[1].toLowerCase().replaceAll(' ', '-'))).toContain(section)
     item(help, 'Open Log Folder').click!()
     expect(logs()).toBe(1)
   })
