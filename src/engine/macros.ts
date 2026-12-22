@@ -81,10 +81,12 @@ export async function scriptMacro(
   const create = table ? await formatted(connection, statement) : statement
   // The body is written as DuckDB keeps it, with the names in it as they were typed, and the formatter
   // may put one of them on a line of its own: a name "go" could be left alone there.
-  if (action === 'create') return note + separatorsQuoted(create)
-  // One comment is on all the overloads.
-  const comments = commentsAgain([{ on: `${table ? 'MACRO TABLE' : 'MACRO'} ${target}`, comment: found[0][3] }])
-  return note + separatorsQuoted([orReplace(create), ...comments].join('\n\n'))
+  // One comment is on all the overloads. It is on what the script makes, which is named as the CREATE has it: see `scriptObject`.
+  const replacing = action === 'createOrReplace'
+  const comments = commentsAgain([
+    { on: `${table ? 'MACRO TABLE' : 'MACRO'} ${replacing ? target : relative}`, comment: found[0][3] }
+  ])
+  return note + separatorsQuoted([replacing ? orReplace(create) : create, ...comments].join('\n\n'))
 }
 
 /**

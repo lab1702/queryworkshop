@@ -99,17 +99,18 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   and Open Containing Folder there too
 - Right-click a table or view in Object Explorer: Select Top 1000 Rows and Summarize run in a new
   query window; Script as CREATE, SELECT or DROP, and for a table Script as INSERT, writes the
-  statement there for you to read first. To change a view, use Script as CREATE OR REPLACE, which
-  runs while the view is still there; the comments on it and its columns, which DuckDB drops with
-  the old view, are set again at the end. Summarize is written out as the query DuckDB's SUMMARIZE
-  runs, with DuckDB's own functions named in full, so a macro named min, avg or the like cannot
-  answer in their place
+  statement there for you to read first. Script as CREATE has a table's indexes too, and what
+  `COMMENT ON` says of the table or view, its columns and its indexes. To change a view, use Script
+  as CREATE OR REPLACE, which runs while the view is still there; the comments on it and its
+  columns, which DuckDB drops with the old view, are set again at the end. Summarize is written out
+  as the query DuckDB's SUMMARIZE runs, with DuckDB's own functions named in full, so a macro named
+  min, avg or the like cannot answer in their place
 - Macros made with `CREATE MACRO` are listed under each database's Macros folder, table macros
   marked as such; open one to see how it is called. Right-click it for Script as CREATE, CREATE OR
-  REPLACE, SELECT or DROP. DuckDB's catalog does not keep a parameter's default, so Script as CREATE
-  and SELECT ask DuckDB for it with a call no overload can take, which it turns down before it looks
-  at the macro's body: nothing the macro reads is opened. When DuckDB will not say, the script says
-  so at the top
+  REPLACE, SELECT or DROP; the first two set its comment again too. DuckDB's catalog does not keep a
+  parameter's default, so Script as CREATE and SELECT ask DuckDB for it with a call no overload can
+  take, which it turns down before it looks at the macro's body: nothing the macro reads is opened.
+  When DuckDB will not say, the script says so at the top
 - Temporary tables, views and macros work, but Object Explorer does not list them yet: they are
   private to the tab that made them.
 
