@@ -621,6 +621,8 @@ export interface QueryWorkshopApi {
    * would lose is an open transaction, and committing that first is one of the answers.
    */
   confirmClose(name: string, warnings: string[], mayCommit?: boolean): Promise<CloseAnswer>
+  /** Asks whether to detach a database in memory, although its `tables` tables are gone then. */
+  confirmDetach(name: string, tables: number): Promise<boolean>
   /** Tells the main process whether Query > Include Actual Execution Plan is ticked. */
   setActualPlan(on: boolean): void
   /** Tells the main process whether Tab moves out of the editor, for the tick in the View menu. */

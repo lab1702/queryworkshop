@@ -5,11 +5,11 @@ import type { DatabaseActions } from './components/ObjectExplorer'
 import type { OpenMode } from './databaseOpening'
 import type { Databases } from './databases'
 import type { FileOpening } from './fileOpening'
-import { whyNotClosed } from './openTransactions'
+import { uncommittedNames, whyNotClosed } from './openTransactions'
 import type { Page } from './page'
 import { noteDatabase, noteRecent } from './recent'
 import type { QueryRuns } from './runs'
-import { STORAGE_FULL, detachedNotice, savedMemoryNotice } from './state/notices'
+import { STORAGE_FULL, detachedNotice, refreshedNotice, savedMemoryNotice } from './state/notices'
 import { samePath } from './state/paths'
 
 /** What the menus of the Object Explorer do, and those of File that open a database. */
@@ -43,7 +43,7 @@ export function databaseActions(
           // Not over what the query window in front is busy with, which is said for as long as it is.
           const tab = state().tabs.find(({ id }) => id === state().activeId)
           if (tab?.status === 'running' || tab?.exporting) return
-          dispatch({ type: 'notice', notice: { text: 'Object Explorer refreshed.', error: false } })
+          dispatch({ type: 'notice', notice: refreshedNotice(uncommittedNames(state().tabs)) })
         },
         (error: unknown) => failed('Could not refresh Object Explorer', error)
       )
@@ -63,6 +63,7 @@ export function databaseActions(
           create: true,
           unavailable: databases.reserved()
         }))
+        databases.show(result.name)
         // Without a copy the file is an empty database, in the way of trying again under the same name.
         const ended = async (status: RunStatus | 'stopped', copied: string): Promise<void> => {
           const problem = (text: string, why?: string): void =>
@@ -135,11 +136,15 @@ export function databaseActions(
       }
     },
     detach: async (name) => {
+      const entry = state().catalog.find((database) => database.name === name)
+      const inMemory = entry?.path === null
+      const tables = entry?.objects.filter(({ kind }) => kind === 'table').length ?? 0
+      if (inMemory && tables > 0 && !(await api.confirmDetach(name, tables))) return
       try {
         await engine.request({ type: 'detach', name })
         // The query windows in it stay in it, and run nothing until it is back or they are given another database.
         const left = state().tabs.filter((tab) => sameName(tab.database, name)).length
-        dispatch({ type: 'notice', notice: detachedNotice(name, left) })
+        dispatch({ type: 'notice', notice: detachedNotice(name, left, inMemory) })
       } catch (error) {
         failed(`Could not detach "${name}"`, whyNotClosed(error, state().tabs, 'detaching', name))
       }
@@ -148,6 +153,7 @@ export function databaseActions(
       try {
         const { name, path, readOnly } = database
         const result = await engine.request<AttachResult>({ type: 'attach', path, readOnly, create: false, alias: name })
+        databases.show(result.name)
         const text = `Opened "${result.name}"${result.readOnly ? ' read-only' : ''}.`
         dispatch({ type: 'notice', notice: { text, error: false } })
       } catch (error) {

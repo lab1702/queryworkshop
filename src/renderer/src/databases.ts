@@ -14,7 +14,8 @@ import {
 import type { ModeReopen, OpenMode } from './databaseOpening'
 import type { Page } from './page'
 import { whyNotClosed } from './openTransactions'
-import { errorText, problemNotice, reasonOf } from './problems'
+import { notReopenedNotice } from './state/notices'
+import { errorText, problemNotice } from './problems'
 import { noteDatabase } from './recent'
 import { databaseFileOf, reservedDatabases } from './state/databaseLists'
 import type { Notice, SavedDatabase } from './state/model'
@@ -35,9 +36,10 @@ export type Databases = ReturnType<typeof attachedDatabases>
 
 /**
  * The database files that are open, those that could not be opened again, and which of them each query window
- * is in. `waits` says whether a query window has a run waiting for its switches.
+ * is in. `waits` says whether a query window has a run waiting for its switches, and `show` brings a database into view in
+ * Object Explorer, which the user has just asked to be open.
  */
-export function attachedDatabases(page: Page, waits: (tabId: string) => boolean) {
+export function attachedDatabases(page: Page, waits: (tabId: string) => boolean, show: (name: string) => void = () => undefined) {
   const { state, dispatch, failed, engine, switches } = page
 
   /** How many times the databases of the last session are being reopened right now. */
@@ -61,6 +63,7 @@ export function attachedDatabases(page: Page, waits: (tabId: string) => boolean)
     const saved = loadDatabases()
     if (saved.length === 0) return
     restoring++
+    dispatch({ type: 'reopening' })
     for (const database of saved) reopening.add(database)
     const attempts = saved.map((database) =>
       engine
@@ -83,16 +86,7 @@ export function attachedDatabases(page: Page, waits: (tabId: string) => boolean)
       if (restoring === 0) forgotten.clear()
       // Those that failed stay listed, so they can be tried again or forgotten.
       dispatch({ type: 'unavailable', databases: failed })
-      if (failed.length > 0) {
-        dispatch({
-          type: 'notice',
-          notice: {
-            text: `Could not reopen "${failed[0].name}": ${reasonOf(failed[0].error, failed[0].path)}`,
-            detail: failed.map((entry) => `${entry.name} (${entry.path})\n${entry.error}`).join('\n\n'),
-            error: true
-          }
-        })
-      }
+      if (failed.length > 0) dispatch({ type: 'notice', notice: notReopenedNotice(failed) })
     })
   }
 
@@ -230,6 +224,7 @@ export function attachedDatabases(page: Page, waits: (tabId: string) => boolean)
         unavailable: [...reserved(), ...detachedNames(path, reserved())]
       }))
       request.opened = true
+      show(result.name)
       let opened = result
       let reopen: ModeReopen | null = null
       const toReadOnly = reopensReadOnly(mode, result)
@@ -263,6 +258,7 @@ export function attachedDatabases(page: Page, waits: (tabId: string) => boolean)
   return {
     restore,
     reserved,
+    show,
     switchDatabase,
     chooseReadOnly,
     reopen: reopenDatabase,

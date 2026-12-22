@@ -296,6 +296,7 @@ export async function startPage({ stored = {}, session = {}, room, main = {}, tr
     confirmOverwrite: async () => 'cancel',
     confirmSave: async () => 'discard',
     confirmClose: async () => 'close',
+    confirmDetach: async () => false,
     setActualPlan: vi.fn(),
     setTabMovesFocus: vi.fn(),
     setWordWrap: vi.fn(),

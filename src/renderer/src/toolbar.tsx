@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
 import type { Ref } from 'react'
 import { sameName } from '../../shared/names'
-import type { AppCommand } from '../../shared/protocol'
+import type { AppCommand, CatalogDatabase } from '../../shared/protocol'
 import { keyHint } from './keys'
 import { isMac } from './platform'
-import type { QueryTab } from './state/model'
+import type { AppState, QueryTab } from './state/model'
 import { currentTheme, onThemeChange } from './theme'
 
 /**
@@ -15,6 +15,33 @@ import { currentTheme, onThemeChange } from './theme'
 export function databaseChoices(attached: string[], database: string): { names: string[]; value: string } {
   const listed = attached.find((name) => sameName(name, database))
   return listed === undefined ? { names: [database, ...attached], value: database } : { names: attached, value: listed }
+}
+
+/** What the database box shows of the database `value` beyond its name. */
+export interface BoxDatabase {
+  names: string[]
+  value: string
+  /** Set where it is known not to be attached, so that the window runs nothing. */
+  missing?: boolean
+  /** Its file, or null for one in memory; left out where that is not known. */
+  path?: string | null
+}
+
+/** What the database box lists and shows for a query window in `database`. */
+export function databaseBox(state: Pick<AppState, 'absent' | 'reopening' | 'engine'> & { catalog: CatalogDatabase[] }, database: string): BoxDatabase {
+  const choices = databaseChoices(state.catalog.map(({ name }) => name), database)
+  const entry = state.catalog.find(({ name }) => name === choices.value)
+  if (entry) return { ...choices, path: entry.path }
+  // Not while it may still come: as the app starts its files are opened one after the other.
+  const missing = state.engine.state === 'ready' && !state.reopening && (state.absent ?? []).some((name) => sameName(name, database))
+  return { ...choices, ...(missing ? { missing } : {}) }
+}
+
+/** The tooltip of the database box: the file too, by which shop and shop_2 are told apart. */
+function boxTitle({ value, missing, path }: BoxDatabase): string {
+  if (missing) return `"${value}" is not available. This query window runs nothing until you open it again or pick another database.`
+  const where = path === undefined ? '' : `: ${path ?? `${value}, in memory`}`
+  return `Current database of this query window${where}`
 }
 
 /**
@@ -36,8 +63,8 @@ export function runButtons(tab: QueryTab, waiting: boolean): { run: boolean; can
  */
 export function Toolbar({ ref, database, running, buttons, actualPlan, onCommand, onDatabase }: {
   ref: Ref<HTMLDivElement>
-  /** What the database box lists and shows: see `databaseChoices`. */
-  database: { names: string[]; value: string }
+  /** What the database box lists and shows: see `databaseBox`. */
+  database: BoxDatabase
   /** Whether the active query window is busy. */
   running: boolean
   /** Which of the run buttons can be pressed: see `runButtons`. */
@@ -77,8 +104,8 @@ export function Toolbar({ ref, database, running, buttons, actualPlan, onCommand
       </button>
       <span className="toolbar-separator" />
       <select
-        className="database-box"
-        title="Current database of this query window"
+        className={'database-box' + (database.missing ? ' is-missing' : '')}
+        title={boxTitle(database)}
         aria-label="Current database"
         value={database.value}
         // Only while the window is busy, and not while a switch is pending: a box that is disabled
@@ -90,7 +117,7 @@ export function Toolbar({ ref, database, running, buttons, actualPlan, onCommand
       >
         {database.names.map((name) => (
           <option key={name} value={name}>
-            {name}
+            {database.missing && name === database.value ? `${name} (not available)` : name}
           </option>
         ))}
       </select>

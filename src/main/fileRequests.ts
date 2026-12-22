@@ -172,6 +172,27 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
     }
   )
 
+  // Of a database that is only in memory. Cancel is what Enter and Escape give, as it cannot be taken back.
+  page.answer<boolean>(
+    'dialog:confirmDetach',
+    () => false,
+    async (window, name, tables) => {
+      const one = tables === 1
+      const { response } = await dialog.showMessageBox(window, {
+        type: 'warning',
+        message: `Detach ${typeof name === 'string' ? name.replace(/[\r\n]+/g, ' ') : 'this database'}?`,
+        detail:
+          `It is only in memory, and its ${one || typeof tables !== 'number' ? 'table is' : `${tables.toLocaleString('en-US')} tables are`} lost when it is detached. ` +
+          `To keep ${one ? 'it' : 'them'}, choose Save to Database File on its right-click menu first.`,
+        buttons: ['Detach', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true
+      })
+      return response === 0
+    }
+  )
+
   // Either text may be the one to keep, so neither goes without a click: Cancel is what Enter and Escape give.
   page.answer<OverwriteAnswer>(
     'dialog:confirmOverwrite',

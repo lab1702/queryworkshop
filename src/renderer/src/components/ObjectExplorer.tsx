@@ -54,6 +54,11 @@ export interface DatabaseActions {
 export interface ObjectExplorerHandle {
   /** Puts the keyboard in the filter box, for Edit > Find while the keyboard is in Object Explorer. */
   focusFilter(): void
+  /**
+   * Brings the row of a database that was just opened near the top of the tree and marks it, as soon as it is there. The
+   * keyboard stays where it is, unless that is on another row.
+   */
+  showDatabase(name: string): void
 }
 
 interface Props {
@@ -477,6 +482,8 @@ export function ObjectExplorer(props: Props) {
   }, [choices])
 
   const [text, setText] = useState('')
+  /** The database to bring into view, until it is there. */
+  const [showing, setShowing] = useState<string | null>(null)
   const latestText = useRef(text)
   latestText.current = text
   // The box shows each letter at once, and the tree what it finds as soon as there is time to draw that.
@@ -580,8 +587,14 @@ export function ObjectExplorer(props: Props) {
         { label: 'Detach (Release File)', run: () => act().detach(database.name) }
       )
     }
-    if (database.path === null) items.push('separator', { label: 'Save to Database File…', run: () => act().saveToFile(database.name) })
-    items.push('separator', copyItem(name), ...(database.path === null ? [] : fileItems(database.path)))
+    if (database.path === null) {
+      items.push(
+        'separator',
+        { label: 'Save to Database File…', run: () => act().saveToFile(database.name) },
+        ...(database.name === engine.database ? [] : [{ label: 'Detach', run: () => act().detach(database.name) }])
+      )
+    }
+    items.push('separator', copyItem(name), ...(database.path === null ? [] : fileItems(database.path)), 'separator', refreshItem)
     return items
   }
 
@@ -1065,6 +1078,21 @@ export function ObjectExplorer(props: Props) {
     if (hadFocus.current && standsIn.current && document.activeElement === document.body) goTo(keyboardRow.current)
   }, [tree, menu])
 
+  // The catalog with a database just opened comes with the answer that it is, or a moment before or after.
+  useLayoutEffect(() => {
+    const scroller = treeRef.current
+    if (showing === null || filtering || !scroller) return
+    const id = nodeId('database', showing)
+    const row = Array.from(scroller.querySelectorAll<HTMLElement>('.tree-row')).find((each) => each.dataset.id === id)
+    if (!row) return
+    setShowing(null)
+    if (treeRef.current?.contains(document.activeElement)) row.focus({ preventScroll: true })
+    else tabStop.move(id)
+    // With the row above it still there, to show that there is more. Its tables come after it, and are what it is opened for.
+    scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - row.offsetHeight
+    scroller.scrollLeft = 0
+  }, [tree, showing, filtering, tabStop])
+
   /** Puts the keyboard on the row it is on its way to. */
   const focusTree = (): void => {
     const to = goingToTree.current
@@ -1096,7 +1124,15 @@ export function ObjectExplorer(props: Props) {
     filterRef.current?.focus()
     filterRef.current?.select()
   }
-  useImperativeHandle(ref, () => ({ focusFilter }), [])
+  const showDatabase = (name: string): void => {
+    setShowing(name)
+    // What was looked for would leave it out, and so would a tree that is closed at its top.
+    goingToTree.current = null
+    setText('')
+    const top = nodeId('connection')
+    setChoices((prev) => (prev.get(top) === false ? withChoice(prev, top, true) : prev))
+  }
+  useImperativeHandle(ref, () => ({ focusFilter, showDatabase }), [])
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     const mac = window.queryWorkshop.platform === 'darwin'
     const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
@@ -1167,6 +1203,7 @@ export function ObjectExplorer(props: Props) {
               beforeFilter.current = stop === null ? [] : [stop]
             }
             goingToTree.current = null
+            setShowing(null)
             setText(event.target.value)
           }}
           onKeyDown={onFilterKey}

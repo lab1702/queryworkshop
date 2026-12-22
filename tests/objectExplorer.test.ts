@@ -47,7 +47,7 @@ type Props = Parameters<typeof ObjectExplorer>[0]
 let root: Root | null = null
 let host: HTMLElement
 const copied = vi.fn<(text: string) => void>()
-const actions = { refresh: vi.fn(), showInFolder: vi.fn() } as unknown as DatabaseActions
+const actions = { refresh: vi.fn(), showInFolder: vi.fn(), detach: vi.fn() } as unknown as DatabaseActions
 
 const shop = (): CatalogDatabase =>
   database(
@@ -107,6 +107,7 @@ beforeEach(() => {
   copied.mockClear()
   vi.mocked(actions.refresh).mockClear()
   vi.mocked(actions.showInFolder).mockClear()
+  vi.mocked(actions.detach).mockClear()
   window.queryWorkshop = { platform: 'win32', copyText: copied } as unknown as typeof window.queryWorkshop
   host = document.body.appendChild(document.createElement('div'))
   given = {
@@ -609,7 +610,79 @@ describe('the file of a database', () => {
       return found
     }
     expect(items('memory')).not.toContain('Copy Full Path')
-    expect(items('remote').slice(-2)).toEqual(['Copy Name', 'Copy Full Path'])
+    expect(items('remote').slice(-3)).toEqual(['Copy Name', 'Copy Full Path', 'Refresh'])
+  })
+})
+
+describe('the menu of a database', () => {
+  const items = (label: string): (string | null)[] => {
+    const found = menuItems(label).map((each) => each.textContent)
+    press('Escape')
+    return found
+  }
+
+  it('has Refresh last, and Detach for all but the database of the session itself', () => {
+    draw({ catalog: [database('memory', []), database('scratch', [], { path: null }), database('shop', [])] })
+    for (const label of ['memory', 'scratch', 'shop']) expect(items(label).at(-1)).toBe('Refresh')
+    expect(items('memory').filter((item) => item?.includes('Detach'))).toEqual([])
+    expect(items('scratch')).toEqual(['New Query', 'Save to Database File…', 'Detach', 'Copy Name', 'Refresh'])
+    expect(items('shop')).toContain('Detach (Release File)')
+    click(menuItems('scratch').find((each) => each.textContent === 'Detach')!)
+    expect(vi.mocked(actions.detach).mock.calls).toEqual([['scratch']])
+  })
+})
+
+describe('a database that was just opened', () => {
+  const handle = createRef<ObjectExplorerHandle>()
+  const marked = (): (string | null)[] =>
+    rows().filter((each) => each.getAttribute('aria-selected') === 'true').map((each) => each.querySelector('.tree-label')!.textContent)
+  /** Rows of 20 pixels under each other, in a tree that is as high as 5 of them. */
+  const laidOut = (): HTMLElement => {
+    const tree = host.querySelector<HTMLElement>('[role="tree"]')!
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(20)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const at = rows().indexOf(this)
+      return at < 0 ? new DOMRect(0, 0, 100, 100) : new DOMRect(0, at * 20 - tree.scrollTop, 100, 20)
+    })
+    return tree
+  }
+  const show = (name: string): void => act(() => handle.current!.showDatabase(name))
+
+  afterEach(() => void vi.restoreAllMocks())
+
+  it('is marked with its row near the top of the tree as soon as it is there, and the keyboard is left where it was', () => {
+    const many = database('memory', Array.from({ length: 30 }, (_each, index) => table(`t${index}`)))
+    draw({ catalog: [many], ref: handle })
+    const tree = laidOut()
+    const editor = document.body.appendChild(document.createElement('textarea'))
+    editor.focus()
+    show('shop')
+    expect(marked()).toEqual([])
+    draw({ catalog: [many, database('shop', [table('orders')])], ref: handle })
+    expect(marked()).toEqual(['shop'])
+    expect(tree.scrollTop).toBe((labels().indexOf('shop') - 1) * 20)
+    expect(document.activeElement).toBe(editor)
+    // Once: the next catalog leaves the tree where the user has it.
+    tree.scrollTop = 0
+    draw({ catalog: [many, database('shop', [])], ref: handle })
+    expect(tree.scrollTop).toBe(0)
+    editor.remove()
+  })
+
+  it('is shown also where the filter or a tree closed at its top left it out', () => {
+    draw({ ref: handle })
+    click(row('Local (DuckDB 1.2.3)'))
+    filter('people')
+    show('shop')
+    expect(box().value).toBe('')
+    expect(marked()).toEqual(['shop'])
+  })
+
+  it('takes the keyboard along where that is on another row', () => {
+    draw({ ref: handle })
+    act(() => row('main.people').focus())
+    show('shop')
+    expect(document.activeElement).toBe(row('shop'))
   })
 })
 
@@ -906,9 +979,7 @@ describe('names out of Object Explorer', () => {
   ])('are copied by Copy Name in the menu of %s', (label, name) => {
     draw()
     click(row('main.people'))
-    const items = menuItems(label)
-    expect(items.at(-1)!.textContent).toBe('Copy Name')
-    click(items.at(-1)!)
+    click(menuItems(label).find((each) => each.textContent === 'Copy Name')!)
     expect(copied.mock.calls).toEqual([[name]])
   })
 

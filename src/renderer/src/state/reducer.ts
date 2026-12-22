@@ -26,6 +26,7 @@ export type Action =
   | { type: 'setTabDatabase'; tabId: string; database: string; file?: string | null }
   /** A database that is gone for good, its file with it: its query windows go home. The windows of one that can be opened again stay in it, and this is not sent. */
   | { type: 'databaseDetached'; name: string; home: string }
+  | { type: 'reopening' }
   | { type: 'unavailable'; databases: UnavailableDatabase[] }
   | { type: 'reopenFailed'; database: CatalogDatabase; error: string }
   | { type: 'forgetDatabase'; path: string }
@@ -132,7 +133,8 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
         catalog: event.catalog,
         namedCatalog: withLastRead(event.catalog, state.namedCatalog),
         catalogProblem: null,
-        unavailable: notAttached(state.unavailable, event.catalog)
+        unavailable: notAttached(state.unavailable, event.catalog),
+        absent: state.tabs.map((tab) => tab.database).filter((name) => databaseFileOf(event.catalog, name) === undefined)
       }
     case 'vocabulary': {
       const { keywords, functions, types, help, settings, pragmas } = event
@@ -318,8 +320,10 @@ export function reducer(state: AppState, action: Action): AppState {
       const refused = event.type === 'runEnd' && event.refused && event.tabId === state.activeId
       return refused ? { ...told, notice: noPlanNotice(event.transactionFailed) } : told
     }
+    case 'reopening':
+      return { ...state, reopening: true }
     case 'unavailable':
-      return { ...state, unavailable: notAttached(action.databases, state.catalog) }
+      return { ...state, reopening: undefined, unavailable: notAttached(action.databases, state.catalog) }
     case 'reopenFailed': {
       // Reopening read-only or read-write closes the file first. If it could be opened neither
       // way, it is no longer in the catalog, and the list of databases to remember would drop

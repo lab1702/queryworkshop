@@ -36,6 +36,7 @@ const api: QueryWorkshopApi = {
   confirmSave: (name, incomplete, gone, emptied) =>
     invoke('dialog:confirmSave', name, incomplete === true, ...(emptied ? [gone === true, true] : gone ? [true] : [])),
   confirmClose: (name, warnings, mayCommit) => invoke('dialog:confirmClose', name, warnings, mayCommit === true),
+  confirmDetach: (name, tables) => invoke('dialog:confirmDetach', name, tables),
   showInFolder: (path) => invoke('file:showInFolder', path),
   setActualPlan: (on) => ipcRenderer.send('menu:actualPlan', on),
   setTabMovesFocus: (on) => ipcRenderer.send('menu:tabMovesFocus', on),

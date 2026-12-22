@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, closeForRelaunch, launchApp, runToEnd, succeeded } from './app'
+import { clickInScript, closeAndRemove, closeForRelaunch, launchApp, runToEnd, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -539,5 +539,28 @@ describe('what is open in the tree', () => {
     await run('create view again as select 1 as id')
     await expect.poll(views).toEqual(['false', 'true'])
     expect(await row('main.customers').getAttribute('aria-expanded')).toBe('true')
+  })
+})
+
+describe('a database that is opened', () => {
+  it('is brought into view and marked, with the keyboard left in the script', async () => {
+    await run(Array.from({ length: 40 }, (_each, index) => `create table filler_${index}(id int);`).join(' '))
+    await row('main.filler_39').waitFor()
+    await page.locator('.explorer-tree').evaluate((tree) => tree.scrollTo(0, 0))
+    const path = join(dataDir, 'fresh.duckdb')
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+    }, path)
+    await clickInScript(page)
+    await app.evaluate(({ Menu }) => {
+      const items = Menu.getApplicationMenu()!.items.flatMap((item) => item.submenu?.items ?? [])
+      items.find((item) => item.label.replaceAll('&', '').startsWith('New Database'))!.click()
+    })
+    await status('Opened "fresh".')
+    await expect.poll(() => row('fresh').getAttribute('aria-selected')).toBe('true')
+    const [tree, opened] = await Promise.all([page.locator('.explorer-tree').boundingBox(), row('fresh').boundingBox()])
+    expect(opened!.y).toBeGreaterThanOrEqual(tree!.y)
+    expect(opened!.y + opened!.height).toBeLessThanOrEqual(tree!.y + tree!.height)
+    expect(await page.evaluate(() => document.activeElement?.closest('.monaco-editor') !== null)).toBe(true)
   })
 })

@@ -1,6 +1,7 @@
 import { fileName, otherWayToRead, paddedStatement, whyNotRead } from '../../../shared/files'
 import type { FormatOutcome } from '../components/Editor'
-import type { Notice } from './model'
+import { reasonOf } from '../problems'
+import type { Notice, UnavailableDatabase } from './model'
 
 /** What is said when a query window's text did not fit in the space kept between sessions. */
 export const STORAGE_FULL: Notice = {
@@ -50,13 +51,42 @@ export function formattedNotice({ changed, problems, script, tabId }: FormatOutc
 
 /**
  * What is said once a database is detached, with `left` query windows in it. They are likely not the one in front, so
- * it is said how many there are, and for longer than a moment.
+ * it is said how many there are, and for longer than a moment. One that was in memory does not come back.
  */
-export function detachedNotice(name: string, left: number): Notice {
-  const text = `Detached "${name}". Its file is released.`
+export function detachedNotice(name: string, left: number, inMemory = false): Notice {
+  const text = `Detached "${name}".${inMemory ? '' : ' Its file is released.'}`
   if (left === 0) return { text, error: false }
   const windows = left === 1 ? '1 query window is still in it and runs' : `${left} query windows are still in it and run`
-  return { text: `${text} ${windows} nothing until you open it again or pick another database there.`, error: false, stays: true }
+  return { text: `${text} ${windows} nothing until you ${inMemory ? '' : 'open it again or '}pick another database there.`, error: false, stays: true }
+}
+
+/** No more names than this are in one line of the status bar. */
+const MOST_NAMES = 3
+
+/** Names as a part of a sentence, with how many more there are where they are many. */
+function listed(names: string[]): string {
+  const shown = names.length > MOST_NAMES ? [...names.slice(0, MOST_NAMES - 1), `${names.length - MOST_NAMES + 1} others`] : names
+  return shown.length === 1 ? shown[0] : `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}`
+}
+
+/** What is said as the app starts of the database files of the last session that could not be opened again. */
+export function notReopenedNotice(failed: UnavailableDatabase[]): Notice {
+  const reasons = failed.map(({ error, path }) => reasonOf(error, path))
+  const all = `Could not reopen ${listed(failed.map(({ name }) => `"${name}"`))}`
+  // One reason for all is said of all, and else that of the first, as the bar has room for no more.
+  const same = reasons.every((reason) => reason === reasons[0])
+  return {
+    text: same ? `${all}: ${reasons[0]}` : `${all}. "${failed[0].name}": ${reasons[0]}`,
+    detail: failed.map((entry) => `${entry.name} (${entry.path})\n${entry.error}`).join('\n\n'),
+    error: true
+  }
+}
+
+/** What Refresh says, with the query windows `open`, whose transactions have changes that nothing else sees yet. */
+export function refreshedNotice(open: string[]): Notice {
+  const text = 'Object Explorer refreshed.'
+  if (open.length === 0) return { text, error: false }
+  return { text: `${text} What ${listed(open)} ${open.length === 1 ? 'has' : 'have'} not committed is not shown.`, error: false, stays: true }
 }
 
 /**

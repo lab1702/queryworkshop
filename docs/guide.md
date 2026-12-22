@@ -38,8 +38,9 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   window you opened it from in it, also when you have gone to another window while the file was
   opening, unless you chose another database for that window meanwhile, in its dropdown or with a
   USE, or it is running a query when the file is open. Of several files opened together, the window
-  ends in the last one that opens
-- A database dropdown per query window, as in SSMS; `USE` in a script moves it too. A new query
+  ends in the last one that opens. Object Explorer goes to the database you open and marks it
+- A database dropdown per query window, as in SSMS; `USE` in a script moves it too. Its tooltip has
+  the path of the file, and it says "not available" after a database that is not open. A new query
   window, and one for a script you open, starts in the database of the window you were in. After a
   `USE` of a schema, as `USE shop.sales`, the status bar says `shop.sales`; a new query window, and
   any window at the next launch, starts in the schema `main`
@@ -53,7 +54,9 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   a script attached with an encryption key or other `ATTACH` options is not reopened this way, since
   the app cannot repeat them: it is left as it is, and you are told to `DETACH` and `ATTACH` it
   again in a query window. If the file cannot be opened again either way, as when a network drive
-  has dropped, the database stays listed as "not available" so you can try again
+  has dropped, the database stays listed as "not available" so you can try again. A database in
+  memory that a script attached can be detached too, which asks first when it has tables, as they are
+  lost with it
 - A query never runs in a different database from the one its window shows: if that database is
   gone, or another file has been attached under its name since, nothing runs (or is saved) and the
   message says so, also in a window that has not run anything yet and in one that came back at
@@ -74,8 +77,9 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 ## Object Explorer
 
 - Object Explorer lists databases, tables, views, columns and macros, and is refreshed after each
-  run. `memory` comes first, then the other databases by name, and what is in them is by name too,
-  whatever the case. F5 refreshes it while the keyboard is in it, as in SSMS, to show what another
+  run. What a query window has not committed yet is not in it, and Refresh says so. `memory` comes
+  first, then the other databases by name, and what is in them is by name too, whatever the case. F5
+  refreshes it while the keyboard is in it, as in SSMS, to show what another
   program has changed; Ctrl+E runs the script from there too. A database that cannot be read, as
   when another program has it locked, says so in its place and does not keep the others from being
   shown; until it can be read, new keys and indexes of the others are not shown, and an index you
