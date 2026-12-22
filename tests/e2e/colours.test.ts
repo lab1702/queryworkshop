@@ -229,6 +229,19 @@ describe('text in the light and the dark theme', () => {
     await page.locator('.monaco-editor').first().click()
   })
 
+  it('can be read in brackets after a name in Object Explorer, also under the pointer', async () => {
+    const row = page.locator('.tree-row:not([aria-selected="true"])', { has: page.locator('.tree-detail') }).first()
+    await inBothThemes(async (theme) => {
+      await page.locator('.status-bar').hover()
+      const plain = await painted(row.locator('.tree-detail'))
+      expect(contrast(plain.text, plain.background), theme).toBeGreaterThanOrEqual(4.5)
+      await row.hover()
+      await expect.poll(async () => (await painted(row.locator('.tree-detail'))).background, { message: theme }).not.toBe(plain.background)
+      const { text, background } = await painted(row.locator('.tree-detail'))
+      expect(contrast(text, background), `${theme}, under the pointer`).toBeGreaterThanOrEqual(4.5)
+    })
+  })
+
   it('can be read at the top of the value viewer, where the type and the row are dim', async () => {
     await cell(0, 1).dblclick()
     const viewer = page.locator('dialog.value-viewer')

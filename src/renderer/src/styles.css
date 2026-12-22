@@ -715,7 +715,8 @@ button {
   background: var(--selected);
 }
 
-/* The muted colour is too faint on it. */
+/* The muted colour is too faint on it, and on the row that is pointed at. */
+.tree-row:hover .tree-detail,
 .tree-row[aria-selected='true'] .tree-detail,
 .tree-row[aria-selected='true'] .tree-caret {
   color: inherit;
