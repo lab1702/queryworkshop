@@ -7,7 +7,7 @@ import type { CellValue } from '../shared/protocol'
 import { errorInScript, lineEnds, placed, whereabouts } from './errorPlaces'
 import type { ConnectionProfiling } from './profiling'
 import type { ScriptRun } from './runs'
-import { plural } from './text'
+import { ESTIMATE_KEY, STATEMENT_KEY, plural } from './text'
 
 /** Plans each statement. One that cannot be planned is reported, and the rest still are. Resolves to how that ended. */
 export async function estimatePlans(script: ScriptRun, batches: Batch[], profiling: ConnectionProfiling): Promise<'ok' | 'error'> {
@@ -16,7 +16,7 @@ export async function estimatePlans(script: ScriptRun, batches: Batch[], profili
   let status: 'ok' | 'error' = 'ok'
   let planned = 0
   let before = 0
-  planning: for (const batch of batches) {
+  planning: for (const [batchIndex, batch] of batches.entries()) {
     const pieces = statementPieces(batch.sql)
     for (const [index, piece] of pieces.entries()) {
       const { text: statement, start } = piece
@@ -29,14 +29,18 @@ export async function estimatePlans(script: ScriptRun, batches: Batch[], profili
       const estimate = estimateOf(statement)
       if (estimate.kind === 'use') {
         // Without running it, what follows would be planned in the wrong database.
+        const follows = index < pieces.length - 1 || batchIndex < batches.length - 1
         info(
           `Stopped at: ${shown}\nThe statements after a USE, or a SET of the schema or the search path, ` +
-            'cannot be estimated without running it.'
+            'cannot be estimated without running it.' +
+            (follows ? ` Run it first (${STATEMENT_KEY} runs the statement the cursor is in), then select what follows it and press ${ESTIMATE_KEY}.` : '')
         )
+        script.unplanned = true
         break planning
       }
       if (estimate.kind === 'skip') {
         info(`No plan for: ${shown}\n${estimate.word} statements have no plan to estimate.`)
+        script.unplanned = true
         continue
       }
       try {
@@ -46,6 +50,7 @@ export async function estimatePlans(script: ScriptRun, batches: Batch[], profili
             `No plan for: ${shown}\nIt has a PIVOT that does not list its values in IN (...). To plan one, DuckDB first runs a query for the ` +
               'values it pivots on, and an estimated plan runs nothing.'
           )
+          script.unplanned = true
           continue
         }
         emit({ ...scope, type: 'plan', planId: script.nextPlanId++, number: script.position, plan: planFromExplain(row, statement) })

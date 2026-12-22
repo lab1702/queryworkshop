@@ -29,7 +29,8 @@ blocked), then choose Open Anyway under System Settings > Privacy & Security.
 1. Start Query Workshop. There is nothing to connect to: a query window is open, on an in-memory
    database named `memory`.
 2. Drop a CSV, Parquet or JSON file on the window to see its rows, or open a database with
-   File > Open Database. Its tables are then listed in Object Explorer.
+   File > Open Database. Its tables are then listed in Object Explorer. To keep a file you dropped as
+   a table, select from `CREATE` to the end of the line under its query and press F5.
 3. Write a query and press F5. With something selected, only that is run.
 4. Double-click a cell to see all of its value, or right-click the grid to copy it or save it to a file.
 5. What you make in `memory` is gone when you close the app, which asks first if there are tables in it. To keep it, right-click `memory` in

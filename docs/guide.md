@@ -195,17 +195,19 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   batch or statement it is in and also when only a selection is run. Click it, or double-click the
   error, to put the cursor at the place, which is still found when you have edited lines above it.
   In the editor the place is underlined, and says what is wrong when you point at it, until you edit
-  it or start the next run or plan. An error without a place of its own is not underlined.
-  An error DuckDB gives no line for, such as a duplicate key, names the line its statement starts
-  at, in a script of several statements. A query that also changes data, in its `WITH`, shows its
-  rows as any other does. A `COMMIT` of a transaction that has failed is reported as the rollback
-  DuckDB makes of it, and the script stops there. The results, the messages and the plans come back
-  scrolled as they were left when you have looked at another tab of the pane or at another query
-  window
-- Cancel a running query (toolbar, Query menu, or Alt+Break). The status bar says "Cancelling query…"
-  from then until it has stopped, which takes DuckDB some seconds in a few operations. A `COMMIT`
-  that has begun is not stopped: it goes through or fails as it would have, Messages says so, and
-  only what comes after it in the script is not run
+  it or start the next run or plan. An error without a place of its own is not underlined. An error
+  DuckDB gives no line for, such as a duplicate key, names the line its statement starts at, in a
+  script of several statements. A query that also changes data, in its `WITH`, shows its rows as any
+  other does. A `COMMIT` of a transaction that has failed is reported as the rollback DuckDB makes
+  of it. The results, the messages and the plans come back scrolled as they were left when you have
+  looked at another tab of the pane or at another query window
+- An error stops the script: nothing after it is run, in its own batch or in those after a `GO`, and
+  Messages says so where something was left out. With a syntax error, none of its batch is run
+- Cancel a running query (toolbar, Query menu, or Alt+Break). The status bar says "Cancelling
+  query…" from then until it has stopped, which takes DuckDB some seconds in a few operations. For a
+  script of several statements Messages says at which of them it stopped; click the line to go
+  there. A `COMMIT` that has begun is not stopped: it goes through or fails as it would have,
+  Messages says so, and only what comes after it in the script is not run
 - The status bar says how far a query is once it has run for a second, as `42%`, where DuckDB can
   tell; in a script of several statements it is of the one under way, which is named by its line.
   DuckDB goes by how much of the data it has read, so what comes after that, such as a sort, can
@@ -219,8 +221,10 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   counts in seconds while a query runs, and then says `28 ms`, `1.96 s` or, from a minute on,
   `00:01:05`
 - Running, or asking for a plan, closes the list of suggestions
-- Under an error that a habit from SQL Server makes, such as `TOP 10`, `[name]` or `GETDATE()`, a
-  line that starts with "Hint:" says how DuckDB has it, or may have it. The hint is Query
+- Under an error that a habit from SQL Server makes, such as `TOP 10`, `[name]`, `GETDATE()` or no
+  semicolon between two statements, a line that starts with "Hint:" says how DuckDB has it, or may
+  have it. So it does for a CSV file that is not in UTF-8, and for a change that another transaction
+  is in the way of, where it names the query windows that have one open. The hint is Query
   Workshop's, the rest DuckDB's
 - Query tabs, each with its own connection (temporary tables stay per tab). Long queries in several
   windows do not keep another window, or Object Explorer, waiting to begin. A `*` after a tab's name
@@ -246,6 +250,7 @@ differences met first:
 
 | In SQL Server | In DuckDB |
 |---|---|
+| `SELECT 1` and `SELECT 2` on two lines, with nothing between them | `SELECT 1; SELECT 2`. Statements need a semicolon between them, or a line with `GO` |
 | `SELECT TOP 10 * FROM orders` | `SELECT * FROM orders LIMIT 10` |
 | `[Order Details]` | `SELECT * FROM "Order Details"`. In brackets, `[id, quantity]` makes a list of values |
 | `"Oslo"` as text, where the server is set to take it | `'Oslo'`. Double quotes are for names only |
@@ -254,7 +259,7 @@ differences met first:
 | `ISNULL(city, 'none')` | `coalesce(city, 'none')` |
 | `GETDATE()` | `now()`, or `current_date` for the date alone |
 | `DATEADD(day, 7, ordered)` | `ordered + INTERVAL 7 DAY` |
-| `DATEDIFF(day, ordered, GETDATE())` | `datediff('day', ordered, current_date)`, with the unit in quotes |
+| `DATEDIFF(day, ordered, GETDATE())` | `datediff('day', ordered, current_date)`, with the unit in quotes; so in `datepart('year', ordered)` |
 | `CONVERT(varchar, id)` | `CAST(id AS VARCHAR)` or `id::VARCHAR`; there is `TRY_CAST(city AS INTEGER)` too |
 | `IIF(quantity > 1, 'many', 'one')` | `if(quantity > 1, 'many', 'one')` |
 | `CHARINDEX('s', city)` | `instr(city, 's')`, with what is looked for last |
@@ -263,8 +268,13 @@ differences met first:
 | `SELECT * INTO copied FROM orders` | `CREATE TABLE copied AS SELECT * FROM orders` |
 | `SELECT * INTO #recent FROM orders` | `CREATE TEMP TABLE recent AS SELECT * FROM orders`, which only its query window sees |
 | `BEGIN TRAN`, `COMMIT TRAN` | `BEGIN`, `COMMIT`. After an error in a transaction only `ROLLBACK` runs, and its changes are lost |
-| `CROSS APPLY (SELECT id + 1 AS n) x` | `SELECT * FROM orders o, LATERAL (SELECT o.id + 1 AS n) x` |
-| `sp_help 'orders'` | `DESCRIBE orders` |
+| `CROSS APPLY (SELECT id + 1 AS n) x` | `SELECT * FROM orders o CROSS JOIN LATERAL (SELECT o.id + 1 AS n) x` |
+| `OUTER APPLY (SELECT id + 1 AS n) x` | `SELECT * FROM orders o LEFT JOIN LATERAL (SELECT o.id + 1 AS n) x ON true` |
+| `NEWID()`, `GETUTCDATE()` | `uuid()`, `now() AT TIME ZONE 'UTC'` |
+| `sp_help 'orders'` | `DESCRIBE orders`. There are no stored procedures, and no `EXEC` |
+| After an error, the batches after the next line with `GO` still run | The script stops at the error, and Messages says what was not run |
+| A line with `GO 5` runs its batch five times | `GO` takes no number: write it alone, which runs its batch once |
+| An `UPDATE` of a row that another transaction has changed waits for it | It fails at once with a conflict. Commit or roll back the other transaction, and run it again |
 | The schema `dbo` | The schema `main`, as in `SELECT * FROM main.orders` |
 
 ## Results
@@ -366,13 +376,15 @@ differences met first:
 - Graphical query plans, as in SSMS: Ctrl+L draws the estimated plan without executing the
   statements. It plans nothing while the query window has a transaction open, because a statement
   that cannot be planned would make DuckDB abort the transaction and lose its changes; commit it or
-  roll it back first. The status bar then says so, and the results stay. With Include Actual
-  Execution Plan on (Ctrl+M), each query you execute also shows its plan with the rows and time of
-  every operator. The time of an operator is added up over all threads, so it can be more than the
-  time above the plan, which is how long the query took. "Slowest" above such a plan goes to the
-  operator that took the most time. A large plan zooms with the buttons beside that, or with Ctrl
-  and the mouse wheel (Cmd or Ctrl on macOS), Fit shows all of it, and dragging its background moves
-  it.
+  roll it back first. The status bar then says so, and the results stay. It stops at a `USE`, as
+  what follows would be planned in the wrong database: run that first, then select what follows it
+  and press Ctrl+L again. When a statement has no plan, the status bar says to look in Messages,
+  which has why. With Include Actual Execution Plan on (Ctrl+M), each query you execute also shows
+  its plan with the rows and time of every operator. The time of an operator is added up over all
+  threads, so it can be more than the time above the plan, which is how long the query took.
+  "Slowest" above such a plan goes to the operator that took the most time. A large plan zooms with
+  the buttons beside that, or with Ctrl and the mouse wheel (Cmd or Ctrl on macOS), Fit shows all of
+  it, and dragging its background moves it.
 - For tuning a query, run after run: a run started while Execution Plan is showing shows its plan
   there when it is done, and until then the plan from before. One that gives no plan, or fails, goes
   to Results or Messages as usual. The next plans of a query window have the size you chose last.
@@ -385,9 +397,10 @@ differences met first:
   Lists have commas between their entries there; a line break inside a quoted text stays one.
 - Not every statement has an actual plan. DuckDB runs the simplest ones without one, such as a
   `SELECT count(*)` of a whole table, an `INSERT ... VALUES`, a `DESCRIBE` or a `SET`, and it writes
-  none for a result that was cut off at the row limit. Messages says which statements had no plan and
-  why, and the status bar says so when none had. Each plan is headed with its statement's number in
-  the script, or in what was selected of it, with those that have no plan counted too.
+  none for a result that was cut off at the row limit: for a plan of that query, add a `LIMIT`, or
+  press Ctrl+L (Cmd+L on macOS) for the estimated one. Messages says which statements had no plan
+  and why, and the status bar says so when none had. Each plan is headed with its statement's number
+  in the script, or in what was selected of it, with those that have no plan counted too.
 - DuckDB does not count the rows of every operator. For a `UNION` an actual plan shows the rows of
   its inputs together, and for a CTE those of the query that uses it. Where the plan does not tell,
   as for the inputs of a `POSITIONAL JOIN` and for what a `MERGE INTO` without a `RETURNING` does, it
@@ -469,11 +482,14 @@ differences met first:
   of its own in place of DuckDB's); drop a DuckDB database file to open it. The query shows the
   first 1,000 rows at most, as the comment above it says: take out `LIMIT 1000` to read all of the
   file. Under it is a `CREATE TABLE ... AS` for all of its rows, as a comment: select it from
-  `CREATE` on and press F5 to keep the file as a table. The window is named after the file but is
-  not on it: Save asks for the name of a `.sql` file. `.txt` and `.tab` files are read as CSV, and
-  DuckDB finds out what separates their columns. For a file of another kind, click what the status
-  bar says for a query to try. Line-delimited JSON (`.jsonl`, `.ndjson`) and `.parq` count too, and
-  so do CSV, TSV and JSON files compressed with gzip or zstd (`.csv.gz`, `.json.zst`)
+  `CREATE` to the end of the line and press F5 to keep the file as a table. With only comments
+  selected, F5 says that nothing was executed. A CSV file that Excel or another Windows program has
+  not written in UTF-8 cannot be read until its encoding is given, as in `read_csv('people.csv',
+  encoding = 'latin-1')`; the error says so. The window is named after the file but is not on it:
+  Save asks for the name of a `.sql` file. `.txt` and `.tab` files are read as CSV, and DuckDB finds
+  out what separates their columns. For a file of another kind, click what the status bar says for a
+  query to try. Line-delimited JSON (`.jsonl`, `.ndjson`) and `.parq` count too, and so do CSV, TSV
+  and JSON files compressed with gzip or zstd (`.csv.gz`, `.json.zst`)
 - `.sql` and database files given on the command line, or through "Open with", are opened, also when
   Query Workshop is already running. A database opened this way, or with a double-click, is opened
   read-write, even if it was open read-only last time. If it is open read-only already, as it is

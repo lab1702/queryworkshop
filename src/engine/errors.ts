@@ -107,3 +107,13 @@ export function movedMeanwhile(asked: string, now: string): Error {
       'Run it again to run it there, or pick another database for this query window.'
   )
 }
+
+/**
+ * Whether an error says that another transaction has changed what the statement was to change. DuckDB words it by what
+ * each of the two did, and by whether it is found out at once or only as the change is committed.
+ */
+export function isConflict(error: string): boolean {
+  return /^TransactionContext Error: (?:Failed to commit: )?(?:Conflict on |Catalog write-write conflict |Transaction conflict: |Attempting to modify table |Cannot create index with outstanding updates)/.test(
+    error
+  )
+}

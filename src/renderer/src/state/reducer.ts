@@ -2,6 +2,7 @@ import { fileName } from '../../../shared/files'
 import { sameName } from '../../../shared/names'
 import type { CatalogDatabase, EngineEvent } from '../../../shared/protocol'
 import { databaseFileOf, notAttached, withLastRead } from './databaseLists'
+import { withConflict } from '../openTransactions'
 import { blankTab, updateTab } from './model'
 import type { AppState, LogMessage, Notice, QueryTab, ResultPane, TabFile, UnavailableDatabase } from './model'
 import { noPlanNotice } from './notices'
@@ -248,7 +249,14 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
       case 'message':
         return {
           ...tab,
-          messages: [...tab.messages, { severity: event.severity, text: event.text, ...(event.place ? { place: event.place } : {}) }]
+          messages: [
+            ...tab.messages,
+            {
+              severity: event.severity,
+              text: event.conflict ? withConflict(event.text, event.conflict, state.tabs) : event.text,
+              ...(event.place ? { place: event.place } : {})
+            }
+          ]
         }
       case 'plan':
         return { ...tab, plans: [...tab.plans, { ...event.plan, id: event.planId, number: event.number }] }
@@ -257,7 +265,9 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
           ...inDatabase(tab, event.database, event.file),
           // An estimated plan that was refused was never begun: the status bar has a notice of it.
           status: event.refused ? 'idle' : event.status,
-          unseen: tab.id === state.activeId || event.refused || event.status === 'cancelled' ? undefined : event.status,
+          unplanned: event.unplanned,
+          nothing: event.nothing,
+          unseen: tab.id === state.activeId || event.refused || event.nothing !== undefined || event.status === 'cancelled' ? undefined : event.status,
           elapsedMs: event.refused ? null : event.elapsedMs,
           transaction: event.transaction === true,
           transactionFailed: event.transactionFailed === true,
@@ -419,6 +429,8 @@ export function reducer(state: AppState, action: Action): AppState {
           unseen: undefined,
           results: [],
           planOnly: action.planOnly === true,
+          unplanned: undefined,
+          nothing: undefined,
           actualPlans: action.actualPlans === true,
           plans: [],
           earlierPlans: tab.pane === 'plan' && tab.plans.length > 0 && (action.planOnly || action.actualPlans) ? tab.plans : undefined,

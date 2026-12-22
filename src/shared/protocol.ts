@@ -361,6 +361,14 @@ interface RunScoped {
   runId: string
 }
 
+/** What is in the way of a change that failed as another transaction has changed the same rows or table. */
+export interface Conflict {
+  /** The other query windows that have a transaction open. */
+  tabIds: string[]
+  /** Whether the change was made in a transaction of the window's own, all of which is then lost. */
+  own: boolean
+}
+
 export type RunEvent =
   /** `source` is there when the result is of a query that can be run again to write the result to a file. */
   | (RunScoped & { type: 'resultStart'; resultId: number; columns: ColumnInfo[]; source?: ResultSource })
@@ -372,9 +380,13 @@ export type RunEvent =
   | (RunScoped & { type: 'resultEnd'; resultId: number; rowCount: number; truncated: boolean; partial?: boolean })
   /**
    * `place` is where in the script an error is. Its `text` then names that line, after a "LINE" of its own. Of the count
-   * of a statement's rows it is where that statement is, in a script of several, and the text does not name it.
+   * of a statement's rows it is where that statement is, in a script of several, and the text does not name it. Of a
+   * cancel it is the statement that was stopped, whose line the text does name.
+   *
+   * `conflict` is there for an error of a change that another transaction is in the way of: the page says with it which
+   * query windows are to end theirs, as only it knows what they are called.
    */
-  | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string; place?: ScriptPlace })
+  | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string; place?: ScriptPlace; conflict?: Conflict })
   /**
    * How far DuckDB is with the statement under way, or a save as Parquet, whose id is then the `runId`: only for one
    * that takes long, and only where DuckDB can tell. Null once that is over. `line` is where the statement is in a
@@ -392,6 +404,9 @@ export type RunEvent =
    * is there when DuckDB has aborted that transaction, so that its changes are lost already.
    *
    * `refused` is there for an estimated plan that was not made, nor begun, as the tab is inside a transaction.
+   *
+   * `nothing` is there when what was run has no statement in it, and says so. `unplanned` is there when estimated plans
+   * were asked for and not every statement has one, though none failed: Messages says why.
    */
   | (RunScoped & {
       type: 'runEnd'
@@ -402,6 +417,8 @@ export type RunEvent =
       transaction?: boolean
       transactionFailed?: true
       refused?: true
+      nothing?: string
+      unplanned?: true
     })
 
 export type EngineEvent =

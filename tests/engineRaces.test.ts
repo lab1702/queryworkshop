@@ -123,7 +123,7 @@ describe('a cancel that comes too late to stop anything', () => {
       if (event.type === 'message') session.cancel('tab', 'between')
     })
     await running.done
-    expect(texts(running.events)).toEqual(['(1 row affected)', 'Query was cancelled by user.'])
+    expect(texts(running.events)).toEqual(['(1 row affected)', 'Query was cancelled by user, before the statement at line 1.'])
     expect(end(running.events).status).toBe('cancelled')
     expect(await count('log')).toBe(1)
   })

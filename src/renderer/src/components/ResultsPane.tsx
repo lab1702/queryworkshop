@@ -138,20 +138,22 @@ export function resultName(index: number, count: number, running: boolean): stri
 }
 
 /**
- * One message. An error whose place is known goes there from its "LINE 3", or by a double click as in SSMS. The
- * count of a statement's rows goes to its statement from the line that is put after it, where there is more than one
- * count, and not by a double click, which selects the number as it does in any text: `counted` is then which it is. Of those only the first is a stop of the Tab key, and the arrows go between them, as a
- * script may have hundreds.
+ * One message. An error whose place is known goes there from its "LINE 3", or by a double click as in SSMS, and what is
+ * said of a cancel goes to the statement from the line it names. The count of a statement's rows goes to its statement
+ * from the line that is put after it, where there is more than one count, and not by a double click, which selects the
+ * number as it does in any text: `counted` is then which it is. Of those only the first is a stop of the Tab key, and
+ * the arrows go between them, as a script may have hundreds.
  */
 const Message = memo(function Message({ message, counted, onPlace }: { message: LogMessage; counted?: 'first' | 'later'; onPlace?(place: ScriptPlace): void }) {
   const { text } = message
-  const isCount = message.severity === 'info'
+  const isError = message.severity === 'error'
+  const isCount = isCountWithPlace(message)
   const place = isCount && !counted ? undefined : message.place
-  const className = 'message' + (message.severity === 'error' ? ' is-error' : '')
+  const className = 'message' + (isError ? ' is-error' : '') + (isCount ? ' is-count' : '')
   if (!place || !onPlace) return <pre className={className}>{text}</pre>
   const [before, line, after] = isCount ? [`${text} `, `line ${place.line}`, ''] : aroundLine(text, place)
   return (
-    <pre className={className} onDoubleClick={isCount ? undefined : () => onPlace(place)}>
+    <pre className={className} onDoubleClick={isError ? () => onPlace(place) : undefined}>
       {before}
       {line !== '' && (
         <PlaceLink text={line} isStop={counted !== 'later'} onGo={() => onPlace(place)} onArrow={counted ? toNextCount : undefined} />
@@ -161,9 +163,13 @@ const Message = memo(function Message({ message, counted, onPlace }: { message: 
   )
 })
 
+/** Whether a message is the count of a statement in a script of several. That names no line, and any other text with a place does. */
+const isCountWithPlace = ({ severity, text, place }: LogMessage): boolean =>
+  severity === 'info' && place !== undefined && !text.includes(`line ${place.line}`)
+
 /** Goes from the line of one count to that of the next or the one before, if there is one. */
 function toNextCount(event: ReactKeyboardEvent<HTMLElement>): void {
-  const lines = [...(event.currentTarget.closest('.messages-body')?.querySelectorAll<HTMLElement>('.message:not(.is-error) .message-place') ?? [])]
+  const lines = [...(event.currentTarget.closest('.messages-body')?.querySelectorAll<HTMLElement>('.message.is-count .message-place') ?? [])]
   const next = lines[lines.indexOf(event.currentTarget) + (event.key === 'ArrowDown' ? 1 : -1)]
   if (!next) return
   event.preventDefault()
@@ -268,7 +274,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
 
   const goToPlace = useCallback((place: ScriptPlace) => latest.current.onPlace?.(place), [])
   // The messages that are the count of a statement in a script with other counts.
-  const counts = pane === 'messages' ? tab.messages.filter(({ severity, place }) => severity === 'info' && place) : []
+  const counts = pane === 'messages' ? tab.messages.filter(isCountWithPlace) : []
 
   const rootRef = useRef<HTMLDivElement>(null)
   const messagesRef = useRef<HTMLDivElement>(null)
@@ -482,7 +488,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
           {tab.messages.map((message, index) => (
             <Message
               message={message}
-              counted={counts.length < 2 ? undefined : message === counts[0] ? 'first' : 'later'}
+              counted={counts.length < 2 || !isCountWithPlace(message) ? undefined : message === counts[0] ? 'first' : 'later'}
               onPlace={onPlace && goToPlace}
               key={index}
             />
