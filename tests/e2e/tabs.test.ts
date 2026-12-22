@@ -132,6 +132,43 @@ describe('names of query windows', () => {
     await page.keyboard.press('Enter')
     await expect.poll(names).toEqual(['load.sql', 'big orders', 'report.sql (x)', 'report.sql (y)'])
   })
+
+  it('are changed one after the other by double-clicks, though the end of the first renaming moves the tabs', async () => {
+    const long = 'monthly report of the sales by region.sql'
+    const under = (x: number, y: number, selector: string): Promise<string | undefined> =>
+      page.evaluate(([left, top, within]) => document.elementFromPoint(left, top)?.closest(within)?.textContent, [x, y, selector] as const)
+    await tab('load.sql').dblclick()
+    await page.locator('.doc-tab-rename').waitFor()
+    await page.keyboard.press('ControlOrMeta+A')
+    await page.keyboard.insertText(long)
+    await page.keyboard.press('Enter')
+    await expect.poll(activeName).toBe(long)
+    // With the box in it the tab is not as wide, and where its close button was there is the name of the next.
+    const close = (await page.locator('.doc-tab', { hasText: long }).locator('.doc-tab-close').boundingBox())!
+    const [x, y] = [close.x + close.width / 2, close.y + close.height / 2]
+    await tab(long).dblclick()
+    await page.locator('.doc-tab-rename').waitFor()
+    await expect.poll(() => under(x, y, '[role="tab"]')).toBe('big orders')
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    // The box is gone, and the close button is there again.
+    await expect.poll(() => under(x, y, '.doc-tab-close')).toBe('×')
+    await page.mouse.up()
+    await expect.poll(activeName).toBe('big orders')
+    await page.mouse.down({ clickCount: 2 })
+    await page.mouse.up({ clickCount: 2 })
+    await page.locator('.doc-tab-rename').waitFor()
+    expect(await page.locator('.doc-tab-rename').inputValue()).toBe('big orders')
+    await page.keyboard.press('Escape')
+    await expect.poll(names).toEqual([long, 'big orders', 'report.sql (x)', 'report.sql (y)'])
+
+    // As the tests after this one know it.
+    await tab(long).dblclick()
+    await page.locator('.doc-tab-rename').waitFor()
+    await page.keyboard.insertText('load')
+    await page.keyboard.press('Enter')
+    await expect.poll(activeName).toBe('load.sql')
+  })
 })
 
 describe('moving a tab', () => {

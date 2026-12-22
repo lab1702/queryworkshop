@@ -50,6 +50,9 @@ const FAILED_TRANSACTION = 'Failed transaction'
 
 const transactionOf = (tab: QueryTab): string => (tab.transactionFailed ? FAILED_TRANSACTION : OPEN_TRANSACTION)
 
+/** The id of the window whose name in the strip `element` is, or is in. */
+const tabAt = (element: Element): string | null => element.closest<HTMLElement>('[role="tab"]')?.dataset.tabId ?? null
+
 /** Whether a query's file does not have its text as it is now. One without a file is not marked: it never has. */
 const changed = (tab: QueryTab): boolean => tab.file !== null && tab.dirty
 
@@ -89,10 +92,11 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
   const drag = useTabDrag(stripRef, actions.move)
   const names = shownNames(tabs)
   /**
-   * The window whose name the last click, or the first of a double-click, was on. That first click can move the tab
-   * under the pointer, by bringing it into view or taking its mark away, so that the second is on its close button.
+   * What the last click, or the first of a double-click, was begun on: the name of a window, a close button, or
+   * neither. That press can move the tabs under the pointer, by bringing one into view, by taking a mark away or by
+   * ending a renaming, so that the rest of the click, or the second one, is on another tab or on a close button.
    */
-  const pressed = useRef<string | null>(null)
+  const pressed = useRef<{ tab: string | null; close: boolean }>({ tab: null, close: false })
 
   const tabElement = (id: string): HTMLElement | undefined =>
     [...(stripRef.current?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [])].find((each) => each.dataset.tabId === id)
@@ -134,7 +138,7 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     // The tab the keys go from is the one that has the keyboard, which need not be the one that is
     // showing. Anywhere else in the strip they go from the tab that is showing.
-    const focused = (event.target as Element).closest<HTMLElement>('[role="tab"]')?.dataset.tabId
+    const focused = tabAt(event.target as Element)
     const from = tabs.findIndex((tab) => tab.id === (focused ?? activeId))
     if (from !== -1 && asksForMenu(event)) {
       event.preventDefault()
@@ -176,7 +180,20 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
       onKeyDown={onKeyDown}
       onMouseDownCapture={(event) => {
         if (event.detail > 1) return
-        pressed.current = (event.target as Element).closest<HTMLElement>('[role="tab"]')?.dataset.tabId ?? null
+        const at = event.target as Element
+        pressed.current = { tab: tabAt(at), close: at.closest('.doc-tab-close') !== null }
+      }}
+      // For the whole strip, as a click on a name goes to that window wherever it ends, and so does a double-click.
+      onClick={(event) => {
+        const at = event.target as Element
+        if (drag.moved() || at.closest('input')) return
+        // Without a press it is from a key or a screen reader, and on the tab it is for.
+        const id = (event.detail === 0 ? null : pressed.current.tab) ?? tabAt(at)
+        if (tabs.some((tab) => tab.id === id)) onActivate(id!, false)
+      }}
+      onDoubleClick={() => {
+        const tab = tabs.find(({ id }) => id === pressed.current.tab)
+        if (tab && !tab.file) setRenaming({ id: tab.id, byKeys: false })
       }}
       // The strip only scrolls sideways, and a mouse wheel only turns the other way.
       onWheel={(event) => {
@@ -204,7 +221,6 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
               e.preventDefault()
               openMenu(tab, { x: e.clientX, y: e.clientY }, false)
             }}
-            onDoubleClick={() => pressed.current === tab.id && !tab.file && setRenaming({ id: tab.id, byKeys: false })}
             onAuxClick={(e) => e.button === 1 && onClose(tab.id, false)}
           >
             {renaming?.id === tab.id && !tab.file ? (
@@ -242,7 +258,6 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
                   ...(tab.transaction ? [transactionOf(tab)] : [])
                 ].join('\n')}
                 onPointerDown={(e) => drag.start(e, tab.id, index)}
-                onClick={() => !drag.moved() && onActivate(tab.id, false)}
               >
                 {running && <span className="doc-tab-running" role="img" aria-label="Executing" />}
                 {tab.unseen && <RunMark ended={tab.unseen} />}
@@ -264,7 +279,8 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
               title={`Close ${tab.title}`}
               // The keyboard stays where it is, as a click on a tab's close button in a browser leaves it.
               onMouseDown={(e) => e.preventDefault()}
-              onClick={(e) => (e.detail < 2 || pressed.current !== tab.id) && onClose(tab.id, false)}
+              // Quick clicks close one window after the other, but only where the first of them was to close one.
+              onClick={(e) => (e.detail < 2 || pressed.current.close) && onClose(tab.id, false)}
             >
               ×
             </button>

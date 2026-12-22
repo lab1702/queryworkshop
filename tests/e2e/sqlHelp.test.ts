@@ -71,20 +71,41 @@ describe('the parameters of a function', () => {
     await hint().waitFor({ state: 'hidden' })
   })
 
+  /** How far the list is under the hint, or less than nothing where one is on the other. */
+  const gap = async (): Promise<number> => {
+    const [above, below] = await Promise.all([hint().boundingBox(), list().boundingBox()])
+    return above && below ? below.y - (above.y + above.height) : -1
+  }
+
   it.each(["select date_trunc('month', cust", 'select trim(low'])('are above the list on the first line: %s', async (sql) => {
     await type(sql)
     await list().locator('.monaco-list-row.focused').waitFor()
     await hint().waitFor()
-    const gap = async (): Promise<number> => {
-      const [above, below] = await Promise.all([hint().boundingBox(), list().boundingBox()])
-      return above && below ? below.y - (above.y + above.height) : -1
-    }
     await expect.poll(gap).toBeGreaterThanOrEqual(0)
     // What the function does is there again once no name is being typed.
     await page.keyboard.press('Escape')
     await list().waitFor({ state: 'hidden' })
     await page.keyboard.type(' ')
     await expect.poll(() => hint().locator('.docs').innerText()).not.toBe('')
+  })
+
+  it('are above a list that is asked for before a name is typed, and say what the function does once that is closed', async () => {
+    await type("select date_trunc('month', ")
+    const docs = hint().locator('.docs')
+    await expect.poll(() => docs.innerText()).toContain('Truncate to specified precision')
+    await page.keyboard.press('Control+Space')
+    await list().locator('.monaco-list-row').first().waitFor()
+    await expect.poll(gap).toBeGreaterThanOrEqual(0)
+    await expect.poll(() => hint().locator('.parameter.active').innerText()).toBe('timestamp')
+    await page.keyboard.press('Escape')
+    await list().waitFor({ state: 'hidden' })
+    await expect.poll(() => docs.innerText()).toContain('Truncate to specified precision')
+    // One that was closed is not opened by the list.
+    await page.keyboard.press('Escape')
+    await hint().waitFor({ state: 'hidden' })
+    await page.keyboard.press('Control+Space')
+    await list().locator('.monaco-list-row').first().waitFor()
+    expect(await hint().count()).toBe(0)
   })
 
   it('page through the ways to call it, and leave the list its keys', async () => {

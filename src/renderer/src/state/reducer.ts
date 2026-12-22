@@ -96,7 +96,8 @@ function frontSeen(state: AppState): AppState {
 
 /**
  * A name for a window without a file, with a number after it where another has that name already and no folder tells the
- * two apart: both show the same data file, or neither shows one. `previewOf` is the data file this one shows.
+ * two apart: both show the same data file, or neither shows one. `previewOf` is the data file this one shows. In the
+ * name of a script the number is before the extension, as the name is also the one Save suggests for its file.
  */
 function freeTitle(tabs: QueryTab[], title: string, previewOf: string | undefined): string {
   const taken = (name: string): boolean =>
@@ -107,10 +108,10 @@ function freeTitle(tabs: QueryTab[], title: string, previewOf: string | undefine
     })
   if (!taken(title)) return title
   // One that is opened again can have a number already. In a name the user gave, it is a part of the name.
-  const bare = previewOf === undefined ? title : title.replace(/ \(\d+\)$/, '')
+  const [, bare, extension = ''] = (previewOf === undefined ? /^(.+?)(\.sql)?$/i : /^(.+?)(?: \(\d+\))?$/).exec(title) ?? ['', title]
   let number = 2
-  while (taken(`${bare} (${number})`)) number++
-  return `${bare} (${number})`
+  while (taken(`${bare} (${number})${extension}`)) number++
+  return `${bare} (${number})${extension}`
 }
 
 function applyEngineEvent(state: AppState, event: EngineEvent, now: number): AppState {

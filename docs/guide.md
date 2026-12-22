@@ -130,8 +130,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   there are several; those that differ only in types are one. Down after the last closes the hint, as
   Escape does, and Ctrl+Shift+Space (Cmd+Shift+Space on macOS) shows it again. Your own macros have
   it too. A function with many options, such as `read_csv`, has them listed below it. On the first
-  lines of a script the hint is the call alone while you type a name, as the list of suggestions would
-  cover more. The hint is not there inside a string or a comment
+  lines of a script the hint is the call alone while you type a name or the list of suggestions is open,
+  as the list would cover more. The hint is not there inside a string or a comment
 - Rest the mouse on a name to see what it is: a column's type and table, a table's or view's database
   and schema, what an alias stands for, or how a function is called. Ctrl+K Ctrl+I (Cmd+K Cmd+I on
   macOS) shows it for the name at the cursor
@@ -342,9 +342,10 @@ differences met first:
   64 MiB, even one that grows past that while it is being read
 - Two windows with the same name have the folder of their file after it, as in `report.sql (north)`,
   also when closing one asks about it. Where no folder tells them apart, a preview of data files or a
-  query brought back with Reopen Closed Query gets a number instead. A window without a file can be
-  given a name: double-click its tab, press F2 on it, or choose Rename from its right-click menu. It
-  keeps that name for the next launch, and Save suggests it, also while it is still being typed
+  query brought back with Reopen Closed Query gets a number instead, as in `monthly (2).sql`. A window
+  without a file can be given a name: double-click its tab, press F2 on it, or choose Rename from its
+  right-click menu. It keeps that name for the next launch, and Save suggests it, also while it is
+  still being typed
 - Right-click a tab, or press Shift+F10 on it, for Save, Rename, Close, Close Others and Close All,
   and for a window on a file Copy Full Path and Open Containing Folder. Close Others and Close All ask
   about each window that has something to lose, and Cancel leaves that one and the rest open. Drag a
