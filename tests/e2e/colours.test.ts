@@ -369,6 +369,9 @@ describe('a contrast theme, which takes the colours of the app away', () => {
     await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('role'))).toBe('menuitem')
     const items = page.locator('.context-menu-item')
     await highlighted(items.nth(0), items.nth(1))
+    // It goes with the pointer, and there is only the one.
+    await items.nth(1).hover()
+    await highlighted(items.nth(1), items.nth(0))
     await page.keyboard.press('Escape')
 
     const splitter = page.getByRole('separator', { name: 'Object Explorer width' })

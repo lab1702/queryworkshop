@@ -318,8 +318,8 @@ button {
   cursor: default;
 }
 
-.context-menu-item:hover,
-.context-menu-item:focus-visible {
+/* The one that has the keyboard, which goes with the pointer: with :hover there could be two, and Enter runs one. */
+.context-menu-item:focus {
   background: var(--hover);
   outline: none;
 }
@@ -338,9 +338,8 @@ button {
   content: attr(data-keys);
 }
 
-/* The muted colour is too light for the background of the item that is pointed at. */
-.context-menu-item:hover .context-menu-shortcut,
-.context-menu-item:focus-visible .context-menu-shortcut {
+/* The muted colour is too light for the background of the item that is marked. */
+.context-menu-item:focus .context-menu-shortcut {
   color: inherit;
 }
 
@@ -370,8 +369,7 @@ button {
   content: attr(data-text);
 }
 
-.context-menu-item:hover .context-menu-detail,
-.context-menu-item:focus-visible .context-menu-detail {
+.context-menu-item:focus .context-menu-detail {
   color: inherit;
 }
 
@@ -2220,8 +2218,7 @@ button {
  * of those is marked with the theme's own colours, which it leaves as they are.
  */
 @media (forced-colors: active) {
-  .context-menu-item:hover,
-  .context-menu-item:focus-visible,
+  .context-menu-item:focus,
   .tree-row[aria-selected='true'],
   .explorer-tree:focus-within .tree-row[aria-selected='true'],
   .explorer:has(> .context-menu) .tree-row[aria-selected='true'],
