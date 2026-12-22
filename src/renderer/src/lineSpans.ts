@@ -1,6 +1,7 @@
 /**
  * Whole rows or whole columns picked one by one with Ctrl+click, as the spans of lines next to each other they make
- * up. A line is a row or a column, by its number.
+ * up. A line is a row or a column, by its number. The `last` of rows that go on to the end, however many arrive, is
+ * Infinity.
  */
 export interface LineSpan {
   first: number
@@ -21,9 +22,10 @@ export function mergedSpans(spans: readonly LineSpan[]): LineSpan[] {
 /**
  * The lines after Ctrl+click on `line`: with it, or without it when it was among them. `at` is the line the keyboard
  * goes to, which is always a picked one: the one clicked, or the nearest that is left. `also` are the others, which may
- * have `at` among them. Null when there would be none left: one line at least stays picked, as in Excel.
+ * have `at` among them. Null when there would be none left of those up to `end`, the last line there is now: one line
+ * at least stays picked, as in Excel.
  */
-export function toggledLine(spans: readonly LineSpan[], line: number): { at: number; also: LineSpan[] } | null {
+export function toggledLine(spans: readonly LineSpan[], line: number, end: number): { at: number; also: LineSpan[] } | null {
   const picked = mergedSpans(spans)
   if (!picked.some(({ first, last }) => first <= line && line <= last)) return { at: line, also: picked }
   const left = picked
@@ -36,9 +38,11 @@ export function toggledLine(spans: readonly LineSpan[], line: number): { at: num
           ]
     )
     .filter(({ first, last }) => first <= last)
-  if (left.length === 0) return null
+  // The keyboard cannot go to a line that has not arrived.
+  const here = left.filter(({ first }) => first <= end)
+  if (here.length === 0) return null
   // Of two that are as near, the one after it.
-  const at = left
+  const at = here
     .map(({ first, last }) => (first > line ? first : last))
     .reduce((near, each) => (Math.abs(each - line) <= Math.abs(near - line) ? each : near))
   return { at, also: left }

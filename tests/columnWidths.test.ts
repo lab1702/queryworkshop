@@ -1,12 +1,13 @@
 // @vitest-environment happy-dom
 // How wide the columns of a grid are: they grow for the rows that come, and are fitted, or sized by hand, on request.
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MAX_AUTO_WIDTH, MAX_FIT_WIDTH, characterWidths, fittingWidth } from '../src/renderer/src/columnFit'
 import { autoColumnWidth, grownWidths, rowsToMeasure } from '../src/renderer/src/components/Grid'
 import type { CellValue, ColumnInfo } from '../src/shared/protocol'
 import { settle, startPage, stopPage } from './helpers/page'
 
 afterEach(stopPage)
+afterEach(() => vi.restoreAllMocks())
 
 const columns: ColumnInfo[] = [
   { name: 'id', type: 'BIGINT', align: 'right' },
@@ -80,6 +81,32 @@ describe('the width a column is fitted to', () => {
     expect(width('👍🏽')).toBe(width('👍'))
     expect(width('👍')).toBe(width('x'))
     expect(width('a\u200bb\ufe0f')).toBe(width('ab'))
+  })
+
+  it('measures characters that are drawn as one together, and only those', () => {
+    const asked = (text: string): string[] => {
+      const parts: string[] = []
+      fittingWidth([text], (part) => (parts.push(part), 10))
+      // The first one asked for is the space, for the tabs.
+      return parts.slice(1)
+    }
+    expect(asked('⚠\ufe0f Late')).toEqual(['⚠\ufe0f', ' ', 'L', 'a', 't', 'e'])
+    expect(asked('❤\ufe0f❤\ufe0f❤')).toEqual(['❤\ufe0f', '❤\ufe0f', '❤'])
+    expect(asked('1\ufe0f\u20e32')).toEqual(['1\ufe0f\u20e3', '2'])
+    expect(asked('ﾄﾞｱﾊﾟ')).toEqual(['ﾄﾞ', 'ｱ', 'ﾊﾟ'])
+    expect(asked('👨\u200d👩\u200d👧👨')).toEqual(['👨\u200d👩\u200d👧', '👨'])
+    expect(asked('👩🏽\u200d💻👍🏽🏽')).toEqual(['👩🏽\u200d💻', '👍🏽', '🏽'])
+    expect(asked('🇩🇪🇫🇷🇩')).toEqual(['🇩🇪', '🇫🇷', '🇩'])
+    // A tab still goes to its stop beside them.
+    expect(fittingWidth(['⚠\ufe0f\tb'], ten)).toBe(90 + 15)
+  })
+
+  it('takes the figures to be as wide as the 0, but not a key with a figure on it', () => {
+    const measured: string[] = []
+    const context = { font: '', measureText: (text: string) => (measured.push(text), { width: text.length }) }
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as never)
+    fittingWidth(['71\ufe0f\u20e3'], characterWidths('12px sans-serif'))
+    expect(measured).toEqual([' ', '0', '1\ufe0f\u20e3'])
   })
 
   it('is worked out where the font cannot be measured too', () => {
