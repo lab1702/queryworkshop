@@ -55,7 +55,7 @@ beforeAll(async () => {
   instance.closeSync()
 
   app = await launchApp({
-    // The script before the databases, and a file that is neither among them.
+    // The script before the databases, and a data file among them.
     args: [root, file('report.sql'), file('data.csv'), file('broken.duckdb'), file('shop.duckdb')],
     cwd: root,
     env: env()
@@ -72,19 +72,30 @@ afterAll(async () => {
 })
 
 describe('files the app is started with', () => {
-  it('opens the scripts and databases on the command line, the databases first', async () => {
-    await expect.poll(activeTitle).toBe('report.sql')
-    expect(await tabTitles()).toEqual(['SQLQuery1.sql', 'report.sql'])
-    await expect.poll(editorText).toContain('select count(*) as n from items;')
-    await page.locator('.explorer-tree .tree-label', { hasText: /^shop$/ }).waitFor()
-    // The script was given first and opened last: it is the most recent, and its window is in the database.
-    await expect.poll(recent).toEqual([file('report.sql'), file('shop.duckdb')])
+  it('shows the rows of a data file, as it does of one that is dropped', async () => {
+    await expect.poll(activeTitle).toBe('data.csv')
+    expect(await tabTitles()).toEqual(['SQLQuery1.sql', 'report.sql', 'data.csv'])
+    await expect.poll(() => page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['1'])
+    await expect.poll(editorText).toContain('-- data.csv: its first 1,000 rows at most.')
     expect(await currentDatabase()).toBe('shop')
   })
 
   it('still says what went wrong with one file after the files behind it have opened', async () => {
-    await expect.poll(activeTitle).toBe('report.sql')
+    await expect.poll(activeTitle).toBe('data.csv')
     await status('Could not open "broken.duckdb"')
+  })
+
+  it('opens the scripts and databases on the command line, the databases first', async () => {
+    await page.locator('.doc-tabs [role="tab"]', { hasText: 'report.sql' }).click()
+    await expect.poll(activeTitle).toBe('report.sql')
+    await expect.poll(editorText).toContain('select count(*) as n from items;')
+    await page.locator('.explorer-tree .tree-label', { hasText: /^shop$/ }).waitFor()
+    // The script was given first and opened after the databases: its window is in the last of them.
+    await expect.poll(recent).toEqual([file('data.csv'), file('report.sql'), file('shop.duckdb')])
+    expect(await currentDatabase()).toBe('shop')
+  })
+
+  it('goes on without a file that could not be opened', async () => {
     expect(await page.locator('.explorer-tree').innerText()).not.toContain('broken')
     // And the window of the script is in a database that works.
     await page.keyboard.press('F5')
@@ -103,7 +114,7 @@ describe('files the app is started with', () => {
     await expect.poll(activeTitle).toBe('third.sql')
     await expect.poll(editorText).toContain('select 3 as third;')
     expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(before)
-    expect(await tabTitles()).toEqual(['SQLQuery1.sql', 'report.sql', 'third.sql'])
+    expect(await tabTitles()).toEqual(['SQLQuery1.sql', 'report.sql', 'data.csv', 'third.sql'])
   })
 })
 

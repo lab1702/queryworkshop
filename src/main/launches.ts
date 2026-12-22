@@ -23,7 +23,7 @@ export interface Launches {
   openFile(path: string): void
   /** macOS starts the app again while it runs. */
   activate(): void
-  /** Opens the script and database files among the arguments: see `open` below. */
+  /** Opens the files among the arguments: see `open` below. */
   open(args: readonly string[], workingDirectory: string): Promise<void>
 }
 
@@ -31,7 +31,7 @@ export function createLaunches(parts: LaunchParts): Launches {
   const { leaving, relaunchLater } = parts
 
   /**
-   * Opens the script and database files the app was started with, or given later on its command
+   * Opens the scripts, databases and data files the app was started with, or given later on its command
    * line, through "Open with" or from the Finder. The page takes them as it takes a file from
    * File > Open Recent, which opens any kind by its path, but on a channel of their own: a
    * database given this way is opened read-write, whether or not it was read-only when it was

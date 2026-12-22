@@ -9,17 +9,17 @@ import { fileURLToPath } from 'node:url'
 import { fileKind } from '../shared/files'
 
 /**
- * The script and database files among the arguments the app was started with,
- * as full paths. Everything else is left out: switches, the folder a
- * development build is started from, and names that are not files. A data
- * file is left out too: Query Workshop is not offered for those, and opens the
- * ones it is asked for from its own window.
+ * The files among the arguments the app was started with that it can open, as
+ * full paths: scripts, databases and data files. Query Workshop is not offered
+ * for data files, but "Open with" can be made to open any file with it.
+ * Everything else is left out: switches, the folder a development build is
+ * started from, names that are not files, and files of other kinds.
  *
  * A file may be given by its address, `file:///home/me/report.sql`: that is
  * how "Open with" passes it on Linux desktops.
  *
  * Databases come first, whatever the order they were given in: the page opens
- * these one after the other, and a script's window starts in the database the
+ * these one after the other, and the window of any other starts in the database the
  * window before it is in, which is then the last database opened.
  */
 export async function launchFiles(args: readonly string[], workingDirectory: string): Promise<string[]> {
@@ -28,8 +28,7 @@ export async function launchFiles(args: readonly string[], workingDirectory: str
     if (given === '' || given.startsWith('-')) continue
     const arg = /^file:/i.test(given) ? localPath(given) : given
     if (arg === null) continue
-    const kind = fileKind(arg)
-    if (kind !== 'sql' && kind !== 'database') continue
+    if (fileKind(arg) === null) continue
     const path = realPath(resolve(workingDirectory, arg))
     const isFile = await stat(path).then(
       (stats) => stats.isFile(),
@@ -193,7 +192,7 @@ export function saveDialogPath(suggested: unknown, fallback: string): string {
  * The files a start of the app asks for, as the instance that is started in
  * its place is to be given them: every argument that is not a switch, with a
  * relative path made full, since that instance starts in another folder.
- * Which of them are script or database files is for that instance to decide,
+ * Which of them are files it can open is for that instance to decide,
  * as it does for whatever it is started with.
  */
 export function requestedPaths(args: readonly string[], workingDirectory: string): string[] {

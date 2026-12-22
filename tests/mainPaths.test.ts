@@ -11,7 +11,7 @@ import { formatOf } from '../src/shared/results'
 const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-paths-')))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
-for (const name of ['report.sql', 'shop.duckdb', 'data.csv', 'notes.txt', 'my query.sql']) writeFileSync(join(dir, name), '')
+for (const name of ['report.sql', 'shop.duckdb', 'data.csv', 'notes.log', 'my query.sql']) writeFileSync(join(dir, name), '')
 mkdirSync(join(dir, 'folder.sql'))
 mkdirSync(join(dir, 'sub'))
 writeFileSync(join(dir, 'sub', 'inner.sql'), '')
@@ -33,8 +33,13 @@ describe('launchFiles', () => {
     ])
   })
 
+  it('finds data files too, which any file can be opened with the app as', async () => {
+    const address = pathToFileURL(join(dir, 'data.csv')).href
+    expect(await launchFiles([address, 'shop.duckdb', 'report.sql'], dir)).toEqual([join(dir, 'shop.duckdb'), join(dir, 'data.csv'), join(dir, 'report.sql')])
+  })
+
   it('leaves out switches, folders, files that are not there and files of other kinds', async () => {
-    const args = ['--inspect=0', '--user-data-dir=x.sql', '.', dir, '', 'gone.sql', 'folder.sql', 'data.csv', 'notes.txt', 'report.sql']
+    const args = ['--inspect=0', '--user-data-dir=x.sql', '.', dir, '', 'gone.sql', 'folder.sql', 'notes.log', 'report.sql']
     expect(await launchFiles(args, dir)).toEqual([join(dir, 'report.sql')])
   })
 
@@ -54,7 +59,7 @@ describe('launchFiles', () => {
   })
 
   it('leaves out an address that is not of a file here, or of a file of another kind', async () => {
-    const args = ['file://%zz/report.sql', 'file:report.sql', pathToFileURL(join(dir, 'gone.sql')).href, pathToFileURL(join(dir, 'data.csv')).href]
+    const args = ['file://%zz/report.sql', 'file:report.sql', pathToFileURL(join(dir, 'gone.sql')).href, pathToFileURL(join(dir, 'notes.log')).href]
     expect(await launchFiles(args, dir)).toEqual([])
   })
 
