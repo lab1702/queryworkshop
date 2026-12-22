@@ -51,8 +51,8 @@ it('a data file the app is given is shown as one that is dropped', async () => {
 describe('the preview of a CSV file that DuckDB did not split', () => {
   const rows = [['1,Ann,Oslo'], ['2,Bob,Rome,extra'], ['3,Cy,Paris']]
   /** Has the last run give a result with these columns and rows, as its `resultId`th. */
-  const gives = async (app: StartedPage, names: string[], values: CellValue[][], resultId = 0): Promise<void> => {
-    const { tabId, runId } = app.runs().at(-1)!
+  const gives = async (app: StartedPage, names: string[], values: CellValue[][], resultId = 0, run = app.runs().at(-1)!): Promise<void> => {
+    const { tabId, runId } = run
     const columns = names.map((name) => ({ name, type: 'VARCHAR', align: 'left' as const }))
     await app.say({ type: 'resultStart', tabId, runId, resultId, columns })
     await app.say({ type: 'rows', tabId, runId, resultId, rows: values })
@@ -90,7 +90,36 @@ describe('the preview of a CSV file that DuckDB did not split', () => {
     await gives(app, ['id,name,city'], rows, 1)
     await gives(app, ['a,b'], [['x,y,z']], 2)
     await app.end()
+    // Asked of the CSV file with several columns alone, and said once that is known.
+    expect(app.sent.filter(({ type }) => type === 'skippedRows')).toMatchObject([{ path: 'C:\\data\\good.csv' }])
+    await app.answer('skippedRows', { rows: 0, header: true })
     expect(app.notice()?.text).toMatch(/^"people\.csv" was read as one column/)
+  })
+
+  it('is said of every one of the files the app is given together, once all are read, in their order', async () => {
+    const app = await startPage()
+    const paths = ['C:\\data\\one.csv', 'C:\\data\\two.csv', 'C:\\data\\good.json']
+    for (const path of paths) app.told.open!(path, true)
+    await settle()
+    const [first, second, last] = app.runs()
+    const ends = (run: typeof first): Promise<void> => app.say({ type: 'runEnd', tabId: run.tabId, runId: run.runId, status: 'ok', elapsedMs: 1, database: 'memory' })
+    // The second is read before the first.
+    for (const run of [second, first]) {
+      await gives(app, ['id,name,city'], rows, 0, run)
+      await ends(run)
+    }
+    expect(app.notice()).toBeNull()
+    await ends(last)
+    expect(app.notice()?.text).toBe('2 of the files were read as one column each: their rows differ in length. Click here for a query to try.')
+    expect(app.notice()?.detail).toContain(`${paths[0]}\n${paths[1]}\n`)
+    expect(app.notice()?.detail).not.toContain('good.json')
+
+    // And of the next one by itself.
+    app.told.open!(paths[1], true)
+    await settle()
+    await gives(app, ['id,name,city'], rows)
+    await app.end()
+    expect(app.notice()?.text).toMatch(/^"two\.csv" was read as one column/)
   })
 
   it('is not said over a problem, of a run that failed, or of a query of the user', async () => {
@@ -108,6 +137,49 @@ describe('the preview of a CSV file that DuckDB did not split', () => {
     await app.command('execute')
     await gives(app, ['id,name,city'], rows)
     await app.end()
+    expect(app.notice()).toBeNull()
+  })
+})
+
+describe('the preview of a CSV file whose first rows DuckDB left out', () => {
+  /** Drops the file, whose preview has this many rows, and has the engine say what was left out. */
+  const shows = async (app: StartedPage, count: number, left: object | null): Promise<void> => {
+    await app.drop(csv)
+    const { tabId, runId } = app.runs().at(-1)!
+    const columns = ['column0', 'column1'].map((name) => ({ name, type: 'VARCHAR', align: 'left' as const }))
+    await app.say({ type: 'resultStart', tabId, runId, resultId: 0, columns })
+    await app.say({ type: 'rows', tabId, runId, resultId: 0, rows: Array.from({ length: count }, () => ['a', 'b']) })
+    await app.say({ type: 'resultEnd', tabId, runId, resultId: 0, rowCount: count, truncated: false })
+    await app.end()
+    await (left ? app.answer('skippedRows', left) : app.answer('skippedRows', 'No such file', false))
+  }
+
+  it('is said to lack them, with a query that keeps them', async () => {
+    const app = await startPage()
+    await shows(app, 1, { rows: 3, header: false })
+    expect(app.notice()).toMatchObject({
+      text: 'The first 3 rows of "people.csv" were left out: its rows differ in length. Click here for a query to try.',
+      detail: expect.stringContaining('which is right where they are a title'),
+      error: false
+    })
+    await app.click(app.one('.status-text button'))
+    await app.click(app.one('.notice-detail button'))
+    expect(app.editor.handle.snapshot(app.active()).text).toBe(`SELECT * FROM system.main.read_csv('${csv}', null_padding = true)\nLIMIT 1000;\n`)
+  })
+
+  it('is said to where names were found for the columns only if more was left out than is shown', async () => {
+    const app = await startPage()
+    await shows(app, 1, { rows: 3, header: true })
+    expect(app.notice()?.text).toMatch(/^The first 3 rows of /)
+    await shows(app, 3, { rows: 2, header: true })
+    expect(app.notice()).toBeNull()
+  })
+
+  it('is left at that where nothing was left out, or that cannot be told', async () => {
+    const app = await startPage()
+    await shows(app, 2, { rows: 0, header: false })
+    expect(app.notice()).toBeNull()
+    await shows(app, 2, null)
     expect(app.notice()).toBeNull()
   })
 })

@@ -46,6 +46,7 @@ beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
   dataDir = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-drop-'))
   writeFileSync(file('people.csv'), 'id,name\n1,ann\n2,bob\n3,cy\n')
+  writeFileSync(file('long.csv'), 'id,name\n1,ann\n2,bob\n3,cy,extra\n')
   writeFileSync(file('events.jsonl'), '{"kind":"click"}\n{"kind":"view"}\n')
   writeFileSync(file('notes.log'), 'not data')
   writeFileSync(file('report.sql'), 'select 1 as one;\n')
@@ -89,6 +90,17 @@ describe('dropping files', () => {
     expect(text).toContain('LIMIT 1000;')
     await expect(page.locator('.status-bar').innerText()).resolves.toContain('3 rows')
     await expect.poll(() => page.locator('.grid-hcell-text').allInnerTexts()).toEqual(expect.arrayContaining(['id', 'name']))
+  })
+
+  it('says that the first rows of a CSV file were left out, with a query that shows them', async () => {
+    await dropFiles([file('long.csv')])
+    await status('The first 3 rows of "long.csv" were left out: its rows differ in length.')
+    await page.locator('.status-text button').click()
+    await page.locator('.notice-detail button', { hasText: 'Open in New Query' }).click()
+    await expect.poll(editorText).toContain('null_padding = true')
+    await page.keyboard.press('F5')
+    await succeeded(page)
+    await page.locator('.status-bar .status-item', { hasText: /^3 rows$/ }).waitFor()
   })
 
   it('writes one query per file when several are dropped, and reports files it cannot open', async () => {

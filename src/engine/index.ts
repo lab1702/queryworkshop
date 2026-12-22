@@ -229,6 +229,9 @@ async function handle(request: EngineRequest): Promise<void> {
     case 'scriptMacro':
       await reply(request.requestId, () => session.scriptMacro(request))
       break
+    case 'skippedRows':
+      await reply(request.requestId, () => session.skippedRows(request.path))
+      break
     case 'refreshCatalog':
       await reply(request.requestId, () => sendCatalog(session, true, true))
       break

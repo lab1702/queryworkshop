@@ -281,8 +281,18 @@ export type AdminRequest =
   | { type: 'script'; action: ScriptAction; database: string; schema: string; name: string }
   /** Answered with the script's text. A table macro and another macro may have the same name: `table` says which. */
   | { type: 'scriptMacro'; action: MacroScriptAction; database: string; schema: string; name: string; table: boolean }
+  /** Answered with the `SkippedRows` of a CSV file. */
+  | { type: 'skippedRows'; path: string }
   /** Reads the catalog again and sends it, also when nothing has changed. Refused with why, when it cannot be read. */
   | { type: 'refreshCatalog' }
+
+/** What DuckDB leaves out at the start of a CSV file. */
+export interface SkippedRows {
+  /** How many rows, the one with the names of the columns among them; 0 also where it is a title that is left out. */
+  rows: number
+  /** Whether what comes after them begins with names for the columns. */
+  header: boolean
+}
 
 /** The query a result is of. */
 export interface ResultSource {
