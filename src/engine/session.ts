@@ -341,8 +341,6 @@ export class EngineSession {
     }
     if (script) {
       const alone = batches.length === 1 && statementPieces(sql).length === 1
-      // The status bar says that there is no plan, and to look here for why.
-      if (request.plan === 'actual' && status === 'ok' && batches.length === 0) info('(no actual plan: there was no statement to run)')
       // Not counted above: a script that only makes a view still says that it did.
       for (const text of script.missing.lines(alone)) emit({ ...scope, type: 'message', severity: 'info', text })
     }

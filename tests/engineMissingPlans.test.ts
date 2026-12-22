@@ -50,11 +50,10 @@ describe('a statement without an actual plan', () => {
     expect(said(events)).toEqual(['(no actual plan for query 1: DuckDB ran it without one)'])
   })
 
-  it('is said of a script with no statement in it, where the status bar sends the user', async () => {
+  it('is not spoken of where there was no statement to run, which is said by itself', async () => {
     const events = await actual('-- just a comment')
-    expect(said(events)).toEqual(['(no actual plan: there was no statement to run)'])
+    expect(texts(events)).toEqual(['Nothing was run: there are only comments here.'])
     expect(end(events).status).toBe('ok')
-    expect(said(await helpers.run('-- just a comment'))).toEqual([])
   })
 
   it('is not spoken of in a run that did not ask for plans', async () => {

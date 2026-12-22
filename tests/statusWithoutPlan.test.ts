@@ -37,7 +37,7 @@ it('says that there is no estimated plan, or not one for every statement', () =>
 })
 
 it('does not call a run without a statement a success', () => {
-  const nothing = 'Nothing was executed: there are only comments here.'
+  const nothing = 'Nothing was run: there are only comments here.'
   expect(bar({ status: 'ok', nothing })).toContain(nothing)
   expect(bar({ status: 'ok', nothing, actualPlans: true })).toContain(nothing)
   expect(bar({ status: 'ok', nothing })).not.toContain('successfully')

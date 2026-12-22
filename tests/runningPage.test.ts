@@ -71,7 +71,7 @@ describe('a run with nothing to run', () => {
     app.editor.handle.getRunText = () => ({ sql: '   ', pieces: [], script: 'select 1;\n   \nselect 2' })
     for (const command of ['execute', 'executeStatement', 'estimatedPlan'] as const) {
       await app.command(command)
-      expect(app.notice()).toEqual({ text: 'Nothing was run: only blanks are selected.', error: false })
+      expect(app.notice()).toEqual({ text: `Nothing was ${command === 'estimatedPlan' ? 'planned' : 'run'}: only blanks are selected.`, error: false })
     }
     app.editor.handle.getRunText = () => ({ sql: ' \n' })
     await app.command('execute')

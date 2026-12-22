@@ -103,8 +103,8 @@ describe('a run', () => {
 
   it('knows that there was no statement in it, which is no news in another window, until the next run', () => {
     let state = reducer(started(initialState(), 'one'), { type: 'newTab', id: 'second' })
-    state = engine(state, { ...of('one'), type: 'runEnd', status: 'ok', elapsedMs: 1, database: 'memory', nothing: 'Nothing was executed.' })
-    expect(state.tabs[0]).toMatchObject({ nothing: 'Nothing was executed.', unseen: undefined, pane: 'messages' })
+    state = engine(state, { ...of('one'), type: 'runEnd', status: 'ok', elapsedMs: 1, database: 'memory', nothing: 'Nothing was run.' })
+    expect(state.tabs[0]).toMatchObject({ nothing: 'Nothing was run.', unseen: undefined, pane: 'messages' })
     expect(started(state, 'two').tabs[0].nothing).toBeUndefined()
   })
 

@@ -143,18 +143,19 @@ describe('a script with no statement in it', () => {
   it('is not said to have succeeded', async () => {
     for (const sql of ['-- CREATE TABLE people AS SELECT 1;', '/* one */\nGO\n-- two', '  -- a;\n;']) {
       const events = await run(sql)
-      expect(texts(events), sql).toEqual([`Nothing was executed: ${COMMENTS}`])
-      expect(end(events)).toMatchObject({ status: 'ok', nothing: `Nothing was executed: ${COMMENTS}` })
+      expect(texts(events), sql).toEqual([`Nothing was run: ${COMMENTS}`])
+      expect(end(events)).toMatchObject({ status: 'ok', nothing: `Nothing was run: ${COMMENTS}` })
     }
-    expect(texts(await run(';\nGO'))).toEqual(['Nothing was executed: there is no statement here.'])
+    expect(texts(await run(';\nGO'))).toEqual(['Nothing was run: there is no statement here.'])
   })
 
   it('has no plan of either kind', async () => {
     const estimated = await run('-- nothing', 'tab', { plan: 'estimated' })
-    expect(texts(estimated).at(-1)).toBe(`Nothing was planned: ${COMMENTS}`)
+    // And not also how many plans there are, which is none.
+    expect(texts(estimated)).toEqual([`Nothing was planned: ${COMMENTS}`])
     expect(end(estimated).nothing).toBe(`Nothing was planned: ${COMMENTS}`)
     const actual = await run('-- nothing', 'tab', { plan: 'actual' })
-    expect(end(actual).nothing).toBe(`Nothing was executed: ${COMMENTS}`)
+    expect(end(actual).nothing).toBe(`Nothing was run: ${COMMENTS}`)
     expect(texts(actual)).not.toContain('Commands completed successfully.')
   })
 

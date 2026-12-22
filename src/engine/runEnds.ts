@@ -27,5 +27,5 @@ export function cancelledText(place: ScriptPlace | undefined, begun = false): st
 export function noStatement(sql: string, plan: RunRequest['plan']): string {
   // With no statement there are no strings either, so these begin a comment.
   const why = /--|\/\*/.test(sql) ? 'there are only comments here' : 'there is no statement here'
-  return `Nothing was ${plan === 'estimated' ? 'planned' : 'executed'}: ${why}.`
+  return `Nothing was ${plan === 'estimated' ? 'planned' : 'run'}: ${why}.`
 }

@@ -73,6 +73,8 @@ export async function estimatePlans(script: ScriptRun, batches: Batch[], profili
     }
     before += pieces.length
   }
+  // Of a script with no statement in it that is said, and why, as the run ends.
+  if (batches.length === 0) return status
   // Not "nothing was run": to plan a statement DuckDB opens the files and addresses it names.
   info(`(${plural(planned, 'estimated plan')}; no statement was executed)`)
   return status
