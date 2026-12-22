@@ -120,13 +120,13 @@ export function queryRuns(
    * Opens a new query window holding `sql`, in `database`, and runs it if asked.
    * Returns whether its text was kept for the next session. Opening the window
    * clears what the status bar said, so it is for the caller to say when it was not.
-   * `ended` is told how the run ended. `named` is what the window is called, if not by the next number.
+   * `ended` is told how the run ended, and in which window it was. `named` is what the window is called, if not by the next number.
    */
   const openQueryWindow = (
     sql: string,
     database: string | undefined,
     run: boolean,
-    ended?: (status: RunStatus | 'stopped') => void,
+    ended?: (status: RunStatus | 'stopped', tabId: string) => void,
     named?: { title: string; previewOf?: string }
   ): boolean => {
     const id = crypto.randomUUID()
@@ -134,7 +134,7 @@ export function queryRuns(
     dispatch({ type: 'newTab', id, database, ...named })
     if (run) {
       const runId = crypto.randomUUID()
-      if (ended) awaited.set(runId, ended)
+      if (ended) awaited.set(runId, (status) => ended(status, id))
       dispatch({ type: 'runStarted', tabId: id, runId, now: Date.now(), script: sql })
       const file = database === undefined ? undefined : databaseFileOf(state().catalog, database)
       engine.send({ type: 'run', tabId: id, runId, sql, database, file })

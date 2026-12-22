@@ -79,14 +79,17 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
     if ((await fileStamp(result.filePath)) === null) return result.filePath
     // Not replaced, for the reason New Database does not. Whoever saves for a second time is told how to go on.
     const file = basename(result.filePath)
-    const table = (of: string): string => `${/^[A-Za-z_][A-Za-z0-9_]*$/.test(of) ? of : quotedName(of)}.t`
+    // Always in quotes: a plain name can be a reserved word, as order is.
+    const table = (of: string): string => `${quotedName(of)}.t`
     await dialog.showMessageBox(window, {
       type: 'warning',
       message: `${file} already exists.`,
       detail:
         'Save to Database File always makes a new file, and nothing was changed. Give it a name that is not taken.\n\n' +
         `To add a table to this file instead, use Open Database to open it, and run CREATE TABLE ${table(parse(file).name)} AS FROM ${table(database)} ` +
-        'with the name of the table in place of t.',
+        'with the name of the table in place of t. ' +
+        // Not known here: DuckDB may have a database of that name already, as memory, and the file is then given another.
+        'If Object Explorer shows the file under another name than that of the file, use the one it shows.',
       buttons: ['OK'],
       noLink: true
     })

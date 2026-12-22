@@ -397,6 +397,25 @@ describe('the current row of Object Explorer', () => {
     draw({ catalog: [shop()] })
     expect(current()).toEqual([])
   })
+
+  it('is marked again once a filter that left it out is cleared, in whatever way, unless another was gone to', () => {
+    draw()
+    act(() => row('main.pets').focus())
+    act(() => box().focus())
+    const clear = (): void => click(host.querySelector('[aria-label="Clear Filter"]')!)
+    for (const cleared of [clear, () => filter('')]) {
+      filter('order')
+      filter('zz')
+      expect(current()).toEqual([])
+      cleared()
+      expect(current()).toEqual(['main.pets'])
+      expect(row('main.pets').tabIndex).toBe(0)
+    }
+    filter('order')
+    act(() => row('main.Orders').focus())
+    clear()
+    expect(current()).toEqual(['main.Orders'])
+  })
 })
 
 describe('Refresh in Object Explorer', () => {

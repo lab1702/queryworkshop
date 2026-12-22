@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // Detaching a database that query windows are in, and saving the one in memory to a file, from the menus of Object Explorer.
-import { afterEach, describe, expect, it } from 'vitest'
+import { act } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { attached, listed, pathOf, startPage, stopPage } from './helpers/page'
 import type { Options, StartedPage } from './helpers/page'
 
@@ -115,14 +116,28 @@ describe('Save to Database File', () => {
     })
   })
 
+  /** Longer than the status bar says news that is only for a moment. */
+  const aWhile = (): void => act(() => void vi.advanceTimersByTime(10_000))
+
+  it('goes on saying so, and not only for a moment', async () => {
+    const app = await saving()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await app.end()
+    aWhile()
+    expect(app.notice()?.text).toContain('Saved memory to "saved.duckdb".')
+  })
+
   it('does not say so over what the window gone to meanwhile is running', async () => {
     const app = await saving()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const copying = app.runs().at(-1)!
     await app.goTo(app.tabs()[0].id)
     await app.command('execute')
     await app.say({ type: 'runEnd', tabId: copying.tabId, runId: copying.runId, status: 'ok', elapsedMs: 1, database: 'saved', file: path })
     // Only for a moment, as any news that is not to stay.
     expect(app.notice()?.text).toContain('Saved memory to "saved.duckdb".')
+    aWhile()
+    expect(app.notice()).toBeNull()
     await app.end()
   })
 

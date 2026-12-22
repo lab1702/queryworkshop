@@ -230,6 +230,16 @@ describe('a database that cannot be read', () => {
     expect(lookups).toHaveLength(2)
   })
 
+  it('does not have a table made again meanwhile shown with the keys and indexes of the one before it', async () => {
+    await run("attach ':memory:' as b; create table t (i int primary key); create index t_i on t(i); create table kept (i int primary key)")
+    const tables = async (): Promise<Record<string, unknown>> =>
+      Object.fromEntries((await session.catalog())[0].objects.map(({ name, columns, indexes }) => [name, [columns[0].primaryKey, indexes?.length]]))
+    expect(await tables()).toEqual({ t: [true, 1], kept: [true, undefined] })
+    failing(['b'])
+    await run('drop table t; create table t (i int); alter table kept add column more int')
+    expect(await tables()).toEqual({ t: [undefined, undefined], kept: [true, undefined] })
+  })
+
   it('is listed with why also when it is only its macros that cannot be read', async () => {
     await run("attach ':memory:' as a; attach ':memory:' as b; create macro a.twice(x) as x * 2; create table b.t (i int)")
     failing(['b'], /duckdb_functions\(\)/)

@@ -51,6 +51,49 @@ describe('a tab whose search path names a database that is detached', () => {
   })
 })
 
+describe('a tab in a schema of a database that is detached and opened again', () => {
+  const path = (): string => join(dir, 'a.duckdb')
+  const open = (): Promise<unknown> => session.attach({ path: path(), readOnly: false, create: true })
+  const place = 'select current_schema()'
+
+  beforeEach(async () => {
+    await open()
+    await run('create schema a.s2; create table a.s2.t(i int); create table a.main.t(i int); use a.s2')
+    await session.detach('a')
+  })
+
+  it('goes on in that schema, also where it was detached twice', async () => {
+    await open()
+    await session.detach('a')
+    await open()
+    const events = await run(`insert into t values (2); ${place}`)
+    expect(rowsOf(events).at(-1)).toEqual(['s2'])
+    expect(texts(events).join('\n')).not.toContain('main schema')
+    expect(await value('select count(*)::int from a.s2.t')).toBe(1)
+  })
+
+  it('does so too where the file was opened from that window, which is then put in it', async () => {
+    await open()
+    expect(await session.useDatabase('tab', 'a')).toBe('a')
+    expect(rowsOf(await run(place))).toEqual([['s2']])
+    // Chosen by the user after another, it is gone into as any database is.
+    await session.useDatabase('tab', 'memory')
+    await session.useDatabase('tab', 'a')
+    expect(rowsOf(await run(place))).toEqual([['main']])
+  })
+
+  it.each(['another window', 'that window'])('says so where the schema is gone, with the file opened from %s', async (from) => {
+    await open()
+    await run('drop schema a.s2 cascade', 'other')
+    if (from === 'that window') await session.useDatabase('tab', 'a')
+    const events = await run(place)
+    expect(rowsOf(events)).toEqual([['main']])
+    expect(texts(events)).toContain('This query window is in the main schema of "a" now: the search path it had there, a.s2, could not be set again.')
+    // Once.
+    expect(texts(await run(place)).join('\n')).not.toContain('main schema')
+  })
+})
+
 describe('a tab left with a transaction open on a database that was detached', () => {
   it('says it has one, and can roll it back', async () => {
     const x = await session.attach({ path: join(dir, 'x.duckdb'), readOnly: false, create: true })

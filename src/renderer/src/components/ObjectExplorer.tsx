@@ -914,13 +914,19 @@ export function ObjectExplorer(props: Props) {
   /** Whether `keyboardRow` is such a stand-in, which has not had the keyboard yet. */
   const standsIn = useRef(false)
   // What is found is shown from the top, and not from as far down as the tree was scrolled before. Once the box is
-  // cleared, the row Tab stops at is brought into sight, which the keyboard may go back to.
+  // cleared, the row Tab stops at is brought into sight, which the keyboard may go back to. That is the one from before
+  // anything was typed, unless a row that is still there was gone to meanwhile.
   useLayoutEffect(() => {
     const scroller = treeRef.current
     if (!scroller) return
     scroller.scrollTop = 0
-    if (drawnFor === '') scroller.querySelector<HTMLElement>('.tree-row[tabindex="0"]')?.scrollIntoView({ block: 'nearest' })
-  }, [drawnFor])
+    if (drawnFor !== '') return
+    const rows = Array.from(scroller.querySelectorAll<HTMLElement>('.tree-row'))
+    const row = (id: string | null): HTMLElement | undefined => rows.find((each) => each.dataset.id === id)
+    const before = row(tabStop.current()) ? undefined : row(beforeFilter.current)
+    if (before) tabStop.move(beforeFilter.current)
+    ;(before ?? row(tabStop.current()) ?? rows[0])?.scrollIntoView({ block: 'nearest' })
+  }, [drawnFor, tabStop])
   useLayoutEffect(() => {
     const rows = Array.from(treeRef.current?.querySelectorAll<HTMLElement>('.tree-row') ?? [])
     const was = keyboardRow.current
@@ -1017,7 +1023,8 @@ export function ObjectExplorer(props: Props) {
           autoComplete="off"
           spellCheck={false}
           onChange={(event) => {
-            if (text === '') beforeFilter.current = tabStop.current()
+            // Not while the tree still shows what was found for a text just cleared: the row is yet to be gone back to.
+            if (text === '' && !filtering) beforeFilter.current = tabStop.current()
             goingToTree.current = null
             setText(event.target.value)
           }}

@@ -36,6 +36,19 @@ describe('the catalog', () => {
     ])
   })
 
+  it('finds the columns and the table of a key in whatever case the key has them', async () => {
+    await made(
+      'create table Parent(ID int, Nm varchar, primary key(id)); ' +
+        'create table child(Pid int, Other int references PARENT(id), foreign key(pid) references parent(iD))'
+    )
+    const references = [{ schema: 'main', name: 'Parent' }]
+    expect((await object('Parent')).columns[0]).toEqual({ name: 'ID', type: 'INTEGER', nullable: false, primaryKey: true })
+    expect((await object('child')).columns).toEqual([
+      { name: 'Pid', type: 'INTEGER', nullable: true, references },
+      { name: 'Other', type: 'INTEGER', nullable: true, references }
+    ])
+  })
+
   it('has the indexes of a table, with what they are on, and not those of its keys', async () => {
     await made(
       'create table t(id int primary key, "full name" varchar, amount int); create index by_name on t("full name", id); ' +
