@@ -32,11 +32,11 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   in Object Explorer; several files can be open side by side. Open Database Read-Only on a file that
   is open read-write already reopens it read-only, or says why it could not. New Database does not
   take the name of a file that is already there. A data file you choose in Open Database, such as a
-  CSV file, is shown in a new query window as Open shows it. A database you open puts the query
-  window you opened it from in it, also when you have gone to another window while the file was
-  opening, unless you chose another database for that window meanwhile, in its dropdown or with a
-  USE, or it is running a query when the file is open. Of several files opened together, the window
-  ends in the last one that opens
+  CSV file or an Excel workbook, is shown in a new query window as Open shows it. A database you
+  open puts the query window you opened it from in it, also when you have gone to another window
+  while the file was opening, unless you chose another database for that window meanwhile, in its
+  dropdown or with a USE, or it is running a query when the file is open. Of several files opened
+  together, the window ends in the last one that opens
 - A database dropdown per query window, as in SSMS; `USE` in a script moves it too. A new query
   window, and one for a script you open, starts in the database of the window you were in. After a
   `USE` of a schema, as `USE shop.sales`, the status bar says `shop.sales`; a new query window, and
@@ -249,9 +249,10 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - Running, or asking for a plan, closes the list of suggestions
 - Under an error that a habit from SQL Server makes, such as `TOP 10`, `[name]`, `GETDATE()` or no
   semicolon between two statements, a line that starts with "Hint:" says how DuckDB has it, or may
-  have it. So it does for a CSV file that is not in UTF-8, and for a change that another transaction
-  is in the way of, where it names the query windows that have one open. The hint is Query
-  Workshop's, the rest DuckDB's
+  have it. So it does for a CSV file that is not in UTF-8 or whose rows differ in length, for an
+  Excel workbook that DuckDB does not read as it is, and for a change that another transaction is in
+  the way of, where it names the query windows that have one open. The hint is Query Workshop's, the
+  rest DuckDB's
 - Query tabs, each with its own connection (temporary tables stay per tab). Long queries in several
   windows do not keep another window, or Object Explorer, waiting to begin. A `*` after a tab's name
   marks changes that are not saved in its file, and a green triangle before it a query that is
@@ -527,35 +528,50 @@ differences met first:
   Where the transaction has failed already there is nothing to commit, and the question says that its
   changes are lost either way. Close Others and Close All only ask whether to close, which rolls it
   back
-- Drag `.sql` files onto the window to open them; drag CSV, TSV, JSON or Parquet files onto the
-  window to get a new query window with a `SELECT * FROM system.main.read_csv('...') LIMIT 1000`
-  query for each, already run (the full name means a database you have open cannot put a `read_csv`
-  of its own in place of DuckDB's); drop a DuckDB database file to open it. The query shows the
-  first 1,000 rows at most, as the comment above it says: take out `LIMIT 1000` to read all of the
-  file. Under it is a `CREATE TABLE ... AS` for all of its rows, as a comment: select it from
-  `CREATE` to the end of the line and press F5 to keep the file as a table. With only comments
-  selected, F5 says that nothing was run. A CSV file that Excel or another Windows program has
-  not written in UTF-8 cannot be read until its encoding is given, as in `read_csv('people.csv',
-  encoding = 'latin-1')`; the error says which one to give. Where the file has characters that
-  latin-1 has not, such as € or curly quotes, that is `windows-1252`, for which DuckDB downloads an
-  extension the first time. The window is named after the file but is not on it: Save asks for the
-  name of a `.sql` file. `.txt` and `.tab` files are read as CSV, and DuckDB finds out what
-  separates their columns. Where the rows of a CSV file do not all have the same number of values,
-  DuckDB may read all of it as one column, or leave out the rows before the first long one, as if
-  they were a title: the status bar then says so, and a click there has a query that splits them, or
-  shows them all, with `null_padding = true`. For a file of another kind, click what the status bar
-  says for a query to try. Open in New Query puts it in a query window, where you can read it before
-  you run it. Old Excel workbooks (`.xls`) cannot be read: save them as `.xlsx` or `.csv`.
-  Line-delimited JSON (`.jsonl`, `.ndjson`) and `.parq` count too, and so do CSV, TSV and JSON files
-  compressed with gzip or zstd (`.csv.gz`, `.json.zst`)
+- Drag `.sql` files onto the window to open them; drag CSV, TSV, JSON, Parquet or Excel (`.xlsx`)
+  files onto the window to get a new query window with a
+  `SELECT * FROM system.main.read_csv('...') LIMIT 1000` query for each, already run (the full name
+  means a database you have open cannot put a `read_csv` of its own in place of DuckDB's); drop a
+  DuckDB database file to open it. The query shows the first 1,000 rows at most, as the comment above
+  it says: take out `LIMIT 1000` to read all of the file. Under it is a `CREATE TABLE ... AS` for all
+  of its rows, as a comment: select it from `CREATE` to the end of the line and press F5 to keep the
+  file as a table. For a CSV or JSON file it has `sample_size = -1`, with which DuckDB looks at all
+  rows for the types of the columns, and not only at the first. With only comments selected, F5 says
+  that nothing was run. The window is named after the file but is not on it: Save asks for the name
+  of a `.sql` file. `.txt` and `.tab` files are read as CSV, and DuckDB finds out what separates
+  their columns. Line-delimited JSON (`.jsonl`, `.ndjson`) and `.parq` count too, and so do CSV, TSV
+  and JSON files compressed with gzip or zstd (`.csv.gz`, `.json.zst`), and workbooks with macros
+  (`.xlsm`), whose macros are not read. Of a CSV or JSON file with nothing in it, the status bar says
+  that it is empty
+- Where the rows of a CSV file do not all have the same number of values, DuckDB may read all of it
+  as one column, leave out the rows before the first long one, as if they were a title, or not read
+  it at all. Nor does it read one that Excel or another Windows program has not written in UTF-8
+  until it is given the encoding. The status bar then says so, and a click there has the preview as
+  it should be: with `null_padding = true`, which fills the short rows with NULL, or
+  `encoding = 'latin-1'`, or whatever else the file needs, in its query and in its `CREATE TABLE`.
+  Open in New Query puts it in a query window, where you can read it before you run it. Where the
+  file has characters that latin-1 has not, such as € or curly quotes, the encoding is
+  `windows-1252`, for which DuckDB downloads an extension the first time. Query Workshop tries the
+  file to find this out, for five seconds at most. In the window that lacks rows, or has them as one
+  column, a comment says so too, and its `CREATE TABLE` is changed to keep all of them, unless you
+  have edited the text by then. In queries of your own, the error has a hint with the option
+- Of an Excel workbook the first sheet is read. For another, give its name in both statements, as in
+  `read_xlsx('sales.xlsx', sheet = 'March', stop_at_empty = false)`; `range = 'A3:F100'` reads a part
+  of a sheet, as where a title is above the table. `stop_at_empty = false` is there because DuckDB
+  would otherwise end at the first empty row; an empty row is one of NULLs. A column gets its type
+  from the first row, so where a cell further down does not fit, as `n/a` among numbers, the status
+  bar has a query that reads every column as text. DuckDB downloads its extension for workbooks the
+  first time, and where it cannot, the status bar says so. Old Excel workbooks (`.xls`) cannot be
+  read: save them as `.xlsx` or `.csv`
+- For a file of another kind, click what the status bar says for a query to try
 - `.sql`, data and database files given on the command line, or through "Open with", are opened,
   also when Query Workshop is already running; the rows of a data file are shown as when you drop it
-  on the window, and of a file of a kind that is not opened the status bar says so. A database
-  opened this way, or with a double-click, is opened read-write, even if it was open read-only last
-  time. If it is open read-only already, as it is when it was still open read-only when Query
-  Workshop last closed, it is reopened read-write, and the status bar says so. This does not happen
-  if you opened it read-only, or made it so, since Query Workshop started, other than with an ATTACH
-  in a script. The installers register Query Workshop for `.duckdb` and `.ddb` databases: on Windows
+  on the window, and of a file of a kind that is not opened, or that is not there, the status bar
+  says so. A database opened this way, or with a double-click, is opened read-write, even if it was
+  open read-only last time. If it is open read-only already, as it is when it was still open
+  read-only when Query Workshop last closed, it is reopened read-write, and the status bar says so.
+  This does not happen if you opened it read-only, or made it so, since Query Workshop started, other
+  than with an ATTACH in a script. The installers register Query Workshop for `.duckdb` and `.ddb` databases: on Windows
   the installer makes it the default app for them, and on macOS and Linux it is offered under "Open
   with" for them and for `.sql` scripts too. On Windows it is not registered for `.sql`, so that it
   does not take over the app those scripts open in. It is not registered for `.db`, which many other

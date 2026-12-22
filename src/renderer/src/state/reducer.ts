@@ -5,7 +5,7 @@ import { databaseFileOf, notAttached, withLastRead } from './databaseLists'
 import { withConflict } from '../openTransactions'
 import { blankTab, updateTab } from './model'
 import type { AppState, LogMessage, Notice, QueryTab, ResultPane, TabFile, UnavailableDatabase } from './model'
-import { noPlanNotice } from './notices'
+import { joinedNotice, noPlanNotice } from './notices'
 import { isLocalPath, samePath } from './paths'
 import { resultKey } from './rows'
 
@@ -43,8 +43,8 @@ export type Action =
   | { type: 'runStarted'; tabId: string; runId: string; now: number; planOnly?: boolean; actualPlans?: boolean; script?: string }
   | { type: 'setPane'; tabId: string; pane: ResultPane }
   | { type: 'toggleResults' }
-  /** With `yields`, only where the status bar has no problem or warning to say. */
-  | { type: 'notice'; notice: Notice | null; yields?: true }
+  /** With `joins`, it does not take the place of a problem or warning that the status bar has to say, and is said with it. */
+  | { type: 'notice'; notice: Notice | null; joins?: true }
   | { type: 'tabMovesFocus'; on: boolean }
 
 /**
@@ -91,7 +91,7 @@ function besideProblem(shown: Notice | null, news: Notice | null): Notice | null
   if (!news?.onReturn || !(problem?.error || problem?.stays) || problem.text === news.text) return news
   const detail = [problem.detail ?? problem.text, news.detail ?? news.text].join('\n\n')
   const places = problem.places ? { places: problem.places } : {}
-  const query = problem.query === undefined ? {} : { query: problem.query }
+  const query = problem.query === undefined ? {} : { query: problem.query, ...(problem.queryOf ? { queryOf: problem.queryOf } : {}) }
   return { text: `${problem.text} ${news.text}`, detail, ...places, ...query, error: problem.error || news.error, stays: true, onReturn: true, besides: problem }
 }
 
@@ -461,7 +461,7 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'toggleResults':
       return { ...state, resultsVisible: !state.resultsVisible }
     case 'notice':
-      if (action.yields && (state.notice?.error || state.notice?.stays)) return state
+      if (action.joins && action.notice && (state.notice?.error || state.notice?.stays)) return { ...state, notice: joinedNotice(action.notice, state.notice) }
       return { ...state, notice: besideProblem(state.notice, action.notice) }
     case 'tabMovesFocus':
       return {

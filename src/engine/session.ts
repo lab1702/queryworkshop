@@ -15,6 +15,7 @@ import type {
   CellValue,
   Conflict,
   ExportResult,
+  FileReading,
   FormatResult,
   MacroScriptAction,
   PieceLine,
@@ -51,6 +52,7 @@ import type { AttachedDatabase, DatabaseIdentity } from './databases'
 import { errorInScript, whereabouts } from './errorPlaces'
 import { errorText, inTransactions, isConflict, logFailure, mayBeOwn, movedMeanwhile, notAttached, replacedMeanwhile, untouched } from './errors'
 import { estimatePlans } from './estimates'
+import { findReading, isBlank } from './fileReading'
 import { formatScript } from './formatting'
 import { databaseCopy, MemorySaved } from './homeSaved'
 import { scriptMacro } from './macros'
@@ -94,6 +96,9 @@ export const DEFAULT_ROW_LIMIT = 200_000
 
 /** How often a cancelled run's query is interrupted again until it has ended: see `stoppable`. */
 const INTERRUPT_AGAIN_MS = 10
+
+/** How long it is looked into how a file can be read that is not read as it is. */
+const MAX_FINDING_MS = 5_000
 
 /** What DuckDB answers any statement but a ROLLBACK with inside a transaction that has failed. */
 const ABORTED = /Current transaction is aborted/i
@@ -1337,6 +1342,39 @@ export class EngineSession {
     const connection = await this.instance.connect()
     try {
       return await readSkippedRows(connection, path)
+    } finally {
+      connection.closeSync()
+    }
+  }
+
+  /**
+   * How a data file can be read that its preview failed for, or that was misread: see `findReading`. On a connection of
+   * its own too, and not for longer than `MAX_FINDING_MS`, as it can read all of a large file, more than once.
+   */
+  async fileReading({ path, padded }: { path: string; padded: boolean }): Promise<FileReading | null> {
+    const connection = await this.instance.connect()
+    let stopped = false
+    // Again and again, as an interrupt that comes between two queries stops neither.
+    let again: ReturnType<typeof setInterval> | undefined
+    const limit = setTimeout(() => {
+      stopped = true
+      connection.interrupt()
+      again = setInterval(() => connection.interrupt(), INTERRUPT_AGAIN_MS)
+    }, MAX_FINDING_MS)
+    try {
+      return await findReading(connection, path, padded, () => stopped)
+    } finally {
+      clearTimeout(limit)
+      clearInterval(again)
+      connection.closeSync()
+    }
+  }
+
+  /** Whether a text file has nothing in it: see `isBlank`. */
+  async isBlank(path: string): Promise<boolean> {
+    const connection = await this.instance.connect()
+    try {
+      return await isBlank(connection, path)
     } finally {
       connection.closeSync()
     }

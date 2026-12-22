@@ -207,6 +207,8 @@ export interface Notice {
   places?: { tabId: string; script: string; at: ScriptPlace[] }
   /** Statements to try, which the whole of the notice offers to open in a query window. They are in the detail too. */
   query?: string
+  /** The data files that the query shows, when it is of those alone: its window is named after them. */
+  queryOf?: string[]
   error: boolean
   /**
    * Set for news that also warns, as of a file that was saved but does not hold all of a result:

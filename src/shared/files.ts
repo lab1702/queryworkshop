@@ -1,7 +1,7 @@
 import { nameInSql } from './names'
 
 /** What Query Workshop can do with a file dropped on its window. */
-export type FileKind = 'csv' | 'parquet' | 'json' | 'database' | 'sql'
+export type FileKind = 'csv' | 'parquet' | 'json' | 'excel' | 'database' | 'sql'
 
 /** Rows a preview query asks for, like "Select Top 1000 Rows" in SSMS. */
 export const PREVIEW_ROWS = 1000
@@ -16,7 +16,8 @@ export const PREVIEW_ROWS = 1000
 const READERS: Record<Exclude<FileKind, 'database' | 'sql'>, string> = {
   csv: 'system.main.read_csv',
   parquet: 'system.main.read_parquet',
-  json: 'system.main.read_json'
+  json: 'system.main.read_json',
+  excel: 'system.main.read_xlsx'
 }
 
 const EXTENSIONS: Record<string, FileKind> = {
@@ -31,6 +32,9 @@ const EXTENSIONS: Record<string, FileKind> = {
   json: 'json',
   jsonl: 'json',
   ndjson: 'json',
+  xlsx: 'excel',
+  // The same workbook with macros in it, which are not read.
+  xlsm: 'excel',
   duckdb: 'database',
   db: 'database',
   ddb: 'database'
@@ -45,6 +49,9 @@ const COMPRESSED = new RegExp(`\\.(${COMPRESSORS.join('|')})$`)
  * matches only the last extension, so compressed data files are shown by theirs.
  */
 export const OPENABLE_EXTENSIONS: readonly string[] = [...Object.keys(EXTENSIONS), ...COMPRESSORS]
+
+/** The same for data files alone. */
+export const DATA_EXTENSIONS: readonly string[] = OPENABLE_EXTENSIONS.filter((extension) => EXTENSIONS[extension] !== 'sql' && EXTENSIONS[extension] !== 'database')
 
 /** The last part of a path, whichever kind of slash it uses. */
 export function fileName(path: string): string {
@@ -90,25 +97,39 @@ export function nameWithoutKind(path: string): string {
   return whole.slice(0, whole.lastIndexOf('.'))
 }
 
-/** How the rows of a data file are read in a query, with `options` after its path, or null if the file is not a data file. */
-function readerCall(path: string, options = ''): string | null {
+/** What the reader of a workbook is told besides. It would else end at the first empty row, and leave out what is under it without a word. */
+const ALL_ROWS_OF_SHEET = 'stop_at_empty = false'
+/** What the readers of text files are told where all rows are to be read: to look at all of them for the types of the columns, and not at the first. */
+const ALL_ROWS_FOR_TYPES = 'sample_size = -1'
+
+/** How the rows of a data file are read in a query, with these options of its reader, or null if the file is not a data file. */
+export function readerCall(path: string, options: readonly string[] = []): string | null {
   const kind = fileKind(path)
   if (kind === null || kind === 'database' || kind === 'sql') return null
-  return `${READERS[kind]}('${literalPattern(path).replaceAll("'", "''")}'${options})`
+  // Of the readers, only that of workbooks takes no pattern.
+  const file = (kind === 'excel' ? path : literalPattern(path)).replaceAll("'", "''")
+  return `${READERS[kind]}(${[`'${file}'`, ...options, ...(kind === 'excel' ? [ALL_ROWS_OF_SHEET] : [])].join(', ')})`
+}
+
+/**
+ * The same for keeping all of the file as a table, where a value of another type than those before it can come after the
+ * rows that DuckDB looks at to find the types.
+ */
+export function wholeReaderCall(path: string, options: readonly string[] = []): string | null {
+  const kind = fileKind(path)
+  const sampled = (kind === 'csv' || kind === 'json') && !options.includes(ALL_ROWS_FOR_TYPES)
+  return readerCall(path, sampled ? [...options, ALL_ROWS_FOR_TYPES] : options)
 }
 
 /** Whether a file is one whose rows are shown by a query, going by its name. */
 export const isDataFile = (path: string): boolean => readerCall(path) !== null
 
 /** A query showing the first rows of a data file, or null if the file is not a data file. */
-export function previewStatement(path: string): string | null {
-  const rows = readerCall(path)
+export function previewStatement(path: string, options: readonly string[] = []): string | null {
+  const rows = readerCall(path, options)
   // On a line of its own, where the end of a long path does not put the limit out of sight.
   return rows === null ? null : `SELECT * FROM ${rows}\nLIMIT ${PREVIEW_ROWS};`
 }
-
-/** The same for a CSV file whose rows do not all have the same number of values: the short ones get NULL for the rest. */
-export const paddedStatement = (path: string): string => `SELECT * FROM ${readerCall(path, ', null_padding = true')}\nLIMIT ${PREVIEW_ROWS};`
 
 /** What can separate the columns of a CSV file. */
 const SEPARATORS = [',', ';', '\t', '|']
@@ -138,9 +159,9 @@ const onOneLine = (name: string): string => name.replace(LINE_BREAKERS, ' ')
  * The statement that keeps all rows of a data file as a table named after it, as a comment under its preview. Null for a
  * path a comment cannot hold: what comes after a line break in it would be run. `reserved` is as for `nameInSql`.
  */
-function keepAsTable(path: string, reserved: ReadonlySet<string> | null): string | null {
+function keepAsTable(path: string, reserved: ReadonlySet<string> | null, options: readonly string[]): string | null {
   if (path.search(LINE_BREAKERS) !== -1) return null
-  return `-- To keep it as a table, select from CREATE to the end of the line and press F5:\n-- CREATE TABLE ${nameInSql(nameWithoutKind(path), reserved)} AS SELECT * FROM ${readerCall(path)};`
+  return `-- To keep it as a table, select from CREATE to the end of the line and press F5:\n-- CREATE TABLE ${nameInSql(nameWithoutKind(path), reserved)} AS SELECT * FROM ${wholeReaderCall(path, options)};`
 }
 
 /**
@@ -159,19 +180,38 @@ export function literalPattern(path: string): string {
   return path.startsWith('/') ? bracketed.replaceAll('\\', '?') : bracketed
 }
 
+/** How the preview of a file is written where its reader needs options. */
+export interface PreviewOptions {
+  /** The options of the query that shows its first rows. */
+  shown?: readonly string[]
+  /** Those of the statement that keeps it as a table, or null for none, where no options are known that read all of it. */
+  kept?: readonly string[] | null
+  /** What there is to know of how it was read, for a comment, by its lines. */
+  notes?: readonly string[]
+}
+
+/** Said of a workbook, of which the rows of one sheet are read. */
+const OTHER_SHEET = "-- This is its first sheet. For another, give its name in both statements: read_xlsx('...', sheet = 'Name', ...)."
+
 /**
  * One preview query per data file, each under a comment that names the file and says that these need not be all of its
- * rows, which is not known before it is read. Other files are skipped. `reserved` is as for `nameInSql`.
+ * rows, which is not known before it is read. Other files are skipped. `reserved` is as for `nameInSql`, and `options`
+ * has the files, by their paths, that are not read as they are.
  */
-export function previewScript(paths: string[], reserved: ReadonlySet<string> | null = null): string {
+export function previewScript(
+  paths: string[],
+  reserved: ReadonlySet<string> | null = null,
+  options: ReadonlyMap<string, PreviewOptions> = new Map()
+): string {
   const parts: string[] = []
   for (const path of paths) {
-    const statement = previewStatement(path)
+    const { shown = [], kept = [], notes = [] } = options.get(path) ?? {}
+    const statement = previewStatement(path, shown)
     if (!statement) continue
     const rows = PREVIEW_ROWS.toLocaleString('en-US')
     const said = `-- ${onOneLine(fileName(path))}: its first ${rows} rows at most. Remove LIMIT ${PREVIEW_ROWS} to read all of it.`
-    const table = keepAsTable(path, reserved)
-    parts.push([said, statement, ...(table === null ? [] : [table])].join('\n'))
+    const table = kept === null ? null : keepAsTable(path, reserved, kept)
+    parts.push([said, ...(fileKind(path) === 'excel' ? [OTHER_SHEET] : []), ...notes.map((note) => `-- ${note}`), statement, ...(table === null ? [] : [table])].join('\n'))
   }
   return parts.length === 0 ? '' : `${parts.join('\n\n')}\n`
 }
@@ -251,7 +291,6 @@ export function whyNotRead(path: string): string | null {
 export function otherWayToRead(path: string): string | null {
   if (whyNotRead(path) !== null) return null
   const quoted = `'${literalPattern(path).replaceAll("'", "''")}'`
-  if (/\.xlsx$/i.test(path)) return `SELECT * FROM read_xlsx(${quoted});`
   if (/\.sqlite3?$/i.test(path)) return `ATTACH '${path.replaceAll("'", "''")}' (TYPE sqlite);`
   return `SELECT * FROM read_csv(${quoted});`
 }

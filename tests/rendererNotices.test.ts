@@ -107,9 +107,9 @@ describe('news found as the user comes back', () => {
     [shown, gone].reduce((state, notice) => reducer(state, { type: 'notice', notice }), initialState()).notice
 
   it('is said beside news that stays, which goes on offering its query', () => {
-    const offered = misreadNotice([{ path: 'C:\\ragged.csv', skipped: 0 }])
+    const offered = misreadNotice([{ path: 'C:\\ragged.csv', how: 'unsplit', reading: { options: ['null_padding = true'], whole: true } }])
     const both = found(offered)
-    expect(both).toMatchObject({ text: `${offered.text} ${gone.text}`, query: offered.query, error: false, stays: true })
+    expect(both).toMatchObject({ text: `${offered.text} ${gone.text}`, query: offered.query, queryOf: ['C:\\ragged.csv'], error: false, stays: true })
     expect(both?.detail).toBe(`${offered.detail}\n\n${gone.detail}`)
   })
 

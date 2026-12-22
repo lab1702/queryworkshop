@@ -339,9 +339,9 @@ describe('a CSV file that is not in UTF-8', () => {
       expect((await failure(`select * from ${path}`)).text, name).toContain("\nHint: this file is in UTF-16: give its encoding, as in read_csv('...', encoding = 'utf-16').\n\nPossible Solution: ")
       expect(rowsOf(await run(`select name from read_csv(${path}, encoding = 'utf-16')`)), name).toEqual([['Jos\u00e9'], ['Bo']])
     }
-    // DuckDB does not read the one with the high byte first.
+    // DuckDB does not read the one with the high byte first, though it advises to give it that encoding too.
     writeFileSync(join(dir, 'high.csv'), Buffer.from(files.marked).swap16())
-    expect((await failure(`select * from ${quoted(join(dir, 'high.csv'))}`)).text).not.toContain('Hint:')
+    expect((await failure(`select * from ${quoted(join(dir, 'high.csv'))}`)).text).toContain('\nHint: this file is in UTF-16 with the high byte first, which DuckDB does not read')
   })
 })
 

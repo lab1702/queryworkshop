@@ -1,4 +1,7 @@
-import { fileName, otherWayToRead, paddedStatement, whyNotRead } from '../../../shared/files'
+import { fileName, otherWayToRead, previewScript, whyNotRead } from '../../../shared/files'
+import type { PreviewOptions } from '../../../shared/files'
+import { NO_EXCEL } from '../../../shared/hints'
+import type { FileReading } from '../../../shared/protocol'
 import type { FormatOutcome } from '../components/Editor'
 import type { Notice } from './model'
 
@@ -82,7 +85,7 @@ export function savedMemoryNotice({ name, path, left, open }: { name: string; pa
 export function unknownFilesNotice(paths: string[]): Notice {
   const files = paths.map((path) => ({ path, why: whyNotRead(path), query: otherWayToRead(path) }))
   const queries = files.flatMap(({ query }) => query ?? [])
-  const opens = 'Query Workshop opens SQL, CSV, TSV, TXT, JSON, Parquet and DuckDB database files.'
+  const opens = 'Query Workshop opens SQL, CSV, TSV, TXT, JSON, Parquet, Excel (.xlsx) and DuckDB database files.'
   const said = files.map(({ path, why, query }) => `${path}\n${query === null ? why : `Try in a query window: ${query}`}`)
   return {
     text: files.length === 1 ? `Cannot open "${fileName(paths[0])}": ${files[0].why ?? opens}` : `Cannot open ${files.length} of the files: ${opens}`,
@@ -92,58 +95,148 @@ export function unknownFilesNotice(paths: string[]): Notice {
   }
 }
 
-/** A CSV file whose preview does not show it as it is, as its rows do not all have the same number of values. */
+/** A data file whose preview does not show it as it is, or that has none. */
 export interface Misread {
   path: string
-  /** How many rows at its start were left out, or 0 for one that has one column for all that is in a line. */
-  skipped: number
+  /**
+   * What was made of it: `unsplit`, one column for all that is in a line; `cut`, the rows at its start left out, as many
+   * as `skipped` says; `failed`, an error; `noExcel`, an error for want of what DuckDB reads workbooks with; `blank`,
+   * nothing, as there is nothing in it. `waiting` is one that was not come to, as a file before it failed.
+   */
+  how: 'unsplit' | 'cut' | 'failed' | 'noExcel' | 'blank' | 'waiting'
+  skipped?: number
+  /** How it can be read, where that is known. */
+  reading?: FileReading | null
 }
 
-/** What was made of files that were misread, as the start of a sentence. */
+/** What stands in the way of reading a file, by the options that do away with it, as the end of a sentence. */
+function whyFailed(options: string[]): string {
+  const has = (...names: string[]): boolean => options.some((option) => names.includes(option.split(' ', 1)[0]))
+  const why = [
+    ...(has('encoding') ? ['it is not in UTF-8'] : []),
+    ...(has('null_padding') ? ['its rows differ in length'] : []),
+    ...(has('sample_size', 'empty_as_varchar', 'all_varchar') ? ['a column has values of more than one type'] : [])
+  ]
+  return why.join(' and ') || 'it needs an option'
+}
+
+/** What was made of files whose rows differ in length, as the start of a sentence. */
 function howMisread(files: Misread[]): string {
-  const [{ path, skipped }] = files
+  const [{ path, how, skipped = 0 }] = files
   const name = `"${fileName(path)}"`
   if (files.length === 1) {
-    if (skipped === 0) return `${name} was read as one column`
+    if (how === 'unsplit') return `${name} was read as one column`
     return skipped === 1 ? `The first row of ${name} was left out` : `The first ${skipped.toLocaleString('en-US')} rows of ${name} were left out`
   }
   const some = `${files.length} of the files`
-  if (files.every((file) => file.skipped === 0)) return `${some} were read as one column each`
-  if (files.every((file) => file.skipped > 0)) return `The first rows of ${some} were left out`
+  if (files.every((file) => file.how === 'unsplit')) return `${some} were read as one column each`
+  if (files.every((file) => file.how === 'cut')) return `The first rows of ${some} were left out`
   return `${some} were read as one column or without their first rows`
 }
 
+/** What each option does that a file is offered to be read with, for those who read all of what is said. */
+const WHAT_OPTIONS_DO: [name: RegExp, does: string][] = [
+  [
+    /^encoding = 'windows-1252'/,
+    "The file is in the encoding of Windows, as many from Excel are: encoding = 'windows-1252' in read_csv reads it. DuckDB downloads an extension for that the first time."
+  ],
+  [/^encoding/, 'The file is not in UTF-8, as many from Excel and other Windows programs are not: the encoding in read_csv says what it is in.'],
+  [/^names/, 'The names in read_csv make room for the longest rows, as DuckDB goes by the length of the first ones.'],
+  [/^sample_size/, 'With sample_size = -1 in read_csv, DuckDB looks at all rows for the types of the columns, and not only at the first.'],
+  [/^empty_as_varchar/, 'DuckDB takes a column for one of numbers where the first row has nothing in it. With empty_as_varchar = true in read_xlsx, it is one of text.'],
+  [/^all_varchar/, 'DuckDB goes by the first row for the types of the columns, and a cell further down does not fit. With all_varchar = true in read_xlsx, every column is text.']
+]
+const whatTheyDo = (options: string[]): string[] => options.flatMap((option) => WHAT_OPTIONS_DO.find(([name]) => name.test(option))?.[1] ?? [])
+const FILLED = 'With null_padding = true in read_csv, it does, and fills the short ones with NULL. With ignore_errors = true instead, it leaves out those that do not fit.'
+
 /**
- * What is said of the CSV files whose preview has one column for all that is in a line, as `oneColumnOnly` tells, or has
- * not the rows at their start. No problem, as DuckDB did read them, but it stays: nobody would look for why in what a run
- * that succeeded says. Rows left out can be a title after all, so it is not said that they should be there.
+ * What is said of the data files whose preview has not all that is in them, or that has failed, with a query that shows
+ * them where one is known. `reserved` is as for `nameInSql`. That a file is `unsplit`, as `oneColumnOnly` tells, or `cut`
+ * is no problem, as DuckDB did read it, but it stays: nobody would look for why in what a run that succeeded says. Rows
+ * left out can be a title after all, so it is not said that they should be there.
  */
-export function misreadNotice(files: Misread[]): Notice {
-  const unsplit = files.filter(({ skipped }) => skipped === 0)
-  const cut = files.filter(({ skipped }) => skipped > 0)
+export function misreadNotice(files: Misread[], reserved: ReadonlySet<string> | null = null): Notice {
+  const of = (...hows: Misread['how'][]): Misread[] => files.filter(({ how }) => hows.includes(how))
   const listed = (some: Misread[]): string => some.map(({ path }) => path).join('\n')
-  const query = files.map(({ path }) => paddedStatement(path)).join('\n\n')
-  const why = [
-    ...(unsplit.length === 0
-      ? []
-      : [
-          `${listed(unsplit)}\n\nSome rows have more values than others, so DuckDB did not split them. ` +
-            'With null_padding = true in read_csv, it does, and fills the short ones with NULL. ' +
-            'With ignore_errors = true instead, it leaves out those that do not fit.'
-        ]),
-    ...(cut.length === 0
-      ? []
-      : [
-          `${listed(cut)}\n\nDuckDB begins at the row from which on all have the same number of values, and leaves out those ` +
-            'before it, which is right where they are a title. With null_padding = true in read_csv, it reads them too, ' +
-            'and fills the short ones with NULL.'
-        ])
-  ]
+  const text: string[] = []
+  const why: string[] = []
+  const missing = of('noExcel')
+  if (missing.length > 0) {
+    text.push(`"${fileName(missing[0].path)}" was not read: DuckDB's extension for Excel workbooks could not be downloaded or loaded.`)
+    why.push(`${listed(missing)}\n\n${NO_EXCEL} Press F5 to try again once there is a connection to the internet, or save the workbook as .csv.`)
+  }
+  for (const { path, reading } of of('failed')) {
+    const options = reading?.options ?? []
+    text.push(`"${fileName(path)}" could not be read as it is: ${whyFailed(options)}.`)
+    const does = whatTheyDo(options)
+    const filled = options.includes('null_padding = true') ? [`Some rows have more or fewer values than others, so DuckDB did not split them. ${FILLED}`] : []
+    why.push(`${path}\n\n${[...filled, ...does].join(' ')}`)
+  }
+  const uneven = of('unsplit', 'cut')
+  if (uneven.length > 0) text.push(`${howMisread(uneven)}: ${uneven.length === 1 ? 'its' : 'their'} rows differ in length.`)
+  const unsplit = of('unsplit')
+  if (unsplit.length > 0) why.push(`${listed(unsplit)}\n\nSome rows have more values than others, so DuckDB did not split them. ${FILLED}`)
+  const cut = of('cut')
+  if (cut.length > 0) {
+    why.push(
+      `${listed(cut)}\n\nDuckDB begins at the row from which on all have the same number of values, and leaves out those ` +
+        'before it, which is right where they are a title. With null_padding = true in read_csv, it reads them too, ' +
+        'and fills the short ones with NULL.'
+    )
+  }
+  for (const { path, reading } of uneven) {
+    const does = whatTheyDo(reading?.options ?? [])
+    if (does.length > 0) why.push(`${path}\n\n${does.join(' ')}`)
+  }
+  const blank = of('blank')
+  if (blank.length > 0) {
+    text.push(blank.length === 1 ? `"${fileName(blank[0].path)}" is empty.` : `${blank.length} of the files are empty.`)
+    why.push(`${listed(blank)}\n\nThere is nothing in ${blank.length === 1 ? 'the file, and the column shown is' : 'these files, and the columns shown are'} not from it.`)
+  }
+  const offered = files.filter(({ how, reading }) => reading || how === 'waiting')
+  const queryOf = offered.map(({ path }) => path)
+  const query = previewScript(queryOf, reserved, new Map(offered.map((file) => [file.path, optionsOf(file)]))).trimEnd()
   return {
-    text: `${howMisread(files)}: ${files.length === 1 ? 'its' : 'their'} rows differ in length.`,
-    detail: `${why.join('\n\n')}\n\nTry in a query window:\n${query}`,
-    query,
-    error: false,
+    text: text.join(' '),
+    detail: `${why.join('\n\n')}${query === '' ? '' : `\n\nTry in a query window:\n${query}`}`,
+    ...(query === '' ? {} : { query, queryOf }),
+    error: missing.length > 0 || of('failed').length > 0,
+    stays: true
+  }
+}
+
+/** How the preview is written that shows a file as it is, once it is known how it can be read. */
+function optionsOf({ reading }: Misread): PreviewOptions {
+  return reading ? { shown: reading.options, kept: reading.whole ? reading.options : null } : {}
+}
+
+/**
+ * How the preview of a file is written that DuckDB did not split, or left rows out of, for the window that shows it so:
+ * the query stays as it was run, and the statement that keeps it as a table keeps all rows. Null where there is nothing better.
+ */
+export function mendedPreview({ how, skipped = 0, reading }: Misread): PreviewOptions | null {
+  if (how !== 'unsplit' && how !== 'cut') return null
+  if (!reading && how === 'unsplit') return null
+  const kept = reading?.whole ? reading.options : null
+  const rows = skipped === 1 ? 'its first row, which differs' : `its first ${skipped.toLocaleString('en-US')} rows, which differ`
+  const done = how === 'unsplit' ? 'DuckDB read it as one column, as its rows differ in length.' : `DuckDB left out ${rows} in length from the rest.`
+  return { kept, notes: kept === null ? [done] : [done, `With null_padding = true, as in the line with CREATE TABLE, it ${how === 'cut' ? 'reads them too' : 'splits them'}.`] }
+}
+
+/**
+ * News of files that were opened together with one that the status bar has a problem or a warning of: both are said, and
+ * the news first, as it is the shorter, and what the bar has no room for is cut off at its end.
+ */
+export function joinedNotice(news: Notice, shown: Notice): Notice {
+  const queries = [news, shown].flatMap(({ query }) => query ?? [])
+  const queryOf = news.query !== undefined && shown.query !== undefined ? undefined : (news.queryOf ?? shown.queryOf)
+  return {
+    text: `${news.text} ${shown.text}`,
+    detail: [news, shown].map((each) => each.detail ?? each.text).join('\n\n'),
+    ...(shown.places ? { places: shown.places } : {}),
+    ...(queries.length > 0 ? { query: queries.join('\n\n') } : {}),
+    ...(queryOf ? { queryOf } : {}),
+    error: news.error || shown.error,
     stays: true
   }
 }

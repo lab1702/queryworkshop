@@ -119,6 +119,17 @@ describe('the New Database dialog', () => {
 })
 
 describe('the Open Database dialog', () => {
+  it('shows databases first, and on request the data files that are shown from there as well, workbooks too', async () => {
+    await ask('dialog:database', 'open')
+    const [{ filters }] = dialogs.opened
+    expect(filters!.map(({ name }) => name)).toEqual(['DuckDB Database', 'Data Files', 'All Files'])
+    expect(filters![1].extensions).toEqual(expect.arrayContaining(['csv', 'txt', 'parquet', 'json', 'xlsx', 'gz']))
+    for (const other of ['sql', 'duckdb', 'db']) expect(filters![1].extensions).not.toContain(other)
+    // A new one cannot be a data file.
+    await ask('dialog:database', 'create')
+    expect(dialogs.saved[0].filters!.map(({ name }) => name)).toEqual(['DuckDB Database', 'All Files'])
+  })
+
   it('gives the real path of a data file, which is opened as Open opens it', async () => {
     writeFileSync(join(real, 'people.csv'), 'a')
     dialogs.picked = [join(link, 'people.csv')]

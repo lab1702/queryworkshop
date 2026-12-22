@@ -23,7 +23,7 @@ interface Props {
   /** A line named in the whole of a message was chosen, to go to its place in the query window `tabId`, whose script was `script` then. */
   onPlace?(place: ScriptPlace, script: string, tabId: string): void
   /** The query that a message offers was asked for, to be put in a new query window. */
-  onOpenQuery?(sql: string): void
+  onOpenQuery?(sql: string, files?: string[]): void
   /** Whether a query window is still there: a line of one that is closed can no longer be gone to. */
   isOpen?(tabId: string): boolean
 }
@@ -125,7 +125,7 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
   })
 
   // Kept as it was when it was opened: a message that comes meanwhile must not take it from under the reader.
-  const [read, setRead] = useState<{ text: string; at: { left: number; bottom: number } } & Pick<Notice, 'places' | 'query'> | null>(null)
+  const [read, setRead] = useState<{ text: string; at: { left: number; bottom: number } } & Pick<Notice, 'places' | 'query' | 'queryOf'> | null>(null)
   const barRef = useRef<HTMLDivElement>(null)
 
   // The colour of a run that is over is only for what is said of that run: other news on the red of one that failed would
@@ -150,7 +150,7 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
               const { left } = event.currentTarget.getBoundingClientRect()
               const { top } = barRef.current!.getBoundingClientRect()
               const at = { left, bottom: Math.max(0, window.innerHeight - top) + 2 }
-              setRead({ text: inFull(shown!.text), at, places: shown!.places, query: shown!.query })
+              setRead({ text: inFull(shown!.text), at, places: shown!.places, query: shown!.query, queryOf: shown!.queryOf })
             }}
           >
             {text}
@@ -165,7 +165,7 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
           at={read.at}
           places={read.places && isOpen?.(read.places.tabId) ? read.places.at : undefined}
           onPlace={onPlace && ((place) => onPlace(place, read.places!.script, read.places!.tabId))}
-          onOpenQuery={onOpenQuery && read.query !== undefined ? () => onOpenQuery(read.query!) : undefined}
+          onOpenQuery={onOpenQuery && read.query !== undefined ? () => onOpenQuery(read.query!, read.queryOf) : undefined}
           onClose={() => setRead(null)}
           onKeyboardLost={onKeyboardLost}
         />

@@ -4,6 +4,7 @@
  * and the script at the error's place are what that habit makes: a wrong hint is worse than none.
  */
 import { closeSync, openSync, readSync, statSync } from 'node:fs'
+import { NO_EXCEL, withoutExcel } from '../shared/hints'
 import { LINE_BLANKS, scanSql } from '../shared/tokens'
 
 /** The words of a SELECT that TOP comes after. */
@@ -351,16 +352,22 @@ export function sqlServerHint(error: string, sql: string, at: number): string | 
 }
 
 const NO_DBO = /^Catalog Error: (?:Table with name "[^\n]*" does not exist because schema "dbo" does not exist\.|Schema with name dbo does not exist!)/i
-const NOT_UTF8 = /\nInvalid unicode \(byte sequence mismatch\) detected\. This file is not utf-8 encoded\.(?=\n)/
+export const NOT_UTF8 = /\nInvalid unicode \(byte sequence mismatch\) detected\. This file is not utf-8 encoded\.(?=\n)/
 /** Of a file read as latin-1, as the hint for one that is not in UTF-8 says to. It names neither the file nor a line. */
-const NOT_LATIN1 = /^Invalid Input Error: File is not latin-1 encoded/
+export const NOT_LATIN1 = /^Invalid Input Error: File is not latin-1 encoded/
+/** Of a CSV file that DuckDB found no way to split into columns, as where a row far down has more or fewer values than the others. */
+export const NOT_SNIFFED = /^Invalid Input Error: Error when sniffing file /
+/** Of an encoding that DuckDB downloads an extension for, where it could not. */
+export const UNKNOWN_ENCODING = /^Invalid Input Error: The CSV Reader does not support the encoding: "windows-1252"/
+/** Of a cell of a workbook that is of another type than the first of its column, by which DuckDB goes. */
+export const UNREAD_CELL = /^Invalid Input Error: read_xlsx: Failed to parse cell '/
 
 /**
  * Whether the CSV file that an error is of is in UTF-16, as Windows programs write it for "Unicode": any of it can be read
  * as latin-1 too, but gives nonsense. DuckDB reads the one with the low byte first, and not the 'other'. Null where it is
  * not in UTF-16, or that cannot be told, as of a file on the web.
  */
-function inUtf16(error: string): 'little' | 'other' | null {
+export function inUtf16(error: string): 'little' | 'other' | null {
   // DuckDB shows the zero bytes between the letters like this, where it shows the line.
   if (/\nOriginal Line: [^\\\n]\\0/.test(error)) return 'little'
   const path = /\n {2}file = ([^\r\n]+)/.exec(error)?.[1]
@@ -390,9 +397,30 @@ export function hintOfText(error: string): string | null {
       'DuckDB downloads an extension for that encoding the first time.'
     )
   }
+  if (UNKNOWN_ENCODING.test(error)) {
+    return 'DuckDB reads that encoding with its extension encodings, which it could not download or load. Try again with a connection to the internet, or save the file as UTF-8.'
+  }
+  if (withoutExcel(error)) return `${NO_EXCEL} Try again with a connection to the internet, or save the workbook as .csv.`
+  if (UNREAD_CELL.test(error)) {
+    return "a column gets its type from the first row of the sheet, and a cell further down does not fit it: read_xlsx('...', all_varchar = true) reads every column as text."
+  }
+  if (error.startsWith('Binder Error: No rows found in xlsx file')) {
+    return "the sheet has nothing in it, and the first one is read where none is named: read_xlsx('...', sheet = 'Name') reads another."
+  }
+  if (/^IO Error: Failed to open zip for reading/.test(error)) {
+    return 'this is not a workbook DuckDB can read: it may be empty, have a password, or be an .xls file under another name. Save it as .xlsx or .csv in Excel.'
+  }
+  if (NOT_SNIFFED.test(error)) {
+    return (
+      "a row may have more or fewer values than the others: read_csv('...', null_padding = true) fills short rows with NULL, " +
+      'and with ignore_errors = true instead, the rows that do not fit are left out.'
+    )
+  }
   if (!error.startsWith('Invalid Input Error: CSV Error') || !NOT_UTF8.test(error)) return null
   const wide = inUtf16(error)
-  if (wide === 'other') return null
+  if (wide === 'other') {
+    return 'this file is in UTF-16 with the high byte first, which DuckDB does not read, whatever encoding it is given: save it as UTF-8, or as Unicode text (UTF-16 LE).'
+  }
   if (wide === 'little') return "this file is in UTF-16: give its encoding, as in read_csv('...', encoding = 'utf-16')."
   // Not windows-1252, for which DuckDB has to download an extension: it is said where latin-1 turns out not to do.
   return "if the file comes from Excel or another Windows program, give its encoding: read_csv('...', encoding = 'latin-1')."

@@ -85,7 +85,6 @@ describe('the preview of data files', () => {
 
 it('a file of another kind gets a statement to try, by its name', () => {
   expect(otherWayToRead("/x/it's.log")).toBe("SELECT * FROM read_csv('/x/it''s.log');")
-  expect(otherWayToRead('C:\\x\\Book.XLSX')).toBe("SELECT * FROM read_xlsx('C:\\x\\Book.XLSX');")
   expect(otherWayToRead('/x/shop.sqlite')).toBe("ATTACH '/x/shop.sqlite' (TYPE sqlite);")
 })
 

@@ -283,8 +283,23 @@ export type AdminRequest =
   | { type: 'scriptMacro'; action: MacroScriptAction; database: string; schema: string; name: string; table: boolean }
   /** Answered with the `SkippedRows` of a CSV file. */
   | { type: 'skippedRows'; path: string }
+  /**
+   * Finds out how a data file can be read that its preview failed for, or with `padded`, that has rows of different
+   * lengths. Answered with a `FileReading`, or null when no way is known, or none is needed.
+   */
+  | { type: 'fileReading'; path: string; padded: boolean }
+  /** Answered with whether there is nothing but blanks in a text file. */
+  | { type: 'isBlank'; path: string }
   /** Reads the catalog again and sends it, also when nothing has changed. Refused with why, when it cannot be read. */
   | { type: 'refreshCatalog' }
+
+/** How a data file is read that is not as it is. */
+export interface FileReading {
+  /** The options its reader is given for it, such as `encoding = 'latin-1'`, in the order they are written. */
+  options: string[]
+  /** Whether they do for all of the file, and not only for the rows of a preview. */
+  whole: boolean
+}
 
 /** What DuckDB leaves out at the start of a CSV file. */
 export interface SkippedRows {

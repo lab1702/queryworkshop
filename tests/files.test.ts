@@ -13,7 +13,6 @@ import {
   fileName,
   lineEnding,
   oneColumnOnly,
-  paddedStatement,
   previewScript,
   previewStatement,
   resultsFileName,
@@ -32,6 +31,10 @@ describe('fileKind', () => {
     expect(fileKind('/data/out.tab')).toBe('csv')
     expect(fileKind('/data/sales.parquet')).toBe('parquet')
     expect(fileKind('/data/events.ndjson')).toBe('json')
+    expect(fileKind('/data/Book.XLSX')).toBe('excel')
+    expect(fileKind('/data/book.xlsm')).toBe('excel')
+    expect(fileKind('/data/book.xls')).toBeNull()
+    expect(fileKind('/data/book.xlsx.gz')).toBeNull()
     expect(fileKind('/data/shop.duckdb')).toBe('database')
     expect(fileKind('C:\\work\\Report.SQL')).toBe('sql')
     expect(previewStatement('/work/report.sql')).toBeNull()
@@ -58,7 +61,7 @@ describe('previewScript', () => {
     expect(previewScript(['C:\\data\\a.csv', '/x/shop.duckdb', '/x/b.parquet', '/x/readme.md'])).toBe(
       "-- a.csv: its first 1,000 rows at most. Remove LIMIT 1000 to read all of it.\n" +
         "SELECT * FROM system.main.read_csv('C:\\data\\a.csv')\nLIMIT 1000;\n" +
-        "-- To keep it as a table, select from CREATE to the end of the line and press F5:\n-- CREATE TABLE \"a\" AS SELECT * FROM system.main.read_csv('C:\\data\\a.csv');\n\n" +
+        "-- To keep it as a table, select from CREATE to the end of the line and press F5:\n-- CREATE TABLE \"a\" AS SELECT * FROM system.main.read_csv('C:\\data\\a.csv', sample_size = -1);\n\n" +
         "-- b.parquet: its first 1,000 rows at most. Remove LIMIT 1000 to read all of it.\n" +
         "SELECT * FROM system.main.read_parquet('/x/b.parquet')\nLIMIT 1000;\n" +
         "-- To keep it as a table, select from CREATE to the end of the line and press F5:\n-- CREATE TABLE \"b\" AS SELECT * FROM system.main.read_parquet('/x/b.parquet');\n"
@@ -139,7 +142,7 @@ describe('preview queries against real files', () => {
     for (const [name, separator] of [['comma.csv', ','], ['semicolon.csv', ';'], ['tab.tsv', '\t'], ['bar.txt', '|']]) {
       const lines = ['id,name,city', '1,Ann,Oslo', '2,Bob,Rome,extra', '3,Cy,Paris']
       expect(await told(name, lines.join('\n').replaceAll(',', separator))).toBe(true)
-      const events = await run(paddedStatement(join(dir, name)))
+      const events = await run(previewStatement(join(dir, name), ['null_padding = true'])!)
       expect(columns(events)[0].slice(0, 3)).toEqual(['id', 'name', 'city'])
       expect(rows(events)).toHaveLength(3)
     }

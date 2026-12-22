@@ -97,10 +97,23 @@ describe('dropping files', () => {
     await status('The first 3 rows of "long.csv" were left out: its rows differ in length.')
     await page.locator('.status-text button').click()
     await page.locator('.notice-detail button', { hasText: 'Open in New Query' }).click()
-    await expect.poll(editorText).toContain('null_padding = true')
+    await expect.poll(activeTitle).toBe('long.csv (2)')
+    await expect.poll(editorText).toMatch(/read_csv\('[^\n]*', null_padding = true\)\nLIMIT/)
     await page.keyboard.press('F5')
     await succeeded(page)
     await page.locator('.status-bar .status-item', { hasText: /^3 rows$/ }).waitFor()
+  })
+
+  it('keeps all rows of such a file with the statement under its preview, once it is known that some were left out', async () => {
+    await page.locator('.doc-tabs [role="tab"]', { hasText: /^long\.csv$/ }).click()
+    await expect.poll(editorText).toMatch(/-- DuckDB left out its first 3 rows/)
+    // From CREATE to the end of the line, as the script says.
+    await page.locator('.monaco-editor .view-line', { hasText: 'CREATE TABLE long' }).click({ position: { x: 20, y: 5 } })
+    await page.keyboard.press('Home')
+    for (let each = 0; each < '-- '.length; each++) await page.keyboard.press('ArrowRight')
+    await page.keyboard.press('Shift+End')
+    await page.keyboard.press('F5')
+    await page.locator('.message', { hasText: '(3 rows affected)' }).waitFor()
   })
 
   it('writes one query per file when several are dropped, and reports files it cannot open', async () => {

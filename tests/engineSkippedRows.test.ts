@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
-import { paddedStatement, previewStatement } from '../src/shared/files'
+import { previewStatement } from '../src/shared/files'
 import type { SkippedRows } from '../src/shared/protocol'
 import { end, inSession, profiled, quoted, rowsOf } from './helpers/engineSession'
 
@@ -37,7 +37,7 @@ describe('the rows left out at the start of a CSV file', () => {
     // What the preview shows of it.
     expect(rowsOf(await run(previewStatement(path)!))).toHaveLength(1)
     expect(await session.skippedRows(path)).toEqual({ rows: 3, header: false })
-    expect(rowsOf(await run(paddedStatement(path))).map((row) => row[1])).toEqual(['Ann', 'Bob', 'Cy'])
+    expect(rowsOf(await run(previewStatement(path, ['null_padding = true'])!)).map((row) => row[1])).toEqual(['Ann', 'Bob', 'Cy'])
     expect(await skipped('id;name\n1;Ann\n2;Bob\n3;Cy;x\n4;Di;x\n')).toEqual({ rows: 3, header: false })
   })
 

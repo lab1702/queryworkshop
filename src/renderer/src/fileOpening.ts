@@ -1,7 +1,8 @@
 import { fileKind, fileName, isDataFile, oneColumnOnly, previewName, previewScript } from '../../shared/files'
 import { sameName } from '../../shared/names'
 import { recentAttachMode } from './databaseOpening'
-import type { SkippedRows } from '../../shared/protocol'
+import { withoutExcel } from '../../shared/hints'
+import type { FileReading, SkippedRows } from '../../shared/protocol'
 import type { Databases } from './databases'
 import { dialogOpen, dialogsClosed } from './dialogs'
 import type { Page } from './page'
@@ -9,7 +10,7 @@ import { forgetRecent, noteRecent, recentKind, recentReadOnly } from './recent'
 import type { QueryRuns, ShownResult } from './runs'
 import type { ScriptFiles } from './scriptFiles'
 import type { Notice } from './state/model'
-import { STORAGE_FULL, combinedNotice, misreadNotice, noticesInTurns, unknownFilesNotice } from './state/notices'
+import { STORAGE_FULL, combinedNotice, mendedPreview, misreadNotice, noticesInTurns, unknownFilesNotice } from './state/notices'
 import type { Misread } from './state/notices'
 import { tabOnFile } from './state/storage'
 import { inTurns } from './turns'
@@ -24,6 +25,12 @@ export function fileOpening(
   scripts: Pick<ScriptFiles, 'open'>
 ) {
   const { state, dispatch, api, engine, switches } = page
+
+  /** The words that cannot stand as the name of a table without quotes, or null while they are not known. */
+  const reservedWords = (): ReadonlySet<string> | null => {
+    const words = state().vocabulary.keywords
+    return words.length === 0 ? null : new Set(words.filter((word) => word.reserved).map((word) => word.name))
+  }
 
   /** How many openings are not over yet, and the misread files of each since the first of them, in the order asked for. */
   let reading = 0
@@ -41,21 +48,70 @@ export function fileOpening(
       if (--reading > 0) return
       const all = misread.flat()
       misread = []
-      if (all.length > 0) dispatch({ type: 'notice', notice: misreadNotice(all), yields: true })
+      if (all.length > 0) dispatch({ type: 'notice', notice: misreadNotice(all, reservedWords()), joins: true })
     }
   }
 
+  /** How a file can be read that is not as it is, or null when that is not known: see `fileReading` of the engine. */
+  const readingOf = (path: string, padded: boolean): Promise<FileReading | null> =>
+    engine.request<FileReading | null>({ type: 'fileReading', path, padded }).catch(() => null)
+
   /** What is wrong with the preview of a file that DuckDB read without an error, or null. */
   const misreadAs = async (path: string, preview: ShownResult | undefined): Promise<Misread | null> => {
-    if (fileKind(path) !== 'csv' || !preview) return null
+    const kind = fileKind(path)
+    if ((kind !== 'csv' && kind !== 'json') || !preview) return null
     const { columns, rows } = preview
-    if (oneColumnOnly(columns, rows)) return { path, skipped: 0 }
+    // The column that DuckDB makes up for a file without anything in it. Another can be called that, and have no rows.
+    if (rows.length === 0 && columns.length === 1 && columns[0] === (kind === 'csv' ? 'column0' : 'json')) {
+      return (await engine.request<boolean>({ type: 'isBlank', path }).catch(() => false)) ? { path, how: 'blank' } : null
+    }
+    if (kind !== 'csv') return null
+    if (oneColumnOnly(columns, rows)) return { path, how: 'unsplit', reading: await readingOf(path, true) }
     // One column has no separators, by which rows are told from a title.
     if (columns.length < 2) return null
     // The preview is there whether or not this can be told.
     const left = await engine.request<SkippedRows>({ type: 'skippedRows', path }).catch(() => null)
     // With names above the rows, a few left out are taken for a title of several cells, as of a report.
-    return left && left.rows > 0 && (!left.header || left.rows > rows.length) ? { path, skipped: left.rows } : null
+    if (!left || left.rows === 0 || (left.header && left.rows <= rows.length)) return null
+    return { path, how: 'cut', skipped: left.rows, reading: await readingOf(path, true) }
+  }
+
+  /**
+   * What is wrong with the previews of files whose run ended with the error `why`: those before the one it is of are as
+   * after a run without one, and those behind it were not come to.
+   */
+  const failedAs = async (paths: string[], results: ShownResult[], why: string): Promise<(Misread | null)[]> => {
+    // The last result can be all of its file's, or what there was of the one with the error.
+    const last = Math.max(0, results.length - 1)
+    for (let at = last; at <= results.length && at < paths.length; at++) {
+      const path = paths[at]
+      const kind = fileKind(path)
+      const missing = kind === 'excel' && withoutExcel(why)
+      const reading = !missing && (kind === 'csv' || kind === 'excel') ? await readingOf(path, false) : null
+      if (!missing && !reading) continue
+      const before = await Promise.all(paths.slice(0, at).map((each, index) => misreadAs(each, results[index])))
+      // Without the extension the next workbook fails too, and trying again is for the window that is there.
+      const behind = missing ? [] : paths.slice(at + 1).map((each): Misread => ({ path: each, how: 'waiting' }))
+      return [...before, { path, how: missing ? 'noExcel' : 'failed', reading }, ...behind]
+    }
+    return Promise.all(paths.slice(0, results.length).map((each, index) => misreadAs(each, results[index])))
+  }
+
+  /**
+   * Has the statements of a preview that keep its files as tables keep all of their rows, where DuckDB leaves some out or
+   * does not split them. Only in a window that still has the text it was given, `sql`.
+   */
+  const mend = (tabId: string, sql: string, paths: string[], found: Misread[], reserved: ReadonlySet<string> | null): void => {
+    const options = new Map(
+      found.flatMap((file) => {
+        const mended = mendedPreview(file)
+        return mended ? [[file.path, mended] as const] : []
+      })
+    )
+    const editor = page.editor()
+    if (options.size === 0 || !state().tabs.some(({ id }) => id === tabId) || editor?.snapshot(tabId).text !== sql) return
+    // What is selected is let go where it changes: it could be the statement that would lose the rows.
+    editor.replaceText(tabId, previewScript(paths, reserved, options), true)
   }
 
   /**
@@ -64,8 +120,7 @@ export function fileOpening(
    * `read` is what `startReading` gave for it.
    */
   const preview = async (paths: string[], attached?: string, read = startReading()): Promise<boolean> => {
-    const words = state().vocabulary.keywords
-    const reserved = words.length === 0 ? null : new Set(words.filter((word) => word.reserved).map((word) => word.name))
+    const reserved = reservedWords()
     const sql = previewScript(paths, reserved)
     if (sql === '') {
       read()
@@ -84,9 +139,14 @@ export function fileOpening(
     const shown = paths.filter(isDataFile)
     for (const path of shown) noteRecent(path, 'data')
     // A run that failed says what is wrong with the file itself. The results are in the order of the files.
-    const ended = (status: string, _tabId: string, results: ShownResult[]): void => {
-      if (status !== 'ok') return read()
-      void Promise.all(shown.map((path, index) => misreadAs(path, results[index]))).then((found) => read(found.filter((each) => each !== null)))
+    const ended = (status: string, tabId: string, results: ShownResult[], why?: string): void => {
+      if (status !== 'ok' && (status !== 'error' || why === undefined)) return read()
+      const told = status === 'ok' ? Promise.all(shown.map((path, index) => misreadAs(path, results[index]))) : failedAs(shown, results, why!)
+      void told.then((all) => {
+        const found = all.filter((each) => each !== null)
+        mend(tabId, sql, paths, found, reserved)
+        read(found)
+      })
     }
     return openQueryWindow(sql, database, true, ended, previewName(paths))
   }
@@ -184,11 +244,14 @@ export function fileOpening(
     })
   }
 
-  /** Puts the query that a notice offers in a new query window, where it waits to be read, as New Query would open one. */
-  const openOffered = (sql: string): void => {
+  /**
+   * Puts the query that a notice offers in a new query window, where it waits to be read, as New Query would open one.
+   * One that shows data files is named after them, as their preview is.
+   */
+  const openOffered = (sql: string, files?: string[]): void => {
     const { tabs, activeId } = state()
     const database = switches.chosen(activeId) ?? tabs.find(({ id }) => id === activeId)?.database
-    if (!openQueryWindow(`${sql}\n`, database, false)) dispatch({ type: 'notice', notice: STORAGE_FULL })
+    if (!openQueryWindow(`${sql}\n`, database, false, undefined, files && previewName(files))) dispatch({ type: 'notice', notice: STORAGE_FULL })
   }
 
   return { openFiles, openRecent, openOffered }

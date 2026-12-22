@@ -232,6 +232,12 @@ async function handle(request: EngineRequest): Promise<void> {
     case 'skippedRows':
       await reply(request.requestId, () => session.skippedRows(request.path))
       break
+    case 'fileReading':
+      await reply(request.requestId, () => session.fileReading(request))
+      break
+    case 'isBlank':
+      await reply(request.requestId, () => session.isBlank(request.path))
+      break
     case 'refreshCatalog':
       await reply(request.requestId, () => sendCatalog(session, true, true))
       break

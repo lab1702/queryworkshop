@@ -1,7 +1,7 @@
 /** The dialogs the page asks for, and the script files it has read and written. */
 import { basename, parse } from 'node:path'
 import type { Dialog } from 'electron'
-import { OPENABLE_EXTENSIONS, databaseFileName, isDataFile } from '../shared/files'
+import { DATA_EXTENSIONS, OPENABLE_EXTENSIONS, databaseFileName, isDataFile } from '../shared/files'
 import { quotedName, sameName } from '../shared/names'
 import type { CloseAnswer, FileStamp, TextFile, WriteOutcome } from '../shared/protocol'
 import { notAllowed } from './fromPage'
@@ -26,6 +26,8 @@ const DATABASE_FILTERS = [
   { name: 'DuckDB Database', extensions: ['duckdb', 'db', 'ddb'] },
   { name: 'All Files', extensions: ['*'] }
 ]
+/** For opening one, where a data file is shown as Open shows it. */
+const OPEN_DATABASE_FILTERS = [DATABASE_FILTERS[0], { name: 'Data Files', extensions: [...DATA_EXTENSIONS] }, DATABASE_FILTERS[1]]
 const SQL_FILTER = { name: 'SQL Files', extensions: ['sql'] }
 
 /** Save, Don't Save or Cancel, asked before a query window with changes closes. */
@@ -63,7 +65,7 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
     const result = await dialog.showOpenDialog(window, {
       title: 'Open Database',
       properties: ['openFile'],
-      filters: DATABASE_FILTERS
+      filters: OPEN_DATABASE_FILTERS
     })
     if (result.canceled || result.filePaths.length === 0) return null
     const [path] = result.filePaths
