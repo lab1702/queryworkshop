@@ -118,6 +118,16 @@ describe('the tables of other databases in memory', () => {
     expect(await lostFrom()).toEqual({ memory: 1, scratch: 1 })
   })
 
+  it('are not kept once a database with a quote in its name was changed, or one was given another name', async () => {
+    await run(`attach ':memory:' as "a""b"; create table "a""b".t(i int); attach ':memory:' as scratch; create table scratch.t(i int)`)
+    await session.attach({ path: join(dir, 'kept.duckdb'), readOnly: false, create: true })
+    await session.attach({ path: join(dir, 'kept2.duckdb'), readOnly: false, create: true })
+    await run('COPY FROM DATABASE "a""b" TO "kept"; COPY FROM DATABASE scratch TO "kept2"')
+    expect(await lostFrom()).toEqual({})
+    await run('insert into "a""b".t values (1); alter database scratch set alias to other; insert into other.t values (1)')
+    expect(await lostFrom()).toEqual({ 'a"b': 1, other: 1 })
+  })
+
   it('are not kept by a copy that a change made in the run that attached it was committed after', async () => {
     await session.attach({ path: join(dir, 'kept.duckdb'), readOnly: false, create: true })
     await run("attach ':memory:' as scratch; create table scratch.b(i int); begin; insert into scratch.b values (1)", 'open')

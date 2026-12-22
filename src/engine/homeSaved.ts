@@ -1,8 +1,8 @@
 /**
  * Whether what is in a database in memory, which goes with the app, has been copied to a database file since it
- * last changed: the session's own, and any that a script attached as ':memory:'. DuckDB does not say when a database changed, so it is told from the
- * statements that ran: one that may have changed it counts as one that did, as being asked about what is saved
- * already costs less than losing what is not.
+ * last changed: the session's own, and any that a script attached as ':memory:'. DuckDB does not say when a database
+ * changed, so it is told from the statements that ran: one that may have changed it counts as one that did, as being
+ * asked about what is saved already costs less than losing what is not.
  */
 import { StatementType } from '@duckdb/node-api'
 import type { DuckDBConnection } from '@duckdb/node-api'
@@ -42,7 +42,9 @@ export function mayChangeHome({ type, text, database }: RanStatement, home: stri
   if (droppable(type, text) && (type === StatementType.SELECT || QUERY_WORDS.has(firstWord(text ?? '')))) return false
   // What it prepares was written in another statement, which may have named any database.
   if (type === StatementType.EXECUTE || text === undefined) return true
-  return sameName(database, home) || text.toLowerCase().includes(home.toLowerCase())
+  if (sameName(database, home)) return true
+  // A quote in a name is written twice in SQL.
+  return [home, home.replaceAll('"', '""')].some((name) => text.toLowerCase().includes(name.toLowerCase()))
 }
 
 /** The database that a statement copies all of, and the one it copies it to; undefined for any other statement. */
