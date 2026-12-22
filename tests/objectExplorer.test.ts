@@ -424,6 +424,21 @@ describe('the current row of Object Explorer', () => {
     expect(current()).toEqual(['main.pets'])
   })
 
+  it('is the one before it where the last one, left out in its turn, is not there without the filter either', () => {
+    draw()
+    act(() => row('main.pets').focus())
+    act(() => box().focus())
+    // A column that is found is shown under its table, which is closed again without the filter.
+    filter('full')
+    act(() => row('full name').focus())
+    act(() => box().focus())
+    filter('fullest')
+    expect(current()).toEqual([])
+    click(host.querySelector('[aria-label="Clear Filter"]')!)
+    expect(labels()).not.toContain('full name')
+    expect(current()).toEqual(['main.pets'])
+  })
+
   it('is not lost to a press on the title or the scrollbar, which leaves a keyboard in here where it was', () => {
     draw()
     const editor = document.body.appendChild(document.createElement('input'))

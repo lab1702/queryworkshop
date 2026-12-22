@@ -455,8 +455,12 @@ export function ObjectExplorer(props: Props) {
   const treeRef = useRef<HTMLDivElement>(null)
   const treeId = useId()
   const filterRef = useRef<HTMLInputElement>(null)
-  /** The row Tab stopped at last that the text in the box has left out, or may yet leave out, to go back to. */
-  const beforeFilter = useRef<string | null>(null)
+  /**
+   * The rows to go back to once the box is cleared, the last one gone to at the end: the one Tab stopped at before
+   * anything was typed, and those gone to since that what was typed next left out. The last may not be there without
+   * the filter, as a column of a table that is closed then.
+   */
+  const beforeFilter = useRef<string[]>([])
   /** Set while the keyboard is on its way from the box to the tree: to the first thing `found`, or to the row `id`. */
   const goingToTree = useRef<{ found: boolean; id: string | null } | null>(null)
   // The tree is kept from one render to the next, so its menus read the actions, and its names
@@ -924,12 +928,13 @@ export function ObjectExplorer(props: Props) {
     const row = (id: string | null): HTMLElement | undefined => rows.find((each) => each.dataset.id === id)
     if (drawnFor !== '') {
       // The stop leaves a row that is not among those found, right after this.
-      if (tabStop.current() !== null && !row(tabStop.current())) beforeFilter.current = tabStop.current()
+      const stop = tabStop.current()
+      if (stop !== null && !row(stop)) beforeFilter.current.push(stop)
       return
     }
-    const before = row(tabStop.current()) ? undefined : row(beforeFilter.current)
-    if (before) tabStop.move(beforeFilter.current)
-    ;(before ?? row(tabStop.current()) ?? rows[0])?.scrollIntoView({ block: 'nearest' })
+    const before = row(tabStop.current()) ? undefined : beforeFilter.current.findLast((id) => row(id))
+    if (before !== undefined) tabStop.move(before)
+    ;(row(tabStop.current()) ?? rows[0])?.scrollIntoView({ block: 'nearest' })
   }, [drawnFor, tabStop])
   useLayoutEffect(() => {
     const rows = Array.from(treeRef.current?.querySelectorAll<HTMLElement>('.tree-row') ?? [])
@@ -974,7 +979,7 @@ export function ObjectExplorer(props: Props) {
     if (event.nativeEvent.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
     if (event.key === 'Escape') {
       setText('')
-      leaveFilter({ found: false, id: beforeFilter.current }, '')
+      leaveFilter({ found: false, id: beforeFilter.current.at(-1) ?? null }, '')
     } else if (event.key === 'ArrowDown') leaveFilter({ found: text.trim() !== '', id: null }, text)
     else return
     event.preventDefault()
@@ -1050,7 +1055,10 @@ export function ObjectExplorer(props: Props) {
           spellCheck={false}
           onChange={(event) => {
             // Not while the tree still shows what was found for a text just cleared: the row is yet to be gone back to.
-            if (text === '' && !filtering) beforeFilter.current = tabStop.current()
+            if (text === '' && !filtering) {
+              const stop = tabStop.current()
+              beforeFilter.current = stop === null ? [] : [stop]
+            }
             goingToTree.current = null
             setText(event.target.value)
           }}
