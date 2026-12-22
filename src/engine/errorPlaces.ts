@@ -66,13 +66,16 @@ const NO_WIDTH = /^(?!\u00AD)[\p{Cc}\p{Cf}\p{Mn}\p{Me}]/u
 /** The characters as they are seen, a letter with its marks or an emoji of several as one, which is how DuckDB counts. */
 const SEEN = new Intl.Segmenter('en', { granularity: 'grapheme' })
 
+/** How many columns DuckDB counts one of those as. */
+const widthOf = (segment: string): number => (NO_WIDTH.test(segment) ? 0 : WIDE.test(segment) ? 2 : 1)
+
 /** The character of `text` that is `width` columns from its start, as an index into it. */
 function indexAtWidth(text: string, width: number): number {
   let index = 0
   for (const { segment } of SEEN.segment(text)) {
-    const none = NO_WIDTH.test(segment)
-    if (width <= 0 && !none) break
-    width -= none ? 0 : WIDE.test(segment) ? 2 : 1
+    const wide = widthOf(segment)
+    if (width <= 0 && wide > 0) break
+    width -= wide
     index += segment.length
   }
   return index
@@ -125,6 +128,27 @@ function lineStart(text: string, line: number): number {
   return start
 }
 
+/** How much of a long line is shown on either side of what is marked in it. */
+const SHOWN_AROUND = 60
+
+/**
+ * `length` characters of a batch from its character `at` on, all in one line, as DuckDB shows the place of an error: to
+ * be put behind what is said of them, with the place they have in the script.
+ */
+export function markedPlace({ sql, startLine }: Batch, at: number, length: number, pieces: PieceLine[] | undefined): { shown: string; place: ScriptPlace } {
+  const before = sql.slice(0, at).split(/\r\n|\r|\n/)
+  const column = before.at(-1)!.length
+  const line = before.at(-1)! + sql.slice(at).split(/[\r\n]/, 1)[0]
+  const place = scriptPlace({ line: startLine + before.length - 1, column: column + 1 }, pieces)
+  const from = Math.max(0, column - SHOWN_AROUND)
+  const to = column + length + SHOWN_AROUND
+  const start = (from > 0 ? '...' : '') + line.slice(from, column).replaceAll('\t', ' ')
+  const name = `LINE ${place.line}: `
+  const width = [...SEEN.segment(start)].reduce((sum, { segment }) => sum + widthOf(segment), name.length)
+  const shown = `\n\n${name}${start}${line.slice(column, to)}${to < line.length ? '...' : ''}\n${' '.repeat(width)}${'^'.repeat(length)}`
+  return { shown, place }
+}
+
 /** What is put in front of an error that names no line, and the place in the script it then has. */
 export interface Whereabouts {
   text: string
@@ -173,12 +197,12 @@ export async function errorInScript(
   const missing = Number(found?.[1]) === before.length ? before.at(-1)!.length : 0
   const line = found && sql.split(/\r\n|\r|\n/)[Number(found[1]) - 1]?.slice(missing)
   // A line the batch does not have is one of a text of DuckDB's own: see `placed`.
-  if (!found || !line || !lineShown(line).includes(lineShown(found[2]))) return { ...where, text: where.text + withHint(text, hintOfText(text)) }
+  if (!found || !line || !lineShown(line).includes(lineShown(found[2]))) return { ...where, text: where.text + withHint(text, hintOfText(text, statement?.text ?? sql)) }
   const [, number, shown, mark] = found
   const column = missing + (indexInLine(line, shown, indexAtWidth(shown, mark.indexOf('^') - `LINE ${number}: `.length)) ?? 0)
   const place = scriptPlace({ line: startLine + Number(number) - 1, column: column + 1 }, pieces)
   const at = lineStart(sql, Number(number)) + column
   const { text: read, start } = statement && at >= statement.start && at <= statement.stop ? statement : { text: sql, start: 0 }
-  const hint = hintOfText(text) ?? sqlServerHint(text, read, at - start) ?? (connection ? await semicolonHint(connection, text, read, at - start) : null)
+  const hint = hintOfText(text, read) ?? sqlServerHint(text, read, at - start) ?? (connection ? await semicolonHint(connection, text, read, at - start) : null)
   return { text: withHint(text.replace(ERROR_PLACE, () => placeText(place.line, number, shown, mark)), hint), place }
 }

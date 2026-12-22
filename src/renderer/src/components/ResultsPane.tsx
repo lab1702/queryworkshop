@@ -180,7 +180,7 @@ const Message = memo(function Message({ message, counted, onPlace }: { message: 
 
 /** Whether a message is the count of a statement in a script of several. That names no line, and any other text with a place does. */
 const isCountWithPlace = ({ severity, text, place }: LogMessage): boolean =>
-  severity === 'info' && place !== undefined && !text.includes(`line ${place.line}`)
+  severity === 'info' && place !== undefined && !text.toLowerCase().includes(`line ${place.line}`)
 
 /** Goes from the line of one count to that of the next or the one before, if there is one. */
 function toNextCount(event: ReactKeyboardEvent<HTMLElement>): void {

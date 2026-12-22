@@ -48,7 +48,7 @@ import {
   unrepeatable
 } from './databases'
 import type { AttachedDatabase, DatabaseIdentity } from './databases'
-import { errorInScript, whereabouts } from './errorPlaces'
+import { errorInScript, markedPlace, whereabouts } from './errorPlaces'
 import { errorText, inTransactions, isConflict, logFailure, mayBeOwn, movedMeanwhile, notAttached, replacedMeanwhile, untouched } from './errors'
 import { estimatePlans } from './estimates'
 import { formatScript } from './formatting'
@@ -59,6 +59,7 @@ import { countProgress, watchProgress } from './progress'
 import { RECAST_TYPES, WIDE_INTEGER_TYPES, parquetType, retypedColumns } from './parquetTypes'
 import type { RetypedColumn } from './parquetTypes'
 import { ConnectionProfiling } from './profiling'
+import { ranHints, writtenTo } from './ranHints'
 import { RESULT_SETTINGS, refuseChangedDatabase, refuseChangedSetting } from './resultSource'
 import type { SettingValue } from './resultSource'
 import { readRest, sendResult } from './results'
@@ -86,6 +87,7 @@ import { TemporaryTables, mayChangeTemporaryTables } from './temporaryTables'
 import { literal } from './text'
 import { NOTHING_SHOWN, heldByLock } from './touched'
 import type { RunTrace } from './touched'
+import { mistakenChange, refusal } from './variableHints'
 import { readVocabulary } from './vocabulary'
 import { ZonedCells, hasInstant } from './zonedCells'
 
@@ -154,8 +156,29 @@ function schemaBesidesMain(schema: string | undefined): { schema?: string } {
   return schema === undefined || sameName(schema, 'main') ? {} : { schema }
 }
 
+/** What is wrong with a batch none of which is run: said with its place in the script, and not as an error of DuckDB's. */
+class RefusedBatch extends Error {
+  constructor(
+    message: string,
+    readonly place: ScriptPlace
+  ) {
+    super(message)
+  }
+}
+
 /** How long putting a saved file in place may go without any of it getting there before it is taken to be stuck. */
 const PLACING_STALL_MS = 30_000
+
+/** Throws where a batch has a change in it that is not run: see `mistakenChange`. Asked before any of the batch is. */
+function refuseMistakenChange(batch: Batch, pieces: PieceLine[] | undefined): void {
+  if (!batch.sql.includes('@')) return
+  for (const { text, start } of statementPieces(batch.sql)) {
+    const found = mistakenChange(text)
+    if (found === null) continue
+    const { shown, place } = markedPlace(batch, start + found.at, found.name.length + 1, pieces)
+    throw new RefusedBatch(refusal(found) + shown, place)
+  }
+}
 
 /**
  * One DuckDB instance: its home database (in memory, unless a file was given)
@@ -302,7 +325,10 @@ export class EngineSession {
         const current: Batch = script?.batch ?? { sql: '', startLine: 1 }
         const { piece, alone = true } = script?.at ?? {}
         const where = whereabouts(current, piece, request.pieces, { alone, onlyBatch: batches.length === 1 })
-        const said = await errorInScript(error, current, request.pieces, where, { statement: piece, connection: run.connection })
+        const said =
+          error instanceof RefusedBatch
+            ? { text: error.message, place: error.place }
+            : await errorInScript(error, current, request.pieces, where, { statement: piece, connection: run.connection })
         const conflict = run.connection && isConflict(failure) ? await this.conflictOf(tabId, run.connection, failure, script?.under) : null
         emit({ ...scope, type: 'message', severity: 'error', ...said, ...(conflict ? { conflict } : {}) })
         const left = script && leftUndone(script, batches)
@@ -435,6 +461,7 @@ export class EngineSession {
         return
       }
       const statements = await BatchStatements.read(connection, batch, run)
+      refuseMistakenChange(batch, script.request.pieces)
       const only = batches.length === 1 && statements.count === 1
       for (let index = 0; index < statements.count; index++) {
         script.under = statements.textOf(index) ?? batch.sql
@@ -562,6 +589,7 @@ export class EngineSession {
             `and ${kept}: the cancel undid none of it. The grid has only the rows that had arrived.`
         )
       }
+      if (!run.cancelled) await this.sayMore(script, statements, index, type)
       await plans.finish(type, outcome === 'cutOff')
       // USE is a SET to DuckDB. Recorded at once: if the script goes on to fail inside a
       // transaction, the connection cannot say where it is, and the window would show
@@ -574,6 +602,18 @@ export class EngineSession {
       throw asStatementError(statements.placed(index, error), type)
     } finally {
       prepared.destroySync()
+    }
+  }
+
+  /** Says what a statement that has run did that does not show, or may not be what was meant: see `ranHints`. */
+  private async sayMore({ connection, batch, request, info }: ScriptRun, statements: BatchStatements, index: number, type: StatementType): Promise<void> {
+    const piece = statements.pieceOf(index)
+    if (piece === undefined) return
+    const path = writtenTo(type, piece.text)
+    if (path !== null) info(`Written to ${path}`)
+    for (const { text, at, length } of await ranHints(connection, type, piece.text)) {
+      const { shown, place } = markedPlace(batch, piece.start + at, length, request.pieces)
+      info(text + shown, place)
     }
   }
 
