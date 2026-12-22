@@ -140,6 +140,7 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   scrolled it yourself. The last line is the time the run took. The status bar has that time too: it
   counts in seconds while a query runs, and then says `28 ms`, `1.96 s` or, from a minute on,
   `00:01:05`
+- Running, or asking for a plan, closes the list of suggestions
 - Under an error that a habit from SQL Server makes, such as `TOP 10`, `[name]` or `GETDATE()`, a line
   that starts with "Hint:" says how DuckDB has it. The hint is Query Workshop's, the rest DuckDB's
 - Query tabs, each with its own connection (temporary tables stay per tab). Long queries in several
@@ -148,8 +149,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   running. The status bar says "Open transaction" for as long as the window has one, or where it is
   narrow shows the ring the tab has (its tooltip says what it is). When an error or a cancel has made
   DuckDB abort the transaction, it says "Failed transaction" instead, in red, and Messages says so
-  too: the changes made in it are lost, and nothing but `ROLLBACK` runs until it is ended. When there are more tabs than fit,
-  the row scrolls, and the arrow at its end lists all of them
+  too: the changes made in it are lost, and nothing but `ROLLBACK` runs until it is ended. When
+  there are more tabs than fit, the row scrolls, and the arrow at its end lists all of them
 - If the database engine stops, Messages says how it ended, and so does the log (Help > Open Log
   Folder). When it stops, the query window you are in, those that were running and those that had a
   transaction open say so in Messages, and that the open transaction was rolled back, or, in one
@@ -157,7 +158,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 
 ## Coming from SQL Server
 
-Most of what you write for SQL Server runs as it is. These are the differences met first:
+Plain queries, with their joins, groups and `WITH`, are written as for SQL Server. These are the
+differences met first:
 
 | In SQL Server | In DuckDB |
 |---|---|
@@ -248,9 +250,9 @@ Most of what you write for SQL Server runs as it is. These are the differences m
 - Graphical query plans, as in SSMS: Ctrl+L draws the estimated plan without executing the
   statements. It plans nothing while the query window has a transaction open, because a statement
   that cannot be planned would make DuckDB abort the transaction and lose its changes; commit it or
-  roll it back first. The status bar then says so, and the results stay. With Include Actual Execution Plan on (Ctrl+M), each query you execute also
-  shows its plan with the rows and time of every operator. "Slowest" above such a plan goes to the
-  operator that took the most time. A large plan zooms with the buttons beside that, or with Ctrl
+  roll it back first. The status bar then says so, and the results stay. With Include Actual
+  Execution Plan on (Ctrl+M), each query you execute also shows its plan with the rows and
+  time of every operator. "Slowest" above such a plan goes to the operator that took the most time. A large plan zooms with the buttons beside that, or with Ctrl
   and the mouse wheel (Cmd or Ctrl on macOS), Fit shows all of it, and dragging its background moves
   it.
 - To plan a script, DuckDB still opens the files and contacts the addresses the script names, so an
