@@ -58,23 +58,31 @@ export function watchSelections(told: () => void): () => void {
   return () => selectionWatchers.delete(told)
 }
 
-let usedGrid = ''
+/**
+ * The place in its run of the result whose grid was used last, by query window: the one File > Save Results As saves.
+ * By the place, so that a script that is run again goes on with the same of its results.
+ */
+const usedGrids = new Map<string, number>()
 const gridWatchers = new Set<() => void>()
 
-/** The result whose grid was used last, which is the one File > Save Results As saves. */
-export const activeGrid = {
-  get key(): string {
-    return usedGrid
-  },
-  set key(key: string) {
-    if (key === usedGrid) return
-    usedGrid = key
-    for (const told of gridWatchers) told()
-  }
+/** The result of a query window whose grid was used last, if the last run brought one to its place. */
+export function usedResult(tab: Pick<QueryTab, 'id' | 'results'>): QueryTab['results'][number] | undefined {
+  const place = usedGrids.get(tab.id)
+  return tab.results.find(({ resultId }) => resultId === place)
+}
+
+/** Whether a grid of a query window has been used, also when the run going on has yet to bring a result to its place. */
+export const hasUsedGrid = (tabId: string): boolean => usedGrids.has(tabId)
+
+/** Keeps which grid of a query window is used, and tells those who watch that. */
+export function keepUsedGrid(tabId: string, resultId: number): void {
+  if (usedGrids.get(tabId) === resultId) return
+  usedGrids.set(tabId, resultId)
+  for (const told of gridWatchers) told()
 }
 
 /** Calls `told` whenever another grid is used, until what is given back is called. */
-export function watchActiveGrid(told: () => void): () => void {
+export function watchUsedGrids(told: () => void): () => void {
   gridWatchers.add(told)
   return () => gridWatchers.delete(told)
 }
@@ -107,9 +115,10 @@ function keepWidths(tab: QueryTab): void {
   }
 }
 
-/** Forgets the widths kept for a query window that is closing. */
+/** Forgets the widths, and which grid was used, of a query window that is closing. */
 export function forgetWidths(tabId: string): void {
   handWidths.delete(tabId)
+  usedGrids.delete(tabId)
 }
 
 /**

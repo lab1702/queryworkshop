@@ -13,7 +13,7 @@ import { FIND_EVENT, GO_TO_CELL_EVENT, SELECT_ALL_EVENT, asksForMenu, keyHint, l
 import { mergedSpans, toggledLine } from '../lineSpans'
 import type { LineSpan } from '../lineSpans'
 import { isMac } from '../platform'
-import { activeGrid, gridViews, keepSelection } from '../state/rows'
+import { gridViews, keepSelection } from '../state/rows'
 import type { GridCell, GridSelection, GridView } from '../state/rows'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem, MenuState } from './ContextMenu'
@@ -1071,7 +1071,6 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
         aria-rowcount={rowCount + 1}
         aria-colcount={columns.length + 1}
         aria-activedescendant={focusShown ? focusId : undefined}
-        onFocus={() => (activeGrid.key = viewKey)}
         onKeyDown={onKeyDown}
         onCopy={onCopy}
         onContextMenu={onContextMenu}

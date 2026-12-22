@@ -349,7 +349,9 @@ differences met first:
   Ctrl+A there selects the value and nothing else
 - When a script gives several results, the status bar has the row count of the one whose grid you used
   last beside that of all of them: `Result 2: 7 rows, 260 in all`. Where it is narrow it shows only
-  the count of all, and its tooltip has both
+  the count of all, and its tooltip has both. Run the script again and the result in the same place
+  is the one in use, with the keyboard in its grid if it was there before; each query window keeps
+  its own
 - Results are capped at 200,000 rows per result set for now; a line under the grid, the row count in
   the status bar (a + after the number, which is all the bar shows where it is narrowest) and the
   Messages tab say so when a result is cut off. The rest of a query is then
@@ -371,16 +373,16 @@ differences met first:
 - Save Results As (right-click a grid, or the File menu) writes the grid to CSV, tab-separated text
   or JSON, going by the file name you give: `.json` is one array of objects, `.jsonl` or `.ndjson`
   one object per line, `.tsv`, `.tab` or `.txt` tab-separated, and any other name CSV.
-- Of several results the one whose grid you used last is saved, or the first. The title of the dialog
-  says which, as in "Save Results As - result 2 of 3" (on macOS, a line in the dialog), and so does
+- Of several results the one whose grid you used last in the query window is saved, or the first. The
+  title of the dialog says which, as in "Save Results As - result 2 of 3" (on macOS, a line in the dialog), and so does
   the status bar once it is saved
 - The dialog suggests the name of the query window, as `monthly.csv` for `monthly.sql`, and the
   number of the result where there are several, as `monthly (result 2).csv`. For a window without a
   name of its own, such as `SQLQuery1.sql`, it is `results.csv`
 - A CSV file, and one of tab-separated text, starts with the mark that tells Excel it is UTF-8,
   except where the name of its first column has to be in quotes, as `round(x, 2)` has in a CSV file,
-  since DuckDB would then read the columns wrong. A name or value with a `#` in it is put in quotes, as DuckDB does, so that it is not read as a
-  comment.
+  since DuckDB would then read the columns wrong. A name or value with a `#` in it is put in quotes,
+  as DuckDB does, so that it is not read as a comment.
 - In JSON, a FLOAT or DOUBLE that is infinite or not a number is written as `Infinity`, `-Infinity`
   or `NaN` without quotes, as DuckDB writes it, so DuckDB reads the column back as numbers; so is
   one inside a JSON value, however DuckDB had it spelled (`nan`, `inf`, `-NaN` and the like). Strict

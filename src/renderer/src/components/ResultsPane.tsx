@@ -6,7 +6,7 @@ import type { ScriptPlace } from '../../../shared/protocol'
 import { resultText } from '../../../shared/results'
 import type { LogMessage, QueryTab, ResultPane, ResultSet } from '../state/model'
 import type { GridCell } from '../state/rows'
-import { activeGrid, gridViews, rowStore } from '../state/rows'
+import { gridViews, hasUsedGrid, rowStore, keepUsedGrid, usedResult } from '../state/rows'
 import { aroundLine } from '../places'
 import { findTextOf, keepFindText } from '../findTexts'
 import { FindBar, goesToMatch } from './FindBar'
@@ -57,8 +57,9 @@ export function tabTarget(count: number, index: number, key: string): number {
 export type FocusPlace = 'pane' | 'none' | 'elsewhere'
 
 /**
- * Where to put focus after the pane has changed: in the first grid, on the tab that is
- * showing, or nowhere (null) to leave it be.
+ * Where to put focus after the pane has changed: in the grid it belongs in, on the tab that is
+ * showing, or nowhere (null) to leave it be. `hasGrid` says whether that grid is there: the one in
+ * the place of the grid used last, which a script may bring only after others, or else the first.
  *
  * A run empties the results, and the grid that had focus goes with them: focus then falls to
  * the page, where the arrows and Ctrl+C do nothing. `lost` says that this has just happened;
@@ -360,7 +361,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
     const element = target as Element | null
     if (element?.closest('.find-bar')) return finding?.key
     if (element?.closest('.pane-tabs')) {
-      return pane === 'results' ? (tab.results.find(({ key }) => key === activeGrid.key) ?? tab.results[0])?.key : undefined
+      return pane === 'results' ? (usedResult(tab) ?? tab.results[0])?.key : undefined
     }
     return element?.closest('.grid')?.closest<HTMLElement>('.result-slot')?.dataset.result
   }
@@ -418,7 +419,10 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
     const now: FocusPlace = root.contains(active) ? 'pane' : !active || active === document.body ? 'none' : 'elsewhere'
     // Only focus that is still on the tab it was put on is waiting: one the user moved is theirs.
     const waiting = holding.current !== null && (now === 'none' || active === holding.current)
-    const grid = root.querySelector<HTMLElement>('[role="grid"]')
+    // The one in the place of the grid used last. A run that is over without a result there leaves the first.
+    const used = usedResult(tab)
+    const waits = !used && hasUsedGrid(tab.id) && tab.status === 'running'
+    const grid = used ? gridOf(used.key) : waits ? null : root.querySelector<HTMLElement>('[role="grid"]')
     const target = regainedFocus(hadFocus.current && now === 'none', waiting, now, grid !== null)
     holding.current = null
     if (target === 'grid') grid?.focus()
@@ -480,6 +484,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
               className={'result-slot' + (result === found ? ' is-searched' : '')}
               key={result.key}
               data-result={result.key}
+              onFocus={() => keepUsedGrid(tab.id, result.resultId)}
               style={single ? undefined : { height: heights[index] }}
             >
               <Grid
