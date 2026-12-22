@@ -165,7 +165,7 @@ export function App() {
   useEffect(() => forgetStraySql(stateRef.current.tabs.map((tab) => tab.id)), [])
 
   const tabsSignature = state.tabs
-    .map((tab) => `${tab.id}\n${tab.title}\n${tab.database}\n${tab.databaseFile}\n${tab.file?.path}\n${tab.file?.encoding}\n${tab.file?.stamp?.mtimeMs}\n${tab.file?.stamp?.size}\n${tab.file?.cr}\n${tab.file?.incomplete}\n${tab.file?.unfinished}\n${tab.file?.gone}\n${tab.dirty}`)
+    .map((tab) => `${tab.id}\n${tab.title}\n${tab.database}\n${tab.databaseFile}\n${tab.file?.path}\n${tab.file?.encoding}\n${tab.file?.stamp?.mtimeMs}\n${tab.file?.stamp?.size}\n${tab.file?.cr}\n${tab.file?.incomplete}\n${tab.file?.unfinished}\n${tab.file?.gone}\n${tab.file?.emptied}\n${tab.dirty}`)
     .join('\n')
   useEffect(() => {
     saveTabs(stateRef.current)

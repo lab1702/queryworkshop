@@ -1,7 +1,7 @@
 /** The user's macros in completion: by which name each is offered, and what is put in the script for it. */
 import { beforeAll, describe, expect, it } from 'vitest'
 // @ts-expect-error Monaco has no types for this part of it, which Editor.tsx reaches through InsertAsSnippet.
-import { SnippetParser } from '../node_modules/monaco-editor/esm/vs/editor/contrib/snippet/browser/snippetParser.js'
+import { SnippetParser } from 'monaco-editor/editor/contrib/snippet/browser/snippetParser.js'
 import type { EngineSession } from '../src/engine/session'
 import { completionOver } from './helpers/completionOver'
 

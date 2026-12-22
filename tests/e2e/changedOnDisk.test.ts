@@ -179,6 +179,27 @@ describe('a script whose file is deleted, moved or renamed while it is open', ()
     expect(existsSync(file('moved.sql'))).toBe(true)
     expect(onDisk('moved.sql')).toBe('select 1234567;\n')
   })
+
+  it('asks as it closes also once another program has emptied the file, and does not when that has written it again', async () => {
+    writeFileSync(file('emptied.sql'), 'select 7654321;\n')
+    await open('emptied.sql')
+    await expect.poll(activeTitle).toBe('emptied.sql')
+    await expect.poll(editorText).toContain('select 7654321;')
+    writeFileSync(file('emptied.sql'), '')
+    const asked = await questions(2)
+    await page.getByTitle('Close emptied.sql').click()
+    await expect.poll(async () => (await asked()).length).toBe(1)
+    expect((await asked())[0]).toContain('The file was emptied outside Query Workshop.')
+    await expect.poll(activeTitle).toBe('emptied.sql*')
+
+    // Nobody has to come back to the app for it.
+    writeFileSync(file('emptied.sql'), 'select 55 as filled;\n')
+    await expect.poll(editorText, { timeout: 40_000 }).toContain('select 55 as filled;')
+    await expect.poll(activeTitle).toBe('emptied.sql')
+    await page.getByTitle('Close emptied.sql').click()
+    await expect.poll(() => page.locator('.doc-tab', { hasText: 'emptied.sql' }).count()).toBe(0)
+    expect(await asked()).toHaveLength(1)
+  })
 })
 
 describe('what Undo, F5 and Save do with a script reloaded because another program changed it', () => {

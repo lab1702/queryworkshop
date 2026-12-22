@@ -88,7 +88,7 @@ export interface EditorHandle {
   markSaved(tabId: string, version: number | null): void
   /**
    * Says the tab's file holds none of the tab's texts any more, as after a save that left it
-   * incomplete or once the file is gone: the tab has changes until it is saved, also when they are
+   * incomplete or once the file is gone or emptied: the tab has changes until it is saved, also when they are
    * all undone. Gives the version of the text the file held, for `markSaved` should it prove to hold
    * that after all, or null where there is none or the tab has not been shown.
    */

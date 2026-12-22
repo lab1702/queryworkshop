@@ -340,6 +340,8 @@ describe('copying a plan', () => {
   const copyText = vi.fn()
   beforeEach(() => {
     copyText.mockClear()
+    // What a test before selected is gone from the page, but not from the selection.
+    window.getSelection()!.removeAllRanges()
     window.queryWorkshop = { platform: 'win32', copyText } as unknown as typeof window.queryWorkshop
   })
   const labels = (): (string | null)[] => [...host.querySelectorAll('[role="menuitem"]')].map((each) => each.textContent)
@@ -411,6 +413,22 @@ describe('copying a plan', () => {
     expect(labels()).toEqual(['Copy', 'Copy Operator Details', 'Copy Plan as Text'])
     choose('Copy')
     expect(copyText.mock.calls).toEqual([['Hash Join']])
+  })
+
+  it('copies the details with the keyboard in the panel that has them too, by the key and by Edit > Copy', () => {
+    show(planOf(joined()))
+    act(() => (host.querySelectorAll('.plan-node')[1] as HTMLElement).focus())
+    const panel = one('.plan-details')
+    act(() => panel.focus())
+    expect(key(panel, { key: 'c', ctrlKey: true }).defaultPrevented).toBe(true)
+    const copy = new Event('copy', { bubbles: true, cancelable: true })
+    act(() => void panel.dispatchEvent(copy))
+    expect(copy.defaultPrevented).toBe(true)
+    expect(copyText.mock.calls).toEqual([[expect.stringMatching(/^Hash Join\r\n/)], [expect.stringMatching(/^Hash Join\r\n/)]])
+    copyText.mockClear()
+    window.getSelection()!.selectAllChildren(one('.plan-details-title'))
+    expect(key(panel, { key: 'c', ctrlKey: true }).defaultPrevented).toBe(false)
+    expect(copyText).not.toHaveBeenCalled()
   })
 })
 

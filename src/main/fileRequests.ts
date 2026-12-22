@@ -130,15 +130,15 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
     return result.canceled || !result.filePath ? null : realPath(result.filePath)
   })
 
-  // Told when an earlier save left the file incomplete: not saving then leaves it so. Told too when the file is gone.
+  // Told when an earlier save left the file incomplete: not saving then leaves it so. Told too when the file is gone or emptied.
   page.answer<SaveAnswer>(
     'dialog:confirmSave',
     () => 'cancel',
-    async (window, name, incomplete, gone) => {
+    async (window, name, incomplete, gone, emptied) => {
       const { response } = await dialog.showMessageBox(window, {
         type: 'question',
         message: `Save changes to ${typeof name === 'string' ? name : 'this file'}?`,
-        detail: confirmSaveDetail(incomplete === true, gone === true),
+        detail: confirmSaveDetail(incomplete === true, gone === true, emptied === true),
         buttons: ['Save', "Don't Save", 'Cancel'],
         defaultId: 0,
         cancelId: 2,

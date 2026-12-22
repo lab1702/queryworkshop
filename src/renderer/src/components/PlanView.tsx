@@ -412,16 +412,20 @@ const Plan = memo(function Plan({ plan, kept, habits, onMenu }: PlanProps) {
       onMenu({ x: box.left, y: box.bottom, items: menuItems(chosen.node) }, plan)
       return
     }
-    const mod = event.ctrlKey || event.metaKey
-    if (mod && !event.altKey && !event.shiftKey && letterOf(event.nativeEvent) === 'c' && !textIsSelected()) {
-      event.preventDefault()
-      copyOperator(chosen.node)
-      return
-    }
     const target = planTarget(layout.nodes, chosen.id, event.key)
     if (target === -1) return
     event.preventDefault()
     goTo(target, 'nearest')
+  }
+  /** Copies the details of the chosen operator, from the diagram and from the panel alike. Text that is selected is copied as text. */
+  const copyChosen = (event: { preventDefault(): void }): void => {
+    if (textIsSelected()) return
+    event.preventDefault()
+    copyOperator(chosen.node)
+  }
+  const onCopyKey = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    const mod = event.ctrlKey || event.metaKey
+    if (mod && !event.altKey && !event.shiftKey && letterOf(event.nativeEvent) === 'c') copyChosen(event)
   }
 
   /** Where the plan was taken hold of, until the button is let go. It moves only once the pointer has gone some way. */
@@ -500,7 +504,8 @@ const Plan = memo(function Plan({ plan, kept, habits, onMenu }: PlanProps) {
           </button>
         </span>
       </header>
-      <div className="plan-body">
+      {/* Edit > Copy arrives here rather than as a key press. */}
+      <div className="plan-body" onKeyDown={onCopyKey} onCopy={copyChosen}>
         <div
           className={'plan-diagram' + (panning ? ' is-panning' : '')}
           ref={diagram}
@@ -526,12 +531,6 @@ const Plan = memo(function Plan({ plan, kept, habits, onMenu }: PlanProps) {
               style={{ width, height, transform: zoom === 1 ? undefined : `scale(${zoom})`, ['--plan-zoom' as string]: zoom }}
               ref={canvas}
               onKeyDown={onKeyDown}
-              // Edit > Copy arrives here rather than as a key press.
-              onCopy={(event) => {
-                if (textIsSelected()) return
-                event.preventDefault()
-                copyOperator(chosen.node)
-              }}
             >
               <Lines layout={layout} width={width} height={height} id={plan.id} />
               {layout.nodes.map((placed) => (

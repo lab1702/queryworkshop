@@ -336,10 +336,11 @@ differences met first:
   It searches the column names and the cells for what you type, as the grid shows them and whatever
   the case, and takes the active cell to the match: Enter or F3 goes to the next one, with Shift to
   the one before, and Escape closes it. After that F3 and Shift+F3 in the grid still go to the next
-  match and the one before, and open it again; on macOS so do Cmd+G and Cmd+Shift+G. The count
-  beside it is of the whole grid, with which match you are at until you go to another cell; for a
-  result that was cut off it says so by naming how many rows were searched. Of a very long value
-  only the first 1,000 characters are searched, which is what the grid has of it
+  match and the one before, and open it again; on macOS so do Cmd+G and Cmd+Shift+G. Each query
+  window keeps what you looked for in it last. The count beside it is of the whole grid, with which
+  match you are at until you go to another cell; for a result that was cut off it says so by naming
+  how many rows were searched. Of a very long value only the first 1,000 characters are searched,
+  which is what the grid has of it
 - Double-click a cell (or press Enter) to see its whole value: lists, structs, maps and JSON as a
   tree you can open and close, with the text in them in quotes, long text in full. The items of a
   list are numbered as SQL counts them, from 1, so the one marked 2 is `l[2]`; those of a JSON array
@@ -436,7 +437,8 @@ differences met first:
   one you were looking at stays in view.
 - The right-click menu of a plan, or Shift+F10 on an operator, has Copy Plan as Text: the query and
   all operators, indented, with their rows, times and details, to send to someone or keep with a
-  ticket. Copy Operator Details, or Ctrl+C on an operator, copies what the panel says of that one.
+  ticket. Copy Operator Details, or Ctrl+C on an operator or in the panel beside the plan, copies
+  what the panel says of that operator; text you have selected in the panel is copied as it is.
   Lists have commas between their entries there; a line break inside a quoted text stays one.
 - Not every statement has an actual plan. DuckDB runs the simplest ones without one, such as a
   `SELECT count(*)` of a whole table, an `INSERT ... VALUES`, a `DESCRIBE` or a `SET`, and it writes
@@ -484,15 +486,16 @@ differences met first:
   back. When you come back to Query Workshop or open the file again, a window with no changes of its
   own shows the file as it is now, and the status bar says so; when you start the app, it just shows
   it. One with unsaved changes keeps them, and so does one with text selected that the new text
-  would change. One whose file is found empty, as a file is while a program writes it again, keeps
-  its text too, also when you start the app: the status bar says so once, and saving asks which
-  text to keep. Where Reload from Disk changes the text that was selected, the selection is let go,
+  would change. Where Reload from Disk changes the text that was selected, the selection is let go,
   and the next F5 runs nothing but says so: F5 again runs the whole script
 - When the file of a query window is deleted, moved or renamed, as going to another branch in git
   may do, the window has the only copy of the text. It then counts as having unsaved changes: its
   tab has the `*`, the status bar says so once when you come back or start the app, closing it asks,
-  and Save writes the file again. Once the file is back as it was, the `*` goes. A file that is only
-  out of reach, as when its drive or its whole folder is not there, leaves the window as it is
+  and Save writes the file again. Once the file is back as it was, the `*` goes. The same holds for
+  a file that another program has emptied, but saving then asks which text to keep. Some programs
+  empty a file only to write it again: once it has text, the `*` goes, and a window with no changes
+  of its own shows the new text. A file that is only out of reach, as when its drive or its whole
+  folder is not there, leaves the window as it is
 - A save that fails part-way, as on a full disk or a network drive that drops, puts back what the
   file held, and removes a file the save was making anew (one that had been deleted, or a new name
   given to Save As). If even that fails, the status bar says the file may now be incomplete, and the
@@ -514,9 +517,9 @@ differences met first:
   Query (Ctrl+Shift+T) brings back the one closed last, and then those before it, up to 20 of them,
   and all that were closed together with Close Others or Close All, until Query Workshop closes: one
   that was never saved with the text it had, and a script from its file, or with the text it had if
-  the file is gone, each in the database it was in. Closing a query window that is running a query
-  or saving results, or that has an open transaction, asks first, since the query would be cancelled
-  and the transaction rolled back
+  the file is gone or has been emptied, each in the database it was in. Closing a query window that
+  is running a query or saving results, or that has an open transaction, asks first, since the query
+  would be cancelled and the transaction rolled back
 - When you close one query window with an open transaction, Commit and Close commits it first. Only
   the `COMMIT` is run, not what is in the window, and only once you have answered whether to save the
   window's text too. If the commit fails, the window stays open, and the status bar and Messages say

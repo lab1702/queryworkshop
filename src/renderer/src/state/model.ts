@@ -80,6 +80,11 @@ export interface TabFile {
    * the only copy of the text then, and counts as changed until it is saved or the file is found to be back.
    */
   gone?: true
+  /**
+   * Set once another program was found to have emptied the file, while the window has text: the same holds as for one
+   * that is `gone`, until the file is found to have text again. `stamp` is still from before that, so that saving asks.
+   */
+  emptied?: true
 }
 
 /** The file as a save that succeeded leaves it: as it is now, and whole again. */
@@ -93,7 +98,7 @@ export function savedTabFile(file: TabFile, stamp: FileStamp): TabFile {
  */
 export function incompleteTabFile(file: TabFile, stamp: FileStamp | undefined): TabFile {
   if (!stamp) return { ...file, incomplete: true, unfinished: true }
-  const { unfinished: _before, gone: _gone, ...rest } = file
+  const { unfinished: _before, gone: _gone, emptied: _emptied, ...rest } = file
   return { ...rest, stamp, incomplete: true }
 }
 
