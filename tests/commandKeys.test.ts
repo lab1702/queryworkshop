@@ -60,12 +60,12 @@ describe('the shortcuts', () => {
     expect(pressed('M', 'mod shift', false)).toBe('toggleTabFocus')
   })
 
-  it('have Alt+Z for Word Wrap, but not for a key that types a letter with it, nor on macOS', () => {
+  it('have Alt+Z for Word Wrap, but not for a key that types a character with it, nor on macOS', () => {
     const zKey = (key: string): Key => ({ key, code: 'KeyZ', keyCode: 90 })
     // Greek and Cyrillic have their own letter there without Alt.
-    for (const key of ['z', 'Z', 'ζ', 'я']) expect(pressed(zKey(key), 'alt', false), key).toBe('toggleWordWrap')
+    for (const key of ['z', 'Z', 'ζ', 'я', 'ผ']) expect(pressed(zKey(key), 'alt', false), key).toBe('toggleWordWrap')
     for (const held of ['', 'shift alt', 'ctrl alt', 'mod']) expect(pressed('z', held, false), held).not.toBe('toggleWordWrap')
-    for (const key of ['ż', 'Ż']) expect(pressed(zKey(key), 'alt', false), key).toBeNull()
+    for (const key of ['ż', 'Ż', 'æ', '«']) expect(pressed(zKey(key), 'alt', false), key).toBeNull()
     const altGr = { ...none, ...zKey('z'), altKey: true, getModifierState: (name: string) => name === 'AltGraph' }
     expect(commandForKey(altGr as unknown as KeyboardEvent, false)).toBeNull()
     // Option+Z is ż on the Polish keyboard, Ω on the US one and ¥ on the German.

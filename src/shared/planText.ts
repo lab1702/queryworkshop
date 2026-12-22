@@ -17,12 +17,18 @@ export function operatorFacts(node: PlanNode, total: number, actual: boolean): {
   return [...facts, ...node.details]
 }
 
-/** The quote that is still open at the end of a text which begins inside `open`, or outside quotes. Doubled ones close and open again. */
+/**
+ * The quote that is still open at the end of a text which begins inside `open`, or outside quotes. Doubled ones close
+ * and open again. One right after a letter or a digit opens nothing: DuckDB gives the names of columns without quotes,
+ * and it is a sign in one, such as `don't`.
+ */
 function openQuote(text: string, open: string): string {
   let quote = open
+  let before = ''
   for (const sign of text) {
-    if (quote === '') quote = sign === "'" || sign === '"' ? sign : ''
+    if (quote === '') quote = (sign === "'" || sign === '"') && !/[\p{L}\p{N}_]/u.test(before) ? sign : ''
     else if (sign === quote) quote = ''
+    before = sign
   }
   return quote
 }

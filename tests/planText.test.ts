@@ -57,6 +57,10 @@ it('keeps a line break inside a text of the query, and has commas only between t
   expect(said('memory.main."we\nird"')).toBe('memory.main."we\nird"')
   // Not a quote, as it is never closed.
   expect(said("it's\nb\n\nc")).toBe("it's, b, c")
+  // Nor are these, in the names of columns, which DuckDB gives as they are.
+  expect(said("don't\nx\ncan't")).toBe("don't, x, can't")
+  expect(said('5" pipe\nx\n7" pipe')).toBe('5" pipe, x, 7" pipe')
+  expect(said("don't\n(t || 'a\nb')\ncan't")).toBe("don't, (t || 'a\nb'), can't")
 })
 
 it('has what the panel beside the plan says of one operator', () => {

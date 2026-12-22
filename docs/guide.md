@@ -506,9 +506,9 @@ differences met first:
 - On macOS the shortcuts above are pressed with Cmd where they say Ctrl (Cmd+O, Cmd+L, Cmd+K Cmd+D
   and so on), with these exceptions: Ctrl+Tab and Ctrl+Shift+Tab stay as they are, and so does
   Ctrl+Shift+M; Include Actual Execution Plan is Cmd+Shift+M, because Cmd+M minimizes the window;
-  Close Query is Cmd+W; Word Wrap has no key; on the query tabs the key labelled delete closes the one that has the
-  keyboard, as Delete does; and since a Mac keyboard has no Break key, a query is cancelled from the
-  toolbar or the Query menu.
+  Close Query is Cmd+W; Word Wrap has no key; on the query tabs the key labelled delete closes the
+  one that has the keyboard, as Delete does; and since a Mac keyboard has no Break key, a query is
+  cancelled from the toolbar or the Query menu.
 - In a narrow window, as at a large zoom, the buttons of the toolbar are icons alone: first New Query
   and Format, then the two plan buttons, and Execute last. Each still has its name in its tooltip.
   The plan button with the small triangle is Include Actual Execution Plan, which has a blue edge
