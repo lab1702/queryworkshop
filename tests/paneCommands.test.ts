@@ -163,7 +163,7 @@ describe('F5', () => {
 describe('the commands for the editor', () => {
   it('go to it, but not while a dialog is in front', async () => {
     const app = await startPage()
-    const ids = ['find', 'replace', 'goToLine', 'toggleComment', 'toggleTabFocus'] as const
+    const ids = ['find', 'replace', 'goToLine', 'toggleComment', 'upperCase', 'lowerCase', 'toggleTabFocus'] as const
     for (const id of ids) await app.command(id)
     expect(app.editor.handle.command.mock.calls).toEqual(ids.map((id) => [id]))
     const dialog = app.host.appendChild(document.createElement('dialog'))
@@ -190,6 +190,8 @@ describe('the commands for the editor', () => {
       ['g', { ctrlKey: true }, 'goToLine'],
       // By the number Monaco knows the key by, as the browser gives it.
       ['/', { ctrlKey: true, code: 'Slash', keyCode: 191 }, 'toggleComment'],
+      ['U', { ctrlKey: true, shiftKey: true }, 'upperCase'],
+      ['L', { ctrlKey: true, shiftKey: true }, 'lowerCase'],
       ['M', { ctrlKey: true, shiftKey: true }, 'toggleTabFocus']
     ]
     const places = ['.grid', '.pane-tab', '.tree-row', '.explorer input']
@@ -199,14 +201,9 @@ describe('the commands for the editor', () => {
         expect([place, key, await app.press(key, held)]).toEqual([place, key, false])
       }
     }
-    // Ctrl+F in Object Explorer is for its filter, which it goes to, and in a grid for Find in Results.
+    // Ctrl+F in Object Explorer is for its filter, which it goes to, and in a grid or on the Results tab for Find in Results.
     const commands = app.editor.handle.command.mock.calls.map(([id]) => id)
-    expect(commands).toEqual([
-      ...keys.slice(1).map(([, , id]) => id),
-      ...keys.map(([, , id]) => id),
-      ...keys.slice(1).map(([, , id]) => id),
-      ...keys.slice(1).map(([, , id]) => id)
-    ])
+    expect(commands).toEqual(places.flatMap(() => keys.slice(1).map(([, , id]) => id)))
     expect(document.activeElement?.matches('.explorer input')).toBe(true)
 
     // The editor has these keys itself.

@@ -17,6 +17,8 @@ const ACTIONS: { [command in AppCommand]?: string } = {
   toggleActualPlan: 'Include the actual execution plan',
   format: 'Format SQL',
   toggleComment: 'Toggle comment',
+  upperCase: 'Make the selection, or the word at the cursor, upper case',
+  lowerCase: 'Make the selection, or the word at the cursor, lower case',
   find: 'Find',
   replace: 'Replace',
   goToLine: 'Go to line',

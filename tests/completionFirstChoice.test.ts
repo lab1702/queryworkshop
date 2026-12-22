@@ -3,7 +3,7 @@
  * own scorer is asked here, and then by the order completion gives.
  */
 import { describe, expect, it } from 'vitest'
-import { filterText, complete, describeItem, offeredUnasked } from '../src/shared/completion'
+import { filterText, complete, describeItem, givingWay, offeredUnasked } from '../src/shared/completion'
 import type { CompletionItem } from '../src/shared/completion'
 import { completionOver } from './helpers/completionOver'
 
@@ -19,6 +19,11 @@ const { at, labels, opened } = completionOver(`
   create table payments(order_id integer, amount decimal(9,2), "count" integer);
   create schema sales;
   create table sales.regions(id integer);
+  create table sales.pills(id integer);
+  create table summary(id integer);
+  create table maxima(id integer);
+  create macro margin(x) as x;
+  create table margins(id integer);
   create table sales.stores(id integer);
   create schema hr;
   create table hr.employees(id integer);
@@ -32,9 +37,10 @@ function shown(sql: string, asked = false): string[] {
   const result = complete(text, offset, opened().context)
   const typed = text.slice(result.from, offset)
   const items = asked ? result.items : offeredUnasked(result, typed)
+  const giving = givingWay(items)
   const matched = (item: CompletionItem): number => {
     if (typed === '') return 0
-    const text = filterText(item, typed).toLowerCase()
+    const text = filterText(item, typed, giving).toLowerCase()
     return score(typed, typed.toLowerCase(), 0, text, text, 0, FuzzyScoreOptions.default)?.[0] ?? -Infinity
   }
   return items
@@ -120,6 +126,35 @@ describe('the word that goes there', () => {
     ['select * from orders where order_date > current_times', 'current_timestamp']
   ])('is first: %s', (sql, word) => {
     expect(first(sql)).toBe(word)
+  })
+
+  it.each([
+    ['show ta', 'tables'],
+    ['show da', 'databases'],
+    ['show all ta', 'tables'],
+    ['truncate ta', 'table'],
+    ['copy orders t', 'to'],
+    ['copy orders (order_id) t', 'to'],
+    ['copy (select 1) t', 'to'],
+    ['export da', 'database'],
+    ['import da', 'database'],
+    ['force ch', 'checkpoint'],
+    ['comment o', 'on'],
+    ['comment on co', 'column'],
+    // Where the word is something else, it is not looked for: TO inside the brackets of COPY.
+    ['copy (select o.order_id from orders o where t', 'today']
+  ])('is first, and no function: %s', (sql, word) => {
+    expect(shown(sql, true)[0]).toBe(word)
+  })
+
+  it('is no call of a table function where a table is changed, made or dropped', () => {
+    const calls = (sql: string): string[] => labels(sql, 'function')
+    for (const sql of ['truncate |', 'truncate table |', 'insert into |', 'update |', 'delete from |', 'drop table |', 'alter table |', 'create view |']) {
+      expect(calls(sql), sql).toEqual([])
+    }
+    for (const sql of ['select * from |', 'select * from orders join |', 'delete from orders using |']) expect(calls(sql), sql).toContain('range')
+    // The table to empty comes first once it is TABLE's turn, and right after TRUNCATE by its own letters.
+    expect([first('truncate table o'), first('truncate o')]).toEqual(['orders', 'orders'])
   })
 
   it('is no setting after the SET of UPDATE, nor after the = of SET', () => {
@@ -215,5 +250,50 @@ describe('a select list whose FROM is not written yet', () => {
     expect(first('select ci| from customers')).toBe('city')
     expect(shown('select trunc| from orders')).toContain('date_trunc')
     expect(first('with x as (select 1 as total) select tot')).toBe('total')
+  })
+})
+
+// Monaco puts a suggestion spelled exactly as what is typed above every other, whatever the order it is given.
+describe('a word typed that is the whole name of something else', () => {
+  it.each([
+    ['select * from orders where order_id = 1 ord', 'order'],
+    ['select * from customers c join orders o on c.customer_id = o.customer_id ord', 'order'],
+    ['select city, count(*) from customers group by city ord', 'order'],
+    ['select * from orders ord where ord.order_id = 1 ord', 'order'],
+    ['select * from orders where ord', 'order_date'],
+    ['select * from orders group by ord', 'order_date'],
+    ['select * from customers where first', 'first_name'],
+    ['select * from customers order by first', 'first_name'],
+    ['SELECT * FROM customers WHERE FIRST', 'first_name'],
+    // By its own name, as it is found: sales.pills.
+    ['select * from orders where pi', 'sales.pills'],
+    ['create table x (id in', 'int'],
+    ['select order_id::in', 'int'],
+    ['insert in', 'into'],
+    ['select * from orders limit 5 of', 'offset'],
+    ['select * from orders where order_id no', 'not']
+  ])('does not come before what fits there: %s', (sql, word) => {
+    expect(first(sql)).toBe(word)
+  })
+
+  it.each([
+    ['select sum', 'sum'],
+    ['select first', 'first'],
+    ['select max', 'max'],
+    // A table the query does not read is not what is meant, though its name starts so.
+    ['select sum(1), max| from orders', 'max'],
+    ['select * from orders order by sum', 'sum'],
+    ['select margin| from orders', 'margin'],
+    ['select sum| from orders', 'sum'],
+    ['select first| from orders', 'first'],
+    ['select * from customers where city', 'city'],
+    ['select * from customers where city in', 'in'],
+    ['select * from orders', 'orders']
+  ])('is first where nothing that fits better starts with it: %s', (sql, word) => {
+    expect(first(sql)).toBe(word)
+  })
+
+  it('is still offered', () => {
+    expect(shown('select * from orders where ord')).toContain('ord')
   })
 })

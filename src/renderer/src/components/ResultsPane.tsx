@@ -6,9 +6,10 @@ import type { ScriptPlace } from '../../../shared/protocol'
 import { resultText } from '../../../shared/results'
 import type { LogMessage, QueryTab, ResultPane, ResultSet } from '../state/model'
 import type { GridCell } from '../state/rows'
-import { gridViews, rowStore } from '../state/rows'
+import { activeGrid, gridViews, rowStore } from '../state/rows'
 import { aroundLine } from '../places'
-import { FindBar } from './FindBar'
+import { findTextOf, keepFindText } from '../findTexts'
+import { FindBar, goesToMatch } from './FindBar'
 import type { FindRequest } from './FindBar'
 import { resultNumber } from '../resultNames'
 import { timeTaken } from '../runSummary'
@@ -128,7 +129,21 @@ export function stackedHeights(results: Pick<ResultSet, 'rowCount' | 'truncated'
  */
 export function cutOffNote(result: Pick<ResultSet, 'rowCount' | 'source'>): string {
   const rows = `Cut off at the row limit: only the first ${result.rowCount.toLocaleString('en-US')} rows are here.`
-  return result.source && !result.source.changes ? `${rows} To save all of them, use Save Results As with a name that ends in .parquet, which runs the query again.` : rows
+  if (!result.source || result.source.changes) return rows
+  return (
+    `${rows} To save all of them, use Save Results As with a name that ends in .parquet, which runs the query again, ` +
+    "or for a CSV file run COPY (your query) TO 'folder/file.csv'."
+  )
+}
+
+/** What is said in the place of the grids while there are none. */
+export function noResultsText({ status, planOnly }: Pick<QueryTab, 'status' | 'planOnly'>): string {
+  if (status === 'running') return planOnly ? 'Estimating plan…' : 'Executing query…'
+  // An estimated plan executes nothing, so the query is still to be executed.
+  if (status === 'idle' || planOnly) return 'Press F5 to execute the query.'
+  if (status === 'error') return 'The query completed with errors. See Messages.'
+  if (status === 'cancelled') return 'The query was cancelled. See Messages.'
+  return 'The query was executed and gave no result to show. See Messages.'
 }
 
 /** What a screen reader calls a grid. */
@@ -138,20 +153,22 @@ export function resultName(index: number, count: number, running: boolean): stri
 }
 
 /**
- * One message. An error whose place is known goes there from its "LINE 3", or by a double click as in SSMS. The
- * count of a statement's rows goes to its statement from the line that is put after it, where there is more than one
- * count, and not by a double click, which selects the number as it does in any text: `counted` is then which it is. Of those only the first is a stop of the Tab key, and the arrows go between them, as a
- * script may have hundreds.
+ * One message. An error whose place is known goes there from its "LINE 3", or by a double click as in SSMS, and what is
+ * said of a cancel goes to the statement from the line it names. The count of a statement's rows goes to its statement
+ * from the line that is put after it, where there is more than one count, and not by a double click, which selects the
+ * number as it does in any text: `counted` is then which it is. Of those only the first is a stop of the Tab key, and
+ * the arrows go between them, as a script may have hundreds.
  */
 const Message = memo(function Message({ message, counted, onPlace }: { message: LogMessage; counted?: 'first' | 'later'; onPlace?(place: ScriptPlace): void }) {
   const { text } = message
-  const isCount = message.severity === 'info'
+  const isError = message.severity === 'error'
+  const isCount = isCountWithPlace(message)
   const place = isCount && !counted ? undefined : message.place
-  const className = 'message' + (message.severity === 'error' ? ' is-error' : '')
+  const className = 'message' + (isError ? ' is-error' : '') + (isCount ? ' is-count' : '')
   if (!place || !onPlace) return <pre className={className}>{text}</pre>
   const [before, line, after] = isCount ? [`${text} `, `line ${place.line}`, ''] : aroundLine(text, place)
   return (
-    <pre className={className} onDoubleClick={isCount ? undefined : () => onPlace(place)}>
+    <pre className={className} onDoubleClick={isError ? () => onPlace(place) : undefined}>
       {before}
       {line !== '' && (
         <PlaceLink text={line} isStop={counted !== 'later'} onGo={() => onPlace(place)} onArrow={counted ? toNextCount : undefined} />
@@ -161,9 +178,13 @@ const Message = memo(function Message({ message, counted, onPlace }: { message: 
   )
 })
 
+/** Whether a message is the count of a statement in a script of several. That names no line, and any other text with a place does. */
+const isCountWithPlace = ({ severity, text, place }: LogMessage): boolean =>
+  severity === 'info' && place !== undefined && !text.includes(`line ${place.line}`)
+
 /** Goes from the line of one count to that of the next or the one before, if there is one. */
 function toNextCount(event: ReactKeyboardEvent<HTMLElement>): void {
-  const lines = [...(event.currentTarget.closest('.messages-body')?.querySelectorAll<HTMLElement>('.message:not(.is-error) .message-place') ?? [])]
+  const lines = [...(event.currentTarget.closest('.messages-body')?.querySelectorAll<HTMLElement>('.message.is-count .message-place') ?? [])]
   const next = lines[lines.indexOf(event.currentTarget) + (event.key === 'ArrowDown' ? 1 : -1)]
   if (!next) return
   event.preventDefault()
@@ -268,7 +289,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
 
   const goToPlace = useCallback((place: ScriptPlace) => latest.current.onPlace?.(place), [])
   // The messages that are the count of a statement in a script with other counts.
-  const counts = pane === 'messages' ? tab.messages.filter(({ severity, place }) => severity === 'info' && place) : []
+  const counts = pane === 'messages' ? tab.messages.filter(isCountWithPlace) : []
 
   const rootRef = useRef<HTMLDivElement>(null)
   const messagesRef = useRef<HTMLDivElement>(null)
@@ -324,22 +345,28 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
 
   /** Find in Results, while it is open: the result it is for, and what it was last asked for. */
   const [finding, setFinding] = useState<{ key: string; asked: FindRequest } | null>(null)
-  const [findText, setFindText] = useState('')
+  const [findText, setFindText] = useState(() => findTextOf(tab.id))
   const found = pane === 'results' && finding ? tab.results.find((result) => result.key === finding.key) : undefined
   /** The grid that shows a result. */
   const gridOf = (key: string): HTMLElement | null => {
     const slots = [...(rootRef.current?.querySelectorAll<HTMLElement>('.result-slot') ?? [])]
     return slots.find((slot) => slot.dataset.result === key)?.querySelector<HTMLElement>('.grid') ?? null
   }
-  /** The result whose grid `target` is in, or if that is in the find bar, the one that is searched. */
+  /**
+   * The result whose grid `target` is in, or if that is in the find bar, the one that is searched. The pane's tabs are
+   * for no result of their own: from those, while the results show, it is the one whose grid was used last, or the first.
+   */
   const searchedFrom = (target: EventTarget | null): string | undefined => {
     const element = target as Element | null
     if (element?.closest('.find-bar')) return finding?.key
+    if (element?.closest('.pane-tabs')) {
+      return pane === 'results' ? (tab.results.find(({ key }) => key === activeGrid.key) ?? tab.results[0])?.key : undefined
+    }
     return element?.closest('.grid')?.closest<HTMLElement>('.result-slot')?.dataset.result
   }
   const latestFrom = useRef(searchedFrom)
   latestFrom.current = searchedFrom
-  // Ctrl+F searches what has the keyboard: here, the grid it is in.
+  // Ctrl+F searches what has the keyboard: here, the grid it is in, or what the Results tab shows.
   useEffect(() => {
     const root = rootRef.current
     const onFind = (event: Event): void => {
@@ -360,15 +387,22 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
     if (finding) gridOf(finding.key)?.focus({ preventScroll: true })
     setFinding(null)
   }
-  /** The keys of the open find bar that work from a grid too, which is then the one searched. */
-  const onGridKey = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    if (!found || event.ctrlKey || event.metaKey || event.altKey) return
+  /**
+   * The keys of the find bar that work from a grid and the pane's tabs too, for the grid that is then searched. Those for
+   * the next match and the one before go on with the last text once the bar is closed, as in the editor, and open it again.
+   */
+  const onFindKey = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     const key = searchedFrom(event.target)
     if (key === undefined) return
-    if (event.key === 'F3') setFinding({ key, asked: { way: event.shiftKey ? -1 : 1 } })
-    else if (event.key === 'Escape' && !event.shiftKey) setFinding(null)
+    if (goesToMatch(event) && (found || findText !== '')) setFinding({ key, asked: { way: event.shiftKey ? -1 : 1 } })
+    else if (found && event.key === 'Escape' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) setFinding(null)
     else return
     event.preventDefault()
+  }
+
+  const onTabsKey = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    onTabKey(event)
+    onFindKey(event)
   }
 
   // Whether focus is in the pane as this render begins, before the page is changed: once a grid
@@ -399,7 +433,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
   return (
     <div className="results-pane" ref={rootRef}>
       <div className="pane-head">
-        <div className="pane-tabs" role="tablist" aria-label="Query output" onKeyDown={onTabKey}>
+        <div className="pane-tabs" role="tablist" aria-label="Query output" onKeyDown={onTabsKey}>
           {panes.map((each) => {
             const shown = each.pane === pane
             return (
@@ -423,7 +457,10 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
             result={found}
             text={findText}
             asked={finding.asked}
-            onText={setFindText}
+            onText={(text) => {
+              keepFindText(tab.id, text)
+              setFindText(text)
+            }}
             onGo={(detail) => gridOf(found.key)?.dispatchEvent(new CustomEvent(GO_TO_CELL_EVENT, { detail }))}
             onClose={closeFind}
           />
@@ -433,12 +470,10 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
       {pane === 'plan' ? (
         <PlanView tabId={tab.id} plans={plans} earlier={tab.earlierPlans !== undefined} panel={panel} />
       ) : pane === 'results' ? (
-        <div key="results" className={'results-body' + (single ? ' is-single' : '')} ref={bodyRef} onKeyDown={onGridKey} {...panel}>
+        <div key="results" className={'results-body' + (single ? ' is-single' : '')} ref={bodyRef} onKeyDown={onFindKey} {...panel}>
           {tab.results.length === 0 && tab.status === 'idle' && onOpen && <Beginning onOpen={onOpen} />}
           {tab.results.length === 0 && !(tab.status === 'idle' && onOpen) && (
-            <div className="results-empty">
-              {tab.status === 'running' ? 'Executing query…' : 'Press F5 to execute the query.'}
-            </div>
+            <div className="results-empty">{noResultsText(tab)}</div>
           )}
           {tab.results.map((result, index) => (
             <div
@@ -482,7 +517,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
           {tab.messages.map((message, index) => (
             <Message
               message={message}
-              counted={counts.length < 2 ? undefined : message === counts[0] ? 'first' : 'later'}
+              counted={counts.length < 2 || !isCountWithPlace(message) ? undefined : message === counts[0] ? 'first' : 'later'}
               onPlace={onPlace && goToPlace}
               key={index}
             />

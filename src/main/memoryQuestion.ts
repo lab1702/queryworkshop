@@ -1,4 +1,4 @@
-/** Whether closing asks about tables in the memory database, which the user can have it stop doing. */
+/** Whether closing asks about tables in memory, which the user can have it stop doing. */
 import { readFileSync, writeFileSync } from 'node:fs'
 
 /** The file in the app's own folder that says so. Without it, closing asks. */

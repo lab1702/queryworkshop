@@ -186,6 +186,11 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): voi
             aria-description={item.details?.filter((detail) => detail !== '').join(', ') || undefined}
             title={item.title}
             key={index}
+            // The item pointed at has the keyboard, so that one item is marked and Enter runs that one. Only once the pointer
+            // moves: a menu that opens under it, or scrolls under it for the arrow keys, leaves the keyboard where it is.
+            onPointerMove={(event) => {
+              if (document.activeElement !== event.currentTarget) event.currentTarget.focus({ preventScroll: true })
+            }}
             onClick={() => {
               close()
               item.run()

@@ -51,7 +51,14 @@ describe('what the page asks', () => {
   it('before a window with changes closes says whether an earlier save left the file incomplete', async () => {
     await api.confirmSave('a.sql', true)
     await api.confirmSave('a.sql')
-    expect(electron.invoked).toEqual([['dialog:confirmSave', 'a.sql', true], ['dialog:confirmSave', 'a.sql', false]])
+    await api.confirmSave('a.sql', false, true)
+    await api.confirmSave('a.sql', false, false, true)
+    expect(electron.invoked).toEqual([
+      ['dialog:confirmSave', 'a.sql', true],
+      ['dialog:confirmSave', 'a.sql', false],
+      ['dialog:confirmSave', 'a.sql', false, true],
+      ['dialog:confirmSave', 'a.sql', false, false, true]
+    ])
   })
 
   it('and is refused comes back with only what went wrong', async () => {

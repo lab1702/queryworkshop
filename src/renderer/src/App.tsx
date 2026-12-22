@@ -96,7 +96,7 @@ export function App() {
     const startingTabIds = new Set(state.tabs.map((tab) => tab.id))
     const closing = windowClosing(page, { closed, startingTabIds, runs, databases, scripts })
     const files = fileOpening(page, databases, runs, scripts)
-    const actions = databaseActions(page, databases, runs)
+    const actions = databaseActions(page, databases, runs, files)
     const exports = resultExports(page)
     const resultsPart = (): Element | null => resultsRef.current
     const commands = pageCommands(page, {
@@ -165,7 +165,7 @@ export function App() {
   useEffect(() => forgetStraySql(stateRef.current.tabs.map((tab) => tab.id)), [])
 
   const tabsSignature = state.tabs
-    .map((tab) => `${tab.id}\n${tab.title}\n${tab.database}\n${tab.databaseFile}\n${tab.file?.path}\n${tab.file?.encoding}\n${tab.file?.stamp?.mtimeMs}\n${tab.file?.stamp?.size}\n${tab.file?.cr}\n${tab.file?.incomplete}\n${tab.file?.unfinished}\n${tab.dirty}`)
+    .map((tab) => `${tab.id}\n${tab.title}\n${tab.database}\n${tab.databaseFile}\n${tab.file?.path}\n${tab.file?.encoding}\n${tab.file?.stamp?.mtimeMs}\n${tab.file?.stamp?.size}\n${tab.file?.cr}\n${tab.file?.incomplete}\n${tab.file?.unfinished}\n${tab.file?.gone}\n${tab.file?.emptied}\n${tab.dirty}`)
     .join('\n')
   useEffect(() => {
     saveTabs(stateRef.current)
@@ -315,6 +315,8 @@ export function App() {
             engine={state.engine}
             vocabulary={state.vocabulary}
             currentDatabase={activeTab.database}
+            currentSchema={activeTab.schema}
+            temporary={activeTab.temporary}
             catalog={state.catalog}
             catalogProblem={state.catalogProblem}
             unavailable={state.unavailable}
@@ -364,6 +366,8 @@ export function App() {
               onFormatted={onFormatted}
               catalog={state.namedCatalog}
               database={activeTab.database}
+              schema={activeTab.schema}
+              temporary={activeTab.temporary}
               vocabulary={state.vocabulary}
               startsDirty={startsDirty}
               onDirty={onDirty}
@@ -406,6 +410,7 @@ export function App() {
             tabMovesFocus={state.tabMovesFocus}
             waitingFor={waitingTabs.has(activeTab.id) ? switching.get(activeTab.id) : undefined}
             onKeyboardLost={() => editorRef.current?.focus()}
+            onOpenQuery={files.openOffered}
             isOpen={(id) => state.tabs.some((tab) => tab.id === id)}
             onPlace={(place, script, id) => {
               // At once, so that the editor has the text of that window when it goes there.
@@ -415,7 +420,7 @@ export function App() {
           />
         </div>
       </div>
-      {shortcuts && <ShortcutsDialog onClose={() => setShortcuts(false)} />}
+      {shortcuts && <ShortcutsDialog onClose={() => setShortcuts(false)} onKeyboardLost={() => editorRef.current?.focus()} />}
       {dropping && (
         <div className="drop-overlay" aria-hidden="true">
           <div className="drop-message">Drop SQL, CSV, Parquet, JSON or database files to open them</div>

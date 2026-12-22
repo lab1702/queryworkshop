@@ -101,8 +101,8 @@ describe('F5 after a comment was made', () => {
   /** Presses F5 and waits for what Messages says of a run with no statement in it. A DELETE says how many rows it took. */
   async function runsNothing(): Promise<void> {
     await page.keyboard.press('F5')
-    await expect.poll(() => messages().innerText()).toContain('Commands completed successfully.')
-    await status(succeeded)
+    await expect.poll(() => messages().innerText()).toContain('Nothing was run: there are only comments here.')
+    await status('Nothing was run: there are only comments here.')
     await expectKept()
   }
 

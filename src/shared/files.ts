@@ -90,11 +90,11 @@ export function nameWithoutKind(path: string): string {
   return whole.slice(0, whole.lastIndexOf('.'))
 }
 
-/** How the rows of a data file are read in a query, or null if the file is not a data file. */
-function readerCall(path: string): string | null {
+/** How the rows of a data file are read in a query, with `options` after its path, or null if the file is not a data file. */
+function readerCall(path: string, options = ''): string | null {
   const kind = fileKind(path)
   if (kind === null || kind === 'database' || kind === 'sql') return null
-  return `${READERS[kind]}('${literalPattern(path).replaceAll("'", "''")}')`
+  return `${READERS[kind]}('${literalPattern(path).replaceAll("'", "''")}'${options})`
 }
 
 /** Whether a file is one whose rows are shown by a query, going by its name. */
@@ -107,6 +107,29 @@ export function previewStatement(path: string): string | null {
   return rows === null ? null : `SELECT * FROM ${rows}\nLIMIT ${PREVIEW_ROWS};`
 }
 
+/** The same for a CSV file whose rows do not all have the same number of values: the short ones get NULL for the rest. */
+export const paddedStatement = (path: string): string => `SELECT * FROM ${readerCall(path, ', null_padding = true')}\nLIMIT ${PREVIEW_ROWS};`
+
+/** What can separate the columns of a CSV file. */
+const SEPARATORS = [',', ';', '\t', '|']
+
+/**
+ * Whether the preview of a CSV file has whole lines for its values. Where rows have more values than others, DuckDB
+ * takes the file for one with a single column, whose name is all of the first line. A column can have commas in it
+ * that are no separators, as one of texts or one in quotes: then most rows have none, or all have as many, which is
+ * known only where the preview has all of the file.
+ */
+export function oneColumnOnly(columns: string[], rows: unknown[][]): boolean {
+  if (columns.length !== 1) return false
+  return SEPARATORS.some((separator) => {
+    const count = (value: unknown): number => (typeof value === 'string' ? value.split(separator).length - 1 : 0)
+    const inName = count(columns[0])
+    const inRows = rows.map(([value]) => count(value))
+    if (inName === 0 || inRows.filter((times) => times > 0).length * 2 <= rows.length) return false
+    return rows.length >= PREVIEW_ROWS || inRows.some((times) => times !== inName)
+  })
+}
+
 /** What would end a line comment, or a line in the editor. A file name may hold anything, even a line break. */
 const LINE_BREAKERS = /[\u0000-\u001f\u007f\u2028\u2029]/g
 const onOneLine = (name: string): string => name.replace(LINE_BREAKERS, ' ')
@@ -117,7 +140,7 @@ const onOneLine = (name: string): string => name.replace(LINE_BREAKERS, ' ')
  */
 function keepAsTable(path: string, reserved: ReadonlySet<string> | null): string | null {
   if (path.search(LINE_BREAKERS) !== -1) return null
-  return `-- To keep it as a table:\n-- CREATE TABLE ${nameInSql(nameWithoutKind(path), reserved)} AS SELECT * FROM ${readerCall(path)};`
+  return `-- To keep it as a table, select from CREATE to the end of the line and press F5:\n-- CREATE TABLE ${nameInSql(nameWithoutKind(path), reserved)} AS SELECT * FROM ${readerCall(path)};`
 }
 
 /**
@@ -130,7 +153,7 @@ function keepAsTable(path: string, reserved: ReadonlySet<string> | null): string
  * a name that differs from the dropped one only there is unlikely. On Windows
  * a backslash separates the parts, which a path that does not start with / says.
  */
-function literalPattern(path: string): string {
+export function literalPattern(path: string): string {
   if (!/[[*?]/.test(path)) return path
   const bracketed = path.replace(/[[*?]/g, (character) => `[${character}]`)
   return path.startsWith('/') ? bracketed.replaceAll('\\', '?') : bracketed
@@ -163,12 +186,18 @@ export function previewName(paths: string[]): { title: string; previewOf?: strin
   return files.length === 1 ? { title, previewOf: files[0] } : { title: `${title} and ${files.length - 1} more` }
 }
 
+/** `name` without what cannot be in the name of a file on every system. */
+const legalInNames = (name: string): string => name.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_')
+
+/** `name` as one that can begin the name of a file: not what Windows takes for a device, as `con`, nor hidden or empty. */
+const legalStart = (name: string): string => (/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)|^\.|^$/i.test(name) ? `_${name}` : name)
+
 /**
  * The name Save As suggests for a query window that has no file. Always that of a script: a window named after the data
  * file it shows must not be saved over that. What cannot be in the name of a file on every system is left out.
  */
 export function scriptFileName(title: string): string {
-  const name = title.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_')
+  const name = legalInNames(title)
   return /\.sql$/i.test(name) ? name : `${nameWithoutKind(name)}.sql`
 }
 
@@ -177,12 +206,41 @@ export function scriptFileName(title: string): string {
  * cannot be in the name of a file on every system is left out, and so is what Windows takes for a device, as `con`.
  */
 export function databaseFileName(name: string): string {
-  const legal = name.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_')
-  return `${/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)|^\.|^$/i.test(legal) ? '_' : ''}${Array.from(legal).slice(0, 100).join('')}.duckdb`
+  return `${legalStart(Array.from(legalInNames(name)).slice(0, 100).join(''))}.duckdb`
 }
 
-/** A statement to try on a file Query Workshop does not open, going by its name: most are text of some kind. */
-export function otherWayToRead(path: string): string {
+/** The name a query window has until it is given one, also with the number that tells two of them apart. */
+const UNNAMED = /^SQLQuery\d+(?: \(\d+\))?\.sql$/
+
+/**
+ * The name Save Results As suggests for a result of a query window: that of the window, with `number` where there are
+ * several results, so that what is saved from one window after the other does not all go to one name. A window
+ * nobody has named gives `results.csv`. One named after the data file it shows (`previewOf`) never gives the name of
+ * that file, which the results would then be saved over.
+ */
+export function resultsFileName(window: { title: string; previewOf?: string; file: { path: string } | null }, number?: number): string {
+  const { title, previewOf, file } = window
+  if (!file && UNNAMED.test(title)) return 'results.csv'
+  const name = nameWithoutKind(legalInNames(file ? fileName(file.path) : title)).trim().replace(/[. ]+$/, '')
+  const which = `${previewOf === undefined ? '' : ' results'}${number === undefined ? '' : ` (result ${number})`}`
+  // Cut where it would leave no room for the rest: a name has room for 255 bytes, and a character takes up to four.
+  let short = name
+  while (new TextEncoder().encode(short).length > 200) short = Array.from(short).slice(0, -1).join('')
+  return `${legalStart(short)}${which}.csv`
+}
+
+/** Why DuckDB cannot read a file either, and what to do about it, for the workbooks it has no reader for; null for any other file. */
+export function whyNotRead(path: string): string | null {
+  if (/\.xls$/i.test(path)) return 'Excel 97-2003 workbooks cannot be read. Save it as .xlsx or .csv.'
+  return /\.(?:xlsb|ods)$/i.test(path) ? 'Workbooks of this kind cannot be read. Save it as .xlsx or .csv.' : null
+}
+
+/**
+ * A statement to try on a file Query Workshop does not open, going by its name: most are text of some kind. Null for
+ * one that no statement reads, as `whyNotRead` says.
+ */
+export function otherWayToRead(path: string): string | null {
+  if (whyNotRead(path) !== null) return null
   const quoted = `'${literalPattern(path).replaceAll("'", "''")}'`
   if (/\.xlsx$/i.test(path)) return `SELECT * FROM read_xlsx(${quoted});`
   if (/\.sqlite3?$/i.test(path)) return `ATTACH '${path.replaceAll("'", "''")}' (TYPE sqlite);`

@@ -139,6 +139,12 @@ async function reply(requestId: string, task: () => Promise<unknown>, refresh?: 
   }
 }
 
+/** Tells the page which schema a query window is in. */
+function postSchema(session: EngineSession, tabId: string): void {
+  const place = session.schemaOf(tabId)
+  if (place) post({ type: 'tabSchema', tabId, ...place })
+}
+
 async function handle(request: EngineRequest): Promise<void> {
   let session: EngineSession
   try {
@@ -205,6 +211,7 @@ async function handle(request: EngineRequest): Promise<void> {
       break
     case 'useDatabase':
       await reply(request.requestId, () => session.useDatabase(request.tabId, request.database))
+      postSchema(session, request.tabId)
       break
     case 'exportParquet': {
       // Counted as a run is: a save goes on after its page has crashed, and closing would lose the file.
@@ -221,6 +228,9 @@ async function handle(request: EngineRequest): Promise<void> {
       break
     case 'scriptMacro':
       await reply(request.requestId, () => session.scriptMacro(request))
+      break
+    case 'skippedRows':
+      await reply(request.requestId, () => session.skippedRows(request.path))
       break
     case 'refreshCatalog':
       await reply(request.requestId, () => sendCatalog(session, true, true))
@@ -295,7 +305,7 @@ const CATALOG_WAIT_MS = 1000
 /**
  * Answers the main process's quick question, which it asks every time the app is to close:
  * with what is known without asking any query window anything. The database files being opened
- * or closed are told only here, and so are the tables of the memory database. A table made just
+ * or closed are told only here, and so are the tables of the databases in memory. A table made just
  * now is in the catalog only once that has been read, which is waited for, but not for long: a
  * locked database can hold it up.
  */
@@ -308,7 +318,7 @@ async function answerQuickly(id: unknown): Promise<void> {
     exporting: exportingTabs.size,
     transactions: 0,
     databases: databaseWork,
-    memoryTables: openSession?.homeTables() ?? 0
+    memoryTables: openSession?.memoryTables() ?? []
   })
 }
 

@@ -126,6 +126,42 @@ describe('Cancel', () => {
   })
 })
 
+describe('what is said of a cancelled script', () => {
+  const cancelled = { type: 'message', severity: 'info', text: 'Query was cancelled by user, in the statement at line 3.', place: { line: 3, column: 1 } } as const
+
+  it('goes to the statement from its line, and is not taken for a count', async () => {
+    const app = await startPage()
+    await results(app, [2, 5], false)
+    const { tabId, runId } = app.runs().at(-1)!
+    await app.say({ ...cancelled, tabId, runId })
+    await app.end({ status: 'cancelled' })
+    expect(await app.messages()).toEqual(['(2 rows) line 1', '(5 rows) line 3', cancelled.text])
+    const places = [...app.host.querySelectorAll<HTMLElement>('.message-place')]
+    expect(places.map((place) => [place.textContent, place.tabIndex])).toEqual([['line 1', 0], ['line 3', -1], ['line 3', 0]])
+    await app.click(places[2])
+    expect(app.editor.handle.goTo).toHaveBeenLastCalledWith(cancelled.place, undefined)
+  })
+
+  it('leaves the line of an error a stop of the Tab key after several counts too', async () => {
+    const app = await startPage()
+    await results(app, [2, 5], false)
+    const { tabId, runId } = app.runs().at(-1)!
+    await app.say({ type: 'message', tabId, runId, severity: 'error', text: 'No.\n\nLINE 5: x\n        ^', place: { line: 5, column: 1 } })
+    await app.end({ status: 'error' })
+    expect([...app.host.querySelectorAll<HTMLElement>('.message-place')].map((place) => place.tabIndex)).toEqual([0, -1, 0])
+  })
+
+  it('has its line also where there is one count or none, which then has none', async () => {
+    const app = await startPage()
+    await results(app, [2], false)
+    const { tabId, runId } = app.runs().at(-1)!
+    await app.say({ ...cancelled, tabId, runId })
+    await app.end({ status: 'cancelled' })
+    expect(await app.messages()).toEqual(['(2 rows)', cancelled.text])
+    expect([...app.host.querySelectorAll('.message-place')].map((place) => place.textContent)).toEqual(['line 3'])
+  })
+})
+
 describe('a save as Parquet', () => {
   it('runs: in the colour, the time and the mark of its tab, and then the last run is there again', async () => {
     const app = await startPage({ main: parquet })
@@ -216,6 +252,29 @@ describe('one of several results', () => {
     await results(app, [3])
     await app.command('saveResults')
     expect(startExport).toHaveBeenLastCalledWith('results.csv', undefined)
+  })
+
+  it('is saved under the name of its query window, from the menu and from its grid', async () => {
+    const startExport = vi.fn(async () => null)
+    const stored = {
+      'queryworkshop.tabs': JSON.stringify({
+        tabs: [{ id: 'q', title: 'monthly revenue.sql', database: 'memory', file: { path: 'C:\\monthly revenue.sql', encoding: 'utf8' }, dirty: true }],
+        activeId: 'q',
+        nextNumber: 2
+      }),
+      'queryworkshop.sql.q': 'select 1'
+    }
+    const app = await startPage({ stored, main: { startExport } })
+    await results(app, [3, 1])
+    await useGrid(app, 1)
+    await app.command('saveResults')
+    expect(startExport).toHaveBeenLastCalledWith('monthly revenue (result 2).csv', { number: 2, count: 2 })
+    await results(app, [3])
+    app.one('[role="grid"] .grid-cell').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    await settle()
+    startExport.mockClear()
+    await app.click([...app.host.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent!.startsWith('Save Results As'))!)
+    expect(startExport).toHaveBeenLastCalledWith('monthly revenue.csv', undefined)
   })
 })
 

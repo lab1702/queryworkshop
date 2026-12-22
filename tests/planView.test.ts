@@ -318,6 +318,14 @@ describe('several plans, from one run to the next', () => {
     expect(one('.plans-body').scrollTop).toBe(550)
   })
 
+  it('has it on the operator whose details had it', () => {
+    rerun(1, 2)
+    one('.plans-body').scrollTop = 300
+    act(() => one('.plan:nth-child(2) .plan-details').focus())
+    rerun(1, 2)
+    expect(document.activeElement).toBe(nodeOf(1))
+  })
+
   it('has it in the plan the user has scrolled to, when its own is out of view', () => {
     rerun(1, 2, 3, 4)
     act(() => nodeOf(0).focus())
@@ -332,6 +340,8 @@ describe('copying a plan', () => {
   const copyText = vi.fn()
   beforeEach(() => {
     copyText.mockClear()
+    // What a test before selected is gone from the page, but not from the selection.
+    window.getSelection()!.removeAllRanges()
     window.queryWorkshop = { platform: 'win32', copyText } as unknown as typeof window.queryWorkshop
   })
   const labels = (): (string | null)[] => [...host.querySelectorAll('[role="menuitem"]')].map((each) => each.textContent)
@@ -403,6 +413,43 @@ describe('copying a plan', () => {
     expect(labels()).toEqual(['Copy', 'Copy Operator Details', 'Copy Plan as Text'])
     choose('Copy')
     expect(copyText.mock.calls).toEqual([['Hash Join']])
+  })
+
+  it('copies the details with the keyboard in the panel that has them too, by the key and by Edit > Copy', () => {
+    show(planOf(joined()))
+    act(() => (host.querySelectorAll('.plan-node')[1] as HTMLElement).focus())
+    const panel = one('.plan-details')
+    act(() => panel.focus())
+    expect(key(panel, { key: 'c', ctrlKey: true }).defaultPrevented).toBe(true)
+    const copy = new Event('copy', { bubbles: true, cancelable: true })
+    act(() => void panel.dispatchEvent(copy))
+    expect(copy.defaultPrevented).toBe(true)
+    expect(copyText.mock.calls).toEqual([[expect.stringMatching(/^Hash Join\r\n/)], [expect.stringMatching(/^Hash Join\r\n/)]])
+    copyText.mockClear()
+    window.getSelection()!.selectAllChildren(one('.plan-details-title'))
+    expect(key(panel, { key: 'c', ctrlKey: true }).defaultPrevented).toBe(false)
+    expect(copyText).not.toHaveBeenCalled()
+  })
+})
+
+describe('the details beside a plan', () => {
+  it('are a stop of the Tab key for every operator, named after it', () => {
+    show(planOf(joined()))
+    const names = [...host.querySelectorAll<HTMLElement>('.plan-node')].map((node) => {
+      press(node)
+      const details = one('.plan-details')
+      expect(details.tabIndex).toBe(0)
+      expect(details.getAttribute('role')).toBe('group')
+      return details.getAttribute('aria-label')
+    })
+    expect(names.slice(0, 3)).toEqual(['Details of Projection', 'Details of Hash Join', 'Details of Seq Scan'])
+  })
+
+  it('describe the operator by what is in them, not by their name', () => {
+    show(planOf(joined()))
+    const described = document.getElementById(one('.plan-node.is-selected').getAttribute('aria-describedby')!)!
+    expect(described.textContent).toContain('Actual rows')
+    expect(described.hasAttribute('aria-label')).toBe(false)
   })
 })
 

@@ -3,7 +3,8 @@
  * says little, or names another function. The list is short on purpose, and a hint is only given where both the error
  * and the script at the error's place are what that habit makes: a wrong hint is worse than none.
  */
-import { scanSql } from '../shared/tokens'
+import { closeSync, openSync, readSync, statSync } from 'node:fs'
+import { LINE_BLANKS, scanSql } from '../shared/tokens'
 
 /** The words of a SELECT that TOP comes after. */
 const BEFORE_TOP = new Set(['select', 'distinct', 'all'])
@@ -12,6 +13,11 @@ const BEFORE_VALUE = new Set(['=', '<', '>', '|', 'like', 'ilike', 'then', 'else
 const NUMBER = /^\d+$/
 /** A name as SQL Server has it in brackets: words, and not a list or an index. */
 const BRACKETED = /^[\p{L}_#@][\p{L}\p{N}_$#@.-]*(?: +[\p{L}\p{N}_$#@.-]+)*$/u
+
+/** A name of one word, as part of a pattern. */
+const WORD = '[\\p{L}_][\\p{L}\\p{N}_$#@]*'
+/** How much of the script in front of an error, or after it, is looked through for what stands right beside it. */
+const NEAR = 300
 
 /** What a list or a query in brackets has in it, and a name hardly ever. */
 const NO_NAME = /^(?:select|distinct|not) |^case when | (?:for|as|from|where|and|or|is|in|like) | (?:asc|desc)$/i
@@ -118,14 +124,225 @@ function doubleQuotes({ error, sql, at, before }: At): string | null {
   return `DuckDB takes "${name}" for the name of a column. If it is text, write it in single quotes: '${text}'.`
 }
 
-const HINTS = [top, brackets, getDate, isNull, plus, declare, tran, doubleQuotes]
+/** How many arguments a call has whose name is the first of `tokens`, or null where its bracket does not end. */
+function argumentCount(tokens: string[]): number | null {
+  let depth = 0
+  let commas = 0
+  for (const [index, token] of tokens.slice(1).entries()) {
+    if (token === '(' || token === '[' || token === '{') depth++
+    else if (token === ')' || token === ']' || token === '}') depth--
+    else if (token === ',' && depth === 1) commas++
+    if (depth === 0) return index === 1 ? 0 : commas + 1
+  }
+  return null
+}
+
+const NOW = 'use now(), or current_date for the date alone.'
+const UTC = "use now() AT TIME ZONE 'UTC'."
+
+/** What to use for a function DuckDB does not have, by its name and how many arguments it has where that matters. */
+const FUNCTIONS: Record<string, string | Record<number, string>> = {
+  convert: {
+    2: 'use CAST(value AS type).',
+    3: "use CAST(value AS type), or strftime(value, '%d/%m/%Y') to write a date in a form of its own."
+  },
+  try_convert: { 2: 'use TRY_CAST(value AS type).' },
+  iif: { 3: 'use if(condition, value, other).' },
+  charindex: {
+    2: 'use instr(text, search), with what is looked for last.',
+    3: 'use instr(text, search), with what is looked for last. It always looks from the start of the text.'
+  },
+  dateadd: { 3: 'add an interval, as in date + INTERVAL 7 DAY.' },
+  eomonth: { 1: 'use last_day(date).' },
+  replicate: { 2: 'use repeat(text, count).' },
+  newid: { 0: 'use uuid().' },
+  sysdatetime: { 0: NOW },
+  sysdatetimeoffset: { 0: 'use now().' },
+  getutcdate: { 0: UTC },
+  sysutcdatetime: { 0: UTC }
+}
+
+function noFunction({ error, sql, at, before, after }: At): string | null {
+  const [, name] = /^Catalog Error: Scalar Function with name (\w+) does not exist!/.exec(error) ?? []
+  const called = name?.toLowerCase()
+  if (called !== undefined && after[0] === called && after[1] === '(' && Object.hasOwn(FUNCTIONS, called)) {
+    const hints = FUNCTIONS[called]
+    const hint = typeof hints === 'string' ? hints : hints[argumentCount(after) ?? -1]
+    return hint === undefined ? null : `DuckDB has no ${called.toUpperCase()}: ${hint}`
+  }
+  // The length of a type, as in CONVERT(varchar(10), id), has the parser stop at the comma after it.
+  if (!error.startsWith('Parser Error: syntax error') || after[0] !== ',' || before.at(-1) !== ')') return null
+  const type = /(?<![\w$.@#])(try_)?convert\s*\(\s*\w+\s*\(\s*(?:\d+|max)\s*(?:,\s*\d+\s*)?\)\s*$/i.exec(sql.slice(Math.max(0, at - NEAR), at))
+  if (!type) return null
+  return type[1] ? 'DuckDB has no TRY_CONVERT: use TRY_CAST(value AS type).' : 'DuckDB has no CONVERT: use CAST(value AS type).'
+}
+
+/** DuckDB's names for the parts of a date, by those SQL Server has. Its `m` is of minutes. */
+const DATE_PARTS = new Map(
+  Object.entries({
+    year: 'year yy yyyy',
+    quarter: 'quarter qq q',
+    month: 'month mm m',
+    dayofyear: 'dayofyear dy y',
+    day: 'day dd d',
+    week: 'week wk ww',
+    weekday: 'weekday dw w',
+    hour: 'hour hh',
+    minute: 'minute mi n',
+    second: 'second ss s',
+    millisecond: 'millisecond ms',
+    microsecond: 'microsecond mcs'
+  }).flatMap(([part, names]) => names.split(' ').map((name) => [name, part] as const))
+)
+const TAKES_DATE_PART = new Set(['datediff', 'datepart', 'datetrunc', 'date_diff', 'date_part', 'date_trunc'])
+
+function datePart({ error, before, after }: At): string | null {
+  const unknown = /^Binder Error: Referenced column "[^"\n]*" (?:not found in FROM clause|was not found because the FROM clause is missing)/.test(error)
+  const called = before.at(-2) ?? ''
+  if (!unknown || before.at(-1) !== '(' || before.at(-3) === '.' || !TAKES_DATE_PART.has(called) || after[1] !== ',') return null
+  const part = DATE_PARTS.get(after[0])
+  if (part === undefined) return null
+  const counts = part === 'weekday' && called.endsWith('part') ? ' It counts the days from 0, for Sunday.' : ''
+  return `DuckDB has the part of a date in quotes: ${called}('${part}', ...).${counts}`
+}
+
+function dateName({ error, after }: At): string | null {
+  if (!/^Catalog Error: Scalar Function with name datename does not exist!/i.test(error)) return null
+  if (after[0] !== 'datename' || after[1] !== '(' || argumentCount(after) !== 2) return null
+  const part = DATE_PARTS.get(after[2])
+  if (part === 'month') return 'DuckDB has no DATENAME: use monthname(date).'
+  return part === 'weekday' ? 'DuckDB has no DATENAME: use dayname(date).' : null
+}
+
+/** The tokens of the statement that the last of `tokens` is in. */
+const ofStatement = (tokens: string[]): string[] => tokens.slice(tokens.lastIndexOf(';') + 1)
+
+/** The words that say which part of a statement comes after them. */
+const PARTS = new Set(['select', 'insert', 'update', 'delete', 'merge', 'from', 'where', 'set', 'values'])
+
+function selectInto({ error, before, after }: At): string | null {
+  if (!/^Parser Error: syntax error at or near "into"/i.test(error)) return null
+  const statement = ofStatement(before)
+  if ((statement[0] !== 'select' && statement[0] !== 'with') || statement.at(-1) === 'select') return null
+  let depth = 0
+  let part = ''
+  for (const token of statement) {
+    if (token === '(') depth++
+    else if (token === ')') depth--
+    else if (depth === 0 && PARTS.has(token)) part = token
+  }
+  if (depth !== 0 || part !== 'select') return null
+  const temporary = after[1] === '#'
+  // A name, with that of its schema or not, and then the FROM or the end.
+  let index = temporary ? (after[2] === '#' ? 3 : 2) : 1
+  if (!isName(after[index])) return null
+  while (after[index + 1] === '.' && isName(after[index + 2])) index += 2
+  if (after[index + 1] !== undefined && after[index + 1] !== 'from' && after[index + 1] !== ';') return null
+  const made = temporary ? 'CREATE TEMP TABLE name AS in front of the query, with no # in the name,' : 'CREATE TABLE name AS in front of the query'
+  return `DuckDB has no SELECT ... INTO: write ${made} and take the INTO out.`
+}
+
+const isName = (token: string | undefined): boolean => token !== undefined && token !== 'from' && /^(?:"|[\p{L}_])/u.test(token)
+
+/** What the name of a table comes after. */
+const BEFORE_TABLE = new Set(['from', 'join', 'into', 'update', 'table', 'exists'])
+
+function temporaryTable({ error, sql, at, before }: At): string | null {
+  if (!error.startsWith('Parser Error: syntax error at or near "#"') || !/^##?[\p{L}_]/u.test(sql.slice(at, at + 3))) return null
+  if (!BEFORE_TABLE.has(before.at(-1) ?? '')) return null
+  return 'DuckDB has no # in the name of a temporary table: it is made with CREATE TEMP TABLE, and has a name like any other.'
+}
+
+function apply({ error, before, after }: At): string | null {
+  if (!/^Parser Error: syntax error at or near "(?:apply|outer)"/i.test(error)) return null
+  const words = [...before.slice(-1), ...after.slice(0, 3)]
+  const index = words.indexOf('apply')
+  // What is applied is a query in brackets, or a function.
+  if (index < 1 || !(words[index + 1] === '(' || isName(words[index + 1]))) return null
+  if (words[index - 1] === 'cross') return 'DuckDB has no CROSS APPLY: write CROSS JOIN LATERAL in its place.'
+  if (words[index - 1] !== 'outer') return null
+  return 'DuckDB has no OUTER APPLY: write LEFT JOIN LATERAL in its place, and ON true after the name it is given.'
+}
+
+function procedure({ error, before, after }: At): string | null {
+  if (!/^Parser Error: syntax error at or near "/.test(error)) return null
+  const words = [...ofStatement(before), ...after]
+  const starts = ofStatement(before).length === 0
+  const help = words[0] === 'exec' || words[0] === 'execute' ? 1 : 0
+  if (words[help] === 'sp_help' && (starts || (help === 1 && before.at(-1) === 'sp_help'))) {
+    return words[help + 1] === undefined || words[help + 1] === ';'
+      ? 'DuckDB has no sp_help: SHOW TABLES lists the tables.'
+      : 'DuckDB has no sp_help: use DESCRIBE and the name of the table, without quotes.'
+  }
+  // What the system's own procedures do is another matter for each.
+  if (!starts || words[0] !== 'exec' || !isName(words[1]) || words[1].startsWith('sp_')) return null
+  return 'DuckDB has no stored procedures. A query with parameters can be kept as a macro: CREATE MACRO name(a, b) AS TABLE SELECT ...'
+}
+
+/** What a comparison comes after. */
+const COMPARISON = '(?:\\b(?:where|and|or|not|on|having|when)|\\()\\s*'
+const OPERATOR = '\\s*(?:=|<>|!=|[<>]=?)\\s*'
+const NAMED = `\\[\\s*(${WORD})\\s*\\]`
+/** A name in brackets with an operator after it that DuckDB found a single value behind, up to that value. */
+const BEFORE_COMPARED = new RegExp(`${COMPARISON}${NAMED}(?:${OPERATOR}|\\s*(?:not\\s+)?in\\s*\\(\\s*)$`, 'iu')
+const COMPARED = new RegExp(`^${NAMED}\\s*[<>=!]`, 'iu')
+const BEFORE_LIKE = new RegExp(`${COMPARISON}${NAMED}\\s*(?:not\\s+)?$`, 'iu')
+/** The same from the value on. */
+const COMPARED_LAST = new RegExp(`^(?:'(?:[^']|'')*'|[\\d.]+)${OPERATOR}${NAMED}`, 'iu')
+
+function bracketedValue({ error, sql, at }: At): string | null {
+  const toList =
+    /^Conversion Error: (?:Type \w+ with value '[^]*' can't be cast to the destination type [^\n]*\[\]|Unimplemented type for cast \([^\n]* -> [^\n]*\[\]\))/.test(error)
+  const compares =
+    /^Binder Error: (?:Cannot compare values of type [^\n]*\[\]|No function matches the given name and argument types '!?~~\*?\([^\n]*\[\], (?:VARCHAR|STRING_LITERAL)\))/.test(error)
+  if (!toList && !compares) return null
+  const before = sql.slice(Math.max(0, at - NEAR), at)
+  const from = sql.slice(at, at + NEAR)
+  // DuckDB marks the start of a comparison, or the LIKE in one.
+  const found =
+    (toList && BEFORE_COMPARED.exec(before)) ||
+    COMPARED_LAST.exec(from) ||
+    (compares && (COMPARED.exec(from) ?? (/^i?like\b/i.test(from) && BEFORE_LIKE.exec(before))))
+  const name = found ? found[1] : undefined
+  if (name === undefined || /^(?:null|true|false)$/i.test(name)) return null
+  return `DuckDB takes [${name}] for a list of one value. If it is a name, write it in double quotes: "${name}".`
+}
+
+/** A GO that is to run its batch several times stands alone on its line, as every GO does. */
+const COUNTED_GO = new RegExp(`^[${LINE_BLANKS}]*go[${LINE_BLANKS}]+\\d+[${LINE_BLANKS}]*;?[${LINE_BLANKS}]*(?:--.*)?$`, 'i')
+
+function countedGo({ error, sql, at }: At): string | null {
+  if (!error.startsWith('Parser Error: syntax error')) return null
+  const start = Math.max(sql.lastIndexOf('\n', at - 1), sql.lastIndexOf('\r', at - 1)) + 1
+  const line = sql.slice(at === 0 ? 0 : start).split(/[\r\n]/, 1)[0]
+  return COUNTED_GO.test(line) ? 'GO takes no number here: write GO alone, which runs its batch once.' : null
+}
+
+const HINTS = [
+  top,
+  brackets,
+  getDate,
+  isNull,
+  plus,
+  declare,
+  tran,
+  doubleQuotes,
+  noFunction,
+  datePart,
+  dateName,
+  selectInto,
+  temporaryTable,
+  apply,
+  procedure,
+  bracketedValue,
+  countedGo
+]
 
 /** The hint for an error DuckDB gives at character `at` of `sql`, or null when it is not surely one of these. */
 export function sqlServerHint(error: string, sql: string, at: number): string | null {
   const before = scanSql(sql.slice(0, at))
   if (before.open) return null
-  // How the engine came by an error of the parser is in front of it.
-  const place = { error: error.replace(/^Failed to extract statements: /, ''), sql, at, before: before.tokens, after: scanSql(sql.slice(at)).tokens }
+  const place = { error, sql, at, before: before.tokens, after: scanSql(sql.slice(at)).tokens }
   for (const hint of HINTS) {
     const found = hint(place)
     if (found !== null) return found
@@ -133,13 +350,50 @@ export function sqlServerHint(error: string, sql: string, at: number): string | 
   return null
 }
 
+const NO_DBO = /^Catalog Error: (?:Table with name "[^\n]*" does not exist because schema "dbo" does not exist\.|Schema with name dbo does not exist!)/i
+const NOT_UTF8 = /\nInvalid unicode \(byte sequence mismatch\) detected\. This file is not utf-8 encoded\.(?=\n)/
+/** Of a file read as latin-1, as the hint for one that is not in UTF-8 says to. It names neither the file nor a line. */
+const NOT_LATIN1 = /^Invalid Input Error: File is not latin-1 encoded/
+
 /**
- * An error with a hint of the app's own, which begins with "Hint:" as nothing of DuckDB's does. It comes last, but
- * before a list of candidate functions, which can be longer than the pane and would leave it out of sight.
+ * Whether the CSV file that an error is of is in UTF-16, as Windows programs write it for "Unicode": any of it can be read
+ * as latin-1 too, but gives nonsense. DuckDB reads the one with the low byte first, and not the 'other'. Null where it is
+ * not in UTF-16, or that cannot be told, as of a file on the web.
  */
-export function withHint(error: string, hint: string | null): string {
-  if (hint === null) return error
-  const candidates = error.indexOf('\n\tCandidate functions:')
-  if (candidates === -1) return `${error}\n\nHint: ${hint}`
-  return `${error.slice(0, candidates)}\nHint: ${hint}${error.slice(candidates)}`
+function inUtf16(error: string): 'little' | 'other' | null {
+  // DuckDB shows the zero bytes between the letters like this, where it shows the line.
+  if (/\nOriginal Line: [^\\\n]\\0/.test(error)) return 'little'
+  const path = /\n {2}file = ([^\r\n]+)/.exec(error)?.[1]
+  const start = Buffer.alloc(2)
+  try {
+    // Of anything but a file, such as a pipe, a read could wait for ever.
+    if (path === undefined || !statSync(path).isFile()) return null
+    const file = openSync(path, 'r')
+    try {
+      readSync(file, start, 0, 2, 0)
+    } finally {
+      closeSync(file)
+    }
+  } catch {
+    return null
+  }
+  const mark = start.toString('hex')
+  return mark === 'fffe' ? 'little' : mark === 'feff' ? 'other' : null
+}
+
+/** The hint for an error that says by itself what is wrong, also where it names no place in the script. */
+export function hintOfText(error: string): string | null {
+  if (NO_DBO.test(error)) return 'DuckDB has no schema dbo: its own is called main, and can be left out.'
+  if (NOT_LATIN1.test(error)) {
+    return (
+      "the file has characters that latin-1 has not, such as € or curly quotes: read_csv('...', encoding = 'windows-1252'). " +
+      'DuckDB downloads an extension for that encoding the first time.'
+    )
+  }
+  if (!error.startsWith('Invalid Input Error: CSV Error') || !NOT_UTF8.test(error)) return null
+  const wide = inUtf16(error)
+  if (wide === 'other') return null
+  if (wide === 'little') return "this file is in UTF-16: give its encoding, as in read_csv('...', encoding = 'utf-16')."
+  // Not windows-1252, for which DuckDB has to download an extension: it is said where latin-1 turns out not to do.
+  return "if the file comes from Excel or another Windows program, give its encoding: read_csv('...', encoding = 'latin-1')."
 }

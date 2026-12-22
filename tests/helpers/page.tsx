@@ -174,8 +174,10 @@ function fakeEditor(state: { loadSql(tabId: string): string; keepUnkeptSql(textO
     }),
     markUnsaved: vi.fn((tabId: string) => {
       const model = models.get(tabId)
+      const held = model?.saved ?? -1
       if (model) model.saved = -1
       current().onDirty(tabId, true)
+      return held === -1 ? null : held
     }),
     reload: vi.fn((tabId: string, text: string) => {
       const model = models.get(tabId)

@@ -111,6 +111,14 @@ describe('the New Database dialog', () => {
   })
 })
 
+describe('the Open Database dialog', () => {
+  it('gives the real path of a data file, which is opened as Open opens it', async () => {
+    writeFileSync(join(real, 'people.csv'), 'a')
+    dialogs.picked = [join(link, 'people.csv')]
+    expect(await ask('dialog:database', 'open')).toBe(join(real, 'people.csv'))
+  })
+})
+
 describe('the dialog of Save to Database File', () => {
   it('is called after the database, and says of a file that is there how to go on', async () => {
     const path = join(real, 'my shop.duckdb')
@@ -152,6 +160,16 @@ describe('the question before a query window with changes closes', () => {
   it('says that the file may hold only part of the text when an earlier save left it so', async () => {
     await ask('dialog:confirmSave', 'a.sql', true)
     expect(dialogs.boxes[0].detail).toMatch(/may now hold only part of the text/)
+  })
+})
+
+describe('the question before a query window whose file is gone or emptied closes', () => {
+  it('says why it is asked, as the user may have changed nothing', async () => {
+    dialogs.response = 2
+    expect(await ask('dialog:confirmSave', 'a.sql', false, true)).toBe('cancel')
+    expect(dialogs.boxes[0].detail).toMatch(/^The file was deleted, moved or renamed outside Query Workshop\. Save writes it again\./)
+    await ask('dialog:confirmSave', 'a.sql', false, false, true)
+    expect(dialogs.boxes[1].detail).toMatch(/^The file was emptied outside Query Workshop\. If you do not save, the text in this query window is lost\.$/)
   })
 })
 

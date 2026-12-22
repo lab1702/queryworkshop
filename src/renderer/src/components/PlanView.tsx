@@ -113,10 +113,13 @@ export function planTarget(nodes: PlacedNode[], index: number, key: string): num
 }
 
 function Details({ id, node, total, actual }: { id: string; node: PlanNode; total: number; actual: boolean }) {
+  const title = operatorTitle(node.name)
   return (
-    <div className="plan-details" data-testid="plan-details" id={id}>
-      <div className="plan-details-title">{operatorTitle(node.name)}</div>
-      <dl>
+    // In the Tab order also where all of it fits, so that Tab goes the same way from every operator.
+    <div className="plan-details" data-testid="plan-details" role="group" aria-label={`Details of ${title}`} tabIndex={0}>
+      <div className="plan-details-title">{title}</div>
+      {/* What describes the operator is the list and not the panel, whose name would be read in place of what is in it. */}
+      <dl id={id}>
         {operatorFacts(node, total, actual).map((fact, index) => (
           <div className="plan-detail" key={index}>
             <dt>{fact.key}</dt>
@@ -409,16 +412,20 @@ const Plan = memo(function Plan({ plan, kept, habits, onMenu }: PlanProps) {
       onMenu({ x: box.left, y: box.bottom, items: menuItems(chosen.node) }, plan)
       return
     }
-    const mod = event.ctrlKey || event.metaKey
-    if (mod && !event.altKey && !event.shiftKey && letterOf(event.nativeEvent) === 'c' && !textIsSelected()) {
-      event.preventDefault()
-      copyOperator(chosen.node)
-      return
-    }
     const target = planTarget(layout.nodes, chosen.id, event.key)
     if (target === -1) return
     event.preventDefault()
     goTo(target, 'nearest')
+  }
+  /** Copies the details of the chosen operator, from the diagram and from the panel alike. Text that is selected is copied as text. */
+  const copyChosen = (event: { preventDefault(): void }): void => {
+    if (textIsSelected()) return
+    event.preventDefault()
+    copyOperator(chosen.node)
+  }
+  const onCopyKey = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    const mod = event.ctrlKey || event.metaKey
+    if (mod && !event.altKey && !event.shiftKey && letterOf(event.nativeEvent) === 'c') copyChosen(event)
   }
 
   /** Where the plan was taken hold of, until the button is let go. It moves only once the pointer has gone some way. */
@@ -497,7 +504,8 @@ const Plan = memo(function Plan({ plan, kept, habits, onMenu }: PlanProps) {
           </button>
         </span>
       </header>
-      <div className="plan-body">
+      {/* Edit > Copy arrives here rather than as a key press. */}
+      <div className="plan-body" onKeyDown={onCopyKey} onCopy={copyChosen}>
         <div
           className={'plan-diagram' + (panning ? ' is-panning' : '')}
           ref={diagram}
@@ -523,12 +531,6 @@ const Plan = memo(function Plan({ plan, kept, habits, onMenu }: PlanProps) {
               style={{ width, height, transform: zoom === 1 ? undefined : `scale(${zoom})`, ['--plan-zoom' as string]: zoom }}
               ref={canvas}
               onKeyDown={onKeyDown}
-              // Edit > Copy arrives here rather than as a key press.
-              onCopy={(event) => {
-                if (textIsSelected()) return
-                event.preventDefault()
-                copyOperator(chosen.node)
-              }}
             >
               <Lines layout={layout} width={width} height={height} id={plan.id} />
               {layout.nodes.map((placed) => (
@@ -572,7 +574,7 @@ interface Props {
 interface LeftView {
   /** Those others. */
   plans: NumberedPlan[]
-  /** The number of the query whose plan had the keyboard, also by its menu, and is not among them. */
+  /** The number of the query whose plan had the keyboard, on an operator, in the details or by its menu, and is not among them. */
   held?: number
   /** What was at the top: the number of the query, how much of its plan was above, and how far all was scrolled. */
   top?: { number: number; above: number; scrolled: number }
@@ -583,7 +585,7 @@ function leftView(body: HTMLElement | null, before: NumberedPlan[], menuOf: Numb
   if (!body) return { plans: others }
   const sections = [...body.children]
   const active = document.activeElement
-  const held = menuOf && active?.closest('.context-menu') ? menuOf : active?.closest('.plan-node') && before[sections.indexOf(active.closest('.plan')!)]
+  const held = menuOf && active?.closest('.context-menu') ? menuOf : active?.closest('.plan-node, .plan-details') && before[sections.indexOf(active.closest('.plan')!)]
   const { top } = body.getBoundingClientRect()
   const tops = sections.map((section) => section.getBoundingClientRect().top)
   // Half a pixel to spare, as places on a zoomed page are not whole ones.

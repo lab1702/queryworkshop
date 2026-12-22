@@ -11,7 +11,7 @@ import { formatOf } from '../src/shared/results'
 const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-paths-')))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
-for (const name of ['report.sql', 'shop.duckdb', 'data.csv', 'notes.txt', 'my query.sql']) writeFileSync(join(dir, name), '')
+for (const name of ['report.sql', 'shop.duckdb', 'data.csv', 'notes.log', 'my query.sql']) writeFileSync(join(dir, name), '')
 mkdirSync(join(dir, 'folder.sql'))
 mkdirSync(join(dir, 'sub'))
 writeFileSync(join(dir, 'sub', 'inner.sql'), '')
@@ -33,9 +33,25 @@ describe('launchFiles', () => {
     ])
   })
 
-  it('leaves out switches, folders, files that are not there and files of other kinds', async () => {
-    const args = ['--inspect=0', '--user-data-dir=x.sql', '.', dir, '', 'gone.sql', 'folder.sql', 'data.csv', 'notes.txt', 'report.sql']
+  it('finds data files too, which any file can be opened with the app as', async () => {
+    const address = pathToFileURL(join(dir, 'data.csv')).href
+    expect(await launchFiles([address, 'shop.duckdb', 'report.sql'], dir)).toEqual([join(dir, 'shop.duckdb'), join(dir, 'data.csv'), join(dir, 'report.sql')])
+  })
+
+  it('leaves out switches, folders and files that are not there', async () => {
+    const args = ['--inspect=0', '--user-data-dir=x.sql', '--log-file=notes.log', '.', dir, '', 'gone.sql', 'gone.log', 'folder.sql', 'sub', 'report.sql']
     expect(await launchFiles(args, dir)).toEqual([join(dir, 'report.sql')])
+  })
+
+  it('has files of kinds the app does not open too, for the page to say so', async () => {
+    const address = pathToFileURL(join(dir, 'notes.log')).href
+    expect(await launchFiles(['notes.log', 'shop.duckdb', address], dir)).toEqual([join(dir, 'shop.duckdb'), join(dir, 'notes.log')])
+  })
+
+  it('leaves out the files of the app itself, however they are written', async () => {
+    const own = [join(dir, 'QueryWorkshop.exe'), join(dir, 'app.asar')]
+    for (const path of own) writeFileSync(path, '')
+    expect(await launchFiles([own[0], 'app.asar', join('sub', '..', 'QueryWorkshop.exe'), 'report.sql'], dir, own)).toEqual([join(dir, 'report.sql')])
   })
 
   it('names a file once however often it is given', async () => {
@@ -53,8 +69,8 @@ describe('launchFiles', () => {
     expect(await launchFiles([address, join(dir, 'my query.sql')], dir)).toEqual([join(dir, 'my query.sql')])
   })
 
-  it('leaves out an address that is not of a file here, or of a file of another kind', async () => {
-    const args = ['file://%zz/report.sql', 'file:report.sql', pathToFileURL(join(dir, 'gone.sql')).href, pathToFileURL(join(dir, 'data.csv')).href]
+  it('leaves out an address that is not of a file here, or of one that is not there', async () => {
+    const args = ['file://%zz/report.sql', 'file:report.sql', pathToFileURL(join(dir, 'gone.sql')).href]
     expect(await launchFiles(args, dir)).toEqual([])
   })
 

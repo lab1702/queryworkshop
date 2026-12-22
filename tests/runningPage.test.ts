@@ -61,6 +61,27 @@ describe('Execute Statement', () => {
   })
 })
 
+describe('a run with nothing to run', () => {
+  it('is said, in place of what the run before ended with, until the next action', async () => {
+    const app = await startPage()
+    await app.command('execute')
+    await app.end()
+    expect(app.status()).toBe('Query executed successfully.')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    app.editor.handle.getRunText = () => ({ sql: '   ', pieces: [], script: 'select 1;\n   \nselect 2' })
+    for (const command of ['execute', 'executeStatement', 'estimatedPlan'] as const) {
+      await app.command(command)
+      expect(app.notice()).toEqual({ text: `Nothing was ${command === 'estimatedPlan' ? 'planned' : 'run'}: only blanks are selected.`, error: false })
+    }
+    app.editor.handle.getRunText = () => ({ sql: ' \n' })
+    await app.command('execute')
+    vi.advanceTimersByTime(60_000)
+    await settle()
+    expect(app.notice()).toEqual({ text: 'Nothing was run: this query window is empty.', error: false })
+    expect(app.runs()).toHaveLength(1)
+  })
+})
+
 describe('the editor', () => {
   it('is told that a run or a plan starts, by whatever starts it, and not that one was refused', async () => {
     const app = await startPage()

@@ -1005,11 +1005,13 @@ describe('EngineSession plans', () => {
   })
 
   it('says why the estimate stops at a SET of the schema or the search path', async () => {
+    const key = process.platform === 'darwin' ? 'Cmd' : 'Ctrl'
     const events = await planned(await open(), "set search_path = 'main'; select 1", 'estimated')
     expect(ofType(events, 'plan')).toEqual([])
     expect(messages(events)[0]).toBe(
       "Stopped at: set search_path = 'main'\n" +
-        'The statements after a USE, or a SET of the schema or the search path, cannot be estimated without running it.'
+        'The statements after a USE, or a SET of the schema or the search path, cannot be estimated without running it. ' +
+        `Run it first (${key}+Enter runs the statement the cursor is in), then select what follows it and press ${key}+L.`
     )
   })
 

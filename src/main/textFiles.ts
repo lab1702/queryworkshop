@@ -84,6 +84,27 @@ export async function fileStamp(path: string): Promise<FileStamp | null> {
   }
 }
 
+/** Whether nothing is found at a path, which is so too where the drive it is on cannot be reached. */
+const missing = (path: string): Promise<boolean> =>
+  stat(path).then(
+    () => false,
+    (error: NodeJS.ErrnoException) => error.code === 'ENOENT'
+  )
+
+/** Whether a file is gone: only if its folder can be seen and the file is not in it. */
+export const fileIsGone = async (path: string): Promise<boolean> => (await missing(path)) && !(await missing(dirname(path)))
+
+const NO_FOLDER = 'The folder it was in is no longer there, or its drive cannot be reached.'
+
+/** Why a file could not be read, in plain words where it is not there or may not be read. Any other error as it is. */
+async function plainReadProblem(error: unknown, path: string): Promise<unknown> {
+  const code = (error as NodeJS.ErrnoException | null)?.code
+  if (code === 'ENOENT') return new Error((await missing(dirname(path))) ? NO_FOLDER : 'The file is no longer there.')
+  if (code === 'EBUSY') return new Error('The file is open in another program, which does not let it be read.')
+  if (code === 'EACCES' || code === 'EPERM') return new Error('You do not have permission to read the file.')
+  return error
+}
+
 /** Says a file is too large for the editor, given its size in bytes or, unknown, the least it is. */
 function tooLarge(size: number | null): Error {
   return size === null
@@ -116,6 +137,14 @@ async function readUpToLimit(file: FileHandle, size: number): Promise<Buffer> {
 }
 
 export async function readTextFile(path: string): Promise<TextFile> {
+  try {
+    return await readScript(path)
+  } catch (error) {
+    throw await plainReadProblem(error, path)
+  }
+}
+
+async function readScript(path: string): Promise<TextFile> {
   // A device or a pipe says it has no size and never ends, and opening a pipe waits for whoever
   // writes to it, which may be nobody. A name ending in .sql can be a link to either, as in a
   // folder unpacked from someone else's archive, so only a file that is a file is opened at all.
@@ -277,7 +306,9 @@ export async function writeTextFile(
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw plainRefusal(error)
     // Asked to make a file under the name of a link, the system says the name is taken.
     made = followLinks(path)
-    file = await open(made, 'wx')
+    file = await open(made, 'wx').catch(async (reason: NodeJS.ErrnoException) => {
+      throw reason.code === 'ENOENT' && (await missing(dirname(made))) ? new Error(NO_FOLDER) : reason
+    })
     existing = false
   }
   const key = resolve(path)
@@ -368,9 +399,16 @@ export async function saveTextFile(
 
 /**
  * What the question before a query window with changes closes says under it. After a save
- * that left the file incomplete, not saving leaves it so, and that is said.
+ * that left the file incomplete, not saving leaves it so, and that is said. So is that the file
+ * is `gone` or was `emptied`: the user may have changed nothing, and is asked because the text is nowhere else.
  */
-export function confirmSaveDetail(incomplete: boolean): string {
+export function confirmSaveDetail(incomplete: boolean, gone = false, emptied = false): string {
+  if (gone) {
+    return 'The file was deleted, moved or renamed outside Query Workshop. Save writes it again. If you do not save, the text in this query window is lost.'
+  }
+  if (emptied) {
+    return 'The file was emptied outside Query Workshop. If you do not save, the text in this query window is lost.'
+  }
   return incomplete
     ? 'An earlier save failed part-way, and the file may now hold only part of the text. If you do not save, the file stays that way and your changes are lost.'
     : 'Your changes will be lost if you do not save them.'

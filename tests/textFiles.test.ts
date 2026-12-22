@@ -128,6 +128,13 @@ describe('readTextFile and writeTextFile', () => {
     await expect(readTextFile(join(dir, 'nothing.sql'))).rejects.toThrow()
   })
 
+  it('says in plain words that a file or its folder is not there', async () => {
+    const away = 'The folder it was in is no longer there, or its drive cannot be reached.'
+    await expect(readTextFile(join(dir, 'nothing.sql'))).rejects.toThrow(/^The file is no longer there\.$/)
+    await expect(readTextFile(join(dir, 'missing', 'a.sql'))).rejects.toThrow(away)
+    await expect(writeTextFile(join(dir, 'missing', 'a.sql'), 'x', 'utf8')).rejects.toThrow(away)
+  })
+
   it('refuses a file that is too large for the editor, before any of it is read', async () => {
     const path = join(dir, 'huge.sql')
     writeFileSync(path, 'select 1;')

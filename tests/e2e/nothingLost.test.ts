@@ -128,7 +128,7 @@ describe('Reopen Closed Query', () => {
     await expect.poll(tabTitles).not.toContain('report.sql')
     rmSync(join(dir, 'report.sql'))
     await page.keyboard.press('ControlOrMeta+Shift+T')
-    await status('report.sql was opened with the text it had, not from its file.')
+    await status('report.sql was opened with the text it had, as its file is no longer there. Save writes a new one.')
     await expect.poll(editorText).toBe('select 2 as two')
     await page.locator('.doc-tab', { hasText: 'report.sql' }).click({ button: 'middle' })
     await expect.poll(tabTitles).not.toContain('report.sql')
@@ -175,8 +175,8 @@ describe('Reopen Closed Query', () => {
 describe('the in-memory database', () => {
   const row = () => page.locator('.tree-row', { has: page.locator('.tree-label', { hasText: /^memory$/ }) })
 
-  it('is said not to be saved', async () => {
-    expect(await row().locator('.tree-detail').innerText()).toContain('not saved')
+  it('is said to be in memory', async () => {
+    expect(await row().locator('.tree-detail').innerText()).toBe('in memory')
   })
 
   it('is copied to a new database file from its menu, in a query window that shows how', async () => {

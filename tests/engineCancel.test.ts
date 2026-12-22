@@ -145,7 +145,7 @@ describe('cancelling while the rows a change returns are arriving', () => {
     expect(end(running.events).status).toBe('cancelled')
     expect(texts(running.events)).toEqual([
       expect.stringMatching(/had already been made, and it is part of the transaction this query window has open/),
-      'Query was cancelled by user.'
+      'Query was cancelled by user, before the statement at line 1.'
     ])
     // The COMMIT was not run: the change is there for this window alone, to be committed or rolled back.
     expect(await session.openTransaction('tab')).toBe(true)
@@ -182,7 +182,8 @@ describe('cancelling a script with more statements to come', () => {
     await running.done
     expect(end(running.events).status).toBe('cancelled')
     // What ran before the cancel is kept, as after an error.
-    expect(texts(running.events)).toEqual(['(1 row affected)', 'Query was cancelled by user.'])
+    // The cancel meets the slow statement as it runs or, on a slow machine, before DuckDB has begun it.
+    expect(texts(running.events)).toEqual(['(1 row affected)', expect.stringMatching(/^Query was cancelled by user, (?:in|before) the statement at line 1\.$/)])
     expect(await tables()).toEqual(['staging'])
     expect(rows(await run('select count(*) from staging'))).toEqual([['0']])
   })
@@ -193,7 +194,7 @@ describe('cancelling a script with more statements to come', () => {
     session.cancel('tab', 'batches')
     await running.done
     expect(end(running.events).status).toBe('cancelled')
-    expect(texts(running.events)).toEqual(['Query was cancelled by user.'])
+    expect(texts(running.events)).toEqual([expect.stringMatching(/^Query was cancelled by user, (?:in|before) the statement at line 1\.$/)])
     expect(await tables()).toEqual(['staging'])
   })
 
@@ -202,7 +203,7 @@ describe('cancelling a script with more statements to come', () => {
     session.cancel('tab', 'early')
     await running.done
     expect(end(running.events).status).toBe('cancelled')
-    expect(texts(running.events)).toEqual(['Query was cancelled by user.'])
+    expect(texts(running.events)).toEqual(['Query was cancelled by user, before the statement at line 1.'])
     expect(await tables()).toEqual(['staging'])
     expect(end(await run('select 1')).status).toBe('ok')
   })
@@ -275,7 +276,7 @@ describe('cancelling a COMMIT', () => {
     onceCommitting(() => session.cancel('tab', 'script'))
     const { events, done } = start('tab', 'script', 'commit; drop table f.t')
     await done
-    expect([end(events).status, texts(events)]).toEqual(['cancelled', [CAME_LATE, 'Query was cancelled by user.']])
+    expect([end(events).status, texts(events)]).toEqual(['cancelled', [CAME_LATE, 'Query was cancelled by user, before the statement at line 1.']])
     expect(await kept()).toBe(String(ROWS))
   })
 

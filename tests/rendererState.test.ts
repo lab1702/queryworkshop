@@ -91,6 +91,23 @@ describe('a run', () => {
     expect(stopped.tabs[0].results).toMatchObject([{ rowCount: 3, done: true, truncated: false, partial: true }])
   })
 
+  it('says by name which query window has the transaction that a change ran into', () => {
+    let state = reducer(started(initialState(), 'one'), { type: 'newTab', id: 'second' })
+    const [first, second] = state.tabs
+    const text = 'TransactionContext Error: Conflict on update!'
+    state = engine(state, { ...of('one'), type: 'message', severity: 'error', text, conflict: { tabIds: ['second'], own: false } })
+    expect(first.id).toBe(of('one').tabId)
+    expect(state.tabs[0].messages[0].text).toContain(`${text}\n\nHint: another transaction`)
+    expect(state.tabs[0].messages[0].text).toContain(`${second.title} has a transaction open`)
+  })
+
+  it('knows that there was no statement in it, which is no news in another window, until the next run', () => {
+    let state = reducer(started(initialState(), 'one'), { type: 'newTab', id: 'second' })
+    state = engine(state, { ...of('one'), type: 'runEnd', status: 'ok', elapsedMs: 1, database: 'memory', nothing: 'Nothing was run.' })
+    expect(state.tabs[0]).toMatchObject({ nothing: 'Nothing was run.', unseen: undefined, pane: 'messages' })
+    expect(started(state, 'two').tabs[0].nothing).toBeUndefined()
+  })
+
   it('ignores what a run the tab no longer shows still sends', () => {
     const state = started(withResult('one', 2), 'two')
     const late: EngineEvent[] = [

@@ -1,7 +1,8 @@
 import { fileName } from '../../../shared/files'
 import { sameName } from '../../../shared/names'
-import type { CatalogDatabase, EngineEvent } from '../../../shared/protocol'
+import type { CatalogDatabase, EngineEvent, WindowPlace } from '../../../shared/protocol'
 import { databaseFileOf, notAttached, withLastRead } from './databaseLists'
+import { withConflict } from '../openTransactions'
 import { blankTab, updateTab } from './model'
 import type { AppState, LogMessage, Notice, QueryTab, ResultPane, TabFile, UnavailableDatabase } from './model'
 import { noPlanNotice } from './notices'
@@ -42,17 +43,18 @@ export type Action =
   | { type: 'runStarted'; tabId: string; runId: string; now: number; planOnly?: boolean; actualPlans?: boolean; script?: string }
   | { type: 'setPane'; tabId: string; pane: ResultPane }
   | { type: 'toggleResults' }
-  | { type: 'notice'; notice: Notice | null }
+  /** With `yields`, only where the status bar has no problem or warning to say. */
+  | { type: 'notice'; notice: Notice | null; yields?: true }
   | { type: 'tabMovesFocus'; on: boolean }
 
 /**
- * A query window in the database the engine says it is in, and that database's file. Where the
+ * A query window where the engine says it is, with the temporary tables it says it has. Where the
  * engine could not say the file, the one known for a database of the same name still holds: a run
  * that was refused, because another file has the name now, leaves the window where it was.
  */
-function inDatabase(tab: QueryTab, database: string, file: string | null | undefined): QueryTab {
+function placedAt(tab: QueryTab, { database, file, schema, temporary }: WindowPlace): QueryTab {
   const known = sameName(database, tab.database) ? tab.databaseFile : undefined
-  return { ...tab, database, databaseFile: file === undefined ? known : file }
+  return { ...tab, database, databaseFile: file === undefined ? known : file, schema, temporary }
 }
 
 /** Added to why the engine stopped, in a query window that had run BEGIN and not yet COMMIT or ROLLBACK. */
@@ -78,18 +80,19 @@ function untilRun(notice: Notice | null, runId: string): Notice | null {
 }
 
 /**
- * News found as the user came back, said where the status bar has a problem to say that the user has not dealt with
- * yet: both are said, as either would otherwise take the place of the other.
+ * News found as the user came back, said where the status bar has something to say that stays until the next action, as
+ * a problem does: both are said, as either would otherwise take the place of the other.
  */
 function besideProblem(shown: Notice | null, news: Notice | null): Notice | null {
   // News said beside a problem already is replaced by the newer news, and the problem stays. So does news that is a
   // problem itself, as of a file that saving will put in another encoding, when the user comes back again: only that
   // one problem is ever said beside the news, so that what the bar says does not grow each time.
   const problem = shown?.besides ?? (shown?.onReturn && !shown.error ? null : shown)
-  if (!news?.onReturn || !problem?.error || problem.text === news.text) return news
+  if (!news?.onReturn || !(problem?.error || problem?.stays) || problem.text === news.text) return news
   const detail = [problem.detail ?? problem.text, news.detail ?? news.text].join('\n\n')
   const places = problem.places ? { places: problem.places } : {}
-  return { text: `${problem.text} ${news.text}`, detail, ...places, error: true, onReturn: true, besides: problem }
+  const query = problem.query === undefined ? {} : { query: problem.query }
+  return { text: `${problem.text} ${news.text}`, detail, ...places, ...query, error: problem.error || news.error, stays: true, onReturn: true, besides: problem }
 }
 
 /** The state once the window in front has been seen, and how its last run ended with it. */
@@ -161,9 +164,12 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
         ...state,
         tabs: state.tabs.map((tab) => {
           const said = tab.runId === null ? event.databases.find(({ tabId }) => tabId === tab.id) : undefined
-          return said === undefined ? tab : inDatabase(tab, said.database, said.file)
+          return said === undefined ? tab : placedAt(tab, said)
         })
       }
+    case 'tabSchema':
+      // Of the database it names: the window may have been switched again since.
+      return updateTab(state, event.tabId, (tab) => (sameName(tab.database, event.database) ? { ...tab, schema: event.schema } : tab))
     case 'fatal':
       return {
         ...state,
@@ -173,7 +179,9 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
         catalog: [],
         namedCatalog: [],
         catalogProblem: null,
-        tabs: state.tabs.map((tab) => {
+        tabs: state.tabs.map((was) => {
+          // Its next connection is a new one, which starts in the main schema and has nothing temporary.
+          const tab = was.schema === undefined && was.temporary === undefined ? was : { ...was, schema: undefined, temporary: undefined }
           const interrupted = tab.status === 'running'
           // The engine's transactions ended with it. A window that had one is told so, wherever the
           // user is: its next run would otherwise be taken for a part of it.
@@ -248,16 +256,25 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
       case 'message':
         return {
           ...tab,
-          messages: [...tab.messages, { severity: event.severity, text: event.text, ...(event.place ? { place: event.place } : {}) }]
+          messages: [
+            ...tab.messages,
+            {
+              severity: event.severity,
+              text: event.conflict ? withConflict(event.text, event.conflict, state.tabs) : event.text,
+              ...(event.place ? { place: event.place } : {})
+            }
+          ]
         }
       case 'plan':
         return { ...tab, plans: [...tab.plans, { ...event.plan, id: event.planId, number: event.number }] }
       case 'runEnd':
         return {
-          ...inDatabase(tab, event.database, event.file),
+          ...placedAt(tab, event),
           // An estimated plan that was refused was never begun: the status bar has a notice of it.
           status: event.refused ? 'idle' : event.status,
-          unseen: tab.id === state.activeId || event.refused || event.status === 'cancelled' ? undefined : event.status,
+          unplanned: event.unplanned,
+          nothing: event.nothing,
+          unseen: tab.id === state.activeId || event.refused || event.nothing !== undefined || event.status === 'cancelled' ? undefined : event.status,
           elapsedMs: event.refused ? null : event.elapsedMs,
           transaction: event.transaction === true,
           transactionFailed: event.transactionFailed === true,
@@ -320,7 +337,13 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'forgetDatabase':
       return { ...state, unavailable: state.unavailable.filter((entry) => entry.path !== action.path) }
     case 'setTabDatabase':
-      return updateTab(state, action.tabId, (tab) => ({ ...tab, database: action.database, databaseFile: action.file }))
+      // A window that chooses the database it is in stays in its schema, and in another it is in main unless `tabSchema` says otherwise.
+      return updateTab(state, action.tabId, (tab) => ({
+        ...tab,
+        database: action.database,
+        databaseFile: action.file,
+        schema: sameName(tab.database, action.database) ? tab.schema : undefined
+      }))
     case 'databaseDetached':
       // Only the windows in that database, matched as DuckDB matches a name: "äpfel" is another
       // database from "Äpfel", and its windows stay where they are.
@@ -328,7 +351,7 @@ export function reducer(state: AppState, action: Action): AppState {
         ...state,
         tabs: state.tabs.map((tab) =>
           sameName(tab.database, action.name)
-            ? { ...tab, database: action.home, databaseFile: databaseFileOf(state.catalog, action.home) }
+            ? { ...tab, database: action.home, databaseFile: databaseFileOf(state.catalog, action.home), schema: undefined }
             : tab
         )
       }
@@ -419,6 +442,8 @@ export function reducer(state: AppState, action: Action): AppState {
           unseen: undefined,
           results: [],
           planOnly: action.planOnly === true,
+          unplanned: undefined,
+          nothing: undefined,
           actualPlans: action.actualPlans === true,
           plans: [],
           earlierPlans: tab.pane === 'plan' && tab.plans.length > 0 && (action.planOnly || action.actualPlans) ? tab.plans : undefined,
@@ -436,6 +461,7 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'toggleResults':
       return { ...state, resultsVisible: !state.resultsVisible }
     case 'notice':
+      if (action.yields && (state.notice?.error || state.notice?.stays)) return state
       return { ...state, notice: besideProblem(state.notice, action.notice) }
     case 'tabMovesFocus':
       return {

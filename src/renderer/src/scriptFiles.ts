@@ -201,7 +201,7 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
    * Opens a script file in a query window of its own, or goes to the window it is already open in,
    * or being saved to it from, which then takes what another program has changed in it. Resolves to
    * what to tell the user, if anything. `was` is the window it was closed in, for one that is opened
-   * again: it goes back to its database, and its text is what there is when the file cannot be read.
+   * again: it goes back to its database, and its text is what there is when the file cannot be read or has been emptied.
    */
   const open = async (given: string, was?: ClosedQuery): Promise<Notice | null> => {
     /** Goes to the window that has the file, if one does, and gives its id. */
@@ -244,13 +244,17 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
         return null
       }
       const id = crypto.randomUUID()
-      const opened = openedFile(path, file)
+      const read = openedFile(path, file)
+      // Emptied since the window was on it, the file has nothing of the text it is reopened for.
+      const emptied = was?.file?.stamp !== undefined && was.file.stamp.size > 0 && read.text === '' && was.sql !== ''
+      const opened = emptied ? { text: was.sql, file: disk.emptiedFile(id, path, was, read.file) } : read
       const kept = stageSql(id, opened.text)
       // It starts in the database the window it is opened from was last put in, as a new query does.
       const place = was
         ? { database: was.database, databaseFile: was.databaseFile }
         : { database: switches.chosen(state().activeId) }
       dispatch({ type: 'newTab', id, file: opened.file, ...place })
+      if (emptied) dispatch({ type: 'tabDirty', tabId: id, dirty: true })
       noteScript(given, path)
       if (!kept) {
         // Said again here, because opening the window cleared what the status bar said.
@@ -259,6 +263,10 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
           detail: path,
           error: true
         }
+      }
+      if (emptied) {
+        const text = `${was.title} was opened with the text it had, as its file has been emptied. Saving asks which text to keep.`
+        return { text, detail: path, error: false, stays: true }
       }
       if (!file.converted) return null
       // Marked as a problem so that it stays on screen: it is the only word the user gets about this.
@@ -273,8 +281,12 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
       const id = crypto.randomUUID()
       const kept = stageSql(id, was.sql)
       dispatch({ type: 'reopenTab', id, closed: { ...was, dirty: true } })
+      // Said by itself: that it could not be opened is no news of a file that is not there any more.
+      const said = (await api.fileIsGone(given).catch(() => false))
+        ? `${was.title} was opened with the text it had, as its file is no longer there. Save writes a new one.`
+        : `${was.title} was opened with the text it had, not from its file. ${problem.text}`
       const rest = kept ? '' : ' There is too much query text to keep between sessions, so save it before closing Query Workshop.'
-      return { ...problem, text: `${was.title} was opened with the text it had, not from its file. ${problem.text}${rest}` }
+      return { ...problem, text: said + rest }
     } finally {
       // The new window is in the state by the time anything else can run, so the check above takes over.
       setTimeout(() => keys.forEach((done) => opening.delete(done)), 0)
@@ -307,6 +319,7 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
     reopenClosed,
     refreshAll: disk.refreshAll,
     lookAtDisk: disk.lookAtAll,
+    noteLost: disk.noteLost,
     /** Forgets what is known of a query window that is being closed. */
     forget: (tabId: string): void => {
       written.delete(tabId)

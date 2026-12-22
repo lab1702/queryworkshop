@@ -89,6 +89,9 @@ describe('the keys the editor acts on itself', () => {
       expect(key('z', 'mod', mac)).toBe('undo')
       expect(key('f', 'mod', mac)).toBe('find')
       expect(key('/', 'mod', mac)).toBe('toggleComment')
+      expect(key('U', 'mod shift', mac)).toBe('upperCase')
+      expect(key('L', 'mod shift', mac)).toBe('lowerCase')
+      expect(key('l', 'mod', mac)).toBeNull()
       expect(key('g', 'ctrl', mac)).toBe('goToLine')
       expect(key('M', 'ctrl shift', mac)).toBe('toggleTabFocus')
       expect(key('f', '', mac)).toBeNull()
@@ -152,6 +155,8 @@ describe('the keys the Edit and View menus show for the editor', () => {
     for (const mac of [false, true]) {
       expect(at(false, 'f', 'mod', mac)).toBe('find')
       expect(at(false, '/', 'mod', mac)).toBe('toggleComment')
+      expect(at(false, 'U', 'mod shift', mac)).toBe('upperCase')
+      expect(at(false, 'L', 'mod shift', mac)).toBe('lowerCase')
       expect(at(false, 'g', 'ctrl', mac)).toBe('goToLine')
       expect(at(false, 'M', 'ctrl shift', mac)).toBe('toggleTabFocus')
     }
@@ -170,6 +175,8 @@ describe('the keys the Edit and View menus show for the editor', () => {
         ['g', 'ctrl'],
         ['M', 'ctrl shift'],
         ['h', 'mod'],
+        ['U', 'mod shift'],
+        ['L', 'mod shift'],
         ['f', 'mod alt']
       ]) {
         expect([name, held, at(true, name, held, mac)]).toEqual([name, held, null])

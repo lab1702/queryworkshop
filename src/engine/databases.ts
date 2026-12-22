@@ -92,15 +92,24 @@ export function unrepeatable(database: AttachedDatabase): string | null {
 }
 
 /**
- * The databases attached now but for DuckDB's own. `unlistedOptions` are the options that DuckDB does not list for a
- * database, by the database's number.
+ * The names of those that are in memory, and go with the app. DuckDB attaches a CSV, JSON or Parquet file as one too,
+ * with views on the file in it. Of another kind of database it need not know a path, wherever that is kept.
+ */
+export function inMemory(databases: AttachedDatabase[]): string[] {
+  return databases.filter(({ path, type }) => path === null && type.toLowerCase() === 'duckdb').map(({ name }) => name)
+}
+
+/**
+ * The databases attached now but for DuckDB's own, by name whatever the case. Not in the order they were attached:
+ * opening one again read-only or read-write attaches it anew, and it would move to the end. `unlistedOptions` are the
+ * options that DuckDB does not list for a database, by the database's number.
  */
 export async function attachedDatabases(
   connection: DuckDBConnection,
   unlistedOptions: ReadonlyMap<string, string[]>
 ): Promise<AttachedDatabase[]> {
   const reader = await connection.runAndReadAll(
-    'SELECT database_name, database_oid, path, readonly, type, encrypted, options FROM system.main.duckdb_databases() WHERE NOT internal ORDER BY database_oid ASC'
+    'SELECT database_name, database_oid, path, readonly, type, encrypted, options FROM system.main.duckdb_databases() WHERE NOT internal ORDER BY system.main.lower(database_name) ASC, database_name ASC'
   )
   return (reader.getRowsJson() as Json[][]).map(([name, oid, path, readOnly, type, encrypted, options]) => ({
     name: String(name),

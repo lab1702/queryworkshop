@@ -62,7 +62,7 @@ export function watchWindow(window: BrowserWindow, parts: WindowParts): void {
   })
 
   // The app is a single local page: nothing may navigate it away or open child windows.
-  // A web link (Ctrl+click in the editor) goes to the browser instead.
+  // A web link (Alt+click in the editor) goes to the browser instead.
   page.setWindowOpenHandler(({ url }) => {
     if (isWebAddress(url)) void parts.openExternal(url)
     return { action: 'deny' }

@@ -29,11 +29,12 @@ blocked), then choose Open Anyway under System Settings > Privacy & Security.
 1. Start Query Workshop. There is nothing to connect to: a query window is open, on an in-memory
    database named `memory`.
 2. Drop a CSV, Parquet or JSON file on the window to see its rows, or open a database with
-   File > Open Database. Its tables are then listed in Object Explorer.
+   File > Open Database. Its tables are then listed in Object Explorer. To keep a file you dropped as
+   a table, select from `CREATE` to the end of the line under its query and press F5.
 3. Write a query and press F5. With something selected, only that is run.
 4. Double-click a cell to see all of its value, or right-click the grid to copy it or save it to a file.
-5. What you make in `memory` is gone when you close the app, which asks first if there are tables in it. To keep it, right-click `memory` in
-   Object Explorer and choose Save to Database File.
+5. What you make in `memory` is gone when you close the app, which asks first if there are tables in
+   it. To keep it, right-click `memory` in Object Explorer and choose Save to Database File.
 
 ## What it does
 
@@ -76,7 +77,7 @@ The [guide](docs/guide.md) has all of it in detail.
 | Next query | `Ctrl+Tab` | `Ctrl+Tab` |
 | Show or hide the results pane | `Ctrl+R` | `Cmd+R` |
 | Copy with headers | `Ctrl+Shift+C` | `Cmd+Shift+C` |
-| Find in the results, when the keyboard is in a grid | `Ctrl+F` | `Cmd+F` |
+| Find in the results, when the keyboard is in a grid or on the Results tab | `Ctrl+F` | `Cmd+F` |
 | Next pane | `F6` | `F6` |
 | Let Tab leave the editor, or indent again | `Ctrl+Shift+M` | `Ctrl+Shift+M` |
 | Filter Object Explorer, when the keyboard is in it | `Ctrl+F` | `Cmd+F` |
@@ -103,7 +104,8 @@ databases, and has `~` for your home folder.
 - Query Workshop does not update itself or say when there is a new version. Help > Downloads and
   Release Notes opens the page to look on
 - There are no installers for Intel Macs, or for Windows and Linux on ARM
-- The grid holds at most 200,000 rows of a result; Save Results As Parquet saves all of them
+- The grid holds at most 200,000 rows of a result. Save Results As Parquet saves all of them, and
+  `COPY (your query) TO 'folder/file.csv'` writes all of them as CSV
 - Object Explorer does not list temporary tables, views and macros
 - Format SQL upper-cases unquoted names that are also keywords, such as `first` or `key`
 

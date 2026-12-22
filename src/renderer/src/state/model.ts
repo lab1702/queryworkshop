@@ -2,6 +2,7 @@
 import { editorText } from '../../../shared/files'
 import type {
   CatalogDatabase,
+  CatalogObject,
   ColumnInfo,
   FileStamp,
   QueryPlan,
@@ -32,7 +33,10 @@ export interface ResultSet {
 export interface LogMessage {
   severity: 'info' | 'error'
   text: string
-  /** Where in the script an error is, which the text then names after a "LINE". */
+  /**
+   * Where in the script an error is, which the text then names after a "LINE", or the statement that was cancelled, which
+   * it names too, or that a count is of, which it does not.
+   */
   place?: ScriptPlace
 }
 
@@ -71,6 +75,16 @@ export interface TabFile {
    * this app's own unfinished write, and the next save's question says so.
    */
   unfinished?: true
+  /**
+   * Set once the file was found to be gone although its folder is there, which the user is told once. The window has
+   * the only copy of the text then, and counts as changed until it is saved or the file is found to be back.
+   */
+  gone?: true
+  /**
+   * Set once another program was found to have emptied the file, while the window has text: the same holds as for one
+   * that is `gone`, until the file is found to have text again. `stamp` is still from before that, so that saving asks.
+   */
+  emptied?: true
 }
 
 /** The file as a save that succeeded leaves it: as it is now, and whole again. */
@@ -84,7 +98,7 @@ export function savedTabFile(file: TabFile, stamp: FileStamp): TabFile {
  */
 export function incompleteTabFile(file: TabFile, stamp: FileStamp | undefined): TabFile {
   if (!stamp) return { ...file, incomplete: true, unfinished: true }
-  const { unfinished: _before, ...rest } = file
+  const { unfinished: _before, gone: _gone, emptied: _emptied, ...rest } = file
   return { ...rest, stamp, incomplete: true }
 }
 
@@ -121,6 +135,10 @@ export interface QueryTab {
    * from running.
    */
   databaseFile?: string | null
+  /** The window's current schema, as the engine last said; undefined where it is main, as in a window that has run nothing yet. */
+  schema?: string
+  /** The temporary tables and views of the window, which no other window sees; undefined when it has none. */
+  temporary?: CatalogObject[]
   runId: string | null
   status: TabStatus
   /**
@@ -143,6 +161,10 @@ export interface QueryTab {
   transactionFailed?: boolean
   /** True when the last run only estimated plans and ran nothing. */
   planOnly: boolean
+  /** True when not every statement of that run has a plan, though none failed. */
+  unplanned?: boolean
+  /** What is said of the last run when there was no statement in it. */
+  nothing?: string
   /** True when the last run was asked for actual plans, which not every statement gives. */
   actualPlans?: boolean
   /** The plans of the last run, when it was asked for them. */
@@ -183,6 +205,8 @@ export interface Notice {
    * query window it is of: the notice can still be there once another window is in front.
    */
   places?: { tabId: string; script: string; at: ScriptPlace[] }
+  /** Statements to try, which the whole of the notice offers to open in a query window. They are in the detail too. */
+  query?: string
   error: boolean
   /**
    * Set for news that also warns, as of a file that was saved but does not hold all of a result:
@@ -196,8 +220,8 @@ export interface Notice {
    */
   onReturn?: true
   /**
-   * Of news said beside a problem, the problem, which news found later is said beside again: the user has not dealt
-   * with it yet, whatever else has happened to the files meanwhile.
+   * Of news said beside a problem, or beside other news that stays, what that said, which news found later is said
+   * beside again: the user has not dealt with it yet, whatever else has happened to the files meanwhile.
    */
   besides?: Notice
   /**

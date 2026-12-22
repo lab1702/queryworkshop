@@ -12,8 +12,11 @@ import {
   fileKind,
   fileName,
   lineEnding,
+  oneColumnOnly,
+  paddedStatement,
   previewScript,
   previewStatement,
+  resultsFileName,
   savedText,
   withRecent
 } from '../src/shared/files'
@@ -55,10 +58,10 @@ describe('previewScript', () => {
     expect(previewScript(['C:\\data\\a.csv', '/x/shop.duckdb', '/x/b.parquet', '/x/readme.md'])).toBe(
       "-- a.csv: its first 1,000 rows at most. Remove LIMIT 1000 to read all of it.\n" +
         "SELECT * FROM system.main.read_csv('C:\\data\\a.csv')\nLIMIT 1000;\n" +
-        "-- To keep it as a table:\n-- CREATE TABLE \"a\" AS SELECT * FROM system.main.read_csv('C:\\data\\a.csv');\n\n" +
+        "-- To keep it as a table, select from CREATE to the end of the line and press F5:\n-- CREATE TABLE \"a\" AS SELECT * FROM system.main.read_csv('C:\\data\\a.csv');\n\n" +
         "-- b.parquet: its first 1,000 rows at most. Remove LIMIT 1000 to read all of it.\n" +
         "SELECT * FROM system.main.read_parquet('/x/b.parquet')\nLIMIT 1000;\n" +
-        "-- To keep it as a table:\n-- CREATE TABLE \"b\" AS SELECT * FROM system.main.read_parquet('/x/b.parquet');\n"
+        "-- To keep it as a table, select from CREATE to the end of the line and press F5:\n-- CREATE TABLE \"b\" AS SELECT * FROM system.main.read_parquet('/x/b.parquet');\n"
     )
     expect(previewScript(['/x/readme.md'])).toBe('')
   })
@@ -122,6 +125,33 @@ describe('preview queries against real files', () => {
     const create = /^-- (CREATE TABLE .*)$/m.exec(script)![1]
     expect((await run(create)).at(-1)).toMatchObject({ type: 'runEnd', status: 'ok' })
     expect(rows(await run('select count(*), min(name) from "big orders"'))).toEqual([['1200', 'n0']])
+  })
+
+  it('tells a file with rows of different lengths, which DuckDB does not split, and has a query that does', async () => {
+    const columns = (events: RunEvent[]): string[][] =>
+      events.flatMap((event) => (event.type === 'resultStart' ? [event.columns.map(({ name }) => name)] : []))
+    /** Whether the preview of a file with this text is told to be of one column only. */
+    const told = async (name: string, text: string): Promise<boolean> => {
+      writeFileSync(join(dir, name), text)
+      const events = await run(previewScript([join(dir, name)]))
+      return oneColumnOnly(columns(events)[0], rows(events))
+    }
+    for (const [name, separator] of [['comma.csv', ','], ['semicolon.csv', ';'], ['tab.tsv', '\t'], ['bar.txt', '|']]) {
+      const lines = ['id,name,city', '1,Ann,Oslo', '2,Bob,Rome,extra', '3,Cy,Paris']
+      expect(await told(name, lines.join('\n').replaceAll(',', separator))).toBe(true)
+      const events = await run(paddedStatement(join(dir, name)))
+      expect(columns(events)[0].slice(0, 3)).toEqual(['id', 'name', 'city'])
+      expect(rows(events)).toHaveLength(3)
+    }
+    expect(await told('short.csv', 'id,name,city\n1,Ann,Oslo\n2,Bob\n3,Cy,Paris\n')).toBe(true)
+    // The row in the way can be one the preview does not have.
+    const many = Array.from({ length: 1500 }, (_each, at) => (at === 1200 ? '1200,x,y' : `${at},n${at}`)).join('\n')
+    expect(await told('late.csv', `id,name\n${many}\n`)).toBe(true)
+
+    expect(await told('even.csv', 'id,name\n1,Ann\n2,Bob\n')).toBe(false)
+    expect(await told('one.csv', 'name\nAnn\nBob\n')).toBe(false)
+    expect(await told('quoted.csv', '"Name, first"\n"Ann, x"\n"Bob, y"\n')).toBe(false)
+    expect(await told('text.txt', 'Hello, world\nThis is a text, with commas, here\nAnd none here\n')).toBe(false)
   })
 
   it('reads the dropped file itself when its name looks like a pattern matching another file', async () => {
@@ -256,6 +286,38 @@ describe('databaseFileName', () => {
     expect(databaseFileName('..')).toBe('_...duckdb')
     expect(databaseFileName('')).toBe('_.duckdb')
     expect(databaseFileName('\u{1f600}'.repeat(300))).toBe(`${'\u{1f600}'.repeat(100)}.duckdb`)
+  })
+})
+
+describe('resultsFileName', () => {
+  const file = (path: string) => ({ title: 'x', file: { path } })
+  const named = (title: string, previewOf?: string) => ({ title, previewOf, file: null })
+
+  it('is the name of the query window, with the number of the result where there are several', () => {
+    expect(resultsFileName(file('C:\\q\\monthly revenue.sql'))).toBe('monthly revenue.csv')
+    expect(resultsFileName(file('/q/v1.2.SQL'), 2)).toBe('v1.2 (result 2).csv')
+    expect(resultsFileName(named('by region'))).toBe('by region.csv')
+    expect(resultsFileName(file('/q/SQLQuery1.sql'))).toBe('SQLQuery1.csv')
+  })
+
+  it('is results.csv for a window nobody has named', () => {
+    expect(resultsFileName(named('SQLQuery12.sql'))).toBe('results.csv')
+    expect(resultsFileName(named('SQLQuery1 (2).sql'), 2)).toBe('results.csv')
+  })
+
+  it('is never that of the data file a window shows, which would be saved over', () => {
+    expect(resultsFileName(named('sales.csv', '/data/sales.csv'))).toBe('sales results.csv')
+    expect(resultsFileName(named('sales.csv.gz', '/data/sales.csv.gz'), 1)).toBe('sales results (result 1).csv')
+  })
+
+  it('is one a file can have on every system', () => {
+    expect(resultsFileName(named('north/south: a?'))).toBe('north_south_ a_.csv')
+    expect(resultsFileName(named('con'))).toBe('_con.csv')
+    expect(resultsFileName(named('.hidden'))).toBe('_.hidden.csv')
+    expect(resultsFileName(named('so far...'))).toBe('so far.csv')
+    const long = resultsFileName(named('\u{1f600}'.repeat(300)), 2)
+    expect(Buffer.byteLength(long)).toBeLessThan(255)
+    expect(long).toMatch(/^\u{1f600}+ \(result 2\)\.csv$/u)
   })
 })
 

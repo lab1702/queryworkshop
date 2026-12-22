@@ -49,7 +49,7 @@ export async function startEngine(session: Record<string, unknown>): Promise<{
     database: 'memory',
     cancelAll: () => undefined,
     catalog: async () => [],
-    homeTables: () => 0,
+    memoryTables: () => [],
     vocabulary: async () => ({ keywords: [], functions: [], types: [] }),
     tabsInTransaction: async () => [],
     askedSoFar: () => 0,

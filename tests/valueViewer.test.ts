@@ -127,7 +127,7 @@ describe('JSON inside a list, struct or map in the value viewer', () => {
 
   it('is a tree in a list too', () => {
     const html = view(['{"a":{"b":1}}'], 'JSON[]', { list: 'json' })
-    expect(html).toContain('aria-label="Collapse 0"')
+    expect(html).toContain('aria-label="Collapse 1"')
     expect(html).toContain('aria-label="Expand a"')
   })
 
@@ -152,6 +152,33 @@ describe('JSON inside a list, struct or map in the value viewer', () => {
     const html = view({ payload: '42' }, 'STRUCT(payload JSON)', { struct: { payload: 'json' } })
     expect(html).not.toContain('Collapse payload')
     expect(html).toContain('<span class="value-scalar">42</span>')
+  })
+})
+
+describe('the numbers of the items in the value viewer', () => {
+  const labels = (value: CellValue, type: string, numbers?: NumberShape): string[] => {
+    const column: ColumnInfo = { name: 'v', type, align: 'left', numbers }
+    return spans(renderToStaticMarkup(createElement(ValueViewer, { viewed: { column, row: 0, value }, onClose: () => {} })), 'value-key')
+  }
+
+  it('are from 1 in a list, a tuple and a map, as SQL counts them', () => {
+    expect(labels(['a', 'b', 'c'], 'VARCHAR[]')).toEqual(['v', '1', '2', '3'])
+    expect(labels({ items: ['a', 'b'] }, 'STRUCT(items VARCHAR[])')).toEqual(['v', 'items', '1', '2'])
+    expect(labels([{ key: 'k', value: 5 }], 'MAP(VARCHAR, INTEGER)')).toEqual(['v', '1', 'key', 'value'])
+    // The numbers are still those of their own place.
+    const html = renderToStaticMarkup(
+      createElement(ValueViewer, {
+        viewed: { column: { name: 'v', type: 'TUPLE', align: 'left', numbers: { struct: { 1: 'number' } } }, row: 0, value: ['7', '8'] },
+        onClose: () => {}
+      })
+    )
+    expect([spans(html, 'value-key'), spans(html, 'value-string'), spans(html, 'value-scalar')]).toEqual([['v', '1', '2'], ['"7"'], ['8']])
+  })
+
+  it('are from 0 in JSON, also in JSON inside a list, whose own items are from 1', () => {
+    expect(labels('["a","b"]', 'JSON')).toEqual(['v', '0', '1'])
+    expect(labels('{"k":[1,2]}', 'JSON')).toEqual(['v', 'k', '0', '1'])
+    expect(labels(['["a","b"]', '["c"]'], 'JSON[]', { list: 'json' })).toEqual(['v', '1', '0', '1', '2', '0'])
   })
 })
 

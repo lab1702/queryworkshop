@@ -1,4 +1,4 @@
-import { fileName } from '../../../shared/files'
+import { fileName, otherWayToRead, paddedStatement, whyNotRead } from '../../../shared/files'
 import type { FormatOutcome } from '../components/Editor'
 import type { Notice } from './model'
 
@@ -76,6 +76,79 @@ export function savedMemoryNotice({ name, path, left, open }: { name: string; pa
 }
 
 /**
+ * What is said of dropped or chosen files of kinds Query Workshop does not open, with a query to try for those that
+ * DuckDB may be able to read.
+ */
+export function unknownFilesNotice(paths: string[]): Notice {
+  const files = paths.map((path) => ({ path, why: whyNotRead(path), query: otherWayToRead(path) }))
+  const queries = files.flatMap(({ query }) => query ?? [])
+  const opens = 'Query Workshop opens SQL, CSV, TSV, TXT, JSON, Parquet and DuckDB database files.'
+  const said = files.map(({ path, why, query }) => `${path}\n${query === null ? why : `Try in a query window: ${query}`}`)
+  return {
+    text: files.length === 1 ? `Cannot open "${fileName(paths[0])}": ${files[0].why ?? opens}` : `Cannot open ${files.length} of the files: ${opens}`,
+    detail: said.join('\n\n'),
+    ...(queries.length > 0 ? { query: queries.join('\n\n') } : {}),
+    error: true
+  }
+}
+
+/** A CSV file whose preview does not show it as it is, as its rows do not all have the same number of values. */
+export interface Misread {
+  path: string
+  /** How many rows at its start were left out, or 0 for one that has one column for all that is in a line. */
+  skipped: number
+}
+
+/** What was made of files that were misread, as the start of a sentence. */
+function howMisread(files: Misread[]): string {
+  const [{ path, skipped }] = files
+  const name = `"${fileName(path)}"`
+  if (files.length === 1) {
+    if (skipped === 0) return `${name} was read as one column`
+    return skipped === 1 ? `The first row of ${name} was left out` : `The first ${skipped.toLocaleString('en-US')} rows of ${name} were left out`
+  }
+  const some = `${files.length} of the files`
+  if (files.every((file) => file.skipped === 0)) return `${some} were read as one column each`
+  if (files.every((file) => file.skipped > 0)) return `The first rows of ${some} were left out`
+  return `${some} were read as one column or without their first rows`
+}
+
+/**
+ * What is said of the CSV files whose preview has one column for all that is in a line, as `oneColumnOnly` tells, or has
+ * not the rows at their start. No problem, as DuckDB did read them, but it stays: nobody would look for why in what a run
+ * that succeeded says. Rows left out can be a title after all, so it is not said that they should be there.
+ */
+export function misreadNotice(files: Misread[]): Notice {
+  const unsplit = files.filter(({ skipped }) => skipped === 0)
+  const cut = files.filter(({ skipped }) => skipped > 0)
+  const listed = (some: Misread[]): string => some.map(({ path }) => path).join('\n')
+  const query = files.map(({ path }) => paddedStatement(path)).join('\n\n')
+  const why = [
+    ...(unsplit.length === 0
+      ? []
+      : [
+          `${listed(unsplit)}\n\nSome rows have more values than others, so DuckDB did not split them. ` +
+            'With null_padding = true in read_csv, it does, and fills the short ones with NULL. ' +
+            'With ignore_errors = true instead, it leaves out those that do not fit.'
+        ]),
+    ...(cut.length === 0
+      ? []
+      : [
+          `${listed(cut)}\n\nDuckDB begins at the row from which on all have the same number of values, and leaves out those ` +
+            'before it, which is right where they are a title. With null_padding = true in read_csv, it reads them too, ' +
+            'and fills the short ones with NULL.'
+        ])
+  ]
+  return {
+    text: `${howMisread(files)}: ${files.length === 1 ? 'its' : 'their'} rows differ in length.`,
+    detail: `${why.join('\n\n')}\n\nTry in a query window:\n${query}`,
+    query,
+    error: false,
+    stays: true
+  }
+}
+
+/**
  * What to show of several notices that came of one request: the problems if
  * there are any, and otherwise the last thing said. More than one problem is
  * told as the first, with the rest in the detail.
@@ -85,7 +158,13 @@ export function combinedNotice(notices: Notice[]): Notice | null {
   const shown = problems.length > 0 ? problems : notices.slice(-1)
   if (shown.length <= 1) return shown[0] ?? null
   const detail = shown.map((notice) => notice.detail ?? notice.text).join('\n\n')
-  return { text: `${shown[0].text} (and ${shown.length - 1} more)`, detail, error: true }
+  const queries = shown.flatMap(({ query }) => query ?? [])
+  return {
+    text: `${shown[0].text} (and ${shown.length - 1} more)`,
+    detail,
+    ...(queries.length > 0 ? { query: queries.join('\n\n') } : {}),
+    error: true
+  }
 }
 
 /**

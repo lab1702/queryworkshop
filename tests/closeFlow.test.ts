@@ -12,7 +12,7 @@ import { FakeDialogs, fakeEvent, FakeIpc, FakeWindow } from './mainFakes'
 class FakeEngine extends EventEmitter {
   risks: Partial<CloseRisks> | null = {}
   databases = 0
-  memoryTables = 0
+  memoryTables: CloseRisks['memoryTables'] = []
   asked = 0
   postMessage(message: unknown): void {
     const { type, id, quick } = message as { type: string; id: number; quick?: boolean }
@@ -31,6 +31,9 @@ let window: FakeWindow | null
 let engine: FakeEngine | null
 let stopping: boolean
 let ipc: FakeIpc
+/** The buttons of the question before closing, in its order. */
+const [CLOSE_ANYWAY, CANCEL] = [0, 1]
+
 let dialogs: FakeDialogs
 let flow: CloseFlow
 /** What the page answers when asked; null is a page that is still starting, undefined one that hangs. */
@@ -78,6 +81,7 @@ beforeEach(() => {
   stopping = false
   ipc = new FakeIpc()
   dialogs = new FakeDialogs()
+  dialogs.response = CANCEL
   pageAnswer = {}
   busy = { exports: false, parts: false, saves: false, open: 0 }
   const over = Promise.resolve()
@@ -112,12 +116,12 @@ describe('what is asked before the app closes', () => {
     await settle()
     expect(event.prevented).toBe(true)
     expect(asked()).toEqual([[RUNNING]])
-    expect(dialogs.boxes[0]).toMatchObject({ buttons: ['Cancel', 'Close Anyway'], defaultId: 0, cancelId: 0 })
+    expect(dialogs.boxes[0]).toMatchObject({ buttons: ['Close Anyway', 'Cancel'], defaultId: 1, cancelId: 1 })
     expect(done).toEqual([])
     expect(flow.leaving()).toBe(false)
 
     // Asked again the next time, and Close Anyway goes on without asking twice.
-    dialogs.response = 1
+    dialogs.response = CLOSE_ANYWAY
     flow.beforeQuit(fakeEvent())
     await settle()
     expect(asked()).toHaveLength(2)
@@ -125,7 +129,7 @@ describe('what is asked before the app closes', () => {
   })
 
   it('is whether the tables in memory can go, until the user says not to ask about them again', async () => {
-    engine!.memoryTables = 2
+    engine!.memoryTables = [{ database: 'memory', tables: 2 }]
     flow.beforeQuit(fakeEvent())
     await settle()
     expect(asked()[0][0]).toMatch(/^The memory database has 2 tables, which are lost/)
@@ -136,7 +140,7 @@ describe('what is asked before the app closes', () => {
     flow.beforeQuit(fakeEvent())
     await settle()
     expect(asksAboutMemory).toBe(true)
-    dialogs.response = 1
+    dialogs.response = CLOSE_ANYWAY
     flow.beforeQuit(fakeEvent())
     await settle()
     expect(asksAboutMemory).toBe(false)
@@ -169,7 +173,7 @@ describe('what is asked before the app closes', () => {
     flow.beforeQuit(fakeEvent())
     await settle()
     expect(dialogs.boxes).toHaveLength(1)
-    answer(1)
+    answer(CLOSE_ANYWAY)
     await settle()
     expect(done.filter((what) => what === 'quit')).toHaveLength(1)
   })
@@ -377,7 +381,7 @@ describe('closing the window', () => {
     expect(event.prevented).toBe(true)
     expect(done).toEqual([])
 
-    dialogs.response = 1
+    dialogs.response = CLOSE_ANYWAY
     flow.windowClosing(window!.asWindow, fakeEvent())
     await settle()
     expect(done).toEqual(['close'])
@@ -404,7 +408,11 @@ describe('closing the window', () => {
 })
 
 describe('a page that has crashed', () => {
-  beforeEach(() => void (window!.webContents.crashed = true))
+  beforeEach(() => {
+    window!.webContents.crashed = true
+    // Reload, the first button of the offer.
+    dialogs.response = 0
+  })
 
   it('is loaded again on Reload, and its window closed on Close', async () => {
     await flow.recoverPage(window!.asWindow)
@@ -427,6 +435,8 @@ describe('a page that has crashed', () => {
 
   it('is offered Reload again when closing is called off, so that the transaction can still be reached', async () => {
     engine!.risks = { transactions: 1 }
+    // The first question is whether to close, and the second the offer.
+    dialogs.meanwhile = () => void (dialogs.response = dialogs.boxes.length === 1 ? CANCEL : 0)
     flow.beforeQuit(fakeEvent())
     await settle()
     expect(dialogs.boxes.map((box) => box.message)).toEqual([

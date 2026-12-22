@@ -30,6 +30,18 @@ async function writeScript(sql: string): Promise<void> {
   if (sql !== '') await page.keyboard.insertText(sql)
 }
 
+/** Drags a row of the tree to the end of the script's first line. */
+async function dragToScript(dragged: Locator): Promise<void> {
+  const from = (await dragged.boundingBox())!
+  const editor = (await page.locator('.monaco-editor').first().boundingBox())!
+  await page.mouse.move(from.x + 60, from.y + from.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(from.x + 90, from.y + from.height / 2 + 4, { steps: 3 })
+  // On the first line, past its end, so that it lands there.
+  await page.mouse.move(editor.x + 500, editor.y + 10, { steps: 8 })
+  await page.mouse.up()
+}
+
 async function run(sql: string): Promise<void> {
   await writeScript(sql)
   await runToEnd(page)
@@ -241,15 +253,41 @@ describe('names', () => {
     await writeScript('select * from ')
     // Where the name lands is worked out from the text as it is drawn.
     await expect.poll(editorText).toContain('select * from')
-    const from = (await row('main.My Table').boundingBox())!
-    const editor = (await page.locator('.monaco-editor').first().boundingBox())!
-    await page.mouse.move(from.x + 60, from.y + from.height / 2)
-    await page.mouse.down()
-    await page.mouse.move(from.x + 90, from.y + from.height / 2 + 4, { steps: 3 })
-    // On the first line, past its end, so that it lands there.
-    await page.mouse.move(editor.x + 500, editor.y + 10, { steps: 8 })
-    await page.mouse.up()
+    await dragToScript(row('main.My Table'))
     await expect.poll(editorText).toBe('select * from "My Table"')
+  })
+})
+
+describe('names in a query window whose schema is not main', () => {
+  const shown = (): Promise<string> => page.locator('.status-item.is-database').innerText()
+
+  it('have the main schema, which the status bar tells, and read the table they were copied and dragged from', async () => {
+    await run(
+      "create schema shop.stock; create table shop.main.lots as select 'of main' as place; " +
+        "create table shop.stock.lots as select 'of stock' as place; use shop.stock"
+    )
+    expect(await shown()).toBe('shop.stock')
+    await row('stock.lots').waitFor()
+    await row('main.lots').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Copy Name', exact: true }).click()
+    await expectCopied('main.lots')
+    await writeScript('select * from ')
+    await expect.poll(editorText).toContain('select * from')
+    await dragToScript(row('main.lots'))
+    await expect.poll(editorText).toBe('select * from main.lots')
+    await runToEnd(page)
+    await succeeded(page)
+    await expect.poll(() => page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['of main'])
+    // Back in main, by the dropdown, the name alone is enough again.
+    await page.getByLabel('Current database').selectOption('memory')
+    await expect.poll(shown).toBe('memory')
+    await page.getByLabel('Current database').selectOption('shop')
+    await expect.poll(shown).toBe('shop')
+    await row('main.lots').focus()
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied('lots')
+    await run('drop schema shop.stock cascade; drop table shop.main.lots; use memory')
+    await row('main.lots').waitFor({ state: 'detached' })
   })
 })
 
@@ -360,6 +398,97 @@ describe('a press beside the rows', () => {
     await expect.poll(focused).toBe('main.pets')
     await run(many.map((sql) => sql.replace('create', 'drop').replace('(id integer)', '')).join('; '))
     await row('main.many_59').waitFor({ state: 'detached' })
+  })
+})
+
+describe('a page of the tree', () => {
+  const inSight = (): Promise<boolean> =>
+    page.evaluate(() => {
+      const at = document.activeElement!.getBoundingClientRect()
+      const tree = document.querySelector('.explorer-tree')!.getBoundingClientRect()
+      return at.top >= tree.top - 1 && at.bottom <= tree.bottom + 1
+    })
+  const names = Array.from({ length: 80 }, (_, at) => `page_${String(at).padStart(2, '0')}`)
+  const place = async (): Promise<number> => names.indexOf((await focused())!.replace('main.', ''))
+
+  it('is what Page Down and Page Up move the keyboard by, which stays in sight', async () => {
+    await run(names.map((name) => `create table ${name}(id integer)`).join('; '))
+    await row('main.page_79').waitFor()
+    // Not with a click, which would open it.
+    await row('main.page_00').focus()
+    const room = await page.locator('.explorer-tree').evaluate((tree) => Math.floor(tree.clientHeight / 20))
+    const step = Math.max(1, room - 1)
+    await page.keyboard.press('PageDown')
+    expect(await place()).toBe(step)
+    expect(await inSight()).toBe(true)
+    await page.keyboard.press('ArrowDown')
+    expect(await place()).toBe(step + 1)
+    await page.keyboard.press('PageUp')
+    expect(await place()).toBe(1)
+    expect(await inSight()).toBe(true)
+    await page.keyboard.press('End')
+    await page.keyboard.press('PageDown')
+    expect(await inSight()).toBe(true)
+    await run(names.map((name) => `drop table ${name}`).join('; '))
+    await row('main.page_79').waitFor({ state: 'detached' })
+  })
+})
+
+describe('a row too long for the tree', () => {
+  it('has all of its text in its tooltip, and its colour at the far end, from where the keyboard goes back to the names', async () => {
+    const type = `STRUCT(${Array.from({ length: 30 }, (_, at) => `field_${at} INTEGER`).join(', ')})`
+    await run(`create table wide(short integer, long ${type.replaceAll(', ', ',\n')});\ncomment on column wide.long is 'A comment'`)
+    await row('main.wide').click()
+    const tree = page.locator('.explorer-tree')
+    await row('long').hover({ position: { x: 90, y: 10 } })
+    await expect.poll(() => row('long').getAttribute('title')).toBe(`long (${type}, null)\nA comment`)
+    await row('short').hover({ position: { x: 90, y: 10 } })
+    expect(await row('short').getAttribute('title')).toBeNull()
+    await row('short').click({ position: { x: 90, y: 10 } })
+    await tree.evaluate((element) => (element.scrollLeft = element.scrollWidth))
+    // What is at the right edge of the tree on the line of the short row is that row, and has its colour.
+    const at = await row('short').evaluate((element) => {
+      const box = document.querySelector('.explorer-tree')!
+      const line = element.getBoundingClientRect()
+      const right = box.getBoundingClientRect().left + box.clientWidth
+      return { scrolled: box.scrollLeft > 0, right: line.right >= right - 1, same: element.contains(document.elementFromPoint(right - 4, line.top + 10)) }
+    })
+    expect(at).toEqual({ scrolled: true, right: true, same: true })
+    // Its name is out of sight now, so the tooltip has it, also where the pointer never left the row.
+    const [line, box] = [(await row('short').boundingBox())!, (await tree.boundingBox())!]
+    await page.mouse.move(box.x + 60, line.y + 10)
+    await expect.poll(() => row('short').getAttribute('title')).toBe('short (INTEGER, null)')
+    await page.keyboard.press('ArrowUp')
+    await expect.poll(focused).toBe('main.wide')
+    expect(await tree.evaluate((element) => element.scrollLeft)).toBe(0)
+    // The same where the Tab key comes back to the tree.
+    await page.keyboard.press('Shift+Tab')
+    await expect.poll(focused).not.toBe('main.wide')
+    await tree.evaluate((element) => (element.scrollLeft = element.scrollWidth))
+    await page.keyboard.press('Tab')
+    await expect.poll(focused).toBe('main.wide')
+    expect(await tree.evaluate((element) => element.scrollLeft)).toBe(0)
+    await run('drop table wide')
+    await row('main.wide').waitFor({ state: 'detached' })
+  })
+})
+
+describe('a database that is opened again read-only', () => {
+  it('stays where it is in the tree and in the database box', async () => {
+    const path = (name: string): string => join(dataDir, `${name}.duckdb`).replaceAll('\\', '/')
+    await run(`attach '${path('Alpha')}' as "Alpha"; attach '${path('zulu')}' as zulu`)
+    await row('zulu').waitFor()
+    const databases = (): Promise<string[]> => page.locator('.tree-row[aria-level="2"] .tree-label').allInnerTexts()
+    const boxed = (): Promise<string[]> => page.locator('.database-box option').allInnerTexts()
+    const order = ['memory', 'Alpha', 'shop', 'zulu']
+    expect(await databases()).toEqual(order)
+    await row('Alpha').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Reopen Read-Only', exact: true }).click()
+    await row('Alpha').locator('.tree-detail', { hasText: 'read-only' }).waitFor()
+    expect(await databases()).toEqual(order)
+    expect(await boxed()).toEqual(order)
+    await run('detach "Alpha"; detach zulu')
+    await row('zulu').waitFor({ state: 'detached' })
   })
 })
 

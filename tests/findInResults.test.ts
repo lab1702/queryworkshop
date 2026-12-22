@@ -1,12 +1,13 @@
 // @vitest-environment happy-dom
 // Find in Results in the page: how it is opened, moved through and closed, with the keyboard.
 import { afterEach, describe, expect, it } from 'vitest'
+import type { Options } from './helpers/page'
 import { settle, startPage, stopPage } from './helpers/page'
 
 afterEach(stopPage)
 
-const start = async () => {
-  const app = await startPage()
+const start = async (platform: 'win32' | 'darwin' = 'win32') => {
+  const app = await startPage({ main: { platform } satisfies Options['main'] })
   await app.result([[1], [21], [3], [14]])
   const find = (): Promise<boolean> => app.press('f', { ctrlKey: true })
   const box = (): HTMLInputElement | null => app.host.querySelector('.find-bar input')
@@ -54,7 +55,7 @@ describe('Find in Results', () => {
 
   it('goes on from the grid with F3, and gives it the keyboard back with Escape', async () => {
     const { app, find, box, type, active, grid } = await start()
-    // Nothing without the bar.
+    // Nothing while there is no text to go on with.
     expect(await app.press('F3')).toBe(true)
     await find()
     await type('1')
@@ -74,6 +75,96 @@ describe('Find in Results', () => {
     await app.press('Escape')
     expect(box()).toBeNull()
     expect(document.activeElement).toBe(grid)
+  })
+
+  it('goes on from the grid with F3 once it is closed, and is then open again', async () => {
+    const { app, find, box, type, active, count, grid } = await start()
+    await find()
+    await type('1')
+    for (const [shiftKey, cell, said] of [[false, '21', '2 of 3'], [true, '1', '1 of 3']] as const) {
+      await app.press('Escape')
+      expect(box()).toBeNull()
+      expect(await app.press('F3', { shiftKey })).toBe(false)
+      expect([active(), count()]).toEqual([cell, said])
+      expect(document.activeElement).toBe(grid)
+    }
+    // With Ctrl it is another key, and only macOS has one with G.
+    await app.press('Escape')
+    await app.press('F3', { ctrlKey: true })
+    await app.press('g', { metaKey: true })
+    expect(box()).toBeNull()
+    // Emptied, it has nothing to go on with.
+    await find()
+    await type('')
+    await app.press('Escape')
+    expect(await app.press('F3')).toBe(true)
+    expect(box()).toBeNull()
+  })
+
+  it('goes on from the grid with Cmd+G on macOS, open or closed', async () => {
+    const { app, box, type, active, grid } = await start('darwin')
+    await app.press('f', { metaKey: true })
+    await type('1')
+    grid.focus()
+    expect(await app.press('g', { metaKey: true })).toBe(false)
+    expect(active()).toBe('21')
+    await app.press('Escape')
+    expect(box()).toBeNull()
+    expect(await app.press('g', { metaKey: true, shiftKey: true })).toBe(false)
+    expect(active()).toBe('1')
+    expect(document.activeElement).toBe(grid)
+  })
+
+  it("is on the grid's right-click menu, also where there are no rows", async () => {
+    const { app, box } = await start()
+    const choose = async (): Promise<void> => {
+      app.one('.grid').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      await settle()
+      const item = [...app.host.querySelectorAll('[role="menuitem"]')].find((each) => each.textContent === 'Find in Results…')!
+      expect(item.getAttribute('aria-keyshortcuts')).toBe('Control+F')
+      await app.click(item)
+      expect(app.host.querySelector('[role="menu"]')).toBeNull()
+      expect(document.activeElement).toBe(box())
+      expect(box()).not.toBeNull()
+    }
+    await choose()
+    await app.result([])
+    expect(box()).toBeNull()
+    await choose()
+  })
+
+  it('is opened by Ctrl+F from the Results tab, for the grid used last, or the first', async () => {
+    const { app, find, box, type, active } = await start()
+    await app.command('execute')
+    const { tabId, runId } = app.runs().at(-1)!
+    for (const [resultId, value] of [[0, 15], [1, 16]]) {
+      const columns = [{ name: 'a', type: 'INTEGER', align: 'right' as const }]
+      await app.say({ type: 'resultStart', tabId, runId, resultId, columns })
+      await app.say({ type: 'rows', tabId, runId, resultId, rows: [[value]] })
+      await app.say({ type: 'resultEnd', tabId, runId, resultId, rowCount: 1, truncated: false })
+    }
+    await app.end()
+    const tab = (): HTMLElement => app.one('.pane-tab.is-active')
+    const searched = (): number => [...app.host.querySelectorAll('.result-slot')].findIndex((slot) => slot.classList.contains('is-searched'))
+    // The grid used last went with the run before.
+    app.editor.handle.focus()
+    tab().focus()
+    expect(await find()).toBe(false)
+    expect(document.activeElement).toBe(box())
+    expect(searched()).toBe(0)
+    app.host.querySelectorAll<HTMLElement>('.grid')[1].focus()
+    tab().focus()
+    await find()
+    expect(searched()).toBe(1)
+    await type('1')
+    expect(active()).toBe('16')
+    // The keys of the bar work from the tab too.
+    tab().focus()
+    await app.press('Escape')
+    expect(box()).toBeNull()
+    expect(await app.press('F3')).toBe(false)
+    expect(searched()).toBe(1)
+    expect(app.editor.handle.command).not.toHaveBeenCalled()
   })
 
   it('finds the name of a column, and selects the column', async () => {
@@ -140,12 +231,38 @@ describe('Find in Results', () => {
     expect(box()).toBeNull()
   })
 
+  it('goes on with the text of its own query window after another one was gone to', async () => {
+    const { app, find, box, type, active } = await start()
+    const first = app.active()
+    await find()
+    await type('1')
+    await app.press('Escape')
+    await app.command('newQuery')
+    const second = app.active()
+    await app.result([[14], [5]])
+    app.one('.grid').focus()
+    // Nothing was looked for in this one yet.
+    expect(await app.press('F3')).toBe(true)
+    await find()
+    await type('5')
+    await app.goTo(first)
+    app.one('.grid').focus()
+    expect(await app.press('F3')).toBe(false)
+    expect([box()!.value, active()]).toEqual(['1', '21'])
+    await app.goTo(second)
+    app.one('.grid').focus()
+    await app.press('F3')
+    expect(box()!.value).toBe('5')
+  })
+
   it('is not what Edit > Find opens from anywhere else', async () => {
     const { app, box } = await start()
-    app.one<HTMLElement>('.pane-tab').focus()
+    await app.click([...app.host.querySelectorAll('.pane-tab')].find((each) => each.textContent === 'Messages')!)
+    app.one<HTMLElement>('.pane-tab.is-active').focus()
     await app.command('find')
     expect(box()).toBeNull()
     expect(app.editor.handle.command).toHaveBeenCalledExactlyOnceWith('find')
+    await app.click([...app.host.querySelectorAll('.pane-tab')].find((each) => each.textContent === 'Results')!)
     app.one('.grid').focus()
     await app.command('find')
     expect(document.activeElement).toBe(box())

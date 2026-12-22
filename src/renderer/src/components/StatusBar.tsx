@@ -22,6 +22,8 @@ interface Props {
   onKeyboardLost?(): void
   /** A line named in the whole of a message was chosen, to go to its place in the query window `tabId`, whose script was `script` then. */
   onPlace?(place: ScriptPlace, script: string, tabId: string): void
+  /** The query that a message offers was asked for, to be put in a new query window. */
+  onOpenQuery?(sql: string): void
   /** Whether a query window is still there: a line of one that is closed can no longer be gone to. */
   isOpen?(tabId: string): boolean
 }
@@ -33,6 +35,9 @@ function statusText(engine: EngineInfo, tab: QueryTab): string {
     case 'running':
       return tab.planOnly ? 'Estimating plan…' : 'Executing query…'
     case 'ok':
+      if (tab.nothing !== undefined) return tab.nothing
+      if (tab.planOnly && tab.plans.length === 0) return 'No estimated plan: see Messages. No statement was executed.'
+      if (tab.planOnly && tab.unplanned) return 'Estimated plan displayed, but not for every statement: see Messages.'
       if (tab.planOnly) return 'Estimated plan displayed. No statement was executed.'
       // Asked for and not there: Messages says why, which nobody would look for without a word here.
       return tab.actualPlans && tab.plans.length === 0
@@ -60,8 +65,11 @@ const figure = (count: number, cutOff: boolean): string => `${count.toLocaleStri
 
 const usedGrid = (): string => activeGrid.key
 
+/** What the bar says after a message that has a query to try. The panel it opens has a button for that, and not these words. */
+const QUERY_OFFER = ' Click here for a query to try.'
+
 /** The yellow SSMS-style bar under the query window. */
-export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKeyboardLost, onPlace, isOpen }: Props) {
+export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKeyboardLost, onPlace, onOpenQuery, isOpen }: Props) {
   // A save as Parquet runs its query again, and has a time of its own; the last run's is there again after it.
   const running = isBusy(tab)
   const startedAt = tab.status === 'running' ? tab.startedAt : tab.exportStartedAt
@@ -91,9 +99,11 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
   // problem, such as a switch before the last one failing, is said over it until the next action.
   const shown = notice?.error || waitingFor === undefined ? notice : null
   // All that is said can be read in the tooltip: the bar cuts off what it has no room for.
-  const whole = shown?.detail === undefined ? shown?.text : `${shown.text}\n\n${shown.detail}`
+  const offered = shown && shown.text + (shown.query === undefined ? '' : QUERY_OFFER)
+  const inFull = (first: string): string => (shown?.detail === undefined ? first : `${first}\n\n${shown.detail}`)
+  const whole = offered === null ? undefined : inFull(offered)
   const text = shown
-    ? shown.text
+    ? offered!
     : waitingFor !== undefined
       ? `Waiting for this query window to switch to "${waitingFor}".`
       : statusText(engine, tab)
@@ -115,7 +125,7 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
   })
 
   // Kept as it was when it was opened: a message that comes meanwhile must not take it from under the reader.
-  const [read, setRead] = useState<{ text: string; at: { left: number; bottom: number }; places: Notice['places'] } | null>(null)
+  const [read, setRead] = useState<{ text: string; at: { left: number; bottom: number } } & Pick<Notice, 'places' | 'query'> | null>(null)
   const barRef = useRef<HTMLDivElement>(null)
 
   // The colour of a run that is over is only for what is said of that run: other news on the red of one that failed would
@@ -139,7 +149,8 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
             onClick={(event) => {
               const { left } = event.currentTarget.getBoundingClientRect()
               const { top } = barRef.current!.getBoundingClientRect()
-              setRead({ text: whole, at: { left, bottom: Math.max(0, window.innerHeight - top) + 2 }, places: shown?.places })
+              const at = { left, bottom: Math.max(0, window.innerHeight - top) + 2 }
+              setRead({ text: inFull(shown!.text), at, places: shown!.places, query: shown!.query })
             }}
           >
             {text}
@@ -154,12 +165,9 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
           at={read.at}
           places={read.places && isOpen?.(read.places.tabId) ? read.places.at : undefined}
           onPlace={onPlace && ((place) => onPlace(place, read.places!.script, read.places!.tabId))}
-          onClose={() => {
-            setRead(null)
-            // The browser gives the keyboard back to what had it, if that is still there.
-            const held = document.activeElement
-            if (!held || held === document.body || held.closest('.notice-detail')) onKeyboardLost?.()
-          }}
+          onOpenQuery={onOpenQuery && read.query !== undefined ? () => onOpenQuery(read.query!) : undefined}
+          onClose={() => setRead(null)}
+          onKeyboardLost={onKeyboardLost}
         />
       )}
       {/* The items below give way to what is said where the bar is narrow, so each has all of itself in its tooltip. */}
@@ -185,8 +193,12 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
           Tab moves focus
         </span>
       )}
-      <span className="status-item is-database" title={`Current database of this query window: ${tab.database}`}>
-        {tab.database}
+      {/* Its schema too where that is not main, as after USE: there a table of main is not found by its name alone. */}
+      <span
+        className="status-item is-database"
+        title={`Current database of this query window: ${tab.database}${tab.schema === undefined ? '' : `, in its schema ${tab.schema}`}`}
+      >
+        {tab.schema === undefined ? tab.database : `${tab.database}.${tab.schema}`}
       </span>
       {engine.version ? (
         <span className="status-item is-version" title={`DuckDB ${engine.version}`}>

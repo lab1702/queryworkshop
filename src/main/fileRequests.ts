@@ -1,8 +1,7 @@
 /** The dialogs the page asks for, and the script files it has read and written. */
-import { stat } from 'node:fs/promises'
-import { basename, dirname, parse } from 'node:path'
+import { basename, parse } from 'node:path'
 import type { Dialog } from 'electron'
-import { OPENABLE_EXTENSIONS, databaseFileName } from '../shared/files'
+import { OPENABLE_EXTENSIONS, databaseFileName, isDataFile } from '../shared/files'
 import { quotedName, sameName } from '../shared/names'
 import type { CloseAnswer, FileStamp, TextFile, WriteOutcome } from '../shared/protocol'
 import { notAllowed } from './fromPage'
@@ -10,6 +9,7 @@ import type { FromPage } from './fromPage'
 import { realPath, saveDialogPath } from './paths'
 import {
   confirmSaveDetail,
+  fileIsGone,
   fileStamp,
   isFileStamp,
   isTextEncoding,
@@ -64,7 +64,10 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
       properties: ['openFile'],
       filters: DATABASE_FILTERS
     })
-    return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]
+    if (result.canceled || result.filePaths.length === 0) return null
+    const [path] = result.filePaths
+    // A data file is opened as Open opens it, by its real name. A database gets that from DuckDB.
+    return isDataFile(path) ? realPath(path) : path
   })
 
   page.answer<string | null>('dialog:memoryFile', none, async (window, name) => {
@@ -127,15 +130,15 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
     return result.canceled || !result.filePath ? null : realPath(result.filePath)
   })
 
-  // Told when an earlier save left the file incomplete: not saving then leaves it so.
+  // Told when an earlier save left the file incomplete: not saving then leaves it so. Told too when the file is gone or emptied.
   page.answer<SaveAnswer>(
     'dialog:confirmSave',
     () => 'cancel',
-    async (window, name, incomplete) => {
+    async (window, name, incomplete, gone, emptied) => {
       const { response } = await dialog.showMessageBox(window, {
         type: 'question',
         message: `Save changes to ${typeof name === 'string' ? name : 'this file'}?`,
-        detail: confirmSaveDetail(incomplete === true),
+        detail: confirmSaveDetail(incomplete === true, gone === true, emptied === true),
         buttons: ['Save', "Don't Save", 'Cancel'],
         defaultId: 0,
         cancelId: 2,
@@ -189,16 +192,7 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
   page.answer<boolean>(
     'file:gone',
     () => false,
-    async (_window, path) => {
-      if (typeof path !== 'string') return false
-      const missing = (target: string): Promise<boolean> =>
-        stat(target).then(
-          () => false,
-          (error: NodeJS.ErrnoException) => error.code === 'ENOENT'
-        )
-      // Gone only if the folder can be seen and the file is not in it.
-      return (await missing(path)) && !(await missing(dirname(path)))
-    }
+    async (_window, path) => typeof path === 'string' && fileIsGone(path)
   )
 
   // Script files are read and written at the path the page gives. The page can

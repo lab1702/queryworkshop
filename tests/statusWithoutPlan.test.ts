@@ -1,4 +1,4 @@
-// The status bar of a run that was asked for actual plans.
+// The status bar of a run that was asked for plans, or had no statement in it.
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
@@ -25,4 +25,20 @@ it('says that a run gave no actual plan, only where they were asked for and none
   expect(bar({ status: 'ok', actualPlans: true, plans: [plan] })).toContain('Query executed successfully.')
   expect(bar({ status: 'ok' })).toContain('Query executed successfully.')
   expect(bar({ status: 'error', actualPlans: true })).toContain('Query completed with errors.')
+})
+
+it('says that there is no estimated plan, or not one for every statement', () => {
+  const none = 'No estimated plan: see Messages. No statement was executed.'
+  expect(bar({ status: 'ok', planOnly: true })).toContain(none)
+  expect(bar({ status: 'ok', planOnly: true, unplanned: true })).toContain(none)
+  expect(bar({ status: 'ok', planOnly: true, unplanned: true, plans: [plan] })).toContain('Estimated plan displayed, but not for every statement: see Messages.')
+  expect(bar({ status: 'ok', planOnly: true, plans: [plan] })).toContain('Estimated plan displayed. No statement was executed.')
+  expect(bar({ status: 'error', planOnly: true, unplanned: true })).toContain('Estimated plan completed with errors.')
+})
+
+it('does not call a run without a statement a success', () => {
+  const nothing = 'Nothing was run: there are only comments here.'
+  expect(bar({ status: 'ok', nothing })).toContain(nothing)
+  expect(bar({ status: 'ok', nothing, actualPlans: true })).toContain(nothing)
+  expect(bar({ status: 'ok', nothing })).not.toContain('successfully')
 })

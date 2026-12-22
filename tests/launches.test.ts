@@ -14,7 +14,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }))
 const file = (name: string): string => join(dir, name)
 /** A folder of its own to start the app from. */
 const folder = (): string => mkdtempSync(join(dir, 'cwd-'))
-for (const name of ['a.sql', 'b.sql', 'shop.duckdb']) writeFileSync(file(name), '')
+for (const name of ['a.sql', 'b.sql', 'shop.duckdb', 'app.log', 'app.exe']) writeFileSync(file(name), '')
 
 let leaving: boolean
 let ready: boolean
@@ -38,6 +38,7 @@ beforeEach(() => {
     isReady: () => ready,
     makeWindow: () => void made++,
     send: (path) => void opened.push(path),
+    own: [file('app.exe')],
     quietMs: 20
   })
 })
@@ -60,6 +61,11 @@ describe('starting the app a second time', () => {
     launches.secondInstance([], dir)
     expect(made).toBe(1)
   })
+})
+
+it('files of other kinds are handed to the page as well, which says that they are not opened, but not the app itself', async () => {
+  launches.secondInstance(['--flag', file('app.exe'), dir, 'app.log', 'a.sql'], dir)
+  await vi.waitFor(() => expect(opened).toEqual([file('app.log'), file('a.sql')]))
 })
 
 describe('starting the app while it is quitting', () => {

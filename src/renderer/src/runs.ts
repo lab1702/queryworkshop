@@ -1,15 +1,21 @@
 import { sameName } from '../../shared/names'
-import type { EngineEvent, RunRequest, RunStatus } from '../../shared/protocol'
+import type { CellValue, EngineEvent, RunRequest, RunStatus } from '../../shared/protocol'
 import { trimBlanks } from '../../shared/tokens'
 import type { RunText } from './components/Editor'
 import type { Page } from './page'
 import { databaseFileOf } from './state/databaseLists'
 import type { QueryTab } from './state/model'
-import { dropRows } from './state/rows'
+import { dropRows, resultKey, rowStore } from './state/rows'
 import { noPlanNotice } from './state/notices'
 import { stageSql } from './state/storage'
 
 export type QueryRuns = ReturnType<typeof queryRuns>
+
+/** A result as it was when its run had ended: the names of its columns, and the rows that were shown. */
+export interface ShownResult {
+  columns: string[]
+  rows: CellValue[][]
+}
 
 /** How the commit of a query window that is being closed went, with why it failed if it did. */
 export interface CommitEnd {
@@ -38,6 +44,8 @@ export function queryRuns(
   const awaited = new Map<string, (status: RunStatus | 'stopped', why?: string, open?: boolean, failed?: boolean) => void>()
   /** The first error of each run in `awaited` that has had one. */
   const errors = new Map<string, string>()
+  /** The names of the columns of each result that those runs have had so far. */
+  const columns = new Map<string, string[][]>()
   /**
    * The run of each query window that waits for its database switches to be over, as when F5 is
    * pressed just after a database is chosen. One at a time: pressing F5 again meanwhile sends no
@@ -83,7 +91,13 @@ export function queryRuns(
       dispatch({ type: 'notice', notice: { text, error: true } })
       return
     }
-    if (!script || trimBlanks(script.sql) === '') return
+    if (!script) return
+    if (trimBlanks(script.sql) === '') {
+      // Said, and until the next action: what the status bar has of the run before would look like the answer to this one.
+      const text = `Nothing was ${plan === 'estimated' ? 'planned' : 'run'}: ${script.pieces ? 'only blanks are selected' : 'this query window is empty'}.`
+      dispatch({ type: 'notice', notice: { text, error: false, stays: true } })
+      return
+    }
     page.editor()?.runStarts(script)
     if (!switches.pending(tab.id)) {
       startRun(tab, script, plan, tab.database)
@@ -138,13 +152,13 @@ export function queryRuns(
    * Opens a new query window holding `sql`, in `database`, and runs it if asked.
    * Returns whether its text was kept for the next session. Opening the window
    * clears what the status bar said, so it is for the caller to say when it was not.
-   * `ended` is told how the run ended, and in which window it was. `named` is what the window is called, if not by the next number.
+   * `ended` is told how the run ended, in which window it was, and what it showed. `named` is what the window is called, if not by the next number.
    */
   const openQueryWindow = (
     sql: string,
     database: string | undefined,
     run: boolean,
-    ended?: (status: RunStatus | 'stopped', tabId: string) => void,
+    ended?: (status: RunStatus | 'stopped', tabId: string, results: ShownResult[]) => void,
     named?: { title: string; previewOf?: string }
   ): boolean => {
     const id = crypto.randomUUID()
@@ -152,7 +166,11 @@ export function queryRuns(
     dispatch({ type: 'newTab', id, database, ...named })
     if (run) {
       const runId = crypto.randomUUID()
-      if (ended) awaited.set(runId, (status) => ended(status, id))
+      if (ended) {
+        const results = (): ShownResult[] =>
+          (columns.get(runId) ?? []).map((names, index) => ({ columns: names, rows: rowStore.get(resultKey(runId, index)) ?? [] }))
+        awaited.set(runId, (status) => ended(status, id, results()))
+      }
       dispatch({ type: 'runStarted', tabId: id, runId, now: Date.now(), script: sql })
       const file = database === undefined ? undefined : databaseFileOf(state().catalog, database)
       engine.send({ type: 'run', tabId: id, runId, sql, database, file })
@@ -191,14 +209,18 @@ export function queryRuns(
         awaited.clear()
         errors.clear()
         for (const ended of stopped) ended('stopped', event.text)
+        columns.clear()
       } else if (event.type === 'message') {
         if (event.severity === 'error' && awaited.has(event.runId) && !errors.has(event.runId)) errors.set(event.runId, event.text)
+      } else if (event.type === 'resultStart') {
+        if (awaited.has(event.runId)) columns.set(event.runId, [...(columns.get(event.runId) ?? []), event.columns.map(({ name }) => name)])
       } else if (event.type === 'runEnd') {
         const ended = awaited.get(event.runId)
         const why = errors.get(event.runId)
         awaited.delete(event.runId)
         errors.delete(event.runId)
         ended?.(event.status, why, event.transaction, event.transactionFailed)
+        columns.delete(event.runId)
       }
     }
   }

@@ -152,7 +152,8 @@ const launches = createLaunches({
   window: currentWindow,
   isReady: () => app.isReady(),
   makeWindow: createWindow,
-  send: (path) => queue.send('app:openLaunched', path)
+  send: (path) => queue.send('app:openLaunched', path),
+  own: [process.execPath, app.getAppPath(), __filename, ...(process.env.APPIMAGE ? [process.env.APPIMAGE] : [])]
 })
 
 // --- The menu and the theme ---

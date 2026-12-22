@@ -160,6 +160,18 @@ describe('Enter in the list of suggestions', () => {
   })
 })
 
+describe('what the name at the cursor is', () => {
+  it('is told in place of the list of suggestions', async () => {
+    await type('select * from orders')
+    await widget().waitFor()
+    await page.keyboard.press('ControlOrMeta+K')
+    await page.keyboard.press('ControlOrMeta+I')
+    await page.locator('.monaco-hover', { hasText: 'Table in memory.main' }).waitFor()
+    expect(await widget().count()).toBe(0)
+    await page.keyboard.press('Escape')
+  })
+})
+
 describe('an alias typed right after a table', () => {
   it('opens no list, so that Down and Enter are for the script', async () => {
     await put('\nwhere total > 1')
@@ -277,6 +289,76 @@ describe('Down and Enter in a list that opened by itself', () => {
   })
 })
 
+describe('brackets and quotes', () => {
+  it.each([
+    "select * from customers where name like '%(%';",
+    "select split_part(name, '(', 1), replace(name, '[', '') from customers;",
+    "select 'it''s (', '', '''' || name;",
+    "select 'say \"', \"size (cm\" from customers;",
+    "select $$ it's (a $$, e'\\'(' from customers;",
+    'select sum(a), [1, 2], {b: (1)} from customers;'
+  ])('are what was typed, and nothing more: %s', async (sql) => {
+    await type(sql)
+    await expect.poll(script).toBe(sql)
+  })
+
+  it('are left alone in a comment, whose line the next one starts after', async () => {
+    const sql = '-- a list (of [some\nselect 1;'
+    await type(sql)
+    await expect.poll(script).toBe(sql)
+  })
+
+  it('are closed as they are typed in the code', async () => {
+    await type('select sum(')
+    await expect.poll(script).toBe('select sum()')
+  })
+})
+
+describe('the mouse in the script', () => {
+  it('selects the word it double-clicks, also beside a bracket or a quote', async () => {
+    const sql = "select coalesce(name, 'New York') from orgs where (id, total)"
+    for (const [word, end, written] of [
+      ['name', false, "select coalesce(Z, 'New York') from orgs where (id, total)"],
+      ['New', false, "select coalesce(name, 'Z York') from orgs where (id, total)"],
+      ['total', true, "select coalesce(name, 'New York') from orgs where (id, Z)"]
+    ] as const) {
+      await put(sql)
+      // Once all of it is drawn: the word was somewhere else in what the last round left.
+      await pointAt(sql)
+      const { x, y } = await pointAt(word, end)
+      // Just inside the word, where the bracket is nearer than its next letter.
+      await page.mouse.dblclick(end ? x - 1 : x + 1, y)
+      await page.keyboard.type('Z')
+      await expect.poll(script).toBe(written)
+    }
+  })
+
+  it('selects a column block with Alt held, and adds a cursor with Ctrl or Cmd held', async () => {
+    await put('aaa\nbbb\nccc\nddd')
+    const from = await pointAt('aaa')
+    const to = await pointAt('cc')
+    const letter = ((await pointAt('ccc', true)).x - to.x) / 3
+    await page.mouse.move(from.x + 1, from.y)
+    await page.keyboard.down('Alt')
+    await page.mouse.down()
+    await page.mouse.move(to.x + letter, to.y, { steps: 5 })
+    await page.mouse.move(to.x + 2 * letter, to.y, { steps: 5 })
+    await page.mouse.up()
+    await page.keyboard.up('Alt')
+    await page.keyboard.type('Z')
+    await expect.poll(script).toBe('Za\nZb\nZc\nddd')
+
+    await put('aaa\nbbb')
+    const [first, second] = [await pointAt('aaa'), await pointAt('bbb')]
+    await page.mouse.click(first.x + 1, first.y)
+    await page.keyboard.down('ControlOrMeta')
+    await page.mouse.click(second.x + 1, second.y)
+    await page.keyboard.up('ControlOrMeta')
+    await page.keyboard.type('Z')
+    await expect.poll(script).toBe('Zaaa\nZbbb')
+  })
+})
+
 describe('text dropped in the editor', () => {
   it('goes in as it is where it is dropped, and Undo takes it out in one step', async () => {
     await put('select * from ;\nselect 2')
@@ -348,6 +430,28 @@ describe('Execute in the editor', () => {
     await page.locator('.grid-cell', { hasText: 'from the keys' }).waitFor()
   })
 
+  it('is followed by Format Document and Format Selection, with Shift+Alt+F beside the one it does', async () => {
+    const keys = async (name: string): Promise<string | null> => {
+      const item = page.locator('.monaco-menu .action-menu-item', { hasText: name })
+      await item.waitFor()
+      const key = item.locator('.keybinding')
+      return (await key.count()) === 0 ? '' : key.innerText()
+    }
+    const formatKey = process.platform === 'darwin' ? '⇧⌥F' : 'Shift+Alt+F'
+    const closed = (): Promise<void> => page.locator('.monaco-menu').waitFor({ state: 'detached' })
+    await put('select   1;\nselect   2;')
+    await page.keyboard.press('Shift+F10')
+    expect(await keys('Format Document')).toBe(formatKey)
+    await page.keyboard.press('Escape')
+    await closed()
+    await page.keyboard.press('Shift+ArrowUp')
+    await page.keyboard.press('Shift+F10')
+    expect(await keys('Format Selection')).toBe(formatKey)
+    expect(await keys('Format Document')).not.toBe(formatKey)
+    await page.keyboard.press('Escape')
+    await closed()
+  })
+
   it('is in the command palette with others of the app', async () => {
     await put("select 'from the palette' as said")
     await page.keyboard.press('F1')
@@ -403,6 +507,8 @@ describe('the keys the menus show for the editor', () => {
   const GO_TO_LINE = 'Control+G'
   const COMMENT = 'ControlOrMeta+/'
   const TAB_FOCUS = 'Control+Shift+M'
+  const UPPER = 'ControlOrMeta+Shift+U'
+  const LOWER = 'ControlOrMeta+Shift+L'
   const keyboardIn = (selector: string): Promise<boolean> =>
     page.evaluate((within) => document.activeElement?.closest(within) != null, selector)
   const tabMoves = (): Promise<boolean> => page.locator('.status-bar .status-item', { hasText: 'Tab moves focus' }).isVisible()
@@ -412,7 +518,8 @@ describe('the keys the menus show for the editor', () => {
     await runToEnd(page)
     await page.locator('.grid').waitFor()
 
-    await page.locator('.pane-tab').first().focus()
+    // A click on a tab leaves the keyboard on it.
+    await page.locator('.pane-tab', { hasText: 'Messages' }).click()
     await page.keyboard.press(FIND)
     await page.locator('.find-widget.visible').waitFor()
     expect(await keyboardIn('.find-widget')).toBe(true)
@@ -422,7 +529,7 @@ describe('the keys the menus show for the editor', () => {
     await page.keyboard.press('Escape')
     await page.locator('.find-widget.visible').waitFor({ state: 'detached' })
 
-    await page.locator('.pane-tab').first().focus()
+    await page.locator('.pane-tab', { hasText: 'Results' }).click()
     await page.keyboard.press(REPLACE)
     await page.locator('.find-widget.visible.replaceToggled').waitFor()
     await page.keyboard.press('Escape')
@@ -441,13 +548,15 @@ describe('the keys the menus show for the editor', () => {
     await expect.poll(script).toBe('-- select 1 as a')
     expect(await keyboardIn('.monaco-editor')).toBe(true)
 
-    // In a grid the key to find is for the results, and in Object Explorer it goes to its filter.
-    await page.locator('.grid').focus()
-    await page.keyboard.press(FIND)
-    await page.locator('.find-bar').waitFor()
-    expect(await keyboardIn('.find-bar')).toBe(true)
-    await page.keyboard.press('Escape')
-    await page.locator('.find-bar').waitFor({ state: 'detached' })
+    // In a grid and on the Results tab the key to find is for the results, and in Object Explorer it goes to its filter.
+    for (const place of [page.locator('.grid'), page.locator('.pane-tab', { hasText: 'Results' })]) {
+      await place.focus()
+      await page.keyboard.press(FIND)
+      await page.locator('.find-bar').waitFor()
+      expect(await keyboardIn('.find-bar')).toBe(true)
+      await page.keyboard.press('Escape')
+      await page.locator('.find-bar').waitFor({ state: 'detached' })
+    }
     await page.locator('.tree-row').first().focus()
     await page.keyboard.press(FIND)
     expect(await keyboardIn('.explorer input')).toBe(true)
@@ -473,6 +582,20 @@ describe('the keys the menus show for the editor', () => {
     await expect.poll(tabMoves).toBe(true)
     await page.keyboard.press(TAB_FOCUS)
     await expect.poll(tabMoves).toBe(false)
+  })
+
+  it('make the selection, or the word at the cursor, upper or lower case', async () => {
+    await put('foo Foo foo')
+    await page.keyboard.press(UPPER)
+    await expect.poll(script).toBe('foo Foo FOO')
+    await page.keyboard.press('ControlOrMeta+A')
+    await page.keyboard.press(LOWER)
+    await expect.poll(script).toBe('foo foo foo')
+    await page.keyboard.press(UPPER)
+    await expect.poll(script).toBe('FOO FOO FOO')
+    // As the menu does.
+    await editor('command', 'lowerCase')
+    await expect.poll(script).toBe('foo foo foo')
   })
 
   it('do the same in the editor and out of it, where the slash of the number pad does nothing', async () => {

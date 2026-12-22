@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useId, useRef } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import { SHORTCUTS, SHORTCUT_GROUPS } from '../../../shared/shortcutList'
+import { keyboardBack } from '../dialogs'
 
 /** Whether the mouse is beside the dialog. Its backdrop is a part of it, so events there have the dialog for their target. */
 function onBackdrop({ target, currentTarget, clientX, clientY }: ReactMouseEvent<HTMLDialogElement>): boolean {
@@ -9,8 +10,11 @@ function onBackdrop({ target, currentTarget, clientX, clientY }: ReactMouseEvent
   return clientX < left || clientX >= right || clientY < top || clientY >= bottom
 }
 
-/** Help > Keyboard Shortcuts: what each key does, for the system the app runs on. */
-export function ShortcutsDialog({ onClose }: { onClose(): void }) {
+/**
+ * Help > Keyboard Shortcuts: what each key does, for the system the app runs on. `onKeyboardLost` is called when it
+ * closes and what had the keyboard before has gone meanwhile, as the box a query is renamed in does.
+ */
+export function ShortcutsDialog({ onClose, onKeyboardLost }: { onClose(): void; onKeyboardLost?(): void }) {
   const ref = useRef<HTMLDialogElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   /** Whether the mouse went down beside the dialog: text selected out of it and let go of there does not close it. */
@@ -31,7 +35,10 @@ export function ShortcutsDialog({ onClose }: { onClose(): void }) {
       className="shortcuts"
       ref={ref}
       aria-labelledby={titleId}
-      onClose={onClose}
+      onClose={() => {
+        onClose()
+        keyboardBack(onKeyboardLost)
+      }}
       onMouseDown={(event) => (pressedBeside.current = onBackdrop(event))}
       onClick={(event) => {
         if (pressedBeside.current && onBackdrop(event)) ref.current?.close()

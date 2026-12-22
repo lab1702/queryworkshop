@@ -140,7 +140,8 @@ function emptyEntry(database: AttachedDatabase): CatalogDatabase {
 }
 
 /**
- * The databases of `databases` with their tables, views and columns, in their order: their macros are read by
+ * The databases of `databases` with their tables, views and columns, in their order. What is in each is by name whatever
+ * the case, as DuckDB compares names: by the bytes of a name alone, Zone would come before address. Their macros are read by
  * `readMacros`. `named` is a condition on the database's name for when these are not all there are: DuckDB does
  * not open a database that it leaves out. Notes in `oids` DuckDB's number for each table of its own databases. One
  * of another kind, as SQLite, has its tables numbered anew each time they are listed.
@@ -167,7 +168,7 @@ async function readContents(
     `SELECT database_name, schema_name, table_name, 'table', comment, table_oid FROM system.main.duckdb_tables() WHERE ${where}
      UNION ALL
      SELECT database_name, schema_name, view_name, 'view', comment, NULL FROM system.main.duckdb_views() WHERE ${where}
-     ORDER BY 1 ASC, 2 ASC, 3 ASC`
+     ORDER BY 1 ASC, system.main.lower(schema_name) ASC, 2 ASC, system.main.lower(table_name) ASC, 3 ASC`
   )
 
   const byDatabase = new Map(databases.map((database) => [database.name, emptyEntry(database)]))
@@ -212,7 +213,8 @@ async function readMacros(connection: DuckDBConnection, entries: CatalogDatabase
     connection,
     `SELECT database_name, schema_name, function_name, function_type = 'table_macro', parameters, parameter_types, comment
      FROM system.main.duckdb_functions() WHERE ${condition(named)} AND function_type IN ('macro', 'table_macro')
-     ORDER BY 1 ASC, 2 ASC, 3 ASC, 4 ASC, system.main.len(parameters) ASC, system.main.array_to_string(parameters, ',') ASC`
+     ORDER BY 1 ASC, system.main.lower(schema_name) ASC, 2 ASC, system.main.lower(function_name) ASC, 3 ASC, 4 ASC,
+       system.main.len(parameters) ASC, system.main.array_to_string(parameters, ',') ASC`
   )
   const byDatabase = new Map(entries.map((entry) => [entry.name, entry]))
   const byMacro = new Map<string, CatalogMacro>()

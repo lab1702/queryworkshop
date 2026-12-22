@@ -29,7 +29,7 @@ const FORCED = '(forced-colors: active)'
 
 /** The editor's colours in one of the window's themes, as Monaco takes them. */
 export interface EditorColours {
-  base: 'vs' | 'vs-dark'
+  base: 'vs' | 'vs-dark' | 'hc-light' | 'hc-black'
   /** Monaco's kinds of tokens and their colours. The more precise kind wins, so those for SQL alone have `.sql`. */
   rules: { token: string; foreground: string }[]
   colors: Record<string, string>
@@ -52,8 +52,13 @@ export const EDITOR_COLOURS: Record<Theme, EditorColours> = {
       { token: 'comment', foreground: '006400' },
       { token: 'number', foreground: '066045' }
     ],
-    // The second of the colours brackets have by how deep they are, a green too light for white.
-    colors: { 'editorBracketHighlight.foreground2': '#277527' }
+    colors: {
+      // The second of the colours brackets have by how deep they are, a green too light for white.
+      'editorBracketHighlight.foreground2': '#277527',
+      // As dark as in the app's own menus: the keys beside the items are drawn at 70% of it.
+      'menu.foreground': '#1E1E1E',
+      'input.placeholderForeground': '#666A73'
+    }
   },
   dark: {
     base: 'vs-dark',
@@ -65,18 +70,31 @@ export const EDITOR_COLOURS: Record<Theme, EditorColours> = {
       { token: 'comment', foreground: '7FB06C' },
       { token: 'number', foreground: 'B5CEA8' }
     ],
-    colors: {}
+    // 'Find' and 'Replace' in their empty boxes, the only names those have on screen. The boxes are lighter than the
+    // app's own, so its dim text would be a little too dark there.
+    colors: { 'input.placeholderForeground': '#A8ACB5' }
   }
 }
 
 /**
- * The editor's theme to go with the window's, which is one of `EDITOR_COLOURS` under this name. In a contrast theme,
- * as Windows has, it is one of Monaco's own high-contrast ones: any other would put back the colours the system took
- * away.
+ * The same for a contrast theme, as Windows has: Monaco's high-contrast themes, with the app's colours for SQL. Their
+ * own are fainter than those, the grey of JOIN, AND and NULL down to 3.6 to 1 on white.
+ */
+export const CONTRAST_COLOURS: Record<Theme, EditorColours> = {
+  light: {
+    base: 'hc-light',
+    rules: EDITOR_COLOURS.light.rules,
+    colors: { 'editorBracketHighlight.foreground2': EDITOR_COLOURS.light.colors['editorBracketHighlight.foreground2'] }
+  },
+  dark: { base: 'hc-black', rules: EDITOR_COLOURS.dark.rules, colors: {} }
+}
+
+/**
+ * The editor's theme to go with the window's, which is one of `EDITOR_COLOURS` under this name, or in a contrast theme
+ * one of `CONTRAST_COLOURS`: any other would put back the backgrounds and lines the system took away.
  */
 export function editorTheme(theme: Theme, forced = typeof matchMedia === 'function' && matchMedia(FORCED).matches): string {
-  if (forced) return theme === 'dark' ? 'hc-black' : 'hc-light'
-  return `queryworkshop-${theme}`
+  return `queryworkshop-${forced ? 'contrast-' : ''}${theme}`
 }
 
 /** Calls `callback` when a contrast theme is turned on or off. Returns a function that stops it. */

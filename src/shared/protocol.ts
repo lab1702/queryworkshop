@@ -281,8 +281,18 @@ export type AdminRequest =
   | { type: 'script'; action: ScriptAction; database: string; schema: string; name: string }
   /** Answered with the script's text. A table macro and another macro may have the same name: `table` says which. */
   | { type: 'scriptMacro'; action: MacroScriptAction; database: string; schema: string; name: string; table: boolean }
+  /** Answered with the `SkippedRows` of a CSV file. */
+  | { type: 'skippedRows'; path: string }
   /** Reads the catalog again and sends it, also when nothing has changed. Refused with why, when it cannot be read. */
   | { type: 'refreshCatalog' }
+
+/** What DuckDB leaves out at the start of a CSV file. */
+export interface SkippedRows {
+  /** How many rows, the one with the names of the columns among them; 0 also where it is a title that is left out. */
+  rows: number
+  /** Whether what comes after them begins with names for the columns. */
+  header: boolean
+}
 
 /** The query a result is of. */
 export interface ResultSource {
@@ -361,6 +371,26 @@ interface RunScoped {
   runId: string
 }
 
+/** Where a query window's connection is, as it last said. */
+export interface WindowPlace {
+  /** The connection's current database. */
+  database: string
+  /** That database's file, or null for one without; absent where the engine could not say. */
+  file?: string | null
+  /** Its current schema; left out where that is main. */
+  schema?: string
+  /** Its temporary tables and views, which no other window sees; left out when it has none. */
+  temporary?: CatalogObject[]
+}
+
+/** What is in the way of a change that failed as another transaction has changed the same rows or table. */
+export interface Conflict {
+  /** The other query windows that have a transaction open. */
+  tabIds: string[]
+  /** Whether the change was made in a transaction of the window's own, all of which is then lost. */
+  own: boolean
+}
+
 export type RunEvent =
   /** `source` is there when the result is of a query that can be run again to write the result to a file. */
   | (RunScoped & { type: 'resultStart'; resultId: number; columns: ColumnInfo[]; source?: ResultSource })
@@ -372,9 +402,13 @@ export type RunEvent =
   | (RunScoped & { type: 'resultEnd'; resultId: number; rowCount: number; truncated: boolean; partial?: boolean })
   /**
    * `place` is where in the script an error is. Its `text` then names that line, after a "LINE" of its own. Of the count
-   * of a statement's rows it is where that statement is, in a script of several, and the text does not name it.
+   * of a statement's rows it is where that statement is, in a script of several, and the text does not name it. Of a
+   * cancel it is the statement that was stopped, whose line the text does name.
+   *
+   * `conflict` is there for an error of a change that another transaction is in the way of: the page says with it which
+   * query windows are to end theirs, as only it knows what they are called.
    */
-  | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string; place?: ScriptPlace })
+  | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string; place?: ScriptPlace; conflict?: Conflict })
   /**
    * How far DuckDB is with the statement under way, or a save as Parquet, whose id is then the `runId`: only for one
    * that takes long, and only where DuckDB can tell. Null once that is over. `line` is where the statement is in a
@@ -384,24 +418,26 @@ export type RunEvent =
   /** `number` is which statement of the script the plan is of, from 1. Those without a plan are counted too. */
   | (RunScoped & { type: 'plan'; planId: number; number: number; plan: QueryPlan })
   /**
-   * `database` is the tab's current database once the run is over; a script may have changed it.
-   * `file` is that database's file, or null for one without; absent where the engine could not say.
+   * The `WindowPlace` is where the tab is once the run is over; a script may have changed it.
    *
    * `transaction` is true when the run left the tab inside a transaction: there is work that is
    * neither committed nor rolled back, and closing the tab or the app will lose it. `transactionFailed`
    * is there when DuckDB has aborted that transaction, so that its changes are lost already.
    *
    * `refused` is there for an estimated plan that was not made, nor begun, as the tab is inside a transaction.
+   *
+   * `nothing` is there when what was run has no statement in it, and says so. `unplanned` is there when estimated plans
+   * were asked for and not every statement has one, though none failed: Messages says why.
    */
-  | (RunScoped & {
+  | (RunScoped & WindowPlace & {
       type: 'runEnd'
       status: RunStatus
       elapsedMs: number
-      database: string
-      file?: string | null
       transaction?: boolean
       transactionFailed?: true
       refused?: true
+      nothing?: string
+      unplanned?: true
     })
 
 export type EngineEvent =
@@ -416,11 +452,16 @@ export type EngineEvent =
    */
   | { type: 'transactions'; tabIds: string[]; failed?: string[] }
   /**
-   * The database each query window's connection is in, said to a page as it connects. A run
+   * Where each query window's connection is, said to a page as it connects. A run
    * that a reload interrupted may have moved its window with USE, and the page before it was
    * the one to be told at the end of that run.
    */
-  | { type: 'tabDatabases'; databases: { tabId: string; database: string; file?: string | null }[] }
+  | { type: 'tabDatabases'; databases: ({ tabId: string } & WindowPlace)[] }
+  /**
+   * The schema a query window is in once it has been switched to `database`, said after the answer to that. It is the
+   * main one, but for a window that was in the database already, or is back in it. Left out where it is main.
+   */
+  | { type: 'tabSchema'; tabId: string; database: string; schema?: string }
   | { type: 'fatal'; text: string }
   | { type: 'catalog'; catalog: CatalogDatabase[] }
   /** The catalog could not be read, so the page has an old one. The next `catalog` says that it can be again. */
@@ -516,6 +557,8 @@ export type AppCommand =
   | 'replace'
   | 'goToLine'
   | 'toggleComment'
+  | 'upperCase'
+  | 'lowerCase'
   | 'toggleTabFocus'
   | 'nextPane'
   | 'previousPane'
@@ -569,9 +612,10 @@ export interface QueryWorkshopApi {
   confirmOverwrite(name: string, unfinished?: boolean): Promise<'overwrite' | 'reload' | 'cancel'>
   /**
    * Asks whether to save a script's changes before its window closes. `incomplete` says that
-   * an earlier save left the file incomplete, which the question then tells.
+   * an earlier save left the file incomplete, `gone` that the file is no longer there, and `emptied` that
+   * another program has emptied it, which the question then tells.
    */
-  confirmSave(name: string, incomplete?: boolean): Promise<'save' | 'discard' | 'cancel'>
+  confirmSave(name: string, incomplete?: boolean, gone?: boolean, emptied?: boolean): Promise<'save' | 'discard' | 'cancel'>
   /**
    * Asks whether to close a query window although closing it loses what `warnings` say. With `mayCommit`, what it
    * would lose is an open transaction, and committing that first is one of the answers.
@@ -657,7 +701,7 @@ export const ENGINE_SHUTDOWN_PROGRESS = 'shutdownProgress'
  * answers with the same `id` and the counts of a `CloseRisks`. Sent with `quick`, it
  * asks only what the engine can say at once, without asking any query window whether
  * it is in a transaction: the main process asks that way every time, for the database
- * files being opened or closed and the tables of the memory database, which only the
+ * files being opened or closed and the tables of the databases in memory, which only the
  * engine knows of.
  */
 export const ENGINE_CLOSE_RISKS = 'closeRisks'

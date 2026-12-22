@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { closeAndRemove, launchApp } from './app'
+import { closeAndRemove, launchApp, runToEnd, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -86,6 +86,80 @@ describe('the toolbar', () => {
     expect(title.text).toBeLessThanOrEqual(title.high + ROUNDING)
     expect(title.room).toBeGreaterThanOrEqual(-ROUNDING)
     expect(title.out).toBeLessThanOrEqual(ROUNDING)
+  })
+})
+
+describe('an execution plan', () => {
+  /** How much of the chosen operator is out of view, in pixels, and how its details are placed and drawn. */
+  const seen = () =>
+    page.locator('.plan').evaluate((plan) => {
+      const [diagram, details, node] = ['.plan-diagram', '.plan-details', '.plan-node.is-selected'].map((part) => plan.querySelector(part)!)
+      const pane = plan.closest('.plans-body')!
+      const [box, inner, beside, all] = [node, diagram, details, pane].map((each) => each.getBoundingClientRect())
+      // Without the scrollbars, which are inside what is measured.
+      const right = Math.min(inner.left + diagram.clientWidth, all.left + pane.clientWidth)
+      const bottom = Math.min(inner.top + diagram.clientHeight, all.top + pane.clientHeight)
+      return {
+        out: Math.max(0, inner.left - box.left, all.top - box.top, inner.top - box.top, box.right - right, box.bottom - bottom),
+        below: beside.top >= inner.bottom - 0.5,
+        details: details.clientWidth,
+        sideways: details.scrollWidth - details.clientWidth
+      }
+    })
+
+  beforeAll(async () => {
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1280, 720))
+    await page.getByRole('button', { name: 'Actual Plan' }).click()
+    await page.locator('.monaco-editor').first().click()
+    await page.keyboard.press('ControlOrMeta+A')
+    await page.keyboard.insertText('select a.n % 7 as rest, count(*) from range(9000) a(n) join range(90) b(n) on a.n = b.n group by all order by all')
+    await runToEnd(page)
+    await succeeded(page)
+    await page.locator('.pane-tab', { hasText: 'Execution Plan' }).click()
+    await page.locator('.plan-node').first().waitFor()
+  })
+  afterAll(() => page.getByRole('button', { name: 'Actual Plan' }).click())
+
+  // The smallest window, and one of 1280 pixels at 200%.
+  it.each([720, 640])('shows a whole operator beside its details %i pixels across', async (width) => {
+    await across(width)
+    // Where the fonts of a system are wider the heading takes more lines, and the operator may have to be scrolled to.
+    const chosen = page.locator('.plan-node.is-selected')
+    await expect
+      .poll(async () => {
+        await chosen.evaluate((node) => node.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
+        return (await seen()).out
+      })
+      .toBeLessThanOrEqual(ROUNDING)
+    const { below, details, sideways } = await seen()
+    expect(below).toBe(false)
+    expect(details).toBeGreaterThan(100)
+    expect(sideways).toBe(0)
+  })
+
+  it('has the details under it where not even that fits, and an operator gone to with the keys all in view', async () => {
+    await across(480)
+    await expect.poll(async () => (await seen()).below).toBe(true)
+    await page.locator('.plan-node.is-selected').focus()
+    await page.keyboard.press('ArrowRight')
+    await expect.poll(() => page.locator('.plan-node').nth(1).getAttribute('aria-pressed')).toBe('true')
+    await expect.poll(async () => (await seen()).out).toBeLessThanOrEqual(ROUNDING)
+    expect((await seen()).details).toBeGreaterThan(200)
+  })
+
+  it('has the same focus ring on the details as all else', async () => {
+    await page.keyboard.press('Tab')
+    const details = page.getByRole('group', { name: /^Details of / })
+    await expect.poll(() => details.evaluate((element) => element === document.activeElement)).toBe(true)
+    const ring = await details.evaluate((element) => {
+      const { outlineStyle, outlineWidth, outlineColor } = getComputedStyle(element)
+      const probe = element.appendChild(document.createElement('i'))
+      probe.style.color = 'var(--accent)'
+      const accent = getComputedStyle(probe).color
+      probe.remove()
+      return { style: outlineStyle, width: Math.round(parseFloat(outlineWidth)), accent: outlineColor === accent }
+    })
+    expect(ring).toEqual({ style: 'solid', width: 2, accent: true })
   })
 })
 

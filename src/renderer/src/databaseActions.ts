@@ -1,9 +1,10 @@
-import { fileName } from '../../shared/files'
+import { fileName, isDataFile } from '../../shared/files'
 import { quotedName, sameName } from '../../shared/names'
 import type { AttachResult, RunStatus } from '../../shared/protocol'
 import type { DatabaseActions } from './components/ObjectExplorer'
 import type { OpenMode } from './databaseOpening'
 import type { Databases } from './databases'
+import type { FileOpening } from './fileOpening'
 import { whyNotClosed } from './openTransactions'
 import type { Page } from './page'
 import { noteDatabase, noteRecent } from './recent'
@@ -15,7 +16,8 @@ import { samePath } from './state/paths'
 export function databaseActions(
   page: Page,
   databases: Databases,
-  { openQueryWindow }: Pick<QueryRuns, 'openQueryWindow'>
+  { openQueryWindow }: Pick<QueryRuns, 'openQueryWindow'>,
+  files: Pick<FileOpening, 'openFiles'>
 ): DatabaseActions {
   const { state, dispatch, failed, api, engine } = page
 
@@ -24,6 +26,9 @@ export function databaseActions(
     const tabId = state().activeId
     const path = await api.chooseDatabase(mode === 'create' ? 'create' : 'open')
     if (path === null) return
+    // DuckDB would attach a CSV, JSON or Parquet file as a database in memory with views on it, and what is made there
+    // would go with the app. Nobody who picks one asks for that: its rows are shown, as Open shows them.
+    if (mode !== 'create' && isDataFile(path)) return files.openFiles([path], tabId)
     const request = databases.openFor(tabId)
     const { notice } = await databases.attach(path, mode, request)
     await databases.endOpenFor(request)

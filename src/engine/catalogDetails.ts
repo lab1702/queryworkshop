@@ -9,7 +9,8 @@ const rowsOf = async (connection: DuckDBConnection, sql: string): Promise<CellVa
 
 /**
  * Adds to `entries`, by their names, their sequences and their schemas. `named` is a condition on the
- * database's name, as for `readContents`: DuckDB does not open a database that it leaves out.
+ * database's name, as for `readContents`: DuckDB does not open a database that it leaves out. They are in the
+ * order `readContents` has tables in.
  */
 export async function readSchemas(
   connection: DuckDBConnection,
@@ -20,7 +21,8 @@ export async function readSchemas(
   const sequences = await rowsOf(
     connection,
     `SELECT database_name, schema_name, sequence_name, comment FROM system.main.duckdb_sequences()
-     ${named === undefined ? '' : `WHERE database_name ${named}`} ORDER BY 1 ASC, 2 ASC, 3 ASC`
+     ${named === undefined ? '' : `WHERE database_name ${named}`}
+     ORDER BY 1 ASC, system.main.lower(schema_name) ASC, 2 ASC, system.main.lower(sequence_name) ASC, 3 ASC`
   )
   for (const [database, schema, name, comment] of sequences) {
     const entry = entries.get(String(database))
@@ -30,7 +32,8 @@ export async function readSchemas(
   const schemas = await rowsOf(
     connection,
     `SELECT database_name, schema_name FROM system.main.duckdb_schemas()
-     WHERE NOT internal AND schema_name <> 'main' ${named === undefined ? '' : `AND database_name ${named}`} ORDER BY 1 ASC, 2 ASC`
+     WHERE NOT internal AND schema_name <> 'main' ${named === undefined ? '' : `AND database_name ${named}`}
+     ORDER BY 1 ASC, system.main.lower(schema_name) ASC, 2 ASC`
   )
   for (const [database, schema] of schemas) {
     const entry = entries.get(String(database))
@@ -61,7 +64,8 @@ export async function readKeys(connection: DuckDBConnection): Promise<KeyRows> {
     indexes: await rowsOf(
       connection,
       `SELECT database_oid, table_oid, schema_name, table_name, index_name, is_unique, TRY_CAST(expressions AS VARCHAR[]), comment
-       FROM system.main.duckdb_indexes() ORDER BY database_oid ASC, schema_name ASC, index_name ASC`
+       FROM system.main.duckdb_indexes()
+       ORDER BY database_oid ASC, schema_name ASC, system.main.lower(index_name) ASC, index_name ASC`
     )
   }
 }

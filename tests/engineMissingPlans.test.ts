@@ -33,7 +33,7 @@ describe('a statement without an actual plan', () => {
     expect(numbers(events)).toEqual([2, 4])
     expect(said(events)).toEqual([
       '(no actual plan for queries 1 and 3: DuckDB ran them without one)',
-      '(no actual plan for query 5: the result was cut off at the row limit)'
+      `(no actual plan for query 5: the result was cut off at the row limit. For a plan, add a LIMIT, or press ${process.platform === 'darwin' ? 'Cmd' : 'Ctrl'}+L for the estimated one)`
     ])
   })
 
@@ -50,11 +50,10 @@ describe('a statement without an actual plan', () => {
     expect(said(events)).toEqual(['(no actual plan for query 1: DuckDB ran it without one)'])
   })
 
-  it('is said of a script with no statement in it, where the status bar sends the user', async () => {
+  it('is not spoken of where there was no statement to run, which is said by itself', async () => {
     const events = await actual('-- just a comment')
-    expect(said(events)).toEqual(['(no actual plan: there was no statement to run)'])
+    expect(texts(events)).toEqual(['Nothing was run: there are only comments here.'])
     expect(end(events).status).toBe('ok')
-    expect(said(await helpers.run('-- just a comment'))).toEqual([])
   })
 
   it('is not spoken of in a run that did not ask for plans', async () => {

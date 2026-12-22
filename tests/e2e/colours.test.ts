@@ -176,8 +176,9 @@ describe('text in the light and the dark theme', () => {
           `${theme} ${text} on ${background}`
         ).toBeGreaterThanOrEqual(4.5)
       for (const background of [...backgrounds, ...more]) check('text', background)
-      // Dim text, links, errors and text in a value tree are on the plain backgrounds only.
-      for (const text of dimmer) for (const background of ['surface', 'grid-header']) check(text, background)
+      // Dim text, links, errors and text in a value tree are on the plain backgrounds only, and at the top of a dialog.
+      for (const text of dimmer) for (const background of ['surface', 'grid-header', 'chrome']) check(text, background)
+      check('text-dim', 'null-bg')
     })
   })
 
@@ -226,6 +227,73 @@ describe('text in the light and the dark theme', () => {
     await viewer.waitFor({ state: 'detached' })
     // The grid has the keyboard again, and would have its frame.
     await page.locator('.monaco-editor').first().click()
+  })
+
+  it('can be read in brackets after a name in Object Explorer, also under the pointer', async () => {
+    const row = page.locator('.tree-row:not([aria-selected="true"])', { has: page.locator('.tree-detail') }).first()
+    await inBothThemes(async (theme) => {
+      await page.locator('.status-bar').hover()
+      const plain = await painted(row.locator('.tree-detail'))
+      expect(contrast(plain.text, plain.background), theme).toBeGreaterThanOrEqual(4.5)
+      await row.hover()
+      await expect.poll(async () => (await painted(row.locator('.tree-detail'))).background, { message: theme }).not.toBe(plain.background)
+      const { text, background } = await painted(row.locator('.tree-detail'))
+      expect(contrast(text, background), `${theme}, under the pointer`).toBeGreaterThanOrEqual(4.5)
+    })
+  })
+
+  it('can be read at the top of the value viewer, where the type and the row are dim', async () => {
+    await cell(0, 1).dblclick()
+    const viewer = page.locator('dialog.value-viewer')
+    await viewer.waitFor()
+    const ratios: [string, number][] = []
+    await inBothThemes(async (theme) => {
+      for (const part of ['name', 'type', 'row']) {
+        const { text, background } = await painted(viewer.locator(`.value-viewer-${part}`))
+        ratios.push([`${theme} ${part}`, contrast(text, background)])
+      }
+    })
+    // Closed before anything is checked, or it would be in the way of every test after this one.
+    await page.keyboard.press('Escape')
+    await viewer.waitFor({ state: 'detached' })
+    await page.locator('.monaco-editor').first().click()
+    for (const [name, ratio] of ratios) expect(ratio, name).toBeGreaterThanOrEqual(4.5)
+  })
+
+  it("can be read in the editor's own empty boxes, which have no other name on screen", async () => {
+    await type('')
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Alt+F' : 'Control+H')
+    const replace = page.locator('.find-widget.visible.replaceToggled .monaco-inputbox', { has: page.getByPlaceholder('Replace') })
+    await replace.waitFor()
+    await inBothThemes(async (theme) => {
+      // The editor takes its colours after the page has.
+      await expect
+        .poll(async () => {
+          const { background } = await painted(replace)
+          return contrast((await painted(replace.locator('textarea'), '::placeholder')).text, background)
+        }, { message: `${theme} Replace` })
+        .toBeGreaterThanOrEqual(4.5)
+    })
+    await page.keyboard.press('Escape')
+    await page.locator('.find-widget.visible').waitFor({ state: 'detached' })
+  })
+
+  it("can be read beside the items of the editor's own menu, where the keys are", async () => {
+    await page.locator('.monaco-editor .view-lines').first().click({ button: 'right' })
+    const keys = page.locator('.monaco-menu .action-item:not(.disabled) .keybinding', { hasText: 'F5' }).first()
+    await keys.waitFor()
+    // Drawn at a part of its colour, over the menu. The colour behind it is that of the menu's own box.
+    const read = await keys.evaluate((element) => {
+      let around: Element | null = element
+      while (around && getComputedStyle(around).backgroundColor === 'rgba(0, 0, 0, 0)') around = around.parentElement
+      const { color, opacity } = getComputedStyle(element)
+      return { color, opacity: Number(opacity), background: around ? getComputedStyle(around).backgroundColor : 'none' }
+    })
+    const [text, behind] = [colour(read.color), colour(read.background)]
+    const mixed = [0, 1, 2].map((part) => text[part] * read.opacity + behind[part] * (1 - read.opacity))
+    await page.keyboard.press('Escape')
+    await keys.waitFor({ state: 'detached' })
+    expect(contrast(`color(srgb ${mixed.join(' ')})`, read.background)).toBeGreaterThanOrEqual(4.5)
   })
 
   it('has another colour in each theme for all that the app draws but the icons of Object Explorer', async () => {
@@ -369,6 +437,9 @@ describe('a contrast theme, which takes the colours of the app away', () => {
     await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('role'))).toBe('menuitem')
     const items = page.locator('.context-menu-item')
     await highlighted(items.nth(0), items.nth(1))
+    // It goes with the pointer, and there is only the one.
+    await items.nth(1).hover()
+    await highlighted(items.nth(1), items.nth(0))
     await page.keyboard.press('Escape')
 
     const splitter = page.getByRole('separator', { name: 'Object Explorer width' })
@@ -431,5 +502,41 @@ describe('a contrast theme, which takes the colours of the app away', () => {
     expect(await page.locator('.tool-button:disabled').first().evaluate((element) => getComputedStyle(element).opacity)).toBe('1')
     await button.click()
     await status('Query was cancelled.')
+  })
+})
+
+describe('the editor in a contrast theme', () => {
+  afterAll(() => page.emulateMedia({ forcedColors: null }))
+
+  it('has the words and signs of a script as readable as without it', async () => {
+    const words = ['select', 'join', 'is', 'not', 'null', "'x'", '1.5', 'count', '*', '-- note']
+    /** The contrast of each of the words, once the editor has drawn all of them, and a name in the colour its theme gives those. */
+    const drawnWith = async (nameColour: string): Promise<Record<string, number>> => {
+      let ratios: Record<string, number> = {}
+      await expect
+        .poll(async () => {
+          const spans = await page
+            .locator('.monaco-editor .view-line span span')
+            .evaluateAll((all) => all.map((each) => [each.textContent.replaceAll('\u00a0', ' ').trim(), getComputedStyle(each).color]))
+          const { background } = await painted(page.locator('.monaco-editor-background').first())
+          const colours: Record<string, string> = Object.fromEntries(spans)
+          const missing = words.filter((word) => !colours[word])
+          if (missing.length === 0) ratios = Object.fromEntries(words.map((word) => [word, contrast(colours[word], background)]))
+          return { missing, name: colours.orders }
+        })
+        .toEqual({ missing: [], name: nameColour })
+      return ratios
+    }
+    await type("select 'x', 1.5, count(*) from orders join shop on 2 is not null -- note")
+    await page.keyboard.press('Escape')
+    // Each of the editor's four themes has a colour of its own for a name.
+    const names = { light: ['rgb(0, 0, 0)', 'rgb(41, 41, 41)'], dark: ['rgb(212, 212, 212)', 'rgb(255, 255, 255)'] }
+    await inBothThemes(async (theme) => {
+      await page.emulateMedia({ forcedColors: null })
+      const plain = await drawnWith(names[theme][0])
+      await page.emulateMedia({ forcedColors: 'active' })
+      const forced = await drawnWith(names[theme][1])
+      for (const word of words) expect(forced[word], `${theme} ${word}`).toBeGreaterThanOrEqual(Math.max(4.5, plain[word]))
+    })
   })
 })
