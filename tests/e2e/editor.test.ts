@@ -485,7 +485,7 @@ describe('Execute in the editor', () => {
     await page.locator('.grid-cell', { hasText: 'from the keys' }).waitFor()
   })
 
-  it('is followed by Format Document and Format Selection, with Shift+Alt+F beside the one it does', async () => {
+  it('is followed by Format SQL with its key, which formats the selection or all of the script', async () => {
     const keys = async (name: string): Promise<string | null> => {
       const item = page.locator('.monaco-menu .action-menu-item', { hasText: name })
       await item.waitFor()
@@ -496,15 +496,19 @@ describe('Execute in the editor', () => {
     const closed = (): Promise<void> => page.locator('.monaco-menu').waitFor({ state: 'detached' })
     await put('select   1;\nselect   2;')
     await page.keyboard.press('Shift+F10')
-    expect(await keys('Format Document')).toBe(formatKey)
+    expect(await keys('Format SQL')).toBe(formatKey)
+    // Not a second time, by the names Monaco has for it.
+    expect(await page.locator('.monaco-menu .action-menu-item', { hasText: /Format (Document|Selection)/ }).count()).toBe(0)
     await page.keyboard.press('Escape')
     await closed()
-    await page.keyboard.press('Shift+ArrowUp')
+    await page.keyboard.press(START_OF_SCRIPT)
+    await page.keyboard.press('Shift+End')
     await page.keyboard.press('Shift+F10')
-    expect(await keys('Format Selection')).toBe(formatKey)
-    expect(await keys('Format Document')).not.toBe(formatKey)
-    await page.keyboard.press('Escape')
-    await closed()
+    await page.locator('.monaco-menu .action-menu-item', { hasText: 'Format SQL' }).waitFor()
+    // Monaco takes no click in the first moment, in which it may still be that of the right button.
+    await pageWaits(300)
+    await page.locator('.monaco-menu .action-menu-item', { hasText: 'Format SQL' }).click()
+    await expect.poll(script).toBe('SELECT 1;\nselect   2;')
   })
 
   it('is in the command palette with others of the app', async () => {
@@ -522,6 +526,70 @@ describe('Execute in the editor', () => {
     expect(await rows.first().locator('.monaco-keybinding').innerText()).toBe('F5')
     await runToEnd(page, () => page.keyboard.press('Enter'))
     await page.locator('.grid-cell', { hasText: 'from the palette' }).waitFor()
+  })
+})
+
+describe('the list of commands', () => {
+  /** What the list has for some words, each with the key it shows. */
+  async function listed(words: string, first: string): Promise<string[]> {
+    await page.locator('.monaco-editor .view-lines').first().click()
+    await page.keyboard.press('F1')
+    await page.locator('.quick-input-widget').waitFor()
+    await page.keyboard.type(words)
+    const rows = page.locator('.quick-input-widget .monaco-list-row')
+    await expect.poll(() => rows.first().innerText()).toContain(first)
+    const all = await rows.evaluateAll((each) => each.map((row) => row.getAttribute('aria-label')!))
+    await page.keyboard.press('Escape')
+    await page.locator('.quick-input-widget').waitFor({ state: 'hidden' })
+    return all
+  }
+
+  it('has the app’s own commands with their keys, and no key of Monaco’s that does something else', async () => {
+    await put('select 1')
+    const mod = process.platform === 'darwin' ? 'Command' : 'Control'
+    expect(await listed('estimated', 'Display Estimated')).toEqual([`Query Workshop: Display Estimated Execution Plan, ${mod}+L`])
+    expect(await listed('dark mode', 'Dark Mode')).toContain('Query Workshop: Dark Mode')
+    expect(await listed('expand line', 'Expand Line')).toContain('Expand Line Selection')
+    expect(await listed('insert line below', 'Insert Line Below')).toContain('Insert Line Below')
+    expect((await listed('find next', 'Find Next'))[0]).toBe(process.platform === 'darwin' ? 'Find Next, Command+G' : 'Find Next, F3')
+    const format = await listed('format', 'Format SQL')
+    expect(format).toHaveLength(1)
+  })
+
+  it('makes the window larger, and its normal size again', async () => {
+    const width = (): Promise<number> => page.evaluate(() => window.innerWidth)
+    const before = await width()
+    const choose = async (name: string): Promise<void> => {
+      await page.keyboard.press('F1')
+      await page.locator('.quick-input-widget').waitFor()
+      await page.keyboard.type(`Query Workshop: ${name}`)
+      await expect.poll(() => page.locator('.quick-input-widget .monaco-list-row.focused').innerText()).toContain(name)
+      await page.keyboard.press('Enter')
+      await page.locator('.quick-input-widget').waitFor({ state: 'hidden' })
+    }
+    await choose('Zoom Window In')
+    await expect.poll(width).toBeLessThan(before)
+    await choose('Reset Window Zoom')
+    await expect.poll(width).toBe(before)
+  })
+
+  it('goes to the underlined error with F8, and says what it is, or that there is none', async () => {
+    await put('select 1;\nselect a from no_such_table;')
+    await runToEnd(page)
+    await page.locator('.monaco-editor .squiggly-error').waitFor()
+    await page.locator('.monaco-editor .view-lines').first().click()
+    await page.keyboard.press(START_OF_SCRIPT)
+    const place = page.locator('.status-item.is-place')
+    await expect.poll(() => place.innerText()).toBe('Ln 1, Col 1')
+    for (const key of ['F8', 'Shift+F8']) {
+      await page.keyboard.press(key)
+      await expect.poll(() => place.innerText()).toBe('Ln 2, Col 15')
+      await page.locator('.monaco-hover', { hasText: 'no_such_table' }).first().waitFor()
+      expect(await page.evaluate(() => document.activeElement!.matches('.native-edit-context, .inputarea'))).toBe(true)
+    }
+    await put('select 1')
+    await page.keyboard.press('F8')
+    await status('No error is marked in this script.')
   })
 })
 

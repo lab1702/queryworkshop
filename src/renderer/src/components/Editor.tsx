@@ -14,10 +14,12 @@ import { errorMarks } from '../errorMarks'
 import type { PlacedError } from '../errorMarks'
 import { EDIT_EVENT, SELECT_ALL_EVENT } from '../keys'
 import type { EditCommand, EditorCommand } from '../keys'
-import { addErrorMarks, clearErrorMarks } from '../modelMarks'
+import { addErrorMarks, clearErrorMarks, nextErrorMark } from '../modelMarks'
 import { placeNow } from '../places'
 import { keepUnkeptSql, loadSql, saveSql, stageSql, unstageSql } from '../state/storage'
 import { registerSqlHelp } from '../sqlHelp'
+import { ONLY_SHOWN, keyNumber, paletteCommands, takenKeys, tidyCommands } from '../paletteCommands'
+import type { PaletteAction } from '../paletteCommands'
 import { suggestionKeys } from '../suggestionKeys'
 import { setCursorPlace } from '../cursorPlace'
 import { duckdbConfiguration, duckdbLanguage } from '../sqlLanguage'
@@ -161,9 +163,11 @@ interface Props {
   onDirty(tabId: string, dirty: boolean): void
   /** Called when Tab starts or stops moving the keyboard out of the editor, which Ctrl+Shift+M switches. */
   onTabMovesFocus?(on: boolean): void
+  /** Called when an error was to be gone to and none is marked. */
+  onNoError?(): void
   /** Runs the script as F5 does, for Execute on the right-click menu and in the command palette. */
   onExecute?(): void
-  /** Does another of the app's commands, for those of `PALETTE_COMMANDS`, which the command palette then has as well. */
+  /** Does another of the app's commands, for those of `paletteCommands`, which the command palette then has as well. */
   onAppCommand?(command: AppCommand): void
 }
 
@@ -196,21 +200,6 @@ const HOVER_COMMAND = 'queryworkshop.showHover'
 /** What follows a suggestion that wrote the brackets of a function: what goes in them is shown as if they had been typed. */
 const BRACKETS_COMMAND = 'queryworkshop.bracketsWritten'
 
-/** The app's commands the command palette (F1) has besides Execute, as its menus call them. */
-const PALETTE_COMMANDS: [AppCommand, string][] = [
-  ['cancel', 'Cancel Executing Query'],
-  ['estimatedPlan', 'Display Estimated Execution Plan'],
-  ['toggleActualPlan', 'Include Actual Execution Plan'],
-  ['newQuery', 'New Query'],
-  ['openFile', 'Open…'],
-  ['saveFile', 'Save'],
-  ['saveFileAs', 'Save As…'],
-  ['saveResults', 'Save Results As…'],
-  ['toggleResults', 'Results Pane'],
-  ['toggleWordWrap', 'Word Wrap'],
-  ['openDatabase', 'Open Database…']
-]
-
 /** Monaco's own commands for those of the menus. */
 const EDITOR_COMMANDS: Record<EditorCommand, string> = {
   find: 'actions.find',
@@ -241,28 +230,6 @@ interface Formatter {
 }
 
 const LF = monaco.editor.EndOfLinePreference.LF
-
-/**
- * Has the right-click menu and the command palette show Shift+Alt+F beside what it does: Format Selection while text is
- * selected, and otherwise Format Document, which is where Monaco always has it. The page takes the key itself, see
- * `format`, so this only says so. It is told as the selection changes and not by a condition on the key: of a command
- * whose conditions are not met Monaco shows the key all the same.
- */
-function showFormatKey(editor: monaco.editor.IStandaloneCodeEditor): monaco.IDisposable[] {
-  const keybinding = monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyF
-  let selected: boolean | null = null
-  let shown: monaco.IDisposable | undefined
-  const show = (): void => {
-    const now = (editor.getSelections() ?? []).some((selection) => !selection.isEmpty())
-    if (now === selected) return
-    selected = now
-    shown?.dispose()
-    shown = monaco.editor.addKeybindingRule({ keybinding, command: `editor.action.${now ? 'formatSelection' : 'formatDocument'}` })
-  }
-  const removed = monaco.editor.addKeybindingRule({ keybinding, command: '-editor.action.formatDocument' })
-  show()
-  return [removed, editor.onDidChangeCursorSelection(show), editor.onDidChangeModel(show), { dispose: () => shown?.dispose() }]
-}
 
 /**
  * The text of the selections that have any, in the order they are in the script and each on lines
@@ -463,6 +430,8 @@ export function Editor(props: Props) {
   dirtyRef.current = { startsDirty: props.startsDirty, onDirty: props.onDirty }
   const tabFocusRef = useRef(props.onTabMovesFocus)
   tabFocusRef.current = props.onTabMovesFocus
+  const noErrorRef = useRef(props.onNoError)
+  noErrorRef.current = props.onNoError
   const commandRef = useRef({ onExecute: props.onExecute, onAppCommand: props.onAppCommand })
   commandRef.current = { onExecute: props.onExecute, onAppCommand: props.onAppCommand }
   /**
@@ -581,6 +550,19 @@ export function Editor(props: Props) {
     // own. Only what is highlighted is formatted, as only that is run: the cursors beside it are let go first.
     if (target.length < all.length) editor.setSelections(target)
     void editor.getAction('editor.action.formatSelection')?.run()
+  }
+
+  /** Goes to the next error that is marked in the script, or the one before, round its ends, and shows what it says. */
+  const goToError = (editor: monaco.editor.IStandaloneCodeEditor, step: 1 | -1): void => {
+    const model = editor.getModel()
+    const at = editor.getPosition()
+    if (!model || !at) return
+    const place = nextErrorMark(model, at, step)
+    if (!place) return noErrorRef.current?.()
+    editor.setPosition(place)
+    editor.revealPositionInCenterIfOutsideViewport(place)
+    editor.focus()
+    editor.trigger('keyboard', 'editor.action.showHover', { focus: 'noAutoFocus' })
   }
 
   useImperativeHandle(ref, () => ({
@@ -865,8 +847,8 @@ export function Editor(props: Props) {
       if (event.hasChanged(option)) tabFocusRef.current?.(editor.getOption(option))
     })
 
-    // Formatting goes through Monaco's own commands, so Format Document and
-    // Format Selection work from the context menu and undo in one step.
+    // Formatting goes through Monaco's own commands, Format Document and
+    // Format Selection, so that it is undone in one step.
     const formatterOf = (model: monaco.editor.ITextModel): Formatter => ({
       formatSql: (sql, pieces) => formatRef.current.formatSql(sql, pieces),
       onFormatted: (outcome) => formatRef.current.onFormatted({ ...outcome, tabId: tabOf(model) })
@@ -953,10 +935,14 @@ export function Editor(props: Props) {
         command: FORMAT_COMMAND,
         when: 'editorTextFocus'
       }),
-      ...showFormatKey(editor),
+      ...takenKeys(mac).map(([key, command]) => monaco.editor.addKeybindingRule({ keybinding: keyNumber(key, mac), command: `-${command}` })),
+      // Enter does the same, but only in the box of Find. Of several keys Monaco shows the last.
+      monaco.editor.addKeybindingRules([
+        { keybinding: keyNumber(mac ? 'Cmd+G' : 'F3', mac), command: 'editor.action.nextMatchFindAction', when: 'editorFocus' },
+        { keybinding: keyNumber(mac ? 'Cmd+Shift+G' : 'Shift+F3', mac), command: 'editor.action.previousMatchFindAction', when: 'editorFocus' }
+      ]),
       // As in SSMS. Monaco has no keys for these, and has Ctrl+Shift+L for selecting every place a word is at.
       monaco.editor.addKeybindingRules([
-        { keybinding: shifted | monaco.KeyCode.KeyL, command: '-editor.action.selectHighlights' },
         { keybinding: shifted | monaco.KeyCode.KeyU, command: EDITOR_COMMANDS.upperCase, when: 'editorTextFocus' },
         { keybinding: shifted | monaco.KeyCode.KeyL, command: EDITOR_COMMANDS.lowerCase, when: 'editorTextFocus' }
       ]),
@@ -990,14 +976,14 @@ export function Editor(props: Props) {
     // it has there, with Execute Statement under it. The keys are the page's, which runs what they are pressed for before
     // the editor hears of it: said here, each is shown beside both. Both are the one action, as Monaco shows a key
     // beside one action only. In the boxes of Find and Replace the keys are for those.
-    const addRun = (name: string, label: string, keybinding: number, contextMenuOrder: number, run: () => void): void => {
+    const addRun = (name: string, label: string, keybinding: number, contextMenuOrder: number, run: () => void, contextMenuGroupId = 'navigation'): void => {
       const keybindingContext = keybinding === monaco.KeyCode.F5 ? undefined : 'editorTextFocus'
       formatters.push(editor.addAction({ id: name, label: `Query Workshop: ${label}`, keybindings: [keybinding], keybindingContext, run }))
       // The menu's item, under the id Monaco gave the action, whose key it then shows. An action of Monaco's as a
       // whole, which its command palette does not have, or Execute would be there twice.
       const id = editor.getAction(name)?.id
       if (id !== undefined) {
-        formatters.push(monaco.editor.addEditorAction({ id, label, contextMenuGroupId: 'navigation', contextMenuOrder, run }))
+        formatters.push(monaco.editor.addEditorAction({ id, label, contextMenuGroupId, contextMenuOrder, run }))
       }
     }
     if (commandRef.current.onExecute) {
@@ -1006,11 +992,35 @@ export function Editor(props: Props) {
     if (commandRef.current.onAppCommand) {
       const key = monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter
       addRun('queryworkshop.executeStatement', 'Execute Statement', key, 0.1, () => commandRef.current.onAppCommand?.('executeStatement'))
-      for (const [command, label] of PALETTE_COMMANDS) {
-        const run = (): void => commandRef.current.onAppCommand?.(command)
-        formatters.push(editor.addAction({ id: `queryworkshop.${command}`, label: `Query Workshop: ${label}`, run }))
+      const actions: Record<PaletteAction, () => void> = {
+        toggleDarkMode: () => window.queryWorkshop.setTheme(currentTheme() === 'dark' ? 'light' : 'dark'),
+        zoomIn: () => window.queryWorkshop.zoomWindow('in'),
+        zoomOut: () => window.queryWorkshop.zoomWindow('out'),
+        resetZoom: () => window.queryWorkshop.zoomWindow('reset'),
+        nextError: () => goToError(editor, 1),
+        previousError: () => goToError(editor, -1)
+      }
+      const isAction = (command: string): command is PaletteAction => command in actions
+      for (const { command, label, key: shown } of paletteCommands(mac)) {
+        formatters.push(
+          editor.addAction({
+            id: `queryworkshop.${command}`,
+            label: `Query Workshop: ${label}`,
+            ...(shown ? { keybindings: [keyNumber(shown, mac)], keybindingContext: ONLY_SHOWN } : {}),
+            run: () => (isAction(command) ? actions[command]() : commandRef.current.onAppCommand?.(command))
+          })
+        )
+      }
+      for (const [command, label, keybinding] of [
+        ['nextError', 'Go to Next Error', monaco.KeyCode.F8],
+        ['previousError', 'Go to Previous Error', monaco.KeyMod.Shift | monaco.KeyCode.F8]
+      ] as const) {
+        const id = `queryworkshop.${command}`
+        formatters.push(editor.addAction({ id, label, keybindings: [keybinding], keybindingContext: 'editorFocus', run: actions[command] }))
       }
     }
+    addRun('queryworkshop.formatSql', 'Format SQL', keyNumber('Shift+Alt+F', mac), 1.3, format, '1_modification')
+    tidyCommands(editor)
 
     // Edit > Select All: the browser's own does not reach the editor's text. Only when the text has
     // the keyboard, and not a box of the editor's such as Find's, whose own text it is for then.

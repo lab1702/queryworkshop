@@ -629,6 +629,8 @@ export interface QueryWorkshopApi {
   setWordWrap(on: boolean): void
   /** Tells whether a screen reader or the like is in use: at once, and each time that changes. Returns a function that ends it. */
   onScreenReader(callback: (on: boolean) => void): () => void
+  /** Makes all of the window larger or smaller, or its normal size, as the View menu does. */
+  zoomWindow(way: 'in' | 'out' | 'reset'): void
   /** Switches the window to light or dark, and keeps it for the next start. */
   setTheme(theme: Theme): void
   /** Tells the main process what File > Open Recent should list, most recent first. */

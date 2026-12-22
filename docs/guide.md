@@ -196,6 +196,10 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - When something could not be formatted, the status bar names the line and the reason. Click it to
   read all of it, with the place marked under the line; its `LINE` goes there, also when another query
   window is in front by then
+- F1 lists all the commands of the editor and of the menus, each with its key: type a part of its name.
+  They are also where a command without a key can be found, such as Sort Lines Ascending
+- F8 and Shift+F8 go to the next and the previous error that is underlined in the script, and show what
+  is wrong there
 - Alt+Z, or View > Word Wrap, wraps lines that are longer than the editor is wide, and shows them on
   one line again. It is so for all query windows, and stays so for the next launch. On macOS it has no
   key, as Option+Z types a letter on some keyboards: it is in the View menu and in the F1 list

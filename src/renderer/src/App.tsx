@@ -377,6 +377,7 @@ export function App() {
               startsDirty={startsDirty}
               onDirty={onDirty}
               onTabMovesFocus={onTabMovesFocus}
+              onNoError={() => dispatch({ type: 'notice', notice: { text: 'No error is marked in this script.', error: false } })}
               onExecute={onExecute}
               onAppCommand={(command) => commands.run(command, 'button')}
             />
