@@ -262,6 +262,27 @@ describe('in the page', () => {
     expect(selected()).toEqual(['3'])
   })
 
+  it.each(['win32', 'darwin'] as const)('selects the row with Shift+Space and the column with Ctrl+Space, on %s', async (platform) => {
+    const { app, say, selected } = await start(platform)
+    await say(app.one('.grid-row[data-row="1"] .grid-cell'))
+    app.one('.grid').focus()
+    // Not left to the browser, which would scroll.
+    expect(await app.press(' ', { shiftKey: true })).toBe(false)
+    expect(selected()).toEqual(['1'])
+    expect(app.one('.grid-row[data-row="1"] .grid-rownum').classList.contains('is-selected')).toBe(true)
+    await app.press('ArrowDown', { shiftKey: true })
+    expect(selected()).toEqual(['1', '2'])
+    await say(app.one('.grid-row[data-row="1"] .grid-cell'))
+    expect(await app.press(' ', { ctrlKey: true })).toBe(false)
+    expect(selected()).toEqual(['0', '1', '2', '3'])
+    // With other keys held it is another key, and by itself it is the browser's.
+    await say(app.one('.grid-row[data-row="1"] .grid-cell'))
+    for (const held of [{}, { ctrlKey: true, shiftKey: true }, { metaKey: true }, { altKey: true, shiftKey: true }]) {
+      expect(await app.press(' ', held)).toBe(true)
+    }
+    expect(selected()).toEqual(['1'])
+  })
+
   it('has the names of number columns on the side of their numbers', async () => {
     const { app } = await start()
     expect(app.one('.grid-hcell').classList.contains('is-right')).toBe(true)

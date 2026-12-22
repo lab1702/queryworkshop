@@ -399,6 +399,17 @@ describe('copying from the grid', () => {
     expect(await page.locator('.grid-cell.is-selected').count()).toBe(9)
   })
 
+  it('selects the row and the column of the active cell with Shift+Space and Ctrl+Space', async () => {
+    await cell(1, 1).click()
+    await page.keyboard.press('Shift+Space')
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied(`2\tbob\tx`)
+    await cell(1, 1).click()
+    await page.keyboard.press('Control+Space')
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied(`ann${eol}bob${eol}cy`)
+  })
+
   it('copies from the right-click menu, keeping a selection that was clicked inside', async () => {
     await cell(0, 0).click()
     await cell(1, 1).click({ modifiers: ['Shift'] })

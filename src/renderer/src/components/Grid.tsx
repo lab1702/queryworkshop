@@ -229,6 +229,18 @@ export function withOthers(next: GridSelection, selection: GridSelection | null)
   return selection?.also && next.active && Boolean(next.allRows) === Boolean(selection.allRows) ? { ...next, also: selection.also } : next
 }
 
+/**
+ * The selection after Shift+Space (`way` is row) or Ctrl+Space (column), as in a spreadsheet: every row, or column, that
+ * what is selected reaches, whole. Of whole columns that is every row, and the other way round, so then it is everything.
+ * With nothing selected it is the first. `last` is the last cell there is.
+ */
+export function wholeLinesOf(selection: GridSelection | null, way: 'row' | 'column', last: GridCell): GridSelection {
+  const { anchor, focus, active, allRows } = selection ?? { anchor: { row: 0, column: 0 }, focus: { row: 0, column: 0 } }
+  // Rows or columns that are whole have a cell for the keyboard, and a block of cells has none.
+  if (selection && active) return Boolean(allRows) === (way === 'column') ? selection : wholeSelection(last.row, last.column)
+  return way === 'row' ? rowSelection(anchor.row, focus.row, last.column) : columnSelection(anchor.column, focus.column, last.row)
+}
+
 /** The cell the keyboard is on: the one Enter opens and the arrow keys move from. */
 export function activeCell(selection: GridSelection): GridCell {
   return selection.active ?? selection.focus
@@ -502,7 +514,8 @@ const GridRow = memo(function GridRow(props: RowProps) {
  * Read-only result grid. Only the rows in view are in the DOM, and of a very
  * wide result only the columns in and near the view. Cells are selected as in
  * a spreadsheet: click, drag, Shift+click, the arrow keys, a column header or
- * a row number, a drag along either, and Ctrl+click for more of those two.
+ * a row number, a drag along either, and Ctrl+click for more of those two,
+ * or Shift+Space and Ctrl+Space for whole rows and columns.
  */
 export const Grid = memo(function Grid({ viewKey, label = 'Query result', columns, rows, rowCount, onView, onSave, onProblem }: Props) {
   const scrollerRef = useRef<HTMLDivElement>(null)
@@ -917,6 +930,10 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
     if (asksForMenu(event)) openMenuFromKeyboard(event.currentTarget)
     else if (letter === 'c') copy(event.shiftKey)
     else if (letter === 'a' && !event.shiftKey) selectAll()
+    else if (key === ' ' && event.shiftKey !== event.ctrlKey && !event.metaKey && !event.altKey && rowCount > 0) {
+      // Ctrl on macOS too, where the system has Cmd+Space. The grid stays where it was scrolled, as for a click on a header.
+      select(wholeLinesOf(upToDate(selection, lastRow), event.shiftKey ? 'row' : 'column', { row: lastRow, column: lastColumn }))
+    }
     else if (key === 'Enter' && !mod && !event.altKey && selection && hasSelection) {
       // A key held down opens the viewer once.
       if (!event.repeat) onView(viewKey, activeCell(selection))

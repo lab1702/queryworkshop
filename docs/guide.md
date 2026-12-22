@@ -324,6 +324,11 @@ differences met first:
   the rows you took away include the rows that are still to arrive. A selection is of rows or of
   columns: Ctrl+click on a column header with rows selected starts a new one. Cells are selected as
   one block, so Ctrl+click on a cell selects only that cell
+- With the keyboard, Shift+Space selects the whole row and Ctrl+Space the whole column of the active
+  cell, or all those a block of cells reaches; one after the other they select everything. Shift with
+  an arrow key then adds the next row or column. The keys are the same on macOS, where the system may
+  keep Ctrl+Space for switching between keyboards. Rows or columns apart from each other are picked
+  with the mouse only
 - A column starts as wide as its name and first values need, and grows, up to 456 pixels (about 60
   characters), when longer values arrive or are scrolled into view. The name of a column of numbers
   is on the right, over the numbers. Rest the pointer on a value that is cut short to see it. Drag
@@ -376,8 +381,8 @@ differences met first:
   or JSON, going by the file name you give: `.json` is one array of objects, `.jsonl` or `.ndjson`
   one object per line, `.tsv`, `.tab` or `.txt` tab-separated, and any other name CSV.
 - Of several results the one whose grid you used last in the query window is saved, or the first. The
-  title of the dialog says which, as in "Save Results As - result 2 of 3" (on macOS, a line in the dialog), and so does
-  the status bar once it is saved
+  title of the dialog says which, as in "Save Results As - result 2 of 3" (on macOS, a line in the
+  dialog), and so does the status bar once it is saved
 - The dialog suggests the name of the query window, as `monthly.csv` for `monthly.sql`, and the
   number of the result where there are several, as `monthly (result 2).csv`. For a window without a
   name of its own, such as `SQLQuery1.sql`, it is `results.csv`
