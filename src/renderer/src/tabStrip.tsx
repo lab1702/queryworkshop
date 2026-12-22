@@ -11,7 +11,7 @@ import type { QueryTab } from './state/model'
 import { useTabDrag } from './tabDrag'
 import { tabMenu } from './tabMenu'
 import type { TabActions } from './tabMenu'
-import { firstSqlLine, tellingFolders } from './tabNames'
+import { firstSqlLine, shownNames } from './tabNames'
 
 /** What was done with the keys in the tab strip, which is to leave the keyboard there. */
 export type TabKeys = { activated: string } | { closed: string }
@@ -87,9 +87,12 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
   /** The window being renamed, and whether that began with the keys, which then stay in the strip. */
   const [renaming, setRenaming] = useState<{ id: string; byKeys: boolean } | null>(null)
   const drag = useTabDrag(stripRef, actions.move)
-  const folders = tellingFolders(tabs)
-  /** The name of a window, with the folder of its file where another has the same. */
-  const nameOf = (tab: QueryTab): string => tab.title + (folders.has(tab.id) ? ` (${folders.get(tab.id)})` : '')
+  const names = shownNames(tabs)
+  /**
+   * The window whose name the last click, or the first of a double-click, was on. That first click can move the tab
+   * under the pointer, by bringing it into view or taking its mark away, so that the second is on its close button.
+   */
+  const pressed = useRef<string | null>(null)
 
   const tabElement = (id: string): HTMLElement | undefined =>
     [...(stripRef.current?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [])].find((each) => each.dataset.tabId === id)
@@ -119,6 +122,14 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
     if (was.place === place && marks <= was.marks) return
     stripRef.current?.querySelector('.doc-tab.is-active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [place, marks])
+
+  // A save that was under way as the renaming began gives the window the name of its file, and the box goes.
+  const overtaken = renaming !== null && tabs.some((tab) => tab.id === renaming.id && tab.file)
+  useEffect(() => {
+    if (!overtaken) return
+    setRenaming(null)
+    actions.toEditor()
+  }, [overtaken, actions])
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     // The tab the keys go from is the one that has the keyboard, which need not be the one that is
@@ -163,6 +174,10 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
       aria-label="Queries"
       ref={stripRef}
       onKeyDown={onKeyDown}
+      onMouseDownCapture={(event) => {
+        if (event.detail > 1) return
+        pressed.current = (event.target as Element).closest<HTMLElement>('[role="tab"]')?.dataset.tabId ?? null
+      }}
       // The strip only scrolls sideways, and a mouse wheel only turns the other way.
       onWheel={(event) => {
         if (event.deltaX !== 0 || event.deltaY === 0) return
@@ -189,6 +204,7 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
               e.preventDefault()
               openMenu(tab, { x: e.clientX, y: e.clientY }, false)
             }}
+            onDoubleClick={() => pressed.current === tab.id && !tab.file && setRenaming({ id: tab.id, byKeys: false })}
             onAuxClick={(e) => e.button === 1 && onClose(tab.id, false)}
           >
             {renaming?.id === tab.id && !tab.file ? (
@@ -227,11 +243,10 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
                 ].join('\n')}
                 onPointerDown={(e) => drag.start(e, tab.id, index)}
                 onClick={() => !drag.moved() && onActivate(tab.id, false)}
-                onDoubleClick={() => !tab.file && setRenaming({ id: tab.id, byKeys: false })}
               >
                 {running && <span className="doc-tab-running" role="img" aria-label="Executing" />}
                 {tab.unseen && <RunMark ended={tab.unseen} />}
-                <span className="doc-tab-name">{nameOf(tab)}</span>
+                <span className="doc-tab-name">{names.get(tab.id)}</span>
                 {changed(tab) && <span className="doc-tab-changed">*</span>}
                 {tab.transaction && (
                   <span
@@ -249,7 +264,7 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
               title={`Close ${tab.title}`}
               // The keyboard stays where it is, as a click on a tab's close button in a browser leaves it.
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => onClose(tab.id, false)}
+              onClick={(e) => (e.detail < 2 || pressed.current !== tab.id) && onClose(tab.id, false)}
             >
               ×
             </button>
@@ -279,7 +294,7 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
             const { left, bottom } = e.currentTarget.getBoundingClientRect()
             const items = tabs.map((tab) => ({
               label:
-                `${nameOf(tab)}${changed(tab) ? '*' : ''}${tab.status === 'running' ? ' (executing)' : ''}` +
+                `${names.get(tab.id)}${changed(tab) ? '*' : ''}${tab.status === 'running' ? ' (executing)' : ''}` +
                 (tab.unseen ? ` (${ENDED[tab.unseen].toLowerCase()})` : '') +
                 (tab.transaction ? ` (${transactionOf(tab).toLowerCase()})` : ''),
               title: tab.file?.path,

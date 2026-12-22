@@ -91,6 +91,9 @@ export function pageCommands(page: Page, parts: CommandParts) {
     const current = state()
     const tab = current.tabs.find((t) => t.id === current.activeId)
     if (!tab) return
+    // A name still being typed in a tab is taken first, as going elsewhere takes it: Save suggests it, and the box is
+    // gone once the window is on a file.
+    if ((command === 'saveFile' || command === 'saveFileAs') && document.activeElement?.matches('.doc-tab-rename')) page.editor()?.focus()
     switch (command) {
       case 'execute':
         // As in SSMS, F5 is for what has the keyboard: run from the tree, a script could change data a second time.

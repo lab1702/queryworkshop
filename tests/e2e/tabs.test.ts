@@ -88,7 +88,8 @@ describe('an empty query window', () => {
     await page.locator('.status-bar .status-item', { hasText: /^1,000 rows$/ }).waitFor()
     await status('Query executed successfully.')
     await expect.poll(editorText).toContain('-- orders.txt: its first 1,000 rows at most.')
-    expect(await editorText()).toMatch(/^-- CREATE TABLE orders AS SELECT \* FROM system\.main\.read_csv\(/m)
+    // Quoted where the engine has not said yet which words SQL keeps for itself, as just after the launch.
+    expect(await editorText()).toMatch(/^-- CREATE TABLE "?orders"? AS SELECT \* FROM system\.main\.read_csv\(/m)
   })
 
   it('goes back to the first window, which has not run, and there says only how to execute what is typed', async () => {
@@ -195,6 +196,63 @@ describe('a run that ends while another query is in front', () => {
       await tab(name).click()
       await expect.poll(() => tab(name).getByRole('img').count()).toBe(0)
     }
+  })
+})
+
+describe('a double-click whose first click moves the tab', () => {
+  /** Clicks where the name of a tab ends, and once the tab is in front, a second time there, as a double-click does. */
+  async function doubleClickAt(x: number, y: number, name: string): Promise<void> {
+    await page.mouse.click(x, y)
+    await expect.poll(activeName).toBe(name)
+    // The tab has moved: its close button is under the pointer now.
+    await expect.poll(() => page.evaluate(([left, top]) => document.elementFromPoint(left, top)?.className, [x, y])).toBe('doc-tab-close')
+    await page.mouse.down({ clickCount: 2 })
+    await page.mouse.up({ clickCount: 2 })
+  }
+
+  it('renames it, and does not close it, where that brings the rest of it into view', async () => {
+    const before = await names()
+    const strip = page.locator('.doc-tabs')
+    while (await strip.evaluate((element) => element.scrollWidth < element.clientWidth + 200)) {
+      const count = await page.locator('.doc-tab').count()
+      await page.keyboard.press('ControlOrMeta+N')
+      await expect.poll(() => page.locator('.doc-tab').count()).toBe(count + 1)
+    }
+    const all = await names()
+    await page.keyboard.press('Control+Tab')
+    await expect.poll(activeName).toBe(all[0])
+    // Half of the last tab shows.
+    const at = await strip.evaluate((element) => {
+      const last = element.lastElementChild!
+      element.scrollLeft += last.getBoundingClientRect().left + last.getBoundingClientRect().width / 2 - element.getBoundingClientRect().right
+      const { right, top, height } = element.getBoundingClientRect()
+      return { x: right - 12, y: top + height / 2 }
+    })
+    await doubleClickAt(at.x, at.y, all.at(-1)!)
+    await page.locator('.doc-tab-rename').waitFor()
+    expect(await page.locator('.doc-tab').count()).toBe(all.length)
+    await page.keyboard.press('Escape')
+    await expect.poll(names).toEqual(all)
+    // Not wanted for the tests after this one. An empty query leaves nothing behind.
+    for (let count = all.length - 1; count >= before.length; count--) {
+      await page.keyboard.press('Control+F4')
+      await expect.poll(() => page.locator('.doc-tab').count()).toBe(count)
+    }
+    expect(await names()).toEqual(before)
+  })
+
+  it('renames it, and does not close it, where that takes the mark of a run that ended away', async () => {
+    const name = await newQuery('select sum(hash(range)) from range(400000000)')
+    const all = await names()
+    await page.keyboard.press('F5')
+    await page.keyboard.press('Control+Tab')
+    await expect.poll(activeName).toBe(all[0])
+    await tab(name).getByRole('img', { name: 'Finished', exact: true }).waitFor({ timeout: 60_000 })
+    const box = (await tab(name).boundingBox())!
+    await doubleClickAt(box.x + box.width - 6, box.y + box.height / 2, name)
+    await page.locator('.doc-tab-rename').waitFor()
+    await page.keyboard.press('Escape')
+    await expect.poll(names).toEqual(all)
   })
 })
 

@@ -37,6 +37,12 @@ export function tellingFolders(tabs: Pick<QueryTab, 'id' | 'title' | 'file' | 'p
   return found
 }
 
+/** The name each query window is shown by, by its id: with that folder where another has the same. */
+export function shownNames(tabs: Parameters<typeof tellingFolders>[0]): Map<string, string> {
+  const folders = tellingFolders(tabs)
+  return new Map(tabs.map(({ id, title }) => [id, title + (folders.has(id) ? ` (${folders.get(id)})` : '')]))
+}
+
 /** No more of a line than this is of use in a list, and one can be as long as a whole script. */
 const MOST_CHARACTERS = 200
 

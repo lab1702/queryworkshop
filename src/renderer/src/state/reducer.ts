@@ -94,14 +94,23 @@ function frontSeen(state: AppState): AppState {
     : state
 }
 
-/** A name for a new window, with a number after it where another window shows the same data file by that name already. */
+/**
+ * A name for a window without a file, with a number after it where another has that name already and no folder tells the
+ * two apart: both show the same data file, or neither shows one. `previewOf` is the data file this one shows.
+ */
 function freeTitle(tabs: QueryTab[], title: string, previewOf: string | undefined): string {
-  if (previewOf === undefined) return title
-  const taken = (name: string): boolean => tabs.some((tab) => tab.previewOf !== undefined && samePath(tab.previewOf, previewOf) && tab.title === name)
+  const taken = (name: string): boolean =>
+    tabs.some((tab) => {
+      const path = tab.file?.path ?? tab.previewOf
+      const alike = path === undefined || previewOf === undefined ? path === previewOf : samePath(path, previewOf)
+      return alike && tab.title === name
+    })
   if (!taken(title)) return title
+  // One that is opened again can have a number already. In a name the user gave, it is a part of the name.
+  const bare = previewOf === undefined ? title : title.replace(/ \(\d+\)$/, '')
   let number = 2
-  while (taken(`${title} (${number})`)) number++
-  return `${title} (${number})`
+  while (taken(`${bare} (${number})`)) number++
+  return `${bare} (${number})`
 }
 
 function applyEngineEvent(state: AppState, event: EngineEvent, now: number): AppState {
@@ -317,10 +326,10 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, notice: afterAction(state.notice), tabs: [...state.tabs, tab], activeId: tab.id, nextNumber }
     }
     case 'reopenTab': {
-      // Under its own name, which no window made since has been given, and in the database it was in: as when
+      // Under its own name, unless a window has been given that since, and in the database it was in: as when
       // the app starts, one that is gone by now is told of when something is run in it.
       const { title, previewOf, database, databaseFile, dirty } = action.closed
-      const tab = { ...blankTab(action.id, 0, database, databaseFile), title, previewOf, dirty }
+      const tab = { ...blankTab(action.id, 0, database, databaseFile), title: freeTitle(state.tabs, title, previewOf), previewOf, dirty }
       return { ...state, notice: afterAction(state.notice), tabs: [...state.tabs, tab], activeId: tab.id }
     }
     case 'closeTab': {
