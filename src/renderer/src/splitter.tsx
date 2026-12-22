@@ -5,7 +5,8 @@ import type { PointerEvent as ReactPointerEvent } from 'react'
 const DOCUMENT_FIXED_HEIGHT = 26 + 60 + 4 + 22
 export const MIN_RESULTS_HEIGHT = 60
 export const MIN_EXPLORER_WIDTH = 120
-const MIN_DOCUMENT_WIDTH = 260
+/** The narrowest the query window column is where its style does not say: the stylesheet makes it wider for wide fonts. */
+export const MIN_DOCUMENT_WIDTH = 260
 /** How far an arrow key moves a splitter. */
 const SPLITTER_STEP = 10
 
@@ -40,9 +41,12 @@ export function maxResultsHeight(documentHeight: number): number {
   return Math.max(MIN_RESULTS_HEIGHT, documentHeight - DOCUMENT_FIXED_HEIGHT)
 }
 
-/** The widest the Object Explorer can be in a window `windowWidth` wide, which leaves the document room. */
-export function maxExplorerWidth(windowWidth: number): number {
-  return Math.max(MIN_EXPLORER_WIDTH, Math.min(600, windowWidth - MIN_DOCUMENT_WIDTH))
+/**
+ * The widest the Object Explorer can be in a window `windowWidth` wide, which leaves the document room:
+ * `documentWidth`, the narrowest the stylesheet lets the query window column be.
+ */
+export function maxExplorerWidth(windowWidth: number, documentWidth = MIN_DOCUMENT_WIDTH): number {
+  return Math.max(MIN_EXPLORER_WIDTH, Math.min(600, windowWidth - Math.max(MIN_DOCUMENT_WIDTH, documentWidth)))
 }
 
 /**

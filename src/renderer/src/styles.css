@@ -282,7 +282,12 @@ button {
 
 .document {
   flex: 1;
-  min-width: 260px;
+  /*
+   * Never narrower than its status bar needs where that is narrowest: a few words of the message, the ring of an open
+   * transaction, the time and the row count, and the room between them. The time and the count are figures, which are
+   * as wide as the font makes them, and in a wide one, as Linux and macOS have, 260px is not enough for them.
+   */
+  min-width: max(260px, calc(8em + 17ch + 70px));
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -1636,8 +1641,12 @@ button {
   flex-shrink: 0;
 }
 
-/* Where the bar is narrow, as in the smallest window or at a large zoom, the items say less. */
-@container status-bar (width < 45em) {
+/*
+ * Where the bar is narrow, as in the smallest window or at a large zoom, the items say less. How narrow is in ch, the
+ * width of a figure: what the items say is mostly figures, and a wide font, as Linux and macOS have, needs more room
+ * for them.
+ */
+@container status-bar (width < 81ch) {
   .status-item {
     padding: 0 6px;
   }
@@ -1677,7 +1686,7 @@ button {
  * the row count is the number alone. A count cut short would read as a smaller number, without the + that says
  * there are more.
  */
-@container status-bar (width < 26em) {
+@container status-bar (width < 47ch) {
   .status-item.is-database,
   .status-item.is-version {
     display: none;

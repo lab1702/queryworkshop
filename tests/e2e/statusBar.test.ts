@@ -52,6 +52,26 @@ beforeAll(async () => {
 afterAll(() => closeAndRemove(app, userData, dir))
 
 describe('a file that is not a database, in a folder with a long path', () => {
+  /**
+   * Lays the page out as wide as in the window the app opens with, 1280 by 800, also on a screen too small for that
+   * window, as those of CI are: there the page is made smaller instead, so that it has as many pixels across.
+   */
+  async function asInTheWindowTheAppOpensWith(): Promise<void> {
+    const across = await app.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0]
+      window.setSize(1280, 800)
+      const [width] = window.getSize()
+      const [inside] = window.getContentSize()
+      // What the window's frame takes is the same at either size.
+      const wanted = 1280 - (width - inside)
+      window.webContents.setZoomFactor(Math.min(1, inside / wanted))
+      return wanted
+    })
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeGreaterThanOrEqual(across - 1)
+  }
+
+  afterAll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1)))
+
   it('is said with why, all of it in view, and not with where it is', async () => {
     await app.evaluate(({ dialog }, path) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
@@ -61,6 +81,7 @@ describe('a file that is not a database, in a folder with a long path', () => {
     const text = await said().innerText()
     expect(text).toMatch(/^Could not open "broken\.duckdb": .*not a valid DuckDB database file/)
     expect(text).not.toContain('Quarterly')
+    await asInTheWindowTheAppOpensWith()
     const room = await said()
       .locator('button')
       .evaluate((button) => ({ shown: button.clientWidth, needed: button.scrollWidth }))
@@ -201,6 +222,42 @@ describe('a status bar with little room', () => {
     await view(1280, 800, 1)
     await run('rollback;')
     await transaction().waitFor({ state: 'detached' })
+  })
+
+  it('leaves it its room when Object Explorer is made as wide as it goes, and says how wide that is', async () => {
+    const splitter = page.getByRole('separator', { name: 'Object Explorer width' })
+    const before = Number(await splitter.getAttribute('aria-valuenow'))
+    try {
+      for (const zoom of [1, 1.5, 2]) {
+        await view(720, 400, zoom)
+        await splitter.focus()
+        await page.keyboard.press('End')
+        const drawn = await page.evaluate(() => ({
+          explorer: document.querySelector('.explorer-wrap')!.getBoundingClientRect().width,
+          column: document.querySelector('.document')!.getBoundingClientRect().width,
+          narrowest: parseFloat(getComputedStyle(document.querySelector('.document')!).minWidth)
+        }))
+        // What a screen reader is told is what is drawn, where the window has room for both panes at their narrowest
+        // (at twice the size it has not, and Object Explorer is squeezed), and the query window keeps the room its
+        // status bar needs.
+        if (drawn.explorer >= 120) {
+          // The page measures the room again when the window's size or zoom has changed, which comes a moment later.
+          await expect
+            .poll(async () => {
+              await page.keyboard.press('End')
+              const explorer = await page.evaluate(() => document.querySelector('.explorer-wrap')!.getBoundingClientRect().width)
+              return Math.abs(Number(await splitter.getAttribute('aria-valuenow')) - explorer) <= 1
+            }, { message: `the width said at ${zoom * 100}%` })
+            .toBe(true)
+        }
+        expect([zoom, drawn.column >= drawn.narrowest - 1]).toEqual([zoom, true])
+      }
+    } finally {
+      await view(1280, 800, 1)
+      await splitter.focus()
+      await page.keyboard.press('Home')
+      for (let width = Number(await splitter.getAttribute('aria-valuenow')); width < before; width += 10) await page.keyboard.press('ArrowRight')
+    }
   })
 })
 

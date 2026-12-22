@@ -39,6 +39,26 @@ const choose = (menu: string, label: string): Promise<void> =>
 const enginePid = (): Promise<number | null> =>
   app.evaluate(({ app }) => app.getAppMetrics().find((metric) => metric.name === 'Query Workshop Engine')?.pid ?? null)
 
+/**
+ * What `waited` gives, or a failure that names `what` once it has taken `ms`. An evaluation in the
+ * app has no time limit of its own, and one that never ends would otherwise only show as the
+ * test's own time running out, with nothing to say which step it was stuck on.
+ */
+async function step<T>(what: string, waited: Promise<T>, ms = 30_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, fail) => {
+    timer = setTimeout(() => fail(new Error(`Waited ${ms / 1000} s for ${what}, in vain.`)), ms)
+  })
+  try {
+    return await Promise.race([waited, late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Where the page keeps what it was told of the engine's end, for the test to ask for after the kill. */
+type Listening = typeof globalThis & { engineEnded?: Promise<string> }
+
 beforeAll(async () => {
   userData = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-')))
   app = await launchApp({
@@ -91,14 +111,27 @@ describe('the menu as the system shows it', () => {
 
 describe('the engine', () => {
   it('that is killed is told of with how it ended, noted in the log, and started again', async () => {
-    const told = page.evaluate(() => new Promise<string>((done) => window.queryWorkshop.onEngineExited(done)))
-    const pid = (await enginePid())!
-    await app.evaluate((_electron, pid) => process.kill(pid, 'SIGKILL'), pid)
-    expect(await told).toMatch(/^exit code \d+/)
-    await expect.poll(log).toMatch(/Engine ended by itself, exit code \d+/)
+    // The page listens before the engine is killed, not meanwhile. The first evaluation in the page's
+    // own world takes Playwright two trips to the page, the kill none, and on a slow machine the page can
+    // be told before it listens, and then waits for ever for news that has come and gone.
+    await step(
+      'the page to listen for the end of the engine',
+      page.evaluate(() => {
+        const listening: Listening = globalThis
+        listening.engineEnded = new Promise<string>((done) => window.queryWorkshop.onEngineExited(done))
+      })
+    )
+    const pid = await step("the engine's process", enginePid())
+    expect(pid, 'the engine was not running').not.toBeNull()
+    await step('the engine to be killed', app.evaluate((_electron, pid) => process.kill(pid, 'SIGKILL'), pid!))
+    const told = await step('the page to be told the engine ended', page.evaluate(() => (globalThis as Listening).engineEnded!))
+    expect(told).toMatch(/^exit code \d+/)
+    await expect.poll(log, { message: 'the log to say the engine ended' }).toMatch(/Engine ended by itself, exit code \d+/)
     await run('select 7 * 6 as answer')
     await page.locator('.status-bar', { hasText: 'Query executed successfully.' }).waitFor()
-    expect(await enginePid()).not.toBe(pid)
+    const again = await step("the new engine's process", enginePid())
+    expect(again, 'the engine was not started again').not.toBeNull()
+    expect(again, 'the engine was not started again').not.toBe(pid)
   })
 
   it('has none of what DuckDB prints when asked to, which names the tables and columns and has the SQL', async () => {

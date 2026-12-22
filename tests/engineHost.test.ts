@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { engineEnv, engineForkOptions } from '../src/main/engineEnv'
 import { createEngineHost, exitReason, PRINTED_DRAIN_MS } from '../src/main/engineHost'
-import type { EngineHost } from '../src/main/engineHost'
+import type { EngineHost, EngineHostParts } from '../src/main/engineHost'
 import { EXIT_GRACE_MS, SHUTDOWN_TIMEOUT_MS } from '../src/main/engineStop'
 import { ENGINE_LOG_MARK_VARIABLE, ENGINE_SHUTDOWN, ENGINE_SHUTDOWN_DONE, ENGINE_SHUTDOWN_PROGRESS } from '../src/shared/protocol'
 
@@ -40,15 +40,9 @@ let printed: string[]
 let marks: { forked: string; read?: string }[]
 let host: EngineHost<FakeProcess>
 
-beforeEach(() => {
-  vi.useFakeTimers()
-  started = []
-  removed = []
-  ended = []
-  logged = []
-  printed = []
-  marks = []
-  host = createEngineHost<FakeProcess>({
+/** The parts of a host as the tests give them: its engines are FakeProcess, and what it does goes into the lists above. */
+function hostParts(): EngineHostParts<FakeProcess> {
+  return {
     fork: (logMark) => {
       marks.push({ forked: logMark })
       const child = new FakeProcess()
@@ -62,8 +56,22 @@ beforeEach(() => {
       marks.at(-1)!.read = logMark
       return (line) => (line.includes('secret') ? null : line)
     },
-    print: (to, chunk) => void printed.push(`${to}: ${chunk.toString()}`)
-  })
+    print: (to, chunk) => void printed.push(`${to}: ${chunk.toString()}`),
+    // Where an exit code is a number and no more, whatever system the tests run on: how one is read elsewhere is
+    // told under 'how a process ended'.
+    platform: 'win32'
+  }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  started = []
+  removed = []
+  ended = []
+  logged = []
+  printed = []
+  marks = []
+  host = createEngineHost(hostParts())
 })
 afterEach(() => void vi.useRealTimers())
 
@@ -250,6 +258,17 @@ describe('how a process ended', () => {
     expect(exitReason(137, 'linux')).toBe('exit code 137 (SIGKILL)')
     expect(exitReason(139, 'darwin')).toBe('exit code 139 (SIGSEGV)')
     expect(exitReason(1, 'linux')).toBe('exit code 1')
+  })
+
+  it('is told to the page and in the log as the system the engine ran on reads it', async () => {
+    // As when Linux ran out of memory and killed it.
+    createEngineHost({ ...hostParts(), platform: 'linux' }).ensure().end(137)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ended).toEqual(['exit code 137 (SIGKILL)'])
+    expect(logged).toEqual(['Engine ended by itself, exit code 137 (SIGKILL).'])
+    host.ensure().end(137)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ended.at(-1)).toBe('exit code 137')
   })
 })
 

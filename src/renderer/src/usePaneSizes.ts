@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { maxExplorerWidth, maxResultsHeight } from './splitter'
+import { MIN_DOCUMENT_WIDTH, maxExplorerWidth, maxResultsHeight } from './splitter'
 
 /**
  * The sizes of the two panes the splitters size, and the largest they can be. `documentRef` is for the
@@ -14,7 +14,21 @@ export function usePaneSizes() {
   const [explorerMax, setExplorerMax] = useState(() => maxExplorerWidth(window.innerWidth))
   const [resultsMax, setResultsMax] = useState(() => maxResultsHeight(800))
   useEffect(() => {
-    const measure = (): void => setExplorerMax(maxExplorerWidth(window.innerWidth))
+    // The stylesheet works out the column's narrowest from the font, which draws figures wider on some systems
+    // than on others, so it is read from there rather than assumed: a splitter that said Object Explorer is wider
+    // than it is drawn would tell a screen reader the wrong width, and have a stretch at its end that moves nothing.
+    // The room is the window's less what stands beside the two panes, as the splitter between them does.
+    const measure = (): void => {
+      const column = documentRef.current
+      const narrowest = column ? Number.parseFloat(getComputedStyle(column).minWidth) : Number.NaN
+      const beside = column?.parentElement
+        ? [...column.parentElement.children]
+            .filter((part) => part !== column && !part.classList.contains('explorer-wrap'))
+            .reduce((width, part) => width + part.getBoundingClientRect().width, 0)
+        : 0
+      setExplorerMax(maxExplorerWidth(window.innerWidth - beside, Number.isFinite(narrowest) ? narrowest : MIN_DOCUMENT_WIDTH))
+    }
+    measure()
     window.addEventListener('resize', measure)
     return () => window.removeEventListener('resize', measure)
   }, [])

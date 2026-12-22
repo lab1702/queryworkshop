@@ -42,6 +42,8 @@ export interface EngineHostParts<P extends EngineProcess> {
   print?(to: 'stdout' | 'stderr', chunk: Buffer): void
   /** Stops a process: stopProcess, but for the tests. */
   stopWith?(child: P): EngineStop
+  /** The system the process runs on, which says how its exit code is read: process.platform, but for the tests. */
+  platform?: NodeJS.Platform
 }
 
 export interface EngineHost<P extends EngineProcess> {
@@ -120,7 +122,7 @@ function allPrinted(streams: PrintedOutput[]): () => Promise<void> {
 }
 
 export function createEngineHost<P extends EngineProcess>(parts: EngineHostParts<P>): EngineHost<P> {
-  const { fork, removeParts, endedUnasked, log, cleaner, print, stopWith = stopProcess } = parts
+  const { fork, removeParts, endedUnasked, log, cleaner, print, stopWith = stopProcess, platform = process.platform } = parts
   let engine: P | null = null
   /** Engines that were asked to stop. Their ending is not news to the page. */
   const stoppedOnPurpose = new WeakSet<P>()
@@ -154,7 +156,7 @@ export function createEngineHost<P extends EngineProcess>(parts: EngineHostParts
     child.on('exit', (code) => {
       const onPurpose = stoppedOnPurpose.has(child)
       const ending = printed().then(() => {
-        log(`Engine ended ${onPurpose ? 'as asked' : 'by itself'}, ${exitReason(code)}.`)
+        log(`Engine ended ${onPurpose ? 'as asked' : 'by itself'}, ${exitReason(code, platform)}.`)
         endsWaiting.delete(ending)
       })
       endsWaiting.add(ending)
@@ -162,7 +164,7 @@ export function createEngineHost<P extends EngineProcess>(parts: EngineHostParts
       // Only its own: a newer engine may already be writing a file of its own.
       void removeParts(child)
       if (engine === child) engine = null
-      if (!onPurpose) endedUnasked(exitReason(code))
+      if (!onPurpose) endedUnasked(exitReason(code, platform))
     })
     engine = child
     return child

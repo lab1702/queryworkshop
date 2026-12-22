@@ -127,6 +127,9 @@ describe('the databases a run shows can be read', () => {
     expect(touched({ name: 'other', options: [] })).toBe(false)
   })
 
+  // The scripts are some hundred thousand words: reading them all takes about two seconds here and so ten on a
+  // machine five times slower, and four times as many words take sixteen times as long where the work grows with
+  // the square of the script, which is far beyond what noise does to a time of tens of milliseconds.
   it('are found in a time that grows as the script does, and not much beyond what splitting it into words takes', () => {
     /** The fastest of three times `work` takes. */
     const fastest = (work: () => unknown): number =>
@@ -152,22 +155,25 @@ describe('the databases a run shows can be read', () => {
     const nested = (depth: number): string => 'select ' + 'f(1, '.repeat(depth) + '1' + ')'.repeat(depth)
     const inLite = (sql: string): RunTrace => ({ done: [sql], database: 'lite' })
     const scripts: [string, (size: number) => RunTrace, number][] = [
-      ['rows', (size) => inLite(rows(size)), 400_000],
-      ['rows after a GO line', (size) => inLite('select 1\nGO\n' + rows(size)), 400_000],
-      ['calls', (size) => inLite(calls(size)), 300_000],
-      ['lines that start with a word such as goods_, which is no GO', (size) => inLite(goods(size)), 1_000_000],
+      ['rows', (size) => inLite(rows(size)), 100_000],
+      ['rows after a GO line', (size) => inLite('select 1\nGO\n' + rows(size)), 100_000],
+      ['calls', (size) => inLite(calls(size)), 75_000],
+      ['lines that start with a word such as goods_, which is no GO', (size) => inLite(goods(size)), 250_000],
       ['nested calls', (size) => inLite(nested(size)), 20_000],
-      ['rows that failed', (size) => ({ done: [], failed: { sql: rows(size), error: 'Binder Error: Table "big" does not have a column with name "nope"' } }), 400_000]
+      ['rows that failed', (size) => ({ done: [], failed: { sql: rows(size), error: 'Binder Error: Table "big" does not have a column with name "nope"' } }), 100_000]
     ]
     for (const [name, trace, size] of scripts) {
       const small = timed(trace(size / 4))
       const large = timed(trace(size))
-      // Four times the script, and so some four times as long, with room for a busy machine; never sixteen.
-      expect([name, large.reading < Math.max(10, small.reading) * 8]).toEqual([name, true])
-      // Splitting into words, and into batches where there are some, is most of the work.
-      expect([name, large.reading < Math.max(10, large.splitting) * 2]).toEqual([name, true])
+      // Four times the script, and so some four times as long, with room for a busy machine; never sixteen. Below
+      // 25 ms a slow runner's pauses outweigh the work, which a quadratic reading of these sizes takes seconds over.
+      expect([name, large.reading < Math.max(25, small.reading) * 8]).toEqual([name, true])
+      // Splitting into words, and into batches where there are some, is most of the work: the rest takes about as
+      // long again at most. A second pass over the whole script, as parting one without a GO line into lines would
+      // be, takes it to four times as long.
+      expect([name, large.reading < Math.max(10, large.splitting) * 3]).toEqual([name, true])
     }
-  })
+  }, 60_000)
 })
 
 describe('a window whose database is one of them', () => {

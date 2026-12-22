@@ -81,6 +81,9 @@ describe('moving a splitter with the keyboard', () => {
     expect(maxExplorerWidth(700)).toBe(440)
     expect(maxExplorerWidth(1920)).toBe(600)
     expect(maxExplorerWidth(300)).toBe(120)
+    // Where the stylesheet makes the query window wider for its font, Object Explorer gives way.
+    expect(maxExplorerWidth(700, 296)).toBe(404)
+    expect(maxExplorerWidth(700, 200)).toBe(440)
   })
 })
 
