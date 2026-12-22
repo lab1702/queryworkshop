@@ -4,8 +4,8 @@ import * as monaco from 'monaco-editor/editor/editor.api.js'
 import 'monaco-editor/features/register.all.js'
 import 'monaco-editor/languages/definitions/sql/register.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
-import { complete, enterTakes, offeredUnasked } from '../../../shared/completion'
-import type { Completion, CompletionKind } from '../../../shared/completion'
+import { complete, describeItem, enterTakes, filterText, offeredUnasked } from '../../../shared/completion'
+import type { Completion, CompletionItem, CompletionKind } from '../../../shared/completion'
 import type { AppCommand, CatalogDatabase, FormatResult, PieceLine, ScriptPlace, Vocabulary } from '../../../shared/protocol'
 import { scanSql } from '../../../shared/tokens'
 import { leftByComment, withCommentMarks } from '../commentSelections'
@@ -13,6 +13,7 @@ import { EDIT_EVENT, SELECT_ALL_EVENT } from '../keys'
 import type { EditCommand, EditorCommand } from '../keys'
 import { placeNow } from '../places'
 import { keepUnkeptSql, loadSql, saveSql, stageSql, unstageSql } from '../state/storage'
+import { registerSqlHelp } from '../sqlHelp'
 import { suggestionKeys } from '../suggestionKeys'
 import { duckdbLanguage } from '../sqlLanguage'
 import { changeBetween } from '../textChange'
@@ -22,6 +23,12 @@ import { EDITOR_COLOURS, currentTheme, editorTheme, onForcedColorsChange, onThem
 
 self.MonacoEnvironment = {
   getWorker: () => new EditorWorker()
+}
+
+/** What is said of a suggestion beside the list, for those there is something to say of. */
+function documented(item: CompletionItem): monaco.IMarkdownString | undefined {
+  const value = describeItem(item)
+  return value === undefined ? undefined : { value }
 }
 
 /** What F5 runs: `pieces` says where in the script the pieces of `sql` are from, and is absent for the whole script. */
@@ -125,7 +132,8 @@ const SUGGESTION_KINDS: Record<CompletionKind, monaco.languages.CompletionItemKi
   database: monaco.languages.CompletionItemKind.Struct,
   function: monaco.languages.CompletionItemKind.Function,
   keyword: monaco.languages.CompletionItemKind.Keyword,
-  alias: monaco.languages.CompletionItemKind.Variable
+  alias: monaco.languages.CompletionItemKind.Variable,
+  setting: monaco.languages.CompletionItemKind.Property
 }
 
 const SAVE_DELAY_MS = 400
@@ -616,6 +624,9 @@ export function Editor(props: Props) {
       // ("FROM orders ord") would otherwise turn into whatever matched it. Only once the user has
       // gone to a suggestion with the arrow keys does Enter take it: see suggestionKeys.
       acceptSuggestionOnEnter: 'off',
+      // Down pages through the ways to call a function while they show. After the last it closes them, and goes to the
+      // next line again, where it would otherwise start over and never leave them.
+      parameterHints: { enabled: true, cycle: false },
       // The app does this itself: see acceptTextDrops.
       dropIntoEditor: { enabled: false },
       // Read out as the keyboard comes here. Tab is the editor's, so the ways out are told.
@@ -678,13 +689,17 @@ export function Editor(props: Props) {
         offered = { completion: { ...result, items }, model, from: result.from }
         const range = monaco.Range.fromPositions(model.getPositionAt(result.from), model.getPositionAt(result.to))
         return {
+          incomplete: result.startsOnly,
           suggestions: items.map((item) => ({
             label: item.label,
             kind: SUGGESTION_KINDS[item.kind],
             insertText: item.insertText,
             insertTextRules: item.snippet ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
             detail: item.detail,
-            filterText: lower ? item.label.toLowerCase() : item.label.toUpperCase(),
+            documentation: documented(item),
+            // The brackets come with the name, and nobody types them: what goes in them is shown as if they had.
+            command: item.snippet ? { id: 'editor.action.triggerParameterHints', title: '' } : undefined,
+            filterText: lower ? filterText(item, typed).toLowerCase() : filterText(item, typed).toUpperCase(),
             // What fits the place best first: see `RANK`.
             sortText: `${item.rank}${item.label.toLowerCase()}`,
             range
@@ -695,6 +710,7 @@ export function Editor(props: Props) {
     const formatters: monaco.IDisposable[] = [
       suggesting,
       completion,
+      ...registerSqlHelp(editor, () => completionRef.current),
       // In place of the SQL Monaco comes with, which knows the words of SQL Server.
       monaco.languages.setMonarchTokensProvider('sql', duckdbLanguage),
       monaco.languages.registerDocumentFormattingEditProvider('sql', {

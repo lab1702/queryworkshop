@@ -6,13 +6,14 @@
  * and their aliases, and what kind of thing is expected at the cursor. Half
  * written SQL is the normal case, so nothing here may fail on it.
  */
-import { RANK, constrains, definesNext, finishes, functionRank, keywordRank } from './completionRanks'
+import { NOW, RANK, constrains, definesNext, finishes, functionRank, keywordRank, tableFunctionRank } from './completionRanks'
 import type { Place, Position } from './completionRanks'
+import { describeFunction, helpOf, macroSignatures, parametersShort, plainText, signaturesFor } from './functionHelp'
 import { foldName, objectNameParts, sameName } from './names'
-import type { CatalogColumn, CatalogDatabase, CatalogMacro, CatalogObject, Vocabulary } from './protocol'
+import type { CatalogColumn, CatalogDatabase, CatalogMacro, CatalogObject, FunctionHelp, Vocabulary } from './protocol'
 import { LINE_BLANKS, dollarTagAt, isBlank, lineCommentEnd, wordAt } from './tokens'
 
-export type CompletionKind = 'column' | 'table' | 'view' | 'schema' | 'database' | 'function' | 'keyword' | 'alias'
+export type CompletionKind = 'column' | 'table' | 'view' | 'schema' | 'database' | 'function' | 'keyword' | 'alias' | 'setting'
 
 export interface CompletionItem {
   label: string
@@ -22,6 +23,12 @@ export interface CompletionItem {
   /** True when insertText is a snippet in which `$0` marks where the cursor goes. */
   snippet?: boolean
   detail?: string
+  /** The function it is of, for what it does. See `describeItem`. */
+  help?: FunctionHelp
+  /** What it is, in a sentence, where that is known and it is no function. */
+  description?: string
+  /** The name by itself, where the label has the schema in front of it. See `filterText`. */
+  bare?: string
   /** Lower comes first. */
   rank: number
 }
@@ -42,6 +49,14 @@ export interface Completion {
    * of what a statement makes, such as a new table, a column of it, or a query in WITH. See `enterTakes`.
    */
   mayBeNew?: true
+  /**
+   * Set where it is not known what the columns are, as in a select list whose FROM is not written yet. Only names that
+   * start with what is typed are offered there, so the list has to be made again with each letter that is added:
+   * narrowing the one there is would bring back those that only have the letters somewhere in them.
+   */
+  startsOnly?: true
+  /** Set there when what is typed is the whole name of a column of some table. See `offeredUnasked`. */
+  isColumn?: true
 }
 
 export interface CompletionContext {
@@ -51,7 +66,7 @@ export interface CompletionContext {
   vocabulary: Vocabulary
 }
 
-interface Token {
+export interface Token {
   kind: 'word' | 'quoted' | 'string' | 'number' | 'punct'
   /** A name as DuckDB sees it: a quoted identifier without its quotes. */
   value: string
@@ -89,7 +104,7 @@ function aloneOnLine(sql: string, start: number, end: number): boolean {
  * Splits a script into tokens. `blocked` is true when `offset` is somewhere
  * names are not wanted: inside a comment, a string, a quoted name or a number.
  */
-function lex(sql: string, offset: number): { tokens: Token[]; blocked: boolean } {
+export function lex(sql: string, offset: number): { tokens: Token[]; blocked: boolean } {
   const tokens: Token[] = []
   const length = sql.length
   let blocked = false
@@ -200,7 +215,7 @@ const NEVER_ALIAS = new Set(
 )
 
 /** Words after which a table or view is named. */
-const TABLE_INTRODUCERS = new Set([
+export const TABLE_INTRODUCERS = new Set([
   'from',
   'join',
   'into',
@@ -240,7 +255,7 @@ const FROM_INSIDE = new Set(['extract', 'trim', 'substring', 'overlay', 'positio
  * out once for the whole script: looking back from each FROM instead takes
  * seconds on one long statement with thousands of them.
  */
-function enclosingBrackets(tokens: Token[]): Int32Array {
+export function enclosingBrackets(tokens: Token[]): Int32Array {
   const inside = new Int32Array(tokens.length)
   const open: number[] = []
   for (let i = 0; i < tokens.length; i++) {
@@ -260,7 +275,7 @@ function enclosingBrackets(tokens: Token[]): Int32Array {
  * the FROM of COPY t FROM 'f.csv', which names a file (see namesFile).
  * `inside` is what `enclosingBrackets` gives for the tokens.
  */
-function introducesTable(tokens: Token[], inside: Int32Array, start: number, index: number): boolean {
+export function introducesTable(tokens: Token[], inside: Int32Array, start: number, index: number): boolean {
   if (PIVOTS.has(tokens[index].word)) return pivotsTable(tokens, inside, start, index)
   if (tokens[index].word === 'update') return !['do', 'then'].includes(tokens[index - 1]?.word ?? '')
   if (tokens[index].word === 'into') return !unpivotsInto(tokens, inside, start, index)
@@ -358,7 +373,7 @@ const CLAUSE_WORDS = new Set(
 )
 
 /** A name defined in WITH, and the tokens of the brackets holding its query. */
-interface CommonTable {
+export interface CommonTable {
   name: string
   /** The names given to the first columns, as in WITH x(a, b) AS; empty when none are. */
   columnAliases: string[]
@@ -378,7 +393,7 @@ interface CommonTable {
 }
 
 /** A table named in the statement. */
-interface TableReference {
+export interface TableReference {
   /** The name's parts as written: [table], [schema, table] or [database, schema, table]. Null for a subquery or function. */
   parts: string[] | null
   alias: string | null
@@ -395,7 +410,7 @@ interface TableReference {
 }
 
 /** Words that start a query in brackets after FROM or JOIN, as opposed to a join in brackets. */
-const QUERY_STARTS = new Set(
+export const QUERY_STARTS = new Set(
   'select from with values table describe summarize show pivot unpivot pivot_wider pivot_longer'.split(' ')
 )
 
@@ -419,8 +434,8 @@ const OPENERS = new Map([
   ['}', '{']
 ])
 
-const isName = (token: Token | undefined): token is Token => token?.kind === 'word' || token?.kind === 'quoted'
-const isPunct = (token: Token | undefined, value: string): boolean => token?.kind === 'punct' && token.value === value
+export const isName = (token: Token | undefined): token is Token => token?.kind === 'word' || token?.kind === 'quoted'
+export const isPunct = (token: Token | undefined, value: string): boolean => token?.kind === 'punct' && token.value === value
 
 /** The index of the bracket that closes the one at `open`; `end` if it is never closed. */
 function closingBracket(tokens: Token[], open: number, end: number): number {
@@ -478,7 +493,7 @@ function skipNames(tokens: Token[], open: number, end: number): number {
  * whether it stands where a table's alias does, and `namesColumn` whether it is
  * among the names of the columns given after one: FROM t AS x(a, b).
  */
-function readStatement(
+export function readStatement(
   tokens: Token[],
   inside: Int32Array,
   start: number,
@@ -782,7 +797,7 @@ const same = sameName
 const DEFAULT_SCHEMA = 'main'
 
 /** Completion for one request: the catalog lookups and the list being built. */
-class Suggestions {
+export class Suggestions {
   readonly items: CompletionItem[] = []
   private readonly seen = new Set<string>()
   private readonly reserved: Set<string>
@@ -891,6 +906,7 @@ class Suggestions {
         label: path.join('.'),
         kind: object.kind,
         insertText: path.map((part) => this.quote(part)).join('.'),
+        bare: object.name,
         detail: `${object.kind} in ${current.name}`,
         rank
       })
@@ -927,11 +943,18 @@ class Suggestions {
    * One function or macro, by the name written for it; with brackets to type in unless `called`.
    * In a snippet, a $ of the name would start a variable or a place for the cursor unless escaped.
    */
-  private function(label: string, name: string, called: boolean, detail: string, rank: number): void {
+  private function(
+    label: string,
+    name: string,
+    called: boolean,
+    detail: string,
+    rank: number,
+    more: Pick<CompletionItem, 'help' | 'bare'> = {}
+  ): void {
     this.add(
       called
-        ? { label, kind: 'function', insertText: name, detail, rank }
-        : { label, kind: 'function', insertText: `${name.replace(/[\\$}]/g, '\\$&')}($0)`, snippet: true, detail, rank }
+        ? { label, kind: 'function', insertText: name, detail, rank, ...more }
+        : { label, kind: 'function', insertText: `${name.replace(/[\\$}]/g, '\\$&')}($0)`, snippet: true, detail, rank, ...more }
     )
   }
 
@@ -962,13 +985,21 @@ class Suggestions {
         if (macro.table !== asTable) continue
         const path = this.pathOf(database, macro)
         const name = path.map((part) => this.quote(part)).join('.')
-        this.function(path.join('.'), name, called, macroDetail(macro, database), rank)
+        const bare = path.length > 1 ? { bare: macro.name } : {}
+        this.function(path.join('.'), name, called, macroDetail(macro, database), rank, bare)
       }
     }
     for (const fn of this.context.vocabulary.functions) {
       if (!(asTable ? fn.table : fn.value)) continue
-      const detail = `${asTable ? 'table' : fn.kind === 'table' ? 'scalar' : fn.kind} function`
-      this.function(fn.name, fn.name, called, detail, rankOf(fn.name))
+      if (NOW.has(fn.name)) {
+        for (const [name, detail] of NOW) this.add({ label: name, kind: 'function', insertText: name, detail, rank: rankOf(name) })
+        continue
+      }
+      const kind = `${asTable ? 'table' : fn.kind === 'table' ? 'scalar' : fn.kind} function`
+      const help = helpOf(this.context.vocabulary, fn.name)
+      const parameters = help ? parametersShort(signaturesFor(help.signatures, asTable)) : ''
+      const detail = parameters === '' ? kind : `${parameters} · ${kind}`
+      this.function(fn.name, fn.name, called, detail, rankOf(fn.name), help ? { help } : {})
     }
   }
 
@@ -977,6 +1008,28 @@ class Suggestions {
     for (const keyword of this.context.vocabulary.keywords) {
       if (!only || only.has(keyword.name.toLowerCase())) this.word(keyword.name, rankOf(keyword.name.toLowerCase()))
     }
+  }
+
+  /** DuckDB's settings, by the names SET, RESET and PRAGMA have for them. */
+  settings(rank: number): void {
+    for (const { name, type, description } of this.context.vocabulary.settings) {
+      this.add({ label: name, kind: 'setting', insertText: name, detail: `${type} · setting`, description, rank })
+    }
+  }
+
+  /** The calls only PRAGMA takes, such as table_info('t'); those that take nothing are written without brackets. */
+  pragmas(called: boolean, rank: number): void {
+    for (const { name, arguments: given } of this.context.vocabulary.pragmas) {
+      this.function(name, name, called || !given, 'pragma', rank)
+    }
+  }
+
+  /** Whether some table or view of an attached database has a column of this name. */
+  isColumn(name: string): boolean {
+    const wanted = foldName(name)
+    return this.context.catalog.some(({ objects }) =>
+      objects.some(({ columns }) => columns.some((column) => foldName(column.name) === wanted))
+    )
   }
 
   /** The names of DuckDB's types that are no keywords, such as date, uuid and timestamptz. */
@@ -994,7 +1047,8 @@ class Suggestions {
 
 /** What a user's macro is and where it lives, for the list of suggestions. */
 function macroDetail(macro: CatalogMacro, database: CatalogDatabase): string {
-  return `${macro.table ? 'table macro' : 'macro'} in ${database.name}.${macro.schema}`
+  const parameters = parametersShort(macroSignatures(macro))
+  return `${parameters} · ${macro.table ? 'table macro' : 'macro'} in ${database.name}.${macro.schema}`
 }
 
 /** A column of which no more than the name is known. */
@@ -1052,13 +1106,13 @@ const AFTER_QUERIES = new Set(['order', 'limit', 'offset', 'returning'])
 const EVERY_BRANCH = -1
 
 /** The open bracket a cursor after token `before` is directly inside, or -1 when it is inside none. */
-function cursorBracket(tokens: Token[], inside: Int32Array, start: number, before: number): number {
+export function cursorBracket(tokens: Token[], inside: Int32Array, start: number, before: number): number {
   if (before < start) return -1
   return isPunct(tokens[before], '(') ? before : inside[before]
 }
 
 /** What the query at the cursor sees of the tables a statement names. */
-interface Scope {
+export interface Scope {
   /**
    * Picks, from the references a name could mean, the one the query at the
    * cursor sees. The same alias can be given in several queries of one
@@ -1081,7 +1135,7 @@ interface Scope {
  * The scope of a cursor that comes after token `before`, in the statement that starts at `start`.
  * `commonTables` are the open brackets of the queries defined in WITH.
  */
-function scopeAt(
+export function scopeAt(
   tokens: Token[],
   inside: Int32Array,
   start: number,
@@ -1181,7 +1235,7 @@ const MAX_COLUMNS = 2000
 const MAX_DEPTH = 60
 
 /** What is known of the columns of a table or a query. */
-interface KnownColumns {
+export interface KnownColumns {
   columns: CatalogColumn[]
   /** False when there may be more columns than these, as when a table is not in the catalog, or is read by a function. */
   complete: boolean
@@ -1196,7 +1250,7 @@ const UNKNOWN: KnownColumns = { columns: [], complete: false, owner: null }
  * has those its select list names: by an alias, as a plain column, or with a `*`. What has no name one would
  * write, as `count(*)` without an alias, is a column with an empty name. `resolve` finds a table in the catalog.
  */
-class QueryColumns {
+export class QueryColumns {
   private readonly outputs = new Map<number, KnownColumns>()
   private readonly commonTables = new Map<string, CommonTable[]>()
   /** The references directly in each bracket, by the index of the open bracket. */
@@ -1569,7 +1623,7 @@ function columnPlace(tokens: Token[], inside: Int32Array, start: number, before:
 }
 
 /** Whether the token at `index` ends an expression, a table or an alias, so that a clause can come after it. */
-function finishedAt(tokens: Token[], start: number, index: number): boolean {
+export function finishedAt(tokens: Token[], start: number, index: number): boolean {
   if (index < start) return false
   const token = tokens[index]
   if (token.kind === 'punct') {
@@ -1694,6 +1748,53 @@ function namesQuery(tokens: Token[], inside: Int32Array, start: number, index: n
   return k > start && isName(tokens[k]) && startsQueryName(tokens, inside, start, k - 1)
 }
 
+/** What comes after the name of a query in WITH, or after the names of its columns. */
+const AFTER_QUERY_NAME = new Set(['as', 'using'])
+
+/** The statements that name one of DuckDB's settings right after their first word. */
+const SETTING = new Set(['set', 'reset', 'pragma'])
+
+/** The words that can come between SET or RESET and a setting, and the VARIABLE that a variable of the user's comes after. */
+const SETTING_SCOPES = new Set(['global', 'local', 'session', 'variable'])
+
+/** Whether the name of a setting comes after token `before`: SET, SET GLOBAL, RESET and PRAGMA, and not the SET of UPDATE. */
+function namesSetting(tokens: Token[], start: number, before: number): boolean {
+  if (!SETTING.has(tokens[start]?.word ?? '')) return false
+  if (before === start) return true
+  return before === start + 1 && tokens[start].word !== 'pragma' && tokens[before].word !== 'variable' && SETTING_SCOPES.has(tokens[before].word)
+}
+
+/**
+ * The tables on both sides of the join whose USING (...) the cursor after token `before` is in: the one that is joined,
+ * and those before it that it is joined to. Null anywhere else, as after the USING of DELETE and MERGE, which name a
+ * table or a query there.
+ */
+function joinedAt(
+  tokens: Token[],
+  inside: Int32Array,
+  start: number,
+  before: number,
+  references: TableReference[]
+): { left: TableReference[]; right: TableReference[] } | null {
+  const open = cursorBracket(tokens, inside, start, before)
+  if (open <= start || tokens[open - 1].word !== 'using') return null
+  if (!isPunct(tokens[before], '(') && !isPunct(tokens[before], ',')) return null
+  const using = open - 1
+  if (references.some(({ bracket }) => bracket === open)) return null
+  // From here back to the word or the comma that the tables of this join start after.
+  let from = using - 1
+  let joined = -1
+  for (; from >= start && from > inside[using]; from--) {
+    if (inside[from] !== inside[using]) continue
+    const { word } = tokens[from]
+    if (joined === -1 && (word === 'join' || (word === 'using' && tokens[start].word === 'merge'))) joined = from
+    if (word === 'from' || word === 'into' || word === 'update' || (joined !== -1 && isPunct(tokens[from], ','))) break
+  }
+  if (joined === -1) return null
+  const here = references.filter(({ at }) => at > from && at < using && inside[at] === inside[using])
+  return { left: here.filter(({ at }) => at < joined), right: here.filter(({ at }) => at > joined) }
+}
+
 const NOTHING = (offset: number): Completion => ({ from: offset, to: offset, items: [] })
 
 /** What to suggest when the cursor is at `offset` in `sql`. */
@@ -1777,12 +1878,34 @@ export function complete(sql: string, offset: number, context: CompletionContext
   const queries = new QueryColumns(tokens, inside, start, end, references, ctes, (parts) => suggestions.resolve(parts))
   const known = [...ctes.map((cte) => cte.open), ...references.flatMap(({ bracket }) => bracket ?? [])]
   const position = positionAt(tokens, inside, start, before, new Set(known))
+  const joining = qualifiers.length === 0 ? joinedAt(tokens, inside, start, before, references) : null
+  // Whether the query the cursor is in reads a table, or anything else, whose columns are not known here.
+  let unknown = false
 
   if (wantsType) {
     // The type names DuckDB knows as keywords, integer, varchar, decimal and the like, and its other types.
     // Those that are keywords first, as they are the types written most.
-    suggestions.keywords(() => 0)
+    // Of the other keywords none is a type, but some of a type's may be missing from the list of those: they come last.
+    suggestions.keywords((word) => keywordRank(word, { ...position, place: 'type' }))
     suggestions.types(RANK.column)
+  } else if (qualifiers.length === 0 && namesSetting(tokens, start, before)) {
+    suggestions.settings(RANK.column)
+    if (tokens[start].word === 'pragma') suggestions.pragmas(called, RANK.object)
+    else if (before === start) suggestions.keywords(() => RANK.expected, SETTING_SCOPES)
+  } else if (joining) {
+    // Only a column of both tables can stand there. Those of one are offered as well, after them, as what
+    // a table has is not always known.
+    const [left, right] = [joining.left, joining.right].map((side) => side.map((reference) => queries.of(reference)))
+    const names = (side: KnownColumns[]): Set<string> => new Set(side.flatMap(({ columns }) => columns.map(({ name }) => foldName(name))))
+    const [inLeft, inRight] = [names(left), names(right)]
+    for (const { columns, owner } of [...left, ...right]) {
+      const shared = columns.filter(({ name }) => inLeft.has(foldName(name)) && inRight.has(foldName(name)))
+      suggestions.columns(shared, 'in both tables', RANK.column)
+      suggestions.columns(columns, owner ?? 'subquery', RANK.alias)
+    }
+  } else if (qualifiers.length === 0 && previous?.word !== 'recursive' && namesQuery(tokens, inside, start, before)) {
+    // WITH q AS (...), WITH q(a) AS (...) and WITH RECURSIVE q USING KEY (a) AS (...).
+    suggestions.keywords((word) => (word === 'as' ? RANK.expected : RANK.keyword), AFTER_QUERY_NAME)
   } else if (wantsCall) {
     suggestions.functions(true, called, 0, () => 0)
   } else if (qualifiers.length > 0) {
@@ -1842,7 +1965,7 @@ export function complete(sql: string, offset: number, context: CompletionContext
     const current = suggestions.database(context.database)
     if (current) suggestions.schemas(current, 2)
     suggestions.databases(3)
-    if (callable) suggestions.functions(true, called, 4, () => 4)
+    if (callable) suggestions.functions(true, called, 4, (name) => tableFunctionRank(name, 4))
     const { words, first } = tableWords(tokens, start, position.previous, position.place, tableCommas.has(before))
     suggestions.keywords(() => (first ? RANK.expected : RANK.keyword), words)
   } else {
@@ -1870,6 +1993,7 @@ export function complete(sql: string, offset: number, context: CompletionContext
     // The table that INSERT INTO t SELECT ... fills is not one its query reads.
     const reads = seen.some(({ at }) => inside[at] === query && !(tokens[at - 1]?.word === 'into' && at < selects))
     const complete = offer(seen, RANK.column)
+    unknown = selects !== -1 && (!reads || !complete)
     // CREATE TABLE t (a integer CHECK (a > 0), PRIMARY KEY (a)): the columns it defines.
     const defining = columnsDefined(tokens, inside, start, end, before, typed)
     if (defining) {
@@ -1903,7 +2027,38 @@ export function complete(sql: string, offset: number, context: CompletionContext
 
   const mayBeAlias = mayNameTable && qualifiers.length === 0 ? 'table' : namesAlias(tokens, inside, start, before, qualifiers, position)
   const mayBeNew = mayBeAlias !== null || namesColumn || namesMade(tokens, inside, start, before, qualifiers)
-  return { from, to, items: suggestions.items, ...(mayBeAlias ? { mayBeAlias } : {}), ...(mayBeNew ? { mayBeNew } : {}) }
+  // Letters found somewhere in a name are a guess at it, and a poor one where most words typed are columns not known
+  // here: "city" would be taken for cardinality.
+  const written = prefix.toLowerCase()
+  const fits = ({ kind, label, bare }: CompletionItem): boolean =>
+    kind === 'column' || kind === 'alias' || [label, bare].some((name) => name?.toLowerCase().startsWith(written))
+  return {
+    from,
+    to,
+    items: unknown ? suggestions.items.filter(fits) : suggestions.items,
+    ...(mayBeAlias ? { mayBeAlias } : {}),
+    ...(mayBeNew ? { mayBeNew } : {}),
+    ...(unknown ? { startsOnly: true } : {}),
+    ...(unknown && prefix !== '' && suggestions.isColumn(prefix) ? { isColumn: true } : {})
+  }
+}
+
+/**
+ * The text Monaco is to look for what is typed in, `typed` being that when the list is made. For a table outside the
+ * main schema that is its bare name and then the name with the schema: a match at the start counts for more than one
+ * further on, so by the name with its schema alone, sales.regions would come after everything that starts with "reg".
+ * The other way around where only the schema starts with what is typed.
+ */
+export function filterText({ label, bare }: CompletionItem, typed: string): string {
+  if (bare === undefined) return label
+  const start = typed.toLowerCase()
+  const bySchema = !bare.toLowerCase().startsWith(start) && label.toLowerCase().startsWith(start)
+  return bySchema ? label : `${bare} ${label}`
+}
+
+/** What there is to say of a suggestion besides its detail, as Markdown; undefined when there is nothing. */
+export function describeItem({ help, description }: CompletionItem): string | undefined {
+  return (help ? describeFunction(help) : plainText(description ?? '')) || undefined
 }
 
 /**
@@ -2021,7 +2176,7 @@ const NAMED_FIELDS = new Set(['struct_pack', 'union_value'])
  * Each is a name after AS, or a bare alias that cannot be anything else (see barelyAliases), as an alias offered there
  * must be the name DuckDB gives the column. `keyword` says whether a word is one of DuckDB's keywords.
  */
-function selectAliases(
+export function selectAliases(
   tokens: Token[],
   inside: Int32Array,
   start: number,
@@ -2170,7 +2325,7 @@ function startsQueryName(tokens: Token[], inside: Int32Array, start: number, ind
 }
 
 /** The index of the last word that starts a clause, at the level of the brackets the cursor after `before` is in; -1 for none. */
-function clauseBefore(tokens: Token[], inside: Int32Array, start: number, before: number): number {
+export function clauseBefore(tokens: Token[], inside: Int32Array, start: number, before: number): number {
   const bracket = cursorBracket(tokens, inside, start, before)
   for (let k = before; k >= start && k > bracket; k--) {
     if (inside[k] === bracket && startsClause(tokens, k)) return k
@@ -2199,8 +2354,12 @@ const RARE_JOINS = new Set(['semi', 'anti', 'positional', 'tablesample'])
  * typed there are a new alias, which only the user knows: a list that opens by itself would be in the way, and takes
  * the Down meant for the script. So one letter opens nothing there, and from the second on only the words that can
  * follow and start with what is typed are offered.
+ *
+ * Nor is there anything to show for a word that is the whole name of a column, where the columns are not known yet:
+ * Tab would put a function in its place.
  */
-export function offeredUnasked({ items, mayBeAlias }: Completion, typed: string): CompletionItem[] {
+export function offeredUnasked({ items, mayBeAlias, isColumn }: Completion, typed: string): CompletionItem[] {
+  if (isColumn) return []
   if (!mayBeAlias) return items
   if (typed.length < 2) return []
   const start = typed.toLowerCase()

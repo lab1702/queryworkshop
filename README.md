@@ -39,7 +39,7 @@ blocked), then choose Open Anyway under System Settings > Privacy & Security.
 
 - **Object Explorer** with databases, tables, views, columns and macros, a filter, and scripts on the right-click menu
 - **Query windows** in tabs, each with its own connection and database, `USE` and `GO` as in SSMS
-- **Completion** that knows your tables, columns, macros and DuckDB's functions, and a SQL formatter
+- **Completion** that knows your tables, columns, macros and DuckDB's functions, help with a function's arguments, and a SQL formatter
 - **Errors** that give the line of the script, and go there when clicked
 - **Results** as a grid you select and copy from as in a spreadsheet, with a viewer for nested values
 - **Save results** as CSV, tab-separated text, JSON or Parquet
@@ -60,6 +60,7 @@ The [guide](docs/guide.md) has all of it in detail.
 | Include the actual execution plan | `Ctrl+M` | `Cmd+Shift+M` |
 | Show suggestions | `Ctrl+Space` | `Ctrl+Space` or `Cmd+I` |
 | Take the highlighted suggestion | `Tab` | `Tab` |
+| Show a function's parameters | `Ctrl+Shift+Space` | `Cmd+Shift+Space` |
 | Format SQL | `Shift+Alt+F` or `Ctrl+K Ctrl+D` | `Shift+Option+F` or `Cmd+K Cmd+D` |
 | Toggle comment | `Ctrl+/` | `Cmd+/` |
 | Find | `Ctrl+F` | `Cmd+F` |

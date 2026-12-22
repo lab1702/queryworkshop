@@ -350,8 +350,8 @@ describe('in an expression', () => {
   it('offers functions for the place they fit', () => {
     expect(labels('select * from ran|', 'function')).toEqual(expect.arrayContaining(['range', 'read_csv']))
     expect(labels('select * from ran|', 'function')).not.toContain('lower')
-    expect(labels('select unn|', 'function')).toEqual(expect.arrayContaining(['unnest', 'range', 'lower']))
-    expect(labels('select unn|', 'function')).not.toContain('read_csv')
+    expect(labels('select unn| from orders', 'function')).toEqual(expect.arrayContaining(['unnest', 'range', 'lower']))
+    expect(labels('select unn| from orders', 'function')).not.toContain('read_csv')
   })
 
   it('does not add brackets to a call that has them', () => {
@@ -413,7 +413,7 @@ describe('where names are not wanted', () => {
     for (let offset = 0; offset <= awkward.length; offset++) {
       expect(() => complete(awkward, offset, context)).not.toThrow()
     }
-    expect(complete('', 0, { catalog: [], database: 'memory', vocabulary: { keywords: [], functions: [], types: [] } }).items).toEqual([])
+    expect(complete('', 0, { catalog: [], database: 'memory', vocabulary: { keywords: [], functions: [], types: [], help: [], settings: [], pragmas: [] } }).items).toEqual([])
   })
 })
 

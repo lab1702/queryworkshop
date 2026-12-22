@@ -44,7 +44,7 @@ describe("the user's macros", () => {
     const found = inserts('select |')
     expect(found.get('MyFx')).toBe('MyFx($0)')
     expect(found.get('my fx')).toBe('"my fx"($0)')
-    expect(at('select |').find((item) => item.label === 'MyFx')?.detail).toBe('macro in memory.main')
+    expect(at('select |').find((item) => item.label === 'MyFx')?.detail).toBe('(x) · macro in memory.main')
   })
 
   it("goes by the window's database", () => {

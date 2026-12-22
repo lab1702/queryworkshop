@@ -514,7 +514,7 @@ function typeWord(before: string, after: string, word: Word): string | null {
     }
     const keyword = word.kind === 'wanted' && context.vocabulary.keywords.some(({ name }) => name === word.text.toLowerCase())
     const taken = shown === null ? undefined : tabTakes(shown, typed)
-    if (keyword && taken?.detail === 'table function' && taken.label.toLowerCase() !== word.text.toLowerCase()) {
+    if (keyword && taken?.detail?.endsWith('table function') && taken.label.toLowerCase() !== word.text.toLowerCase()) {
       return `Tab writes the table function ${tab} for the keyword ${word.text} at ${typedSoFar}|`
     }
   }
@@ -654,7 +654,7 @@ describe('where a table is named', () => {
   it.each(['describe |', 'summarize |', 'describe s|', 'summarize r|'])('%s offers no table function', (marked) => {
     const at = marked.indexOf('|')
     const text = marked.slice(0, at)
-    const offered = complete(text, at, context).items.filter(({ detail }) => detail === 'table function')
+    const offered = complete(text, at, context).items.filter(({ detail }) => detail?.endsWith('table function'))
     expect(offered.map(({ label }) => label)).toEqual([])
   })
 

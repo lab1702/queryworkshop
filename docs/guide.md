@@ -89,7 +89,13 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   the aliases the select list gives in `WHERE`, `GROUP BY`, `HAVING`, `QUALIFY` and `ORDER BY` (those
   after `AS`, and a bare one that is no keyword), the columns `CREATE TABLE` defines in its `CHECK`,
   `PRIMARY KEY` and the like, and the types after `::` and `AS` of `CAST`, `date` and `uuid` among
-  them. What fits where the cursor is comes first: `fr` and Tab after `SELECT *` gives `FROM`. Where
+  them, before any other word. In `USING (` of a join it lists columns only, those both tables have
+  first, and after `SET`, `RESET` and `PRAGMA` DuckDB's settings, with what each is for. What fits
+  where the cursor is comes first: `fr` and Tab after `SELECT *` gives `FROM`. A table outside the
+  main schema is found by its own name as well as by its schema: `reg` and Tab after `JOIN` gives
+  `sales.regions`. In a select list whose `FROM` is not written yet, the columns are not known: only
+  what starts with the letters typed is listed there, and nothing by itself once the word is the name
+  of a column of some table, so Tab puts no function in its place. Ctrl+Space still lists them. Where
   a table is named, your tables come before the keywords that can stand there, such as `LATERAL`, so
   `l` and Tab after `FROM` gives `lineitem` if you have it. Tab takes a suggestion; Enter starts a new line,
   unless you have gone to a suggestion with the arrow keys, which it then takes. In a list that
@@ -102,6 +108,16 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   the first expression of the select list, so the list opens there as after `SELECT`. A table or
   view whose schema has the name of a database is suggested with its database, as Copy Name writes
   it
+- Help with a function's arguments: beside its name in the list are its parameters, and once its
+  bracket is open (typed, or written by Tab) a hint shows them with their types, the one you are at
+  marked, what the function does and an example. Up and Down page through the ways to call it, where
+  there are several; those that differ only in types are one. Down after the last closes the hint, as
+  Escape does, and Ctrl+Shift+Space (Cmd+Shift+Space on macOS) shows it again. Your own macros have
+  it too. A function with many options, such as `read_csv`, has them listed below it. The hint is not
+  there inside a string or a comment
+- Rest the mouse on a name to see what it is: a column's type and table, a table's or view's database
+  and schema, what an alias stands for, or how a function is called. Ctrl+K Ctrl+I (Cmd+K Cmd+I on
+  macOS) shows it for the name at the cursor
 - Format SQL (Shift+Alt+F, or Ctrl+K Ctrl+D) with DuckDB's own formatter, the one the DuckDB CLI
   ships with; formats the whole lines the selection is on if there is one, keeps `GO` lines, and
   leaves SQL that does not parse alone. A column block, or selections on lines next to each other,

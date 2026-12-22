@@ -12,6 +12,8 @@ describe('the keys of the editor', () => {
   const COMMANDS: { [action: string]: string } = {
     'Show suggestions': 'editor.action.triggerSuggest',
     'Take the highlighted suggestion': 'acceptSelectedSuggestion',
+    "Show a function's parameters": 'editor.action.triggerParameterHints',
+    'Tell what the name at the cursor is': 'editor.action.showHover',
     'Format SQL': 'editor.action.formatDocument',
     'Toggle comment': 'editor.action.commentLine',
     'Comment lines': 'editor.action.addCommentLine',

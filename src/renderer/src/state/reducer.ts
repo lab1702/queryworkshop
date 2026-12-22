@@ -93,8 +93,10 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
         catalogProblem: null,
         unavailable: notAttached(state.unavailable, event.catalog)
       }
-    case 'vocabulary':
-      return { ...state, vocabulary: { keywords: event.keywords, functions: event.functions, types: event.types } }
+    case 'vocabulary': {
+      const { keywords, functions, types, help, settings, pragmas } = event
+      return { ...state, vocabulary: { keywords, functions, types, help, settings, pragmas } }
+    }
     case 'catalogFailed':
       // The catalog the page has stays, as the last one that could be read.
       return { ...state, catalogProblem: event.text }

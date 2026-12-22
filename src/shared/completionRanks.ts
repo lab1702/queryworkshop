@@ -69,6 +69,9 @@ const TYPE_WORDS = words(
     'date time timestamp interval blob bit uuid json struct map union enum'
 )
 
+/** The statements TRANSACTION can follow. */
+const TRANSACTION_WORDS = words('begin start commit rollback abort')
+
 /** What can be said of a column of CREATE TABLE after its type. */
 const COLUMN_WORDS = words('primary key unique not null default check references collate generated constraint')
 
@@ -130,12 +133,29 @@ const COMMON_FUNCTIONS = words(
     'floor ceil sqrt power random length lower upper trim ltrim rtrim lpad rpad left right substring replace concat ' +
     'concat_ws contains starts_with ends_with split_part string_split regexp_matches regexp_replace regexp_extract ' +
     'format printf now today date_trunc date_part date_diff date_add strftime strptime year month week day hour ' +
-    'unnest len json_extract json_extract_string'
+    'unnest len json_extract json_extract_string current_date ' +
+    'current_time current_timestamp'
 )
+
+/**
+ * What SQL has for the time now, which is written without brackets. DuckDB lists only the first of them, as a function,
+ * though it knows them all.
+ */
+export const NOW: ReadonlyMap<string, string> = new Map([
+  ['current_date', 'the date now'],
+  ['current_time', 'the time now, with its time zone'],
+  ['current_timestamp', 'the date and time now, with its time zone'],
+  ['localtime', 'the time now'],
+  ['localtimestamp', 'the date and time now']
+])
 
 /** Functions that are DuckDB's own business, or there for programs that take it for PostgreSQL. */
 const INTERNAL_FUNCTION =
   /^(__|pg_|collate_|icu_|inet_|has_\w+_privilege$|(col|obj|shobj)_description$|format_pg_type$|map_\w*pg_oid$|create_sort_key$|\w+_byte_comparable$|(array_|list_)?grade_up$|variant_(bytes_to|to_parquet)_variant$|variant_(comparator|normalize)$|remap_struct$|txid_current$|vector_type$|invoke$|in_search_path$|index_key$|is_histogram_other_bin$)/
+
+/** Table functions that change or tell of DuckDB itself, which a query reads least of all. */
+const ADMINISTRATION =
+  /^(duckdb_|pragma_|(register|deregister|create|destroy)_external_|(add|remove)_grammar_|(enable|disable)_(logging|profiling)$|truncate_duckdb_logs$|(force_)?checkpoint$|json_execute_serialized_sql$|read_single_|test_|seq_scan$|arrow_scan|check_peg_|sql_auto_complete$|which_secret$|repeat_row$|icu_calendar_names$|pg_timezone_names$)/
 
 /**
  * What the words before the cursor say can come next: a `statement`, a `query` inside one, a word of a
@@ -173,6 +193,7 @@ export function finishes(word: string): boolean {
 /** Where a keyword goes among the suggestions for a position. */
 export function keywordRank(word: string, { place, previous, first, inCase }: Position): number {
   if (NEXT_WORDS.get(previous)?.has(word) || COMPLETING_WORDS.get(previous)?.has(word)) return RANK.expected
+  if (word === 'transaction' && previous === first && TRANSACTION_WORDS.has(first)) return RANK.expected
   if (place === 'statement' && STATEMENT_WORDS.has(word)) return RANK.expected
   if (place === 'query' && QUERY_WORDS.has(word)) return RANK.expected
   if (place === 'definition' && DEFINITION_WORDS.has(word)) return RANK.expected
@@ -197,4 +218,9 @@ export function keywordRank(word: string, { place, previous, first, inCase }: Po
 export function functionRank(name: string): number {
   if (COMMON_FUNCTIONS.has(name.toLowerCase())) return RANK.common
   return INTERNAL_FUNCTION.test(name) ? RANK.internal : RANK.function
+}
+
+/** Where one of DuckDB's table functions goes among the names of tables, of which `rank` is the last. */
+export function tableFunctionRank(name: string, rank: number): number {
+  return ADMINISTRATION.test(name) ? RANK.internal : rank
 }
