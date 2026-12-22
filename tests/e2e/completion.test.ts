@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp, runToEnd } from './app'
+import { closeAndRemove, launchApp, runToEnd, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -60,7 +60,7 @@ beforeAll(async () => {
     'create table people(id integer, full_name varchar, "birth date" date); create table places(id integer, city varchar);'
   )
   await page.keyboard.press('F5')
-  await status('Query executed successfully.')
+  await succeeded(page)
   await page.locator('.tree-row', { hasText: 'main.people' }).waitFor()
 })
 
@@ -150,7 +150,7 @@ describe('completion', () => {
     await type('create macro add_sales_tax(x) as x * 1.2')
     await page.keyboard.press('Escape')
     await runToEnd(page)
-    await status('Query executed successfully.')
+    await succeeded(page)
     // The editor hears of the macro some time after the run is over, and a list it has none for does not open.
     await expect
       .poll(async () => {

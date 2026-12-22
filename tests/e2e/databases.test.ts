@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, closeForRelaunch, launchApp, runToEnd } from './app'
+import { closeAndRemove, closeForRelaunch, launchApp, runToEnd, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -183,7 +183,7 @@ describe('database files', () => {
     // run before then waits for that.
     await expect.poll(currentDatabase).toBe('shop')
     await runScript('select count(*) as n from items')
-    await status('Query executed successfully.')
+    await succeeded(page)
     expect(await page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['2'])
   })
 
@@ -192,11 +192,11 @@ describe('database files', () => {
     await page.getByLabel('Current database').selectOption('memory')
     await page.keyboard.press('F5')
     await expect.poll(cells).toEqual(['memory'])
-    await status('Query executed successfully.')
+    await succeeded(page)
     await page.getByLabel('Current database').selectOption('shop')
     await page.keyboard.press('F5')
     await expect.poll(cells).toEqual(['shop'])
-    await status('Query executed successfully.')
+    await succeeded(page)
     expect(await windowDatabase()).toBe('shop')
   })
 
@@ -217,7 +217,7 @@ describe('database files', () => {
     for (let step = 0; step < Math.abs(steps); step++) await page.keyboard.press(steps > 0 ? 'ArrowUp' : 'ArrowDown')
     await page.keyboard.press('F5')
     await expect.poll(cells).toEqual(['shop'])
-    await status('Query executed successfully.')
+    await succeeded(page)
   })
 
   it('holds a query back until a switch the engine is slow to make is done, and sends it once', async () => {
@@ -241,7 +241,7 @@ describe('database files', () => {
       expect(await sentRuns()).toEqual([])
       await releaseEngine()
       await expect.poll(cells).toEqual(['memory'])
-      await status('Query executed successfully.')
+      await succeeded(page)
       expect(await windowDatabase()).toBe('memory')
       const runs = await sentRuns()
       expect(runs).toHaveLength(1)
@@ -369,7 +369,7 @@ describe('database files', () => {
       // The switch it waits for, the last one chosen, succeeds: the failure before it does not count.
       await releaseEngine()
       await expect.poll(cells).toEqual(['shop'])
-      await status('Query executed successfully.')
+      await succeeded(page)
       const runs = await sentRuns()
       expect(runs).toHaveLength(1)
       expect(runs[0]).toMatchObject({ database: 'shop', sql: 'select current_database() as db' })
@@ -401,7 +401,7 @@ describe('database files', () => {
     await page.locator('.tree-row', { hasText: 'read-only' }).waitFor()
     expect(await currentDatabase()).toBe('shop')
     await runScript('select count(*) as n from items')
-    await status('Query executed successfully.')
+    await succeeded(page)
     expect(await page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['2'])
   })
 
@@ -419,7 +419,7 @@ describe('database files', () => {
     await status('Opened "shop".')
     await page.locator('.tree-row', { hasText: 'main.items' }).waitFor()
     await runScript('select count(*) as n from items')
-    await status('Query executed successfully.')
+    await succeeded(page)
     await expect.poll(cells).toEqual(['2'])
 
     // Detached, it is not opened again at the next launch, and the window still says which database it is for.
@@ -499,7 +499,7 @@ describe('database files', () => {
     await status('"shop" is now open read-write.')
     await expect.poll(treeText).not.toContain('read-only')
     await runScript('insert into items values (3); delete from items where id = 3;')
-    await status('Query executed successfully.')
+    await succeeded(page)
 
     // Released again, which is how the next test expects to find it.
     await chooseFromMenu('shop', 'Detach (Release File)')
@@ -544,7 +544,7 @@ describe('database files', () => {
     await chooseFromMenu('not available', 'Try Again')
     await status('Opened "shop".')
     await runScript('select count(*) as n from items')
-    await status('Query executed successfully.')
+    await succeeded(page)
   })
 
   it('opens a database that is not available under its own name when its file is opened again', async () => {
@@ -563,7 +563,7 @@ describe('database files', () => {
     expect(await treeText()).not.toContain('shop_2')
     expect(await currentDatabase()).toBe('shop')
     await runScript('select count(*) as n from items')
-    await status('Query executed successfully.')
+    await succeeded(page)
 
     // And it is remembered under that name.
     await closeForRelaunch(app)
@@ -588,7 +588,7 @@ describe('database files', () => {
     // A database that was not forgotten is listed only once the app has tried to open it again and
     // failed. That it does before it runs anything, so by the end of a query the tree is as it stays.
     await runScript('select 1')
-    await status('Query executed successfully.')
+    await succeeded(page)
     expect(await treeText()).not.toContain('shop')
   })
 })
@@ -604,7 +604,7 @@ describe('database files and the query windows they are opened for', () => {
   it('puts the window two files were opened from in the second, and not one gone to meanwhile', async () => {
     const paths = ['slow', 'quick'].map((name) => join(dataDir, `${name}.duckdb`))
     await runScript(paths.map((path, index) => `attach ${quoted(path)} as made${index}; detach made${index};`).join('\n'))
-    await status('Query executed successfully.')
+    await succeeded(page)
     // The first file takes as long to open as the test likes.
     await page.evaluate(() => {
       const kept = globalThis as unknown as { letIn?: () => void }
@@ -636,14 +636,14 @@ describe('database files and the query windows they are opened for', () => {
     const shops = ['here', 'there'].map((name) => join(dataDir, `${name}.duckdb`))
     const made = shops.map((path, index) => `attach ${quoted(path)} as made${index}; create table made${index}.t as select 1 as n; detach made${index};`)
     await runScript([...made, `attach ${quoted(shops[0])} as stock;`].join('\n'))
-    await status('Query executed successfully.')
+    await succeeded(page)
     await chooseFromMenu('stock', 'New Query')
     await expect.poll(currentDatabase).toBe('stock')
     // By a script in the window before it, so that the one that has the name after it is another one.
     await page.keyboard.press('Control+Shift+Tab')
     await expect.poll(currentDatabase).toBe('memory')
     await runScript(`detach stock; attach ${quoted(shops[1])} as stock;`)
-    await status('Query executed successfully.')
+    await succeeded(page)
     // The page hears which file has the name now after the run has ended, and that is the one the next launch opens.
     await page.locator('.tree-row[title$="there.duckdb"]').waitFor()
     await page.keyboard.press('Control+Tab')
@@ -661,7 +661,7 @@ describe('database files and the query windows they are opened for', () => {
     await page.locator('.tree-label', { hasText: /^stock$/ }).waitFor()
     await chooseFromMenu('stock', 'New Query')
     await runScript('select n from t')
-    await status('Query executed successfully.')
+    await succeeded(page)
     expect(await cells()).toEqual(['1'])
 
     // Reopened, it is the same database still, also for a window that has not run since.
@@ -669,7 +669,7 @@ describe('database files and the query windows they are opened for', () => {
     await chooseFromMenu('stock', 'Reopen Read-Only')
     await status('"stock" is now open read-only.')
     await runScript('select n from t')
-    await status('Query executed successfully.')
+    await succeeded(page)
     expect(await cells()).toEqual(['1'])
   })
 })

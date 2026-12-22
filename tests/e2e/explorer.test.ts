@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, closeForRelaunch, launchApp, runToEnd } from './app'
+import { closeAndRemove, closeForRelaunch, launchApp, runToEnd, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -33,7 +33,7 @@ async function writeScript(sql: string): Promise<void> {
 async function run(sql: string): Promise<void> {
   await writeScript(sql)
   await runToEnd(page)
-  await status('Query executed successfully.')
+  await succeeded(page)
 }
 
 async function launch(): Promise<void> {
@@ -228,7 +228,7 @@ describe('F5', () => {
     await page.locator('.monaco-editor').first().click()
     // Had one of them run it, the table would be there and this would fail.
     await runToEnd(page)
-    await status('Query executed successfully.')
+    await succeeded(page)
     await row('main.run_once').waitFor()
     await run('drop table run_once')
     await row('main.run_once').waitFor({ state: 'detached' })

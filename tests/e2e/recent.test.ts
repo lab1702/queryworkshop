@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, closeForRelaunch, launchApp } from './app'
+import { closeAndRemove, closeForRelaunch, launchApp, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -139,7 +139,7 @@ describe('Open Recent', () => {
     const scratch = await activeTitle()
     await page.keyboard.insertText('select 7 as n')
     await page.keyboard.press('F5')
-    await status('Query executed successfully.')
+    await succeeded(page)
     await page.locator('.grid-row[data-row="0"] .grid-cell[data-column="0"]').dblclick()
     await page.locator('dialog.value-viewer').waitFor()
 
@@ -178,7 +178,7 @@ describe('Open Recent', () => {
     await page.keyboard.press('ControlOrMeta+A')
     await page.keyboard.insertText('use memory; detach made;')
     await page.keyboard.press('F5')
-    await status('Query executed successfully.')
+    await succeeded(page)
     await page.locator('.explorer-tree .tree-label', { hasText: /^made$/ }).waitFor({ state: 'detached' })
     await clickRecent(file('made.duckdb'))
     await status('Opened "made".')

@@ -88,6 +88,27 @@ export async function runToEnd(page: Page, start: () => Promise<unknown> = () =>
 }
 
 /**
+ * Waits until the status bar says that the script just run was executed. Where it does not, the error says what the
+ * window shows instead, which is why it was not and is gone once the app is closed.
+ */
+export async function succeeded(page: Page): Promise<void> {
+  try {
+    await page.locator('.status-bar', { hasText: 'Query executed successfully.' }).waitFor()
+  } catch (error) {
+    const shown = await page.evaluate(() => ({
+      ...Object.fromEntries(
+        ['.status-bar', '.messages-body', '.doc-tab.is-active', '.monaco-editor .view-lines'].map((part) => [
+          part,
+          document.querySelector(part)?.textContent?.slice(0, 1000)
+        ])
+      ),
+      keyboard: document.activeElement?.outerHTML.slice(0, 200)
+    }))
+    throw new Error(`The script did not succeed. The window shows: ${JSON.stringify(shown, null, 1)}`, { cause: error })
+  }
+}
+
+/**
  * Waits until the page has acted on the answer to a question that has been counted as asked, before it is checked that
  * nothing came of it. What the page asks is answered in turn: the first question here is answered after that one, and
  * the second after what the page has sent since, such as a save that should not be.

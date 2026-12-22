@@ -11,7 +11,7 @@ import { DuckDBInstance } from '@duckdb/node-api'
 import electronPath from 'electron'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp } from './app'
+import { closeAndRemove, launchApp, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -88,7 +88,7 @@ describe('files the app is started with', () => {
     expect(await page.locator('.explorer-tree').innerText()).not.toContain('broken')
     // And the window of the script is in a database that works.
     await page.keyboard.press('F5')
-    await status('Query executed successfully.')
+    await succeeded(page)
     expect(await page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['2'])
   })
 
@@ -141,7 +141,7 @@ describe('query windows running side by side', () => {
       }
       await newQuery('select 42 as answer')
       // Each long query holds a thread of the engine's, which had only four: this one never began.
-      await status('Query executed successfully.')
+      await succeeded(page)
       expect(await page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['42'])
     } finally {
       // The app would ask before it closes with these still running.

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp, runToEnd } from './app'
+import { closeAndRemove, launchApp, runToEnd, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 const THEMES = ['light', 'dark'] as const
@@ -98,7 +98,7 @@ async function type(sql: string): Promise<void> {
 async function run(sql: string): Promise<void> {
   await type(sql)
   await runToEnd(page)
-  await status('Query executed successfully.')
+  await succeeded(page)
 }
 const cell = (row: number, column: number): Locator => page.locator('.grid-row').nth(row).locator('.grid-cell').nth(column)
 

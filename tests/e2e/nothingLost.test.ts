@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp, runToEnd } from './app'
+import { closeAndRemove, launchApp, runToEnd, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -29,13 +29,7 @@ async function type(sql: string): Promise<void> {
 async function run(sql: string): Promise<void> {
   await type(sql)
   await runToEnd(page)
-  try {
-    await status('Query executed successfully.')
-  } catch (error) {
-    // What the window says instead is why, and is gone once the app is closed.
-    const said = await page.evaluate(() => ['.status-bar', '.messages-body'].map((part) => document.querySelector(part)?.textContent))
-    throw new Error(`"${sql}" did not succeed. The status bar and Messages say: ${JSON.stringify(said)}`, { cause: error })
-  }
+  await succeeded(page)
 }
 
 /** Picks an item of the File menu, as the user's click does. */
@@ -88,7 +82,7 @@ describe('Reopen Closed Query', () => {
     await expect.poll(editorText).toBe('select 1 as precious')
     // It is a query window like any other: it runs, and its text is kept for the next launch.
     await page.keyboard.press('F5')
-    await status('Query executed successfully.')
+    await succeeded(page)
     await expect.poll(() => page.evaluate(() => Object.values({ ...localStorage }).includes('select 1 as precious'))).toBe(true)
   })
 
@@ -116,7 +110,7 @@ describe('Reopen Closed Query', () => {
     await run(`attach '${path.replaceAll('\\', '/')}' as other`)
     await page.locator('.doc-tab', { hasText: 'report.sql' }).click()
     await database().selectOption('other')
-    await status('Query executed successfully.').catch(() => undefined)
+    await succeeded(page).catch(() => undefined)
     await expect.poll(() => database().inputValue()).toBe('other')
     await type('select 2 as two')
     await page.keyboard.press('ControlOrMeta+S')

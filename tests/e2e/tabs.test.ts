@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, closeForRelaunch, launchApp } from './app'
+import { closeAndRemove, closeForRelaunch, launchApp, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 const isMac = process.platform === 'darwin'
@@ -86,7 +86,7 @@ describe('an empty query window', () => {
     await expect.poll(names).toEqual(['SQLQuery1.sql', 'orders.txt'])
     // The rows end at the limit, which the first line says.
     await page.locator('.status-bar .status-item', { hasText: /^1,000 rows$/ }).waitFor()
-    await status('Query executed successfully.')
+    await succeeded(page)
     await expect.poll(editorText).toContain('-- orders.txt: its first 1,000 rows at most.')
     // Quoted where the engine has not said yet which words SQL keeps for itself, as just after the launch.
     expect(await editorText()).toMatch(/^-- CREATE TABLE "?orders"? AS SELECT \* FROM system\.main\.read_csv\(/m)

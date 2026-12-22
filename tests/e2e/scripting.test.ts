@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, expectMenuUnder, launchApp, MENU_KEYS, runToEnd } from './app'
+import { closeAndRemove, expectMenuUnder, launchApp, MENU_KEYS, runToEnd, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -48,7 +48,7 @@ beforeAll(async () => {
       'create macro add_tax(x, rate := 0.2) as x * (1 + rate); create macro first_n(n) as table select * from people limit n;'
   )
   await page.keyboard.press('F5')
-  await status('Query executed successfully.')
+  await succeeded(page)
   await page.locator('.tree-row', { hasText: 'main.people' }).waitFor()
 })
 

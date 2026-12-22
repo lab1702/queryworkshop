@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { answersIn, closeAndRemove, closeForRelaunch, END_OF_SCRIPT, launchApp } from './app'
+import { answersIn, closeAndRemove, closeForRelaunch, END_OF_SCRIPT, launchApp, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -87,7 +87,7 @@ describe('script files', () => {
     await expect.poll(editorText).toContain('select 1 as one;')
     expect(await tabTitles()).toEqual(['SQLQuery1.sql', 'report.sql'])
     await page.keyboard.press('F5')
-    await status('Query executed successfully.')
+    await succeeded(page)
     expect(await page.locator('.grid-hcell').allInnerTexts()).toEqual(['one'])
   })
 
@@ -478,7 +478,7 @@ describe('the engine stopping', () => {
     const title = await activeTitle()
     await type('begin; create table lost(a integer);')
     await page.keyboard.press('F5')
-    await status('Query executed successfully.')
+    await succeeded(page)
     await page.keyboard.press('ControlOrMeta+N')
     await expect.poll(activeTitle).not.toBe(title)
     await app.evaluate(({ app }) => {
@@ -492,6 +492,6 @@ describe('the engine stopping', () => {
     await page.keyboard.press('ControlOrMeta+N')
     await type('select 1 as again')
     await page.keyboard.press('F5')
-    await status('Query executed successfully.')
+    await succeeded(page)
   })
 })

@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { EDIT_EVENT } from '../../src/renderer/src/keys'
-import { START_OF_SCRIPT, closeAndRemove, launchApp, runToEnd } from './app'
+import { closeAndRemove, launchApp, runToEnd, START_OF_SCRIPT, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -382,7 +382,7 @@ describe('many query tabs', () => {
     await type('select sum(hash(range)) from range(300000000)')
     await page.keyboard.press('F5')
     await strip.evaluate((element) => void (element.scrollLeft = 0))
-    await status('Query executed successfully.')
+    await succeeded(page)
     expect(await strip.evaluate((element) => element.scrollLeft)).toBe(0)
   })
 

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp, runToEnd } from './app'
+import { closeAndRemove, launchApp, runToEnd, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -28,7 +28,7 @@ async function run(sql: string): Promise<void> {
   await page.keyboard.press('Delete')
   await page.keyboard.insertText(sql)
   await runToEnd(page)
-  await status('Query executed successfully.')
+  await succeeded(page)
 }
 
 beforeAll(async () => {

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { CDPSession, ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, END_OF_SCRIPT, launchApp, runToEnd } from './app'
+import { closeAndRemove, END_OF_SCRIPT, launchApp, runToEnd, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -79,7 +79,7 @@ describe('dropping files', () => {
   it('opens a CSV file dropped on the editor in a new query window and shows its rows', async () => {
     const before = await tabCount()
     await dropFiles([file('people.csv')])
-    await status('Query executed successfully.')
+    await succeeded(page)
     await page.locator('.drop-overlay').waitFor({ state: 'detached' })
     expect(await tabCount()).toBe(before + 1)
     // The run is sent with the new window, so its result can come before the editor has drawn its text.
@@ -185,7 +185,7 @@ describe('dropping files', () => {
     await dropFiles([file('other.sql'), file('people.csv')])
     await expect.poll(tabCount).toBe(before + 2)
     // The preview is the window in front, and has run.
-    await status('Query executed successfully.')
+    await succeeded(page)
     await expect.poll(editorText).toContain('read_csv(')
     expect(await editorText()).not.toContain('select 3 as three;')
     await expect(page.locator('.status-bar').innerText()).resolves.toContain('3 rows')

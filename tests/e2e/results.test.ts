@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, expectMenuUnder, launchApp, MENU_KEYS, runToEnd } from './app'
+import { closeAndRemove, expectMenuUnder, launchApp, MENU_KEYS, runToEnd, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 const eol = process.platform === 'win32' ? '\r\n' : '\n'
@@ -24,7 +24,7 @@ async function run(sql: string): Promise<void> {
   await page.keyboard.press('Delete')
   await page.keyboard.insertText(sql)
   await runToEnd(page)
-  await status('Query executed successfully.')
+  await succeeded(page)
 }
 
 /** What the app last put on the clipboard. The real clipboard is left alone. */
@@ -257,7 +257,7 @@ describe('copying from the grid', () => {
     const atClick = await page.evaluate(() => (globalThis as { atClick?: { status: string; rows: number } }).atClick!)
     expect(atClick.status).toBe('Executing query…')
     expect(atClick.rows).toBeLessThan(150001)
-    await status('Query executed successfully.')
+    await succeeded(page)
     await page.keyboard.press('ControlOrMeta+C')
     await expect.poll(async () => (await copied())?.split(eol).length).toBe(150000)
     await app.evaluate(() => delete (globalThis as { copiedText?: string }).copiedText)

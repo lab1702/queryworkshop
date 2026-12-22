@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import type { CDPSession, ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { EditorHandle } from '../../src/renderer/src/components/Editor'
-import { END_OF_SCRIPT, START_OF_SCRIPT, closeAndRemove, launchApp, runToEnd } from './app'
+import { closeAndRemove, END_OF_SCRIPT, launchApp, runToEnd, START_OF_SCRIPT, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -113,7 +113,7 @@ beforeAll(async () => {
   await status('DuckDB v')
   await put('create table orders(id integer, total integer); create table orgs(id integer, name varchar)')
   await page.keyboard.press('F5')
-  await status('Query executed successfully.')
+  await succeeded(page)
   await page.locator('.tree-row', { hasText: 'main.orgs' }).waitFor()
 })
 
@@ -266,7 +266,7 @@ describe('Down and Enter in a list that opened by itself', () => {
   it('start a new line after a name typed out whole', async () => {
     await put('create table orders_old(id integer)')
     await runToEnd(page)
-    await status('Query executed successfully.')
+    await succeeded(page)
     // The editor hears of the table with Object Explorer, after the run is over.
     await page.locator('.tree-row', { hasText: 'main.orders_old' }).waitFor()
     await type('select * from orders')
@@ -338,7 +338,7 @@ describe('Execute in the editor', () => {
     await pageWaits(300)
     await runToEnd(page, () => items.first().click())
     await page.locator('.grid-cell', { hasText: 'from the menu' }).waitFor()
-    await status('Query executed successfully.')
+    await succeeded(page)
     // And from the keyboard, which the menu starts with no item for.
     await put("select 'from the keys' as said")
     await page.keyboard.press('Shift+F10')
