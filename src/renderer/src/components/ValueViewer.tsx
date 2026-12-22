@@ -119,9 +119,11 @@ export function readJsonMember(value: CellValue, shape: NumberShape | undefined)
 
 /**
  * One value in the tree: a line, and under it the values inside, when it is
- * open. `shape` is what its column's `numbers` says of it.
+ * open. `shape` is what its column's `numbers` says of it. `json` says that it
+ * is inside JSON, whose arrays count from 0 in SQL as well (`j->0`), where the
+ * items of a list are counted from 1 (`l[1]`).
  */
-function Node({ label, value: given, shape: givenShape, depth }: { label: string; value: CellValue; shape: NumberShape | undefined; depth: number }) {
+function Node({ label, value: given, shape: givenShape, json, depth }: { label: string; value: CellValue; shape: NumberShape | undefined; json: boolean; depth: number }) {
   const [open, setOpen] = useState(depth < 2)
   const [shown, setShown] = useState(PAGE)
   const { value, shape } = useMemo(() => readJsonMember(given, givenShape), [given, givenShape])
@@ -139,6 +141,10 @@ function Node({ label, value: given, shape: givenShape, depth }: { label: string
       : Object.entries(value).slice(0, shown)
     : []
   const total = Array.isArray(value) ? value.length : Object.keys(value).length
+  // A nested value that is not the one given was read from the text of a JSON member.
+  const inJson = json || value !== given
+  /** What a member is called: its name, or the number that SQL has for it. */
+  const labelOf = (key: string): string => (Array.isArray(value) && !inJson ? String(Number(key) + 1) : key)
   return (
     <>
       <div className="value-node" style={{ paddingLeft: depth * 16 }}>
@@ -153,7 +159,7 @@ function Node({ label, value: given, shape: givenShape, depth }: { label: string
         </span>
       </div>
       {entries.map(([key, child]) => (
-        <Node key={key} label={key} value={child} shape={memberShape(value, shape, key)} depth={depth + 1} />
+        <Node key={key} label={labelOf(key)} value={child} shape={memberShape(value, shape, key)} json={inJson} depth={depth + 1} />
       ))}
       {open && total > shown && (
         <div className="value-node" style={{ paddingLeft: (depth + 1) * 16 + 18 }}>
@@ -281,7 +287,7 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
       <div className="value-viewer-body" ref={bodyRef} tabIndex={0}>
         {isNested(tree) ? (
           <div className="value-tree">
-            <Node label={column.name} value={tree} shape={shape} depth={0} />
+            <Node label={column.name} value={tree} shape={shape} json={!isNested(value)} depth={0} />
           </div>
         ) : value === null ? (
           <div className="value-text value-null">NULL</div>

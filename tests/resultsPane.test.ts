@@ -149,6 +149,31 @@ describe('focus when a run takes the grid away', () => {
   })
 })
 
+describe('a results pane without a result', () => {
+  const said = (changes: Partial<QueryTab>): string => {
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined, removeItem: () => undefined })
+    vi.stubGlobal('crypto', { randomUUID: () => 'first' })
+    const tab = { ...initialState().tabs[0], ...changes }
+    const markup = renderToStaticMarkup(createElement(ResultsPane, { tab, onPane: () => undefined, onSave: () => undefined }))
+    vi.unstubAllGlobals()
+    return /<div class="results-empty">([^<]*)</.exec(markup)![1]
+  }
+
+  it('says that the query was executed, and how it ended, once it was', () => {
+    expect(said({ status: 'running' })).toBe('Executing query…')
+    expect(said({ status: 'ok' })).toBe('The query was executed and gave no result to show. See Messages.')
+    expect(said({ status: 'error' })).toBe('The query completed with errors. See Messages.')
+    expect(said({ status: 'cancelled' })).toBe('The query was cancelled. See Messages.')
+  })
+
+  it('does not say so of a query that only had its plan estimated', () => {
+    expect(said({ status: 'running', planOnly: true })).toBe('Estimating plan…')
+    for (const status of ['ok', 'error', 'cancelled'] as const) {
+      expect(said({ status, planOnly: true })).toBe('Press F5 to execute the query.')
+    }
+  })
+})
+
 describe('what the scroll position of a results pane is kept by', () => {
   afterEach(() => gridViews.clear())
 

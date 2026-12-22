@@ -101,8 +101,10 @@ beforeAll(async () => {
 afterAll(() => closeAndRemove(app, userData, outDir))
 
 describe('copying from the grid', () => {
+  const people = "select * from (values (1, 'ann', null), (2, 'bob', 'x'), (3, 'cy', 'y')) t(id, name, note) order by id"
+
   beforeAll(async () => {
-    await run("select * from (values (1, 'ann', null), (2, 'bob', 'x'), (3, 'cy', 'y')) t(id, name, note) order by id")
+    await run(people)
   })
 
   it('copies the clicked cell with Ctrl+C', async () => {
@@ -131,6 +133,95 @@ describe('copying from the grid', () => {
     await page.mouse.up()
     await page.keyboard.press('ControlOrMeta+C')
     await expectCopied(`bob\tx${eol}cy\ty`)
+  })
+
+  it('selects columns by dragging along their headers, and adds them with Ctrl', async () => {
+    const header = (column: number): Locator => page.locator(`.grid-hcell[data-column="${column}"]`)
+    const drag = async (from: number, to: number): Promise<void> => {
+      await header(from).hover()
+      await page.mouse.down()
+      await header(to).hover()
+      await page.mouse.up()
+    }
+    await drag(0, 1)
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied(`1\tann${eol}2\tbob${eol}3\tcy`)
+    // Backwards as well.
+    await drag(2, 1)
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied(`ann\tNULL${eol}bob\tx${eol}cy\ty`)
+    // With Shift it goes on from where the selection starts.
+    await header(0).click()
+    await page.keyboard.down('Shift')
+    await drag(1, 2)
+    await page.keyboard.up('Shift')
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied(`1\tann\tNULL${eol}2\tbob\tx${eol}3\tcy\ty`)
+
+    // With Ctrl held the columns dragged over are added to those there are.
+    await run('select 1 as a, 2 as b, 3 as c, 4 as d')
+    await header(0).click()
+    await page.keyboard.down('ControlOrMeta')
+    await drag(2, 3)
+    await page.keyboard.up('ControlOrMeta')
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied('1\t3\t4')
+    await run(people)
+  })
+
+  it('scrolls sideways when a drag along the headers is held past the edge, and not down', async () => {
+    await run(`select ${Array.from({ length: 60 }, (_, at) => `x + ${at} as col_${at}`).join(', ')} from range(500) t(x)`)
+    const grid = page.locator('.grid')
+    const box = (await grid.boundingBox())!
+    const place = (): Promise<number[]> => grid.evaluate((element) => [element.scrollLeft, element.scrollTop])
+    await page.locator('.grid-hcell[data-column="1"]').hover()
+    await page.mouse.down()
+    // Off to the right and below the grid, where a drag over the cells would scroll down too.
+    await page.mouse.move(box.x + box.width + 6, box.y + box.height + 6, { steps: 4 })
+    await expect.poll(async () => (await place())[0], { timeout: 20_000 }).toBeGreaterThan(300)
+    await page.locator('.grid-hcell.is-selected[data-column="12"]').waitFor()
+    await page.mouse.up()
+    expect((await place())[1]).toBe(0)
+    // However far it went, the first columns are drawn again once it is back.
+    await grid.evaluate((element) => (element.scrollLeft = 0))
+    await page.locator('.grid-hcell[data-column="1"].is-selected').waitFor()
+    expect(await page.locator('.grid-hcell[data-column="0"].is-selected').count()).toBe(0)
+    await run(people)
+  })
+
+  it('still sizes a column by the edge of its header, and selects nothing by that', async () => {
+    await cell(1, 1).click()
+    const first = page.locator('.grid-hcell[data-column="0"]')
+    const width = (): Promise<number> => first.evaluate((element) => element.getBoundingClientRect().width)
+    const before = await width()
+    const edge = (await first.locator('.grid-resizer').boundingBox())!
+    const [x, y] = [edge.x + edge.width / 2, edge.y + edge.height / 2]
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + 60, y, { steps: 4 })
+    await page.mouse.up()
+    await expect.poll(width).toBeCloseTo(before + 60, 0)
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied('bob')
+    await run(people)
+  })
+
+  it('runs the item of the menu that is pointed at on Enter, which is the only one marked', async () => {
+    await cell(1, 1).click({ button: 'right' })
+    const view = page.getByRole('menuitem', { name: 'View Value', exact: true })
+    await view.hover()
+    const marked = (): Promise<string[]> =>
+      page.getByRole('menuitem').evaluateAll((items) =>
+        items.filter((item) => getComputedStyle(item).backgroundColor !== 'rgba(0, 0, 0, 0)').map((item) => item.firstChild!.textContent!)
+      )
+    await expect.poll(marked).toEqual(['View Value'])
+    await page.keyboard.press('ArrowUp')
+    await expect.poll(marked).toEqual(['Find in Results…'])
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Enter')
+    await page.locator('dialog.value-viewer').waitFor()
+    await page.keyboard.press('Escape')
+    await page.locator('dialog.value-viewer').waitFor({ state: 'detached' })
   })
 
   it('scrolls when a drag is held past the edge, and keeps selecting', async () => {
@@ -177,7 +268,7 @@ describe('copying from the grid', () => {
     await cell(5, 2).hover()
     await drawn()
     expect(await focusRow()).toBe('0')
-    await run("select * from (values (1, 'ann', null), (2, 'bob', 'x'), (3, 'cy', 'y')) t(id, name, note) order by id")
+    await run(people)
   })
 
   it('selects a column from its header, a row from its number, and everything from the corner', async () => {
@@ -290,7 +381,7 @@ describe('copying from the grid', () => {
     await app.evaluate(() => delete (globalThis as { copiedText?: string }).copiedText)
     await run(
       'reset streaming_buffer_size; ' +
-        "select * from (values (1, 'ann', null), (2, 'bob', 'x'), (3, 'cy', 'y')) t(id, name, note) order by id"
+        people
     )
   })
 
@@ -328,6 +419,7 @@ describe('copying from the grid', () => {
       'Copy',
       'Copy with Headers',
       'Select All',
+      'Find in Results…',
       'View Value',
       'Save Results As…'
     ])
@@ -490,7 +582,7 @@ describe('the value viewer', () => {
     await cell(0, 0).dblclick()
     await dialog().waitFor()
     // The first two levels start open.
-    const all = ['person', 'name', 'tags', '0', '1', '2', 'home', 'city']
+    const all = ['person', 'name', 'tags', '1', '2', '3', 'home', 'city']
     expect(await dialog().locator('.value-key').allInnerTexts()).toEqual(all)
     await expect(dialog().innerText()).resolves.toContain('Oslo')
     await dialog().getByRole('button', { name: 'Collapse tags' }).click()

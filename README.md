@@ -76,7 +76,7 @@ The [guide](docs/guide.md) has all of it in detail.
 | Next query | `Ctrl+Tab` | `Ctrl+Tab` |
 | Show or hide the results pane | `Ctrl+R` | `Cmd+R` |
 | Copy with headers | `Ctrl+Shift+C` | `Cmd+Shift+C` |
-| Find in the results, when the keyboard is in a grid | `Ctrl+F` | `Cmd+F` |
+| Find in the results, when the keyboard is in a grid or on the Results tab | `Ctrl+F` | `Cmd+F` |
 | Next pane | `F6` | `F6` |
 | Let Tab leave the editor, or indent again | `Ctrl+Shift+M` | `Ctrl+Shift+M` |
 | Filter Object Explorer, when the keyboard is in it | `Ctrl+F` | `Cmd+F` |
@@ -103,7 +103,8 @@ databases, and has `~` for your home folder.
 - Query Workshop does not update itself or say when there is a new version. Help > Downloads and
   Release Notes opens the page to look on
 - There are no installers for Intel Macs, or for Windows and Linux on ARM
-- The grid holds at most 200,000 rows of a result; Save Results As Parquet saves all of them
+- The grid holds at most 200,000 rows of a result. Save Results As Parquet saves all of them, and
+  `COPY (your query) TO 'folder/file.csv'` writes all of them as CSV
 - Object Explorer does not list temporary tables, views and macros
 - Format SQL upper-cases unquoted names that are also keywords, such as `first` or `key`
 

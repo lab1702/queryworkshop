@@ -56,6 +56,29 @@ describe('a press inside the right-click menu', () => {
   })
 })
 
+describe('pointing at an item of the right-click menu', () => {
+  for (const [place, start] of [['Object Explorer', inTree], ['the grid', inGrid]] as const) {
+    it(`puts the keyboard on it in ${place}, for Enter and for the arrows to go on from`, async () => {
+      const { app } = await start()
+      await app.press('ContextMenu')
+      const items = [...app.host.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      expect(document.activeElement).toBe(items[0])
+      // What the browser says also when a menu opens under a pointer that is still, or scrolls under it.
+      items[2].dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
+      expect(document.activeElement).toBe(items[0])
+      const focus = vi.spyOn(items[1], 'focus')
+      for (let move = 0; move < 2; move++) items[1].dispatchEvent(new PointerEvent('pointermove', { bubbles: true }))
+      expect(document.activeElement).toBe(items[1])
+      expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true })
+      // A separator is nothing to run: the item stays marked.
+      app.one('[role="menu"] [role="separator"]').dispatchEvent(new PointerEvent('pointermove', { bubbles: true }))
+      expect(document.activeElement).toBe(items[1])
+      await app.press('ArrowDown')
+      expect(document.activeElement).toBe(items[2])
+    })
+  }
+})
+
 describe('closing the right-click menu', () => {
   it('gives the keyboard back without scrolling what had it, on a choice, Escape and Tab', async () => {
     const { app, holder } = await inGrid()

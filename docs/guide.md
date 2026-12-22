@@ -273,19 +273,20 @@ differences met first:
 - Results grid that only renders the rows in view, and of a very wide result only the columns near
   it; nested values shown as JSON, with the numbers in them as numbers
 - Select cells as in a spreadsheet: click, drag, Shift+click, the arrow keys, a column header, a row
-  number, or the corner for everything. Ctrl+C copies, Ctrl+Shift+C copies with the column names;
-  both are on the right-click menu too. Right-clicking a column header selects that column, unless
-  it is in the selection already. With nothing selected nothing is copied, and the status bar says
-  so. A NUL character is copied as `␀`, since on Windows a paste would stop at it. Edit > Select All
-  selects all of what has the keyboard: the cells of a grid, the script in the editor, the messages,
-  the value in the value viewer
-- Ctrl+click (Cmd+click on macOS) on a row number or a column header adds that whole row or column to
-  the selection, or takes it away; the last one stays selected. Rows are copied one after the other
-  and columns side by side, in the order of the grid. Shift+click then goes on from the one clicked
-  last and keeps the others. Everything, whole columns, and everything but the rows you took away
-  include the rows that are still to arrive. A selection is of rows or of columns: Ctrl+click on a
-  column header with rows selected starts a new one. Cells are selected as one block, so Ctrl+click
-  on a cell selects only that cell
+  number, or the corner for everything. Drag along the headers or the row numbers for several
+  columns or rows. Ctrl+C copies, Ctrl+Shift+C copies with the column names; both are on the
+  right-click menu too. Right-clicking a column header selects that column, unless it is in the
+  selection already. With nothing selected nothing is copied, and the status bar says so. A NUL
+  character is copied as `␀`, since on Windows a paste would stop at it. Edit > Select All selects
+  all of what has the keyboard: the cells of a grid, the script in the editor, the messages, the
+  value in the value viewer
+- Ctrl+click (Cmd+click on macOS) on a row number or a column header adds that whole row or column
+  to the selection, or takes it away; the last one stays selected. Rows are copied one after the
+  other and columns side by side, in the order of the grid. Shift+click, or dragging on, then goes
+  on from the one clicked last and keeps the others. Everything, whole columns, and everything but
+  the rows you took away include the rows that are still to arrive. A selection is of rows or of
+  columns: Ctrl+click on a column header with rows selected starts a new one. Cells are selected as
+  one block, so Ctrl+click on a cell selects only that cell
 - A column starts as wide as its name and first values need, and grows, up to 456 pixels (about 60
   characters), when longer values arrive or are scrolled into view. The name of a column of numbers
   is on the right, over the numbers. Rest the pointer on a value that is cut short to see it. Drag
@@ -295,16 +296,21 @@ differences met first:
   its width, also when you run the query again and it gives the same columns in the same place. One
   that was fitted keeps its width too, but grows, up to the same 800 pixels, when longer values
   arrive or are scrolled into view
-- Ctrl+F in a grid opens Find in Results beside the pane's tabs. It searches the column names and
-  the cells for what you type, as the grid shows them and whatever the case, and takes the active
-  cell to the match: Enter or F3 goes to the next one, with Shift to the one before, and Escape
-  closes it. The count beside it is of the whole grid, with which match you are at until you go to
-  another cell; for a result that was cut off it says so by naming how many rows were searched. Of a
-  very long value only the first 1,000 characters are searched, which is what the grid has of it
+- Ctrl+F in a grid, or Find in Results on its right-click menu, opens Find in Results beside the
+  pane's tabs. With the keyboard on the Results tab Ctrl+F does so too, for the grid you used last.
+  It searches the column names and the cells for what you type, as the grid shows them and whatever
+  the case, and takes the active cell to the match: Enter or F3 goes to the next one, with Shift to
+  the one before, and Escape closes it. After that F3 and Shift+F3 in the grid still go to the next
+  match and the one before, and open it again; on macOS so do Cmd+G and Cmd+Shift+G. The count
+  beside it is of the whole grid, with which match you are at until you go to another cell; for a
+  result that was cut off it says so by naming how many rows were searched. Of a very long value
+  only the first 1,000 characters are searched, which is what the grid has of it
 - Double-click a cell (or press Enter) to see its whole value: lists, structs, maps and JSON as a
-  tree you can open and close, with the text in them in quotes, long text in full. Beside the type is
-  how long a text is, in characters as `length()` counts them, and how many bytes a BLOB has; a text
-  with nothing in it shows as `(empty text)`. Ctrl+A there selects the value and nothing else
+  tree you can open and close, with the text in them in quotes, long text in full. The items of a
+  list are numbered as SQL counts them, from 1, so the one marked 2 is `l[2]`; those of a JSON array
+  count from 0, as in `j->0`. Beside the type is how long a text is, in characters as `length()`
+  counts them, and how many bytes a BLOB has; a text with nothing in it shows as `(empty text)`.
+  Ctrl+A there selects the value and nothing else
 - When a script gives several results, the status bar has the row count of the one whose grid you used
   last beside that of all of them: `Result 2: 7 rows, 260 in all`. Where it is narrow it shows only
   the count of all, and its tooltip has both
@@ -316,6 +322,13 @@ differences met first:
   off is saved cut off, and the status bar says so until your next action (its tooltip has the whole
   text where the bar has no room for it); the same goes for the rows of a query that was cancelled
   while they were arriving.
+- To save all the rows of such a result, use Save Results As with a name that ends in `.parquet`.
+  For a CSV file of all of them, run `COPY (your query) TO 'folder/file.csv'`, with the query
+  without its semicolon. Give the whole path: a relative one starts from your home folder, and a
+  file that is there already is written over without a question. Such a file does not start with the
+  mark that tells Excel it is UTF-8, so Excel may show accented and other letters wrong when you
+  double-click it: open it there with Data > From Text/CSV and choose UTF-8. An Excel sheet holds
+  1,048,576 rows at most
 
 ## Saving results
 
@@ -501,15 +514,15 @@ differences met first:
   with the keyboard press Ctrl+Shift+M: Tab and Shift+Tab then move to the rest of the window, and
   the status bar says so, until Ctrl+Shift+M is pressed again. Ctrl+Shift+M, and the keys of Find,
   Replace, Go to Line and Toggle Line Comment, work from wherever the keyboard is, and take it to
-  the editor; but Ctrl+F in Object Explorer goes to its filter, and in a grid to Find in Results,
-  and F5 in Object Explorer refreshes it. On the query tabs themselves the arrow keys, Home and End
-  move to another tab, Alt+Left and Alt+Right move the tab itself, F2 renames a query without a
-  file, and Delete closes the one that has the keyboard. The splitters beside Object Explorer and
-  above the results take the keyboard too: the arrow keys move them, and Home and End make the pane
-  as small or as large as it goes. With the mouse, take hold of one on its line or a few pixels
-  beside it. The sizes you give the two panes are kept for the next launch;
-  until you size the results, they take a little less than half of the height, whatever the size of
-  the window. In a grid, Alt+Right and Alt+Left widen and narrow the column of the active cell, and
+  the editor; but Ctrl+F in Object Explorer goes to its filter, and in a grid or on the Results tab
+  to Find in Results, and F5 in Object Explorer refreshes it. On the query tabs themselves the arrow
+  keys, Home and End move to another tab, Alt+Left and Alt+Right move the tab itself, F2 renames a
+  query without a file, and Delete closes the one that has the keyboard. The splitters beside Object
+  Explorer and above the results take the keyboard too: the arrow keys move them, and Home and End
+  make the pane as small or as large as it goes. With the mouse, take hold of one on its line or a
+  few pixels beside it. The sizes you give the two panes are kept for the next launch; until you
+  size the results, they take a little less than half of the height, whatever the size of the
+  window. In a grid, Alt+Right and Alt+Left widen and narrow the column of the active cell, and
   Alt+Enter fits it to its values. Shift+F10 or the Menu key opens the right-click menu of the row
   the keyboard is on in Object Explorer, of the active cell in a grid, or of the query tab the
   keyboard is on, on macOS too. When that row goes, as after Detach, the keyboard moves to the row

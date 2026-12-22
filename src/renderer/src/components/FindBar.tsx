@@ -18,6 +18,12 @@ export interface FindRequest {
   way?: 1 | -1
 }
 
+/** Whether a key goes to the next match, or with Shift to the one before: F3, and on macOS Cmd+G as well. */
+export function goesToMatch(event: ReactKeyboardEvent): boolean {
+  if (event.ctrlKey || event.altKey) return false
+  return event.metaKey ? isMac() && letterOf(event.nativeEvent) === 'g' : event.key === 'F3'
+}
+
 /**
  * How a search stands, for the bar: which match of how many, and of what, where that is not all of the result.
  * `place` is which match the active cell was taken to, or 0 when it is not at one. The count is only said once it is whole: a screen reader reads each change.
@@ -117,9 +123,8 @@ export function FindBar({ result, text, asked, onText, onGo, onClose }: {
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     if (event.nativeEvent.isComposing) return
     const plain = !event.ctrlKey && !event.metaKey && !event.altKey
-    const nextOnMac = isMac() && event.metaKey && !event.ctrlKey && !event.altKey && letterOf(event.nativeEvent) === 'g'
     if (event.key === 'Escape' && plain && !event.shiftKey) onClose()
-    else if (nextOnMac || (plain && (event.key === 'F3' || (event.key === 'Enter' && event.target === box.current)))) {
+    else if (goesToMatch(event) || (plain && event.key === 'Enter' && event.target === box.current)) {
       go(event.shiftKey ? -1 : 1)
     } else return
     event.preventDefault()

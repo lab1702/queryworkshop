@@ -199,14 +199,9 @@ describe('the commands for the editor', () => {
         expect([place, key, await app.press(key, held)]).toEqual([place, key, false])
       }
     }
-    // Ctrl+F in Object Explorer is for its filter, which it goes to, and in a grid for Find in Results.
+    // Ctrl+F in Object Explorer is for its filter, which it goes to, and in a grid or on the Results tab for Find in Results.
     const commands = app.editor.handle.command.mock.calls.map(([id]) => id)
-    expect(commands).toEqual([
-      ...keys.slice(1).map(([, , id]) => id),
-      ...keys.map(([, , id]) => id),
-      ...keys.slice(1).map(([, , id]) => id),
-      ...keys.slice(1).map(([, , id]) => id)
-    ])
+    expect(commands).toEqual(places.flatMap(() => keys.slice(1).map(([, , id]) => id)))
     expect(document.activeElement?.matches('.explorer input')).toBe(true)
 
     // The editor has these keys itself.
