@@ -163,6 +163,14 @@ describe('the question before a query window with changes closes', () => {
   })
 })
 
+describe('the question before a query window whose file is gone closes', () => {
+  it('says why it is asked, as the user may have changed nothing', async () => {
+    dialogs.response = 2
+    expect(await ask('dialog:confirmSave', 'a.sql', false, true)).toBe('cancel')
+    expect(dialogs.boxes[0].detail).toMatch(/^The file was deleted, moved or renamed outside Query Workshop\. Save writes it again\./)
+  })
+})
+
 describe('the question before a query window with something under way closes', () => {
   it('says what would be lost, and stays open unless Close is chosen', async () => {
     dialogs.response = 1

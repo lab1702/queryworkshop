@@ -102,8 +102,7 @@ export function inMemory(databases: AttachedDatabase[]): string[] {
 /**
  * The databases attached now but for DuckDB's own, by name whatever the case. Not in the order they were attached:
  * opening one again read-only or read-write attaches it anew, and it would move to the end. `unlistedOptions` are the
- * options that DuckDB does not list for a
- * database, by the database's number.
+ * options that DuckDB does not list for a database, by the database's number.
  */
 export async function attachedDatabases(
   connection: DuckDBConnection,

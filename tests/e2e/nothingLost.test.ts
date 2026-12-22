@@ -128,7 +128,7 @@ describe('Reopen Closed Query', () => {
     await expect.poll(tabTitles).not.toContain('report.sql')
     rmSync(join(dir, 'report.sql'))
     await page.keyboard.press('ControlOrMeta+Shift+T')
-    await status('report.sql was opened with the text it had, not from its file.')
+    await status('report.sql was opened with the text it had, as its file is no longer there. Save writes a new one.')
     await expect.poll(editorText).toBe('select 2 as two')
     await page.locator('.doc-tab', { hasText: 'report.sql' }).click({ button: 'middle' })
     await expect.poll(tabTitles).not.toContain('report.sql')

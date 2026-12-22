@@ -217,6 +217,29 @@ describe('one of several results', () => {
     await app.command('saveResults')
     expect(startExport).toHaveBeenLastCalledWith('results.csv', undefined)
   })
+
+  it('is saved under the name of its query window, from the menu and from its grid', async () => {
+    const startExport = vi.fn(async () => null)
+    const stored = {
+      'queryworkshop.tabs': JSON.stringify({
+        tabs: [{ id: 'q', title: 'monthly revenue.sql', database: 'memory', file: { path: 'C:\\monthly revenue.sql', encoding: 'utf8' }, dirty: true }],
+        activeId: 'q',
+        nextNumber: 2
+      }),
+      'queryworkshop.sql.q': 'select 1'
+    }
+    const app = await startPage({ stored, main: { startExport } })
+    await results(app, [3, 1])
+    await useGrid(app, 1)
+    await app.command('saveResults')
+    expect(startExport).toHaveBeenLastCalledWith('monthly revenue (result 2).csv', { number: 2, count: 2 })
+    await results(app, [3])
+    app.one('[role="grid"] .grid-cell').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    await settle()
+    startExport.mockClear()
+    await app.click([...app.host.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent!.startsWith('Save Results As'))!)
+    expect(startExport).toHaveBeenLastCalledWith('monthly revenue.csv', undefined)
+  })
 })
 
 describe('the counts in Messages', () => {

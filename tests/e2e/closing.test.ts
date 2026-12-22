@@ -39,7 +39,7 @@ interface Asked {
 
 /**
  * Starts the app. The question before closing is answered with these buttons, one
- * after the other and the last one from then on: 0 Cancel, 1 Close Anyway.
+ * after the other and the last one from then on: 0 Close Anyway, 1 Cancel.
  */
 const launch = (...buttons: number[]): Promise<void> => start(buttons, userData, false)
 
@@ -146,7 +146,7 @@ describe('closing the app with tables in memory', () => {
     const profile = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
     const databases = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-data-'))
     try {
-      await start([0], profile, true)
+      await start([1], profile, true)
       await app.evaluate(({ dialog }, path) => {
         dialog.showSaveDialog = async () => ({ canceled: false, filePath: path })
       }, join(databases, 'kept.duckdb'))
@@ -176,7 +176,7 @@ describe('closing the app with tables in memory', () => {
 
 describe('closing the app', () => {
   it('quits without a question when nothing is at risk, and leaves no .wal file behind', async () => {
-    await launch(0)
+    await launch(1)
     await page.locator('.tree-row', { hasText: 'Local' }).first().click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'New Database…', exact: true }).click()
     await page.locator('.status-bar', { hasText: 'Opened "ledger".' }).waitFor()
@@ -193,7 +193,7 @@ describe('closing the app', () => {
   })
 
   it('has the query text and the committed rows at the next launch', async () => {
-    await launch(0)
+    await launch(1)
     await page.locator('.tree-label', { hasText: /^ledger$/ }).waitFor()
     await page.locator('.monaco-editor').first().click()
     await runToEnd(page)
@@ -202,7 +202,7 @@ describe('closing the app', () => {
   })
 
   it('asks once before closing with a transaction open, and stays open on Cancel', async () => {
-    await launch(0)
+    await launch(1)
     await page.locator('.tree-label', { hasText: /^ledger$/ }).waitFor()
     await runScript('begin; insert into entries values (-2);')
     await closeWindow()
@@ -218,7 +218,7 @@ describe('closing the app', () => {
   })
 
   it('closes without a question once the transaction has ended', async () => {
-    await launch(0)
+    await launch(1)
     await page.locator('.tree-label', { hasText: /^ledger$/ }).waitFor()
     await runScript('begin; delete from entries where id = -2; rollback;')
     // The stub answers Cancel, so the app only ends if the question is never asked.
@@ -228,7 +228,7 @@ describe('closing the app', () => {
   })
 
   it('asks before closing with a query running, also on quitting, and closes on Close Anyway', async () => {
-    await launch(0, 0, 1)
+    await launch(1, 1, 0)
     // The database the earlier tests left open is opened again at launch, and quitting while that
     // is under way is asked about too: this question is only about the running query.
     await page.locator('.tree-label', { hasText: /^ledger$/ }).waitFor()
@@ -259,7 +259,7 @@ describe('closing the app', () => {
   })
 
   it('is not held up by a results file on a drive that has stopped answering', async () => {
-    await launch(1)
+    await launch(0)
     await runScript('select 1 as a')
     // From here a write to a file has no answer until the test gives one, as on a network drive that is gone.
     await app.evaluate(async ({ dialog }, path) => {

@@ -61,6 +61,9 @@ export function pageCommands(page: Page, parts: CommandParts) {
       actualPlan = on
       parts.onActualPlan(on)
       api.setActualPlan(on)
+      // Its button shows it too, but only to who looks there, and it changes what every later run does.
+      const text = on ? 'Actual plans are on: each query you execute also shows its plan.' : 'Actual plans are off.'
+      dispatch({ type: 'notice', notice: { text, error: false } })
       return
     }
     // Nor is View > Tab Moves Focus, for the same reason. The editor behind a dialog cannot have the keyboard, but

@@ -198,15 +198,17 @@ export function createCloseFlow(parts: CloseFlowParts): CloseFlow {
         type: 'warning',
         message: 'Close Query Workshop?',
         detail: warnings.join('\n'),
-        buttons: ['Cancel', 'Close Anyway'],
-        defaultId: 0,
-        cancelId: 0,
+        // Cancel last, as in every question of the app, and what Enter and Escape give.
+        buttons: ['Close Anyway', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
         noLink: true,
         ...(memory.length > 0 ? { checkboxLabel: MEMORY_CHECKBOX } : {})
       })
+      const closes = response === 0
       // Not where the user stays after all, perhaps to save them.
-      if (response === 1 && memory.length > 0 && checkboxChecked) parts.memoryQuestion.stop()
-      return response === 1
+      if (closes && memory.length > 0 && checkboxChecked) parts.memoryQuestion.stop()
+      return closes
     } catch {
       // Better to close without asking than to be impossible to close.
       return true

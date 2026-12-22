@@ -91,7 +91,13 @@ export function queryRuns(
       dispatch({ type: 'notice', notice: { text, error: true } })
       return
     }
-    if (!script || trimBlanks(script.sql) === '') return
+    if (!script) return
+    if (trimBlanks(script.sql) === '') {
+      // Said, and until the next action: what the status bar has of the run before would look like the answer to this one.
+      const text = `Nothing was run: ${script.pieces ? 'only blanks are selected' : 'this query window is empty'}.`
+      dispatch({ type: 'notice', notice: { text, error: false, stays: true } })
+      return
+    }
     page.editor()?.runStarts(script)
     if (!switches.pending(tab.id)) {
       startRun(tab, script, plan, tab.database)

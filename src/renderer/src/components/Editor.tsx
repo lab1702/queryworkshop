@@ -89,9 +89,11 @@ export interface EditorHandle {
   markSaved(tabId: string, version: number | null): void
   /**
    * Says the tab's file holds none of the tab's texts any more, as after a save that left it
-   * incomplete: the tab has changes until it is saved, also when they are all undone.
+   * incomplete or once the file is gone: the tab has changes until it is saved, also when they are
+   * all undone. Gives the version of the text the file held, for `markSaved` should it prove to hold
+   * that after all, or null where there is none or the tab has not been shown.
    */
-  markUnsaved(tabId: string): void
+  markUnsaved(tabId: string): number | null
   /**
    * Replaces a tab's text with what its file holds now, as if it had just been
    * opened. Does nothing, and returns false, for a tab with unsaved changes.
@@ -576,8 +578,10 @@ export function Editor(props: Props) {
     markUnsaved(tabId) {
       // -1 is no version of the text, so no undo can make the tab match it. A tab that has not
       // been shown yet starts that way when it is, being changed.
-      if (monaco.editor.getModel(modelUri(tabId))) savedVersions.current.set(tabId, -1)
+      const held = monaco.editor.getModel(modelUri(tabId)) ? (savedVersions.current.get(tabId) ?? -1) : -1
+      if (held !== -1) savedVersions.current.set(tabId, -1)
       dirtyRef.current.onDirty(tabId, true)
+      return held === -1 ? null : held
     },
     reload(tabId, text) {
       const model = monaco.editor.getModel(modelUri(tabId))

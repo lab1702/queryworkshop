@@ -71,6 +71,11 @@ export interface TabFile {
    * this app's own unfinished write, and the next save's question says so.
    */
   unfinished?: true
+  /**
+   * Set once the file was found to be gone although its folder is there, which the user is told once. The window has
+   * the only copy of the text then, and counts as changed until it is saved or the file is found to be back.
+   */
+  gone?: true
 }
 
 /** The file as a save that succeeded leaves it: as it is now, and whole again. */
@@ -84,7 +89,7 @@ export function savedTabFile(file: TabFile, stamp: FileStamp): TabFile {
  */
 export function incompleteTabFile(file: TabFile, stamp: FileStamp | undefined): TabFile {
   if (!stamp) return { ...file, incomplete: true, unfinished: true }
-  const { unfinished: _before, ...rest } = file
+  const { unfinished: _before, gone: _gone, ...rest } = file
   return { ...rest, stamp, incomplete: true }
 }
 

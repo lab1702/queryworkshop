@@ -265,7 +265,8 @@ describe('Open Recent', () => {
     rmSync(file('notes.txt'))
     await page.locator('.doc-tabs [role="tab"]').first().click()
     await clickRecent(file('notes.txt'))
-    await expect.poll(activeTitle).toBe('notes.txt')
+    // The window has the only copy of the text now, which counts as unsaved.
+    await expect.poll(activeTitle).toBe('notes.txt*')
     expect(await recent()).toContain(file('notes.txt'))
   })
 

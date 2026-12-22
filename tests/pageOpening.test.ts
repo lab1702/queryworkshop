@@ -483,3 +483,15 @@ describe('the commands of another window or dialog', () => {
     expect(app.button('Actual Plan').getAttribute('aria-pressed')).toBe('true')
   })
 })
+
+describe('Include Actual Execution Plan', () => {
+  it('is said when it is turned on and off, by which someone who does not see its button knows', async () => {
+    const app = await startPage()
+    const announced = (): string => app.one('.status-bar [role="status"]').textContent!
+    await app.press('m', { ctrlKey: true, code: 'KeyM' })
+    expect(announced()).toBe('Actual plans are on: each query you execute also shows its plan.')
+    await app.press('m', { ctrlKey: true, code: 'KeyM' })
+    expect(announced()).toBe('Actual plans are off.')
+    expect(app.notice()?.error).toBe(false)
+  })
+})

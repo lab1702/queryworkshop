@@ -187,12 +187,13 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   editor
 - Ctrl+Enter, or Execute Statement in the Query menu and on the editor's right-click menu, runs only
   the statement the cursor is in, marks it for a moment, and leaves the cursor where it is. With
-  something selected it runs the selection, as F5 does. Between two statements it runs the one that
-  ends on the cursor's line, or else the next one, so that it works from a comment above a statement
-  too; after the last statement it runs the last. A statement goes up to its semicolon, also when
-  that is on a line of its own. A semicolon in front of the next statement on its line, as in
-  `;WITH`, goes with that one, and so do the lines above it. In a text box, such as Find in Results,
-  the key runs nothing
+  something selected it runs the selection, as F5 does. With only blanks selected, or in an empty
+  window, neither runs anything, and the status bar says so. Between two statements it runs the one
+  that ends on the cursor's line, or else the next one, so that it works from a comment above a
+  statement too; after the last statement it runs the last. A statement goes up to its semicolon,
+  also when that is on a line of its own. A semicolon in front of the next statement on its line, as
+  in `;WITH`, goes with that one, and so do the lines above it. In a text box, such as Find in
+  Results, the key runs nothing
 - Multi-statement scripts with one grid per result set, which share the height of the pane: a small
   result has the height its rows need and a large one the rest. Two or three all show at least their
   header and a few rows; of more than three each has a height to work in, and the pane scrolls. `GO`
@@ -342,6 +343,9 @@ differences met first:
 - Of several results the one whose grid you used last is saved, or the first. The title of the dialog
   says which, as in "Save Results As - result 2 of 3" (on macOS, a line in the dialog), and so does
   the status bar once it is saved
+- The dialog suggests the name of the query window, as `monthly.csv` for `monthly.sql`, and the
+  number of the result where there are several, as `monthly (result 2).csv`. For a window without a
+  name of its own, such as `SQLQuery1.sql`, it is `results.csv`
 - A CSV file starts with the mark that tells Excel it is UTF-8, except where the name of its first
   column has to be in quotes, as `round(x, 2)` has, since DuckDB would then read the columns wrong.
   A name or value with a `#` in it is put in quotes, as DuckDB does, so that it is not read as a
@@ -386,12 +390,12 @@ differences met first:
   that cannot be planned would make DuckDB abort the transaction and lose its changes; commit it or
   roll it back first. The status bar then says so, and the results stay. With Include Actual
   Execution Plan on (Ctrl+M), each query you execute also shows its plan with the rows and time of
-  every operator. The time of an operator is added up over all threads, so it can be more than the
-  time above the plan, which is how long the query took. "Slowest" above such a plan goes to the
-  operator that took the most time. A large plan zooms with the buttons beside that, or with Ctrl
-  and the mouse wheel (Cmd or Ctrl on macOS), Fit shows all of it, and dragging its background moves
-  it. What is known of the operator you choose is beside the plan, or under it where the pane is too
-  narrow for both.
+  every operator; the status bar says when you turn it on or off. The time of an operator is added
+  up over all threads, so it can be more than the time above the plan, which is how long the query
+  took. "Slowest" above such a plan goes to the operator that took the most time. A large plan zooms
+  with the buttons beside that, or with Ctrl and the mouse wheel (Cmd or Ctrl on macOS), Fit shows
+  all of it, and dragging its background moves it. What is known of the operator you choose is
+  beside the plan, or under it where the pane is too narrow for both.
 - For tuning a query, run after run: a run started while Execution Plan is showing shows its plan
   there when it is done, and until then the plan from before. One that gives no plan, or fails, goes
   to Results or Messages as usual. The next plans of a query window have the size you chose last.
@@ -451,6 +455,11 @@ differences met first:
   its text too, also when you start the app: the status bar says so once, and saving asks which
   text to keep. Where Reload from Disk changes the text that was selected, the selection is let go,
   and the next F5 runs nothing but says so: F5 again runs the whole script
+- When the file of a query window is deleted, moved or renamed, as going to another branch in git
+  may do, the window has the only copy of the text. It then counts as having unsaved changes: its
+  tab has the `*`, the status bar says so once when you come back or start the app, closing it asks,
+  and Save writes the file again. Once the file is back as it was, the `*` goes. A file that is only
+  out of reach, as when its drive or its whole folder is not there, leaves the window as it is
 - A save that fails part-way, as on a full disk or a network drive that drops, puts back what the
   file held, and removes a file the save was making anew (one that had been deleted, or a new name
   given to Save As). If even that fails, the status bar says the file may now be incomplete, and the

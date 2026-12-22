@@ -273,8 +273,12 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
       const id = crypto.randomUUID()
       const kept = stageSql(id, was.sql)
       dispatch({ type: 'reopenTab', id, closed: { ...was, dirty: true } })
+      // Said by itself: that it could not be opened is no news of a file that is not there any more.
+      const said = (await api.fileIsGone(given).catch(() => false))
+        ? `${was.title} was opened with the text it had, as its file is no longer there. Save writes a new one.`
+        : `${was.title} was opened with the text it had, not from its file. ${problem.text}`
       const rest = kept ? '' : ' There is too much query text to keep between sessions, so save it before closing Query Workshop.'
-      return { ...problem, text: `${was.title} was opened with the text it had, not from its file. ${problem.text}${rest}` }
+      return { ...problem, text: said + rest }
     } finally {
       // The new window is in the state by the time anything else can run, so the check above takes over.
       setTimeout(() => keys.forEach((done) => opening.delete(done)), 0)
@@ -307,6 +311,7 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
     reopenClosed,
     refreshAll: disk.refreshAll,
     lookAtDisk: disk.lookAtAll,
+    noteGone: disk.noteGone,
     /** Forgets what is known of a query window that is being closed. */
     forget: (tabId: string): void => {
       written.delete(tabId)

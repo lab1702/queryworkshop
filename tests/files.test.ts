@@ -16,6 +16,7 @@ import {
   paddedStatement,
   previewScript,
   previewStatement,
+  resultsFileName,
   savedText,
   withRecent
 } from '../src/shared/files'
@@ -285,6 +286,38 @@ describe('databaseFileName', () => {
     expect(databaseFileName('..')).toBe('_...duckdb')
     expect(databaseFileName('')).toBe('_.duckdb')
     expect(databaseFileName('\u{1f600}'.repeat(300))).toBe(`${'\u{1f600}'.repeat(100)}.duckdb`)
+  })
+})
+
+describe('resultsFileName', () => {
+  const file = (path: string) => ({ title: 'x', file: { path } })
+  const named = (title: string, previewOf?: string) => ({ title, previewOf, file: null })
+
+  it('is the name of the query window, with the number of the result where there are several', () => {
+    expect(resultsFileName(file('C:\\q\\monthly revenue.sql'))).toBe('monthly revenue.csv')
+    expect(resultsFileName(file('/q/v1.2.SQL'), 2)).toBe('v1.2 (result 2).csv')
+    expect(resultsFileName(named('by region'))).toBe('by region.csv')
+    expect(resultsFileName(file('/q/SQLQuery1.sql'))).toBe('SQLQuery1.csv')
+  })
+
+  it('is results.csv for a window nobody has named', () => {
+    expect(resultsFileName(named('SQLQuery12.sql'))).toBe('results.csv')
+    expect(resultsFileName(named('SQLQuery1 (2).sql'), 2)).toBe('results.csv')
+  })
+
+  it('is never that of the data file a window shows, which would be saved over', () => {
+    expect(resultsFileName(named('sales.csv', '/data/sales.csv'))).toBe('sales results.csv')
+    expect(resultsFileName(named('sales.csv.gz', '/data/sales.csv.gz'), 1)).toBe('sales results (result 1).csv')
+  })
+
+  it('is one a file can have on every system', () => {
+    expect(resultsFileName(named('north/south: a?'))).toBe('north_south_ a_.csv')
+    expect(resultsFileName(named('con'))).toBe('_con.csv')
+    expect(resultsFileName(named('.hidden'))).toBe('_.hidden.csv')
+    expect(resultsFileName(named('so far...'))).toBe('so far.csv')
+    const long = resultsFileName(named('\u{1f600}'.repeat(300)), 2)
+    expect(Buffer.byteLength(long)).toBeLessThan(255)
+    expect(long).toMatch(/^\u{1f600}+ \(result 2\)\.csv$/u)
   })
 })
 
