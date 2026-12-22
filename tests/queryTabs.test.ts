@@ -51,6 +51,35 @@ const doubleClick = async (app: StartedPage, id: string, second?: Element): Prom
 const closeButton = (app: StartedPage, id: string): Element => tabOf(app, id).parentElement!.querySelector('.doc-tab-close')!
 const renameBox = (app: StartedPage): HTMLInputElement | null => app.host.querySelector('.doc-tab-rename')
 
+describe('a click on a query tab', () => {
+  it('has the keyboard in the editor, also on the tab in front, but not a tab gone to with the keys', async () => {
+    const app = await withTabs(scratch('a', 'b'))
+    const inEditor = (): boolean => document.activeElement === app.one('.fake-editor')
+    // The press gives it to the tab first, as a browser does.
+    tabOf(app, 'a').focus()
+    await app.click(tabOf(app, 'a'))
+    expect(inEditor()).toBe(true)
+    tabOf(app, 'b').focus()
+    await app.click(tabOf(app, 'b'))
+    expect(app.active()).toBe('b')
+    expect(inEditor()).toBe(true)
+    tabOf(app, 'b').focus()
+    await app.press('Home')
+    expect(app.active()).toBe('a')
+    expect(document.activeElement).toBe(tabOf(app, 'a'))
+    // At the first tab already.
+    await app.press('Home')
+    expect(document.activeElement).toBe(tabOf(app, 'a'))
+  })
+
+  it('with the middle button leaves the keyboard where it is', async () => {
+    const app = await withTabs(scratch('a', 'b'))
+    const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 1 })
+    tabOf(app, 'b').dispatchEvent(press)
+    expect(press.defaultPrevented).toBe(true)
+  })
+})
+
 describe('the right-click menu of a query tab', () => {
   it('has Rename for a query without a file, and the path and folder of one with a file', async () => {
     const copyText = vi.fn()

@@ -220,7 +220,8 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
               (drag.gap === tabs.length && index === tabs.length - 1 ? ' is-drop-after' : '')
             }
             // The keyboard stays where it is, and is there again once the menu is closed.
-            onMouseDown={(e) => e.button === 2 && e.preventDefault()}
+            // So it does for the middle button, which closes a query: on a tab that stays, Delete would close that one.
+            onMouseDown={(e) => e.button !== 0 && e.preventDefault()}
             onContextMenu={(e) => {
               if ((e.target as Element).closest('input')) return
               e.preventDefault()

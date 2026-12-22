@@ -340,9 +340,11 @@ export function App() {
             panelId={panelId}
             tabIdOf={tabIdOf}
             onActivate={(id, byKeys) => {
-              // The tab that is showing already keeps the keyboard: the editor does not take it.
+              // Gone to with the keys, the tab that is showing already keeps the keyboard: the editor does not take it.
               tabKeys.current = byKeys && id !== activeTab.id ? { activated: id } : null
               dispatch({ type: 'activate', id })
+              // A click is to go on with the query, also on the tab that is showing, for which the editor does nothing.
+              if (!byKeys && id === activeTab.id) editorRef.current?.focus()
             }}
             onClose={(id, byKeys) => {
               tabKeys.current = null
