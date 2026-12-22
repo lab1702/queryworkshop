@@ -238,6 +238,21 @@ describe('Save Results As', () => {
     await expect(ask('export:write', 'x', 'more')).rejects.toThrow('This file is no longer open for saving.')
   })
 
+  it('says in the dialog which of several results it is, from numbers and nothing else', async () => {
+    for (const [which, title, message] of [
+      [{ number: 2, count: 3 }, 'Save Results As - result 2 of 3', 'Save result 2 of 3 as'],
+      [{ number: 2 }, 'Save Results As - result 2', 'Save result 2 as'],
+      [undefined, 'Save Results As', undefined],
+      [{ number: 'Your password', count: 3 }, 'Save Results As', undefined],
+      [{ number: 1, count: 'x' }, 'Save Results As', undefined]
+    ]) {
+      dialogs.saved.length = 0
+      await ask('export:start', 'r.csv', which)
+      expect(dialogs.saved[0]).toMatchObject({ title })
+      expect(dialogs.saved[0].message).toBe(message)
+    }
+  })
+
   it('makes no file for a Parquet file, which the engine writes under a name made here', async () => {
     dialogs.picked = [join(real, 'r.parquet')]
     const started = (await ask('export:start', 'r.parquet')) as { id: null; part: string }

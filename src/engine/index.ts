@@ -210,7 +210,7 @@ async function handle(request: EngineRequest): Promise<void> {
       // Counted as a run is: a save goes on after its page has crashed, and closing would lose the file.
       const stopExporting = noteExporting(request.tabId)
       try {
-        await reply(request.requestId, () => session.exportParquet(request))
+        await reply(request.requestId, () => session.exportParquet(request, post))
       } finally {
         stopExporting()
       }

@@ -7,6 +7,7 @@ import { ENDED, RunMark } from './components/RunMark'
 import { TabRename } from './components/TabRename'
 import { asksForMenu } from './keys'
 import { isMac } from './platform'
+import { isBusy } from './state/model'
 import type { QueryTab } from './state/model'
 import { useTabDrag } from './tabDrag'
 import { tabMenu } from './tabMenu'
@@ -118,7 +119,7 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
   // one that loses a mark: a query that ends must not take the strip from under the pointer.
   const active = tabs.find((tab) => tab.id === activeId)
   const place = `${activeId}\n${tabs.length}\n${active?.title}\n${active ? tabs.indexOf(active) : -1}`
-  const marks = active ? Number(changed(active)) + Number(active.status === 'running') + Number(active.transaction) : 0
+  const marks = active ? Number(changed(active)) + Number(isBusy(active)) + Number(active.transaction) : 0
   const last = useRef({ place: '', marks: 0 })
   useEffect(() => {
     const was = last.current
@@ -206,7 +207,8 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
     >
       {tabs.map((tab, index) => {
         const active = tab.id === activeId
-        const running = tab.status === 'running'
+        // A save as Parquet runs its query again.
+        const running = isBusy(tab)
         return (
           <div
             key={tab.id}
@@ -313,7 +315,7 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
             const { left, bottom } = e.currentTarget.getBoundingClientRect()
             const items = tabs.map((tab) => ({
               label:
-                `${names.get(tab.id)}${changed(tab) ? '*' : ''}${tab.status === 'running' ? ' (executing)' : ''}` +
+                `${names.get(tab.id)}${changed(tab) ? '*' : ''}${isBusy(tab) ? ' (executing)' : ''}` +
                 (tab.unseen ? ` (${ENDED[tab.unseen].toLowerCase()})` : '') +
                 (tab.transaction ? ` (${transactionOf(tab).toLowerCase()})` : ''),
               title: tab.file?.path,

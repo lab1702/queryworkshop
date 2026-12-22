@@ -76,7 +76,7 @@ export class FakeIpc extends EventEmitter {
 export class FakeDialogs {
   readonly boxes: MessageBoxOptions[] = []
   readonly opened: { filters?: { name: string; extensions: string[] }[]; properties?: string[]; title?: string }[] = []
-  readonly saved: { defaultPath?: string; filters?: { name: string; extensions: string[] }[]; title?: string }[] = []
+  readonly saved: { defaultPath?: string; filters?: { name: string; extensions: string[] }[]; title?: string; message?: string }[] = []
   response = 0
   /** Whether the box of a question is ticked. */
   checked = false

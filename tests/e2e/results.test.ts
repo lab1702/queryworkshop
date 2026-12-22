@@ -60,7 +60,8 @@ async function appMenu(...path: string[]): Promise<void> {
 /** The next Save dialog "picks" this file. The formats it offered are kept for `offered`. */
 async function saveTo(path: string): Promise<void> {
   await app.evaluate(({ dialog }, filePath) => {
-    dialog.showSaveDialog = (async (_window: unknown, options: { filters?: { name: string }[] }) => {
+    dialog.showSaveDialog = (async (_window: unknown, options: { title?: string; filters?: { name: string }[] }) => {
+      ;(globalThis as { savedTitle?: string }).savedTitle = options.title
       ;(globalThis as { savedFilters?: string[] }).savedFilters = (options.filters ?? []).map((filter) => filter.name)
       return { canceled: false, filePath }
     }) as unknown as typeof dialog.showSaveDialog
@@ -471,7 +472,7 @@ describe('the Messages pane', () => {
     for (const selectAll of [() => page.keyboard.press('ControlOrMeta+A'), () => appMenu('Edit', 'Select All')]) {
       await messages.focus()
       await selectAll()
-      await expect.poll(selected).toMatch(/^\(1 row\)\s+\(1 row affected\)\s+Total time: [\d.]+ m?s\s*$/)
+      await expect.poll(selected).toMatch(/^\(1 row\) line 1\s+\(1 row affected\) line 1\s+Total time: [\d.]+ m?s\s*$/)
       await page.evaluate(() => window.getSelection()?.removeAllRanges())
     }
   })
@@ -647,7 +648,8 @@ describe('Save Results As', () => {
     const path = join(outDir, 'second.tsv')
     await saveTo(path)
     await menu(cell(0, 0, 1), 'Save Results As…')
-    await status('Saved 12,000 rows to')
+    await status('Saved result 2 of 2 (12,000 rows) to')
+    expect(await app.evaluate(() => (globalThis as { savedTitle?: string }).savedTitle)).toBe('Save Results As - result 2 of 2')
     const lines = readFileSync(path, 'utf8').split('\n')
     expect(lines.slice(0, 3)).toEqual(['second_result', '0', '1'])
     expect(lines).toHaveLength(12002)
@@ -661,7 +663,7 @@ describe('Save Results As', () => {
     writeFileSync(join(path, 'keep.txt'), 'x')
     await saveTo(path)
     await menu(cell(0, 0), 'Save Results As…')
-    await status('Could not save the results')
+    await status('Could not save result 1 of 2')
     expect(readdirSync(outDir).filter((name) => name.endsWith('.part'))).toEqual([])
     expect(readdirSync(path)).toEqual(['keep.txt'])
     rmSync(path, { recursive: true })

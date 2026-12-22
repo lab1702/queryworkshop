@@ -185,6 +185,74 @@ describe('an error of a habit from SQL Server', () => {
   })
 })
 
+/** Keeps every text the status bar shows from now on, with its colour: some are there for a moment only. */
+async function watchBar(): Promise<() => Promise<string[]>> {
+  await page.evaluate(() => {
+    const kept = globalThis as { barSaid?: string[]; barWatch?: MutationObserver }
+    const said: string[] = (kept.barSaid = [])
+    const look = (): void => {
+      const bar = document.querySelector('.status-bar')!
+      const now = `${bar.className.replace('status-bar status-', '')}: ${bar.querySelector('.status-text')!.textContent}`
+      if (said.at(-1) !== now) said.push(now)
+    }
+    kept.barWatch?.disconnect()
+    kept.barWatch = new MutationObserver(look)
+    kept.barWatch.observe(document.querySelector('.status-bar')!, { subtree: true, childList: true, characterData: true, attributes: true })
+  })
+  return () => page.evaluate(() => (globalThis as { barSaid?: string[] }).barSaid!)
+}
+
+describe('a query that takes long', () => {
+  it('shows how far it is, and that it is being cancelled from the click on', async () => {
+    // Longer than any machine takes to show it: it ends by being cancelled.
+    await put('select sum(x.range * y.range) from range(400000) x, range(400000) y', '400000')
+    await runToEnd(page, async () => {
+      await page.keyboard.press('F5')
+      await expect.poll(() => page.locator('.status-text').innerText(), { timeout: 30_000 }).toMatch(/^Executing query… \d+%$/)
+      // A screen reader is not told of each.
+      expect(await page.locator('.status-bar [role="status"]').textContent()).toBe('Executing query…')
+      const said = await watchBar()
+      await page.getByRole('button', { name: 'Cancel Executing Query' }).click()
+      await status('Query was cancelled.')
+      expect((await said()).filter((each) => /cancel/i.test(each))).toEqual(['running: Cancelling query…', 'cancelled: Query was cancelled.'])
+    })
+  })
+})
+
+describe('news after a query that failed', () => {
+  it('is not on the red of it', async () => {
+    await put('select * from nosuch_c', 'nosuch_c')
+    await runToEnd(page)
+    await page.locator('.status-bar.status-error').waitFor()
+    const said = await watchBar()
+    await page.keyboard.press('Shift+Alt+F')
+    await expect.poll(async () => (await said()).join('\n')).toMatch(/^news: (Formatted|Already formatted)\.$/m)
+  })
+})
+
+describe('a script of several results', () => {
+  it('has the count of the grid used last in the bar, and the count of each go to its statement', async () => {
+    await put('select 1 as a;\nselect * from range(7);\ngo\nselect * from range(252)', '252')
+    await runToEnd(page)
+    const rows = page.locator('.status-item.is-rows')
+    await expect.poll(() => rows.innerText()).toBe('260 rows')
+    await page.locator('.grid').nth(1).locator('.grid-cell').first().click()
+    await expect.poll(() => rows.getAttribute('title')).toBe('Result 2: 7 rows, 260 in all')
+
+    await page.getByRole('tab', { name: 'Messages' }).click()
+    const counts = messages().getByRole('link')
+    await expect.poll(() => counts.allInnerTexts()).toEqual(['line 1', 'line 2', 'line 4'])
+    // Still found once there are lines above it.
+    await page.locator('.monaco-editor .view-lines').first().click()
+    await page.keyboard.press(START_OF_SCRIPT)
+    await page.keyboard.insertText('-- new\n\n')
+    await expect.poll(editorText).toContain('-- new')
+    await counts.nth(2).click()
+    await page.keyboard.insertText('/*here*/')
+    await expect.poll(editorText).toContain('/*here*/select * from range(252)')
+  })
+})
+
 describe('a transaction', () => {
   it('has an estimated plan refused with the results left, and is said to have failed once it has', async () => {
     await put("begin;\nselect 'kept' as k", 'kept')

@@ -83,7 +83,7 @@ describe('a run that waits for the switches of its query window', () => {
     const busy = started()
     const end = busy.switching('shop')
     busy.runs.execute(busy.tab(), undefined)
-    busy.page.dispatch({ type: 'exporting', tabId: busy.tab().id, runId: 'saving' })
+    busy.page.dispatch({ type: 'exporting', tabId: busy.tab().id, runId: 'saving', now: 0 })
     await settle()
     end({ name: 'shop' })
     await settle()

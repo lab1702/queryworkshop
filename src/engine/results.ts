@@ -26,14 +26,14 @@ export interface ResultFacts {
 /** Sends one result, of `rowLimit` rows at most, and resolves to how that ended. */
 export async function sendResult(
   result: DuckDBResult,
-  { request: { tabId, runId }, run, emit, info, nextResultId: resultId }: ScriptRun,
+  { request: { tabId, runId }, run, emit, info, place, nextResultId: resultId }: ScriptRun,
   { source, zone, query, changing }: ResultFacts,
   zonedCells: ZonedCells,
   rowLimit: number
 ): Promise<ResultOutcome> {
   const scope = { tabId, runId }
   if (!query) {
-    if (result.returnType === ResultReturnType.CHANGED_ROWS) info(`(${plural(result.rowsChanged, 'row')} affected)`)
+    if (result.returnType === ResultReturnType.CHANGED_ROWS) info(`(${plural(result.rowsChanged, 'row')} affected)`, place)
     return 'whole'
   }
 
@@ -93,7 +93,8 @@ export async function sendResult(
   info(
     truncated
       ? `(first ${plural(rowCount, 'row')} shown; the result was cut off at the row limit)`
-      : `(${plural(rowCount, 'row')})`
+      : `(${plural(rowCount, 'row')})`,
+    place
   )
   return truncated ? 'cutOff' : 'whole'
 }

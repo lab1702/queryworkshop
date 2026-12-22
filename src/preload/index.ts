@@ -53,7 +53,7 @@ const api: QueryWorkshopApi = {
   },
   fileIsGone: (path) => invoke('file:gone', path),
   copyText: (text) => ipcRenderer.send('clipboard:write', text),
-  startExport: (suggestedName) => invoke('export:start', suggestedName),
+  startExport: (suggestedName, which) => invoke('export:start', suggestedName, which),
   parquetDone: (part) => ipcRenderer.send('export:parquetDone', part),
   writeExport: (id, text) => invoke('export:write', id, text),
   endExport: (id, keep) => invoke('export:end', id, keep),

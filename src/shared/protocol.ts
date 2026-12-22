@@ -370,8 +370,17 @@ export type RunEvent =
    * row for another reason, which is that the run was cancelled or failed while rows were arriving.
    */
   | (RunScoped & { type: 'resultEnd'; resultId: number; rowCount: number; truncated: boolean; partial?: boolean })
-  /** `place` is where in the script an error is. Its `text` then names that line, after a "LINE" of its own. */
+  /**
+   * `place` is where in the script an error is. Its `text` then names that line, after a "LINE" of its own. Of the count
+   * of a statement's rows it is where that statement is, in a script of several, and the text does not name it.
+   */
   | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string; place?: ScriptPlace })
+  /**
+   * How far DuckDB is with the statement under way, or a save as Parquet, whose id is then the `runId`: only for one
+   * that takes long, and only where DuckDB can tell. Null once that is over. `line` is where the statement is in a
+   * script of several.
+   */
+  | (RunScoped & { type: 'progress'; percent: number | null; line?: number })
   /** `number` is which statement of the script the plan is of, from 1. Those without a plan are counted too. */
   | (RunScoped & { type: 'plan'; planId: number; number: number; plan: QueryPlan })
   /**
@@ -521,6 +530,12 @@ export type Theme = 'light' | 'dark'
  */
 export type CloseAnswer = 'close' | 'commit' | 'cancel'
 
+/** Which of the results of a run one is, from 1, and of how many, which is not known while the run goes on. */
+export interface ResultNumber {
+  number: number
+  count?: number
+}
+
 /** Exposed on `window.queryWorkshop` by the preload script. */
 export interface QueryWorkshopApi {
   platform: string
@@ -592,9 +607,10 @@ export interface QueryWorkshopApi {
    * null if the user cancelled. The file appears under its name only once
    * `endExport(id, true)` has succeeded. For a Parquet file nothing is opened
    * and `id` is null, because the engine writes it, under the name `part`
-   * until it is complete.
+   * until it is complete. `which` is the result to be saved where there are
+   * several, for the dialog to say.
    */
-  startExport(suggestedName: string): Promise<{ id: number | null; path: string; part?: string } | null>
+  startExport(suggestedName: string, which?: ResultNumber): Promise<{ id: number | null; path: string; part?: string } | null>
   /** Says the engine is done with the file it was writing under the name `part`. */
   parquetDone(part: string): void
   /** Appends text to a file opened by `startExport`. */

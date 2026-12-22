@@ -17,9 +17,11 @@ import type {
   MacroScriptAction,
   PieceLine,
   ResultSource,
+  RunEvent,
   RunRequest,
   RunStatus,
   ScriptAction,
+  ScriptPlace,
   Vocabulary
 } from '../shared/protocol'
 import { ActualPlans } from './actualPlans'
@@ -48,6 +50,7 @@ import { formatScript } from './formatting'
 import { copyOfHome, HomeSaved } from './homeSaved'
 import { scriptMacro } from './macros'
 import { MissingPlans } from './missingPlans'
+import { countProgress, watchProgress } from './progress'
 import { RECAST_TYPES, WIDE_INTEGER_TYPES, parquetType, retypedColumns } from './parquetTypes'
 import type { RetypedColumn } from './parquetTypes'
 import { ConnectionProfiling } from './profiling'
@@ -58,6 +61,7 @@ import type { ResultFacts, ResultOutcome } from './results'
 import { newRun } from './runs'
 import type { ActiveRun, Emit, ScriptRun } from './runs'
 import { scriptObject } from './scripting'
+import { StatementPlaces } from './statementPlaces'
 import {
   CHANGING,
   TRANSACTION_COMMITS,
@@ -226,9 +230,9 @@ export class EngineSession {
 
     let status: RunStatus = 'ok'
     let messageCount = 0
-    const info = (text: string): void => {
+    const info = (text: string, place?: ScriptPlace): void => {
       messageCount++
-      emit({ ...scope, type: 'message', severity: 'info', text })
+      emit({ ...scope, type: 'message', severity: 'info', text, ...(place ? { place } : {}) })
     }
     const batches = splitBatches(sql)
     let script: ScriptRun | undefined
@@ -397,9 +401,13 @@ export class EngineSession {
         return
       }
       const statements = await BatchStatements.read(connection, batch, run)
+      const places = new StatementPlaces(batch, script.request.pieces)
+      const only = batches.length === 1 && statements.count === 1
       for (let index = 0; index < statements.count; index++) {
         script.under = statements.textOf(index) ?? batch.sql
-        script.at = { piece: statements.pieceOf(index), alone: statements.count === 1 }
+        const piece = statements.pieceOf(index)
+        script.at = { piece, alone: statements.count === 1 }
+        script.place = piece && !only ? places.of(piece) : undefined
         if (script.request.plan === 'actual') script.position = before + (await statements.writtenAs(index)) + 1
         // A cancel counts only while a statement is still to be run: after the last one it stopped nothing.
         if (run.cancelled || (await this.runStatement(script, statements, index, plans)) === 'stop') {
@@ -416,7 +424,7 @@ export class EngineSession {
 
   /** Runs one statement of a batch and sends what it gives. Resolves to 'stop' where a cancel came before it was run. */
   private async runStatement(script: ScriptRun, statements: BatchStatements, index: number, plans: ActualPlans): Promise<'next' | 'stop'> {
-    const { request, run, connection, info } = script
+    const { request, run, connection, info, emit, place } = script
     const { tabId } = request
     let prepared: DuckDBPreparedStatement
     try {
@@ -470,10 +478,14 @@ export class EngineSession {
       const database = this.databaseOf(tabId)
       let copiedTo: string | undefined
       let sent: Awaited<ReturnType<EngineSession['send']>> | undefined
+      const over = watchProgress(connection, (percent) =>
+        emit({ tabId, runId: request.runId, type: 'progress', percent, ...(place ? { line: place.line } : {}) })
+      )
       try {
         sent = await this.send(script, prepared, { source, zone }, drop, plans)
         copiedTo = copyOfHome(text, this.database)
       } finally {
+        over()
         if (copiedTo === undefined) this.homeSaved.ran(connection, { type, text, database }, sent !== undefined)
       }
       if (copiedTo !== undefined && (await this.keptInFile(connection, copiedTo))) this.homeSaved.copied(mark)
@@ -838,7 +850,7 @@ export class EngineSession {
   /**
    * Runs a query again on its tab's connection and writes the whole result to
    * a Parquet file. The tab is busy meanwhile, and `cancel` stops it. The file
-   * appears under its name only when it is complete.
+   * appears under its name only when it is complete. `emit` is told how far DuckDB is.
    */
   async exportParquet(request: {
     tabId: string
@@ -850,7 +862,7 @@ export class EngineSession {
     database?: string
     /** The file of `database`, as in a `RunRequest`. */
     file?: string | null
-  }): Promise<ExportResult> {
+  }, emit: (event: Extract<RunEvent, { type: 'progress' }>) => void = () => undefined): Promise<ExportResult> {
     const { tabId, runId, source, path, part } = request
     const run = newRun(runId, ++this.asked)
     // Waited for only when there is one: otherwise the tab is taken at once, before a run can take it.
@@ -982,7 +994,8 @@ export class EngineSession {
             // rows until they have that file's permissions. Made here, as DuckDB would let everybody; it writes
             // into the file that is there, and with USE_TMP_FILE into no other first.
             if (existsSync(path)) writeFileSync(part, '', { mode: 0o600, flag: 'wx' })
-            rows = (await this.stoppable(run, connection, () => prepared.run())).rowsChanged
+            const over = watchProgress(connection, (percent) => emit({ tabId, runId, type: 'progress', percent }))
+            rows = (await this.stoppable(run, connection, () => prepared.run()).finally(over)).rowsChanged
           } catch (error) {
             if (!run.cancelled && /read-only mode/i.test(errorText(error))) {
               throw new Error('This query changes something when it runs, so it cannot be run again to save as Parquet. Save the result as CSV or JSON.')
@@ -1473,6 +1486,7 @@ export class EngineSession {
     const asked = database || this.database
     const connection = await this.instance.connect()
     try {
+      await countProgress(connection)
       // A new connection starts in the home database, but in another one where a script has detached that.
       const start = await this.currentDatabase(connection)
       if (!start || !sameName(start, asked)) {

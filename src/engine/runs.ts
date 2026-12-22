@@ -2,7 +2,7 @@
 import type { DuckDBConnection } from '@duckdb/node-api'
 import type { Batch } from '../shared/batches'
 import type { StatementPiece } from '../shared/plans'
-import type { RunEvent, RunRequest } from '../shared/protocol'
+import type { RunEvent, RunRequest, ScriptPlace } from '../shared/protocol'
 import type { MissingPlans } from './missingPlans'
 
 export interface ActiveRun {
@@ -42,12 +42,14 @@ export interface ScriptRun {
   readonly run: ActiveRun
   readonly connection: DuckDBConnection
   readonly emit: Emit
-  /** Says something in the Messages tab. */
-  readonly info: (text: string) => void
+  /** Says something in the Messages tab, of the statement at `place` where that is given. */
+  readonly info: (text: string, place?: ScriptPlace) => void
   /** Which batch is being run, for the place of an error in it. */
   batch: Batch
   /** The statement of it under way, where it is known which it is, and whether the batch has no other: for the same. */
   at?: { piece?: StatementPiece; alone: boolean }
+  /** Where that statement is in the script, where it is known and there are others. */
+  place?: ScriptPlace
   nextResultId: number
   nextPlanId: number
   /** Which statement of the script is under way, from 1: its plan is headed with it. Kept only where plans are asked for. */
