@@ -272,19 +272,20 @@ differences met first:
 - Results grid that only renders the rows in view, and of a very wide result only the columns near
   it; nested values shown as JSON, with the numbers in them as numbers
 - Select cells as in a spreadsheet: click, drag, Shift+click, the arrow keys, a column header, a row
-  number, or the corner for everything. Ctrl+C copies, Ctrl+Shift+C copies with the column names;
-  both are on the right-click menu too. Right-clicking a column header selects that column, unless
-  it is in the selection already. With nothing selected nothing is copied, and the status bar says
-  so. A NUL character is copied as `␀`, since on Windows a paste would stop at it. Edit > Select All
-  selects all of what has the keyboard: the cells of a grid, the script in the editor, the messages,
-  the value in the value viewer
-- Ctrl+click (Cmd+click on macOS) on a row number or a column header adds that whole row or column to
-  the selection, or takes it away; the last one stays selected. Rows are copied one after the other
-  and columns side by side, in the order of the grid. Shift+click then goes on from the one clicked
-  last and keeps the others. Everything, whole columns, and everything but the rows you took away
-  include the rows that are still to arrive. A selection is of rows or of columns: Ctrl+click on a
-  column header with rows selected starts a new one. Cells are selected as one block, so Ctrl+click
-  on a cell selects only that cell
+  number, or the corner for everything. Drag along the headers or the row numbers for several
+  columns or rows. Ctrl+C copies, Ctrl+Shift+C copies with the column names; both are on the
+  right-click menu too. Right-clicking a column header selects that column, unless it is in the
+  selection already. With nothing selected nothing is copied, and the status bar says so. A NUL
+  character is copied as `␀`, since on Windows a paste would stop at it. Edit > Select All selects
+  all of what has the keyboard: the cells of a grid, the script in the editor, the messages, the
+  value in the value viewer
+- Ctrl+click (Cmd+click on macOS) on a row number or a column header adds that whole row or column
+  to the selection, or takes it away; the last one stays selected. Rows are copied one after the
+  other and columns side by side, in the order of the grid. Shift+click, or dragging on, then goes
+  on from the one clicked last and keeps the others. Everything, whole columns, and everything but
+  the rows you took away include the rows that are still to arrive. A selection is of rows or of
+  columns: Ctrl+click on a column header with rows selected starts a new one. Cells are selected as
+  one block, so Ctrl+click on a cell selects only that cell
 - A column starts as wide as its name and first values need, and grows, up to 456 pixels (about 60
   characters), when longer values arrive or are scrolled into view. The name of a column of numbers
   is on the right, over the numbers. Rest the pointer on a value that is cut short to see it. Drag

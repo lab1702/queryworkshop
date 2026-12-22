@@ -502,7 +502,7 @@ const GridRow = memo(function GridRow(props: RowProps) {
  * Read-only result grid. Only the rows in view are in the DOM, and of a very
  * wide result only the columns in and near the view. Cells are selected as in
  * a spreadsheet: click, drag, Shift+click, the arrow keys, a column header or
- * a row number, and Ctrl+click for more of those two.
+ * a row number, a drag along either, and Ctrl+click for more of those two.
  */
 export const Grid = memo(function Grid({ viewKey, label = 'Query result', columns, rows, rowCount, onView, onSave, onProblem }: Props) {
   const scrollerRef = useRef<HTMLDivElement>(null)
@@ -532,7 +532,7 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
   const [menu, setMenu] = useState<MenuState | null>(null)
   const focusId = useId()
   /** A drag with the mouse button held: what it extends, where the pointer is, and the timer that scrolls. */
-  const drag = useRef<{ mode: 'cells' | 'rows'; x: number; y: number; timer: number; stop(): void } | null>(null)
+  const drag = useRef<{ mode: 'cells' | 'rows' | 'columns'; x: number; y: number; timer: number; stop(): void } | null>(null)
 
   const select = (next: GridSelection | null): void => {
     keepSelection(viewOf(viewKey), next)
@@ -737,7 +737,8 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
    * it is, and the selection ends at the last cell in view. Up and down, the
    * edge can be the results pane's, when a grid stacked with others is partly
    * out of view: then the pane scrolls, as it does for the keyboard, rather
-   * than the selection running on into rows no one can see.
+   * than the selection running on into rows no one can see. Whole rows only
+   * scroll up and down, and whole columns only sideways.
    */
   const dragStep = (): void => {
     const scroller = scrollerRef.current
@@ -755,12 +756,14 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
     const speed = (over: number): number => Math.min(DRAG_SCROLL_MAX, 6 + Math.round(over))
     const before = measure().band
     const by = (place: number): HTMLElement => (place < 0 ? scroller : outers[place])
-    if (state.y < before.top) by(before.topBy).scrollTop -= speed(before.top - state.y)
+    if (state.mode === 'columns') {
+      // Along the header, which is above the rows: that is not past an edge.
+    } else if (state.y < before.top) by(before.topBy).scrollTop -= speed(before.top - state.y)
     else if (state.y >= before.bottom) by(before.bottomBy).scrollTop += speed(state.y - before.bottom)
     const box = scroller.getBoundingClientRect()
     const left = box.left + ROW_NUMBER_WIDTH
     const right = box.left + scroller.clientWidth
-    if (state.mode === 'cells') {
+    if (state.mode !== 'rows') {
       if (state.x < left) scroller.scrollLeft -= speed(left - state.x)
       else if (state.x >= right) scroller.scrollLeft += speed(state.x - right)
     }
@@ -777,12 +780,16 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
     let column = 0
     let edge = 0
     while (column < lastColumn && x >= edge + widths[column]) edge += widths[column++]
+    if (state.mode === 'columns') {
+      if (column !== current.focus.column) select(withOthers(columnSelection(current.anchor.column, column, lastRow), current))
+      return
+    }
     if (row !== current.focus.row || column !== current.focus.column) {
       select({ anchor: current.anchor, focus: { row, column } })
     }
   }
 
-  const startDrag = (mode: 'cells' | 'rows', x: number, y: number): void => {
+  const startDrag = (mode: 'cells' | 'rows' | 'columns', x: number, y: number): void => {
     drag.current?.stop()
     const move = (event: MouseEvent): void => {
       const state = drag.current
@@ -844,11 +851,15 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
     const secondary = isSecondary(event)
     // As on the cells: a right-click on a header the selection reaches keeps the selection.
     if (secondary && ranges.some((range) => column >= range.left && column <= range.right)) return
-    drag.current?.stop()
     if (!secondary && !event.shiftKey && isToggling(event)) {
-      select(toggledSelection(selection, 'column', column, { row: lastRow, column: lastColumn }))
+      const next = toggledSelection(selection, 'column', column, { row: lastRow, column: lastColumn })
+      // As for the rows: a drag goes on from a column that was added, not from one that was taken away.
+      if (next.anchor.column === column) startDrag('columns', event.clientX, event.clientY)
+      else drag.current?.stop()
+      select(next)
       return
     }
+    if (!secondary) startDrag('columns', event.clientX, event.clientY)
     const extended = event.shiftKey && !secondary ? selection : null
     select(withOthers(columnSelection(extended ? extended.anchor.column : column, column, lastRow), extended))
   }
