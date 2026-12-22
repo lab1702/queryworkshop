@@ -155,7 +155,14 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   comment
 - Rest the mouse on a name to see what it is: a column's type and table, a table's or view's database
   and schema, what an alias stands for, or how a function is called. Ctrl+K Ctrl+I (Cmd+K Cmd+I on
-  macOS) shows it for the name at the cursor
+  macOS) shows it for the name at the cursor, and closes the list of suggestions
+- Brackets and quotes are closed as you open them, but not inside a string, a comment or a name in
+  quotes, where they are characters like any other
+- Drag with Alt held (Option on macOS) to select a column block, as in SSMS. Ctrl+click (Cmd+click on
+  macOS) adds a cursor, and Alt+click on a web address in a script opens it in the browser. A
+  double-click selects the word under the mouse
+- Ctrl+Shift+U and Ctrl+Shift+L, or Make Uppercase and Make Lowercase in the Edit menu, change the
+  selection, or the word at the cursor when nothing is selected
 - Format SQL (Shift+Alt+F, or Ctrl+K Ctrl+D) with DuckDB's own formatter, the one the DuckDB CLI
   ships with; formats the whole lines the selection is on if there is one, keeps `GO` lines, and
   leaves SQL that does not parse alone. A column block, or selections on lines next to each other,
@@ -495,14 +502,14 @@ differences met first:
   results, to Object Explorer and round again. In the editor Tab indents, so to leave the editor
   with the keyboard press Ctrl+Shift+M: Tab and Shift+Tab then move to the rest of the window, and
   the status bar says so, until Ctrl+Shift+M is pressed again. Ctrl+Shift+M, and the keys of Find,
-  Replace, Go to Line and Toggle Line Comment, work from wherever the keyboard is, and take it to
-  the editor; but Ctrl+F in Object Explorer goes to its filter, and in a grid to Find in Results,
-  and F5 in Object Explorer refreshes it. On the query tabs themselves the arrow keys, Home and End
-  move to another tab, Alt+Left and Alt+Right move the tab itself, F2 renames a query without a
-  file, and Delete closes the one that has the keyboard. The splitters beside Object Explorer and
-  above the results take the keyboard too: the arrow keys move them, and Home and End make the pane
-  as small or as large as it goes. With the mouse, take hold of one on its line or a few pixels
-  beside it. The sizes you give the two panes are kept for the next launch;
+  Replace, Go to Line, Toggle Line Comment, Make Uppercase and Make Lowercase, work from wherever
+  the keyboard is, and take it to the editor; but Ctrl+F in Object Explorer goes to its filter, and
+  in a grid to Find in Results, and F5 in Object Explorer refreshes it. On the query tabs themselves
+  the arrow keys, Home and End move to another tab, Alt+Left and Alt+Right move the tab itself, F2
+  renames a query without a file, and Delete closes the one that has the keyboard. The splitters
+  beside Object Explorer and above the results take the keyboard too: the arrow keys move them, and
+  Home and End make the pane as small or as large as it goes. With the mouse, take hold of one on
+  its line or a few pixels beside it. The sizes you give the two panes are kept for the next launch;
   until you size the results, they take a little less than half of the height, whatever the size of
   the window. In a grid, Alt+Right and Alt+Left widen and narrow the column of the active cell, and
   Alt+Enter fits it to its values. Shift+F10 or the Menu key opens the right-click menu of the row

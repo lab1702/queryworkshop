@@ -516,6 +516,8 @@ export type AppCommand =
   | 'replace'
   | 'goToLine'
   | 'toggleComment'
+  | 'upperCase'
+  | 'lowerCase'
   | 'toggleTabFocus'
   | 'nextPane'
   | 'previousPane'

@@ -160,6 +160,18 @@ describe('Enter in the list of suggestions', () => {
   })
 })
 
+describe('what the name at the cursor is', () => {
+  it('is told in place of the list of suggestions', async () => {
+    await type('select * from orders')
+    await widget().waitFor()
+    await page.keyboard.press('ControlOrMeta+K')
+    await page.keyboard.press('ControlOrMeta+I')
+    await page.locator('.monaco-hover', { hasText: 'Table in memory.main' }).waitFor()
+    expect(await widget().count()).toBe(0)
+    await page.keyboard.press('Escape')
+  })
+})
+
 describe('an alias typed right after a table', () => {
   it('opens no list, so that Down and Enter are for the script', async () => {
     await put('\nwhere total > 1')
@@ -416,6 +428,28 @@ describe('Execute in the editor', () => {
     await page.locator('.grid-cell', { hasText: 'from the keys' }).waitFor()
   })
 
+  it('is followed by Format Document and Format Selection, with Shift+Alt+F beside the one it does', async () => {
+    const keys = async (name: string): Promise<string | null> => {
+      const item = page.locator('.monaco-menu .action-menu-item', { hasText: name })
+      await item.waitFor()
+      const key = item.locator('.keybinding')
+      return (await key.count()) === 0 ? '' : key.innerText()
+    }
+    const formatKey = process.platform === 'darwin' ? '⇧⌥F' : 'Shift+Alt+F'
+    const closed = (): Promise<void> => page.locator('.monaco-menu').waitFor({ state: 'detached' })
+    await put('select   1;\nselect   2;')
+    await page.keyboard.press('Shift+F10')
+    expect(await keys('Format Document')).toBe(formatKey)
+    await page.keyboard.press('Escape')
+    await closed()
+    await page.keyboard.press('Shift+ArrowUp')
+    await page.keyboard.press('Shift+F10')
+    expect(await keys('Format Selection')).toBe(formatKey)
+    expect(await keys('Format Document')).not.toBe(formatKey)
+    await page.keyboard.press('Escape')
+    await closed()
+  })
+
   it('is in the command palette with others of the app', async () => {
     await put("select 'from the palette' as said")
     await page.keyboard.press('F1')
@@ -471,6 +505,8 @@ describe('the keys the menus show for the editor', () => {
   const GO_TO_LINE = 'Control+G'
   const COMMENT = 'ControlOrMeta+/'
   const TAB_FOCUS = 'Control+Shift+M'
+  const UPPER = 'ControlOrMeta+Shift+U'
+  const LOWER = 'ControlOrMeta+Shift+L'
   const keyboardIn = (selector: string): Promise<boolean> =>
     page.evaluate((within) => document.activeElement?.closest(within) != null, selector)
   const tabMoves = (): Promise<boolean> => page.locator('.status-bar .status-item', { hasText: 'Tab moves focus' }).isVisible()
@@ -541,6 +577,20 @@ describe('the keys the menus show for the editor', () => {
     await expect.poll(tabMoves).toBe(true)
     await page.keyboard.press(TAB_FOCUS)
     await expect.poll(tabMoves).toBe(false)
+  })
+
+  it('make the selection, or the word at the cursor, upper or lower case', async () => {
+    await put('foo Foo foo')
+    await page.keyboard.press(UPPER)
+    await expect.poll(script).toBe('foo Foo FOO')
+    await page.keyboard.press('ControlOrMeta+A')
+    await page.keyboard.press(LOWER)
+    await expect.poll(script).toBe('foo foo foo')
+    await page.keyboard.press(UPPER)
+    await expect.poll(script).toBe('FOO FOO FOO')
+    // As the menu does.
+    await editor('command', 'lowerCase')
+    await expect.poll(script).toBe('foo foo foo')
   })
 
   it('do the same in the editor and out of it, where the slash of the number pad does nothing', async () => {

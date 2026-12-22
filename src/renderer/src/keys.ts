@@ -42,7 +42,7 @@ export const GO_TO_CELL_EVENT = 'queryworkshop:go-to-cell'
 export type EditCommand = 'undo' | 'redo' | 'delete'
 
 /** What the Edit and View menus have the editor do, by its own commands. */
-export type EditorCommand = 'find' | 'replace' | 'goToLine' | 'toggleComment' | 'toggleTabFocus'
+export type EditorCommand = 'find' | 'replace' | 'goToLine' | 'toggleComment' | 'upperCase' | 'lowerCase' | 'toggleTabFocus'
 
 const MAC_KEYS: Record<string, string> = { Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Mod: '⌘' }
 

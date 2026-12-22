@@ -173,6 +173,8 @@ export function pageCommands(page: Page, parts: CommandParts) {
       case 'replace':
       case 'goToLine':
       case 'toggleComment':
+      case 'upperCase':
+      case 'lowerCase':
         page.editor()?.command(command)
         break
       case 'nextPane':

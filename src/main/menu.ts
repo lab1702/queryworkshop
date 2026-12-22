@@ -174,6 +174,9 @@ export function installMenu(
         inEditor('R&eplace…', 'replace', REPLACE_KEY),
         inEditor('&Go to Line…', 'goToLine', GO_TO_LINE_KEY),
         inEditor('&Toggle Line Comment', 'toggleComment', 'CmdOrCtrl+/'),
+        // As SSMS has them, under Advanced. Not U, which finds Undo.
+        inEditor('M&ake Uppercase', 'upperCase', 'CmdOrCtrl+Shift+U'),
+        inEditor('Make &Lowercase', 'lowerCase', 'CmdOrCtrl+Shift+L'),
         ...(process.platform === 'darwin' ? MAC_EDIT_ITEMS : [])
       ]
     },
