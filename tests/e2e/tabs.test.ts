@@ -298,7 +298,7 @@ describe('a double-click whose first click moves the tab', () => {
     await expect.poll(names).toEqual(all)
     // Not wanted for the tests after this one. An empty query leaves nothing behind.
     for (let count = all.length - 1; count >= before.length; count--) {
-      await page.keyboard.press('Control+F4')
+      await page.locator('.doc-tab.is-active .doc-tab-close').click()
       await expect.poll(() => page.locator('.doc-tab').count()).toBe(count)
     }
     expect(await names()).toEqual(before)

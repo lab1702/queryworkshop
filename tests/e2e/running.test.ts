@@ -115,7 +115,8 @@ describe('Execute Statement', () => {
     await box.waitFor()
     await box.fill('from')
     await box.press('ControlOrMeta+Enter')
-    await expect.poll(() => box.inputValue()).toContain('\n')
+    // On macOS that is on Ctrl+Enter, and Cmd+Enter does nothing in this box.
+    if (process.platform !== 'darwin') await expect.poll(() => box.inputValue()).toContain('\n')
     await box.press('Escape')
     // Had it been run, the table would be there for the run after it, which waits for one still under way.
     await put("select 'tables: ' || count(*) from duckdb_tables() where table_name = 'from_the_box'", 'duckdb_tables')
