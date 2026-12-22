@@ -163,7 +163,7 @@ describe('F5', () => {
 describe('the commands for the editor', () => {
   it('go to it, but not while a dialog is in front', async () => {
     const app = await startPage()
-    const ids = ['find', 'replace', 'goToLine', 'toggleComment', 'toggleTabFocus'] as const
+    const ids = ['find', 'replace', 'goToLine', 'toggleComment', 'upperCase', 'lowerCase', 'toggleTabFocus'] as const
     for (const id of ids) await app.command(id)
     expect(app.editor.handle.command.mock.calls).toEqual(ids.map((id) => [id]))
     const dialog = app.host.appendChild(document.createElement('dialog'))
@@ -190,6 +190,8 @@ describe('the commands for the editor', () => {
       ['g', { ctrlKey: true }, 'goToLine'],
       // By the number Monaco knows the key by, as the browser gives it.
       ['/', { ctrlKey: true, code: 'Slash', keyCode: 191 }, 'toggleComment'],
+      ['U', { ctrlKey: true, shiftKey: true }, 'upperCase'],
+      ['L', { ctrlKey: true, shiftKey: true }, 'lowerCase'],
       ['M', { ctrlKey: true, shiftKey: true }, 'toggleTabFocus']
     ]
     const places = ['.grid', '.pane-tab', '.tree-row', '.explorer input']

@@ -15,7 +15,6 @@ vi.mock('monaco-editor/editor/editor.api.js', () => ({
   languages: { CompletionItemKind: {} }
 }))
 vi.mock('monaco-editor/features/register.all.js', () => ({}))
-vi.mock('monaco-editor/languages/definitions/sql/register.js', () => ({}))
 vi.mock('monaco-editor/editor/editor.worker.js?worker', () => ({ default: class {} }))
 
 /** The editor's own module, which the page started here has a stand-in for. */

@@ -1039,7 +1039,8 @@ export class Suggestions {
     for (const name of this.context.vocabulary.types) this.word(name, rank)
   }
 
-  private word(name: string, rank: number): void {
+  /** One keyword. */
+  word(name: string, rank: number): void {
     // Follow the case the user is typing in; upper case when there is nothing to go by.
     const lower = this.prefix !== '' && this.prefix === this.prefix.toLowerCase()
     const text = lower ? name.toLowerCase() : name.toUpperCase()
@@ -1660,6 +1661,18 @@ const QUERY_FIRST = new Set(['select', 'from', 'with', 'values', 'table'])
 /** The statements that take a table or a query, and no call of a table function: DESCRIBE t, SUMMARIZE SELECT ... */
 const DESCRIBING = new Set(['describe', 'summarize'])
 
+/**
+ * The words before a table that is written to, made, changed or dropped, which can be no call of a table function
+ * either: INSERT INTO t, UPDATE t, TRUNCATE t, DROP TABLE t.
+ */
+const NAMING = new Set([...DESCRIBING, 'into', 'update', 'truncate', 'table', 'view'])
+
+/** Whether a call of a table function or a table macro can stand after token `before`, as it can in FROM, and not in DELETE FROM. */
+function takesCall(tokens: Token[], before: number): boolean {
+  const word = tokens[before]?.word ?? ''
+  return !NAMING.has(word) && !(word === 'from' && tokens[before - 1]?.word === 'delete')
+}
+
 /** What USING is followed by at the end of the FROM of a query. */
 const SAMPLING = new Set(['sample'])
 
@@ -1675,10 +1688,11 @@ function callEnds(tokens: Token[], inside: Int32Array, before: number, reserved:
 
 /**
  * The keywords that can stand where a table is named: LATERAL in FROM a, LATERAL (...); a query after DESCRIBE and
- * SUMMARIZE; IF in CREATE TABLE IF NOT EXISTS t and DROP VIEW IF EXISTS v, though not after CREATE OR REPLACE, which
- * DuckDB does not take with it. `first` says whether they come before the user's tables: only the IF of CREATE does,
- * as a table that is there already is the one name CREATE cannot be given. Anywhere else a table is what is named
- * most, and Tab is to write the one whose name starts with what is typed.
+ * SUMMARIZE; TABLE after TRUNCATE; IF in CREATE TABLE IF NOT EXISTS t and DROP VIEW IF EXISTS v, though not after
+ * CREATE OR REPLACE, which DuckDB does not take with it. `first` says whether they come before the user's tables: the
+ * IF of CREATE does, as a table that is there already is the one name CREATE cannot be given, and so does TABLE, which
+ * SQL Server has to have after TRUNCATE. Anywhere else a table is what is named most, and Tab is to write the one
+ * whose name starts with what is typed.
  */
 function tableWords(
   tokens: Token[],
@@ -1688,6 +1702,7 @@ function tableWords(
   listed: boolean
 ): { words: ReadonlySet<string>; first: boolean } {
   if (DESCRIBING.has(previous)) return { words: QUERY_FIRST, first: false }
+  if (previous === 'truncate') return { words: new Set(['table']), first: true }
   if (previous === 'from' || previous === 'join' || listed) return { words: new Set(['lateral']), first: false }
   if (place !== 'definition') return { words: new Set(), first: false }
   const creates = tokens[start]?.word === 'create'
@@ -1877,8 +1892,7 @@ export function complete(sql: string, offset: number, context: CompletionContext
       tableCommas.has(before))
   // Retyping the name of a call that is already written: "av|(total)".
   const called = isPunct(tokens.find((token) => token.start >= to), '(')
-  // DESCRIBE and SUMMARIZE take a table and no call of a table function or a table macro.
-  const callable = !DESCRIBING.has(previous?.word ?? '')
+  const callable = takesCall(tokens, before)
   const cteNames = ctes.map((cte) => cte.name)
   const scope = scopeAt(tokens, inside, start, before, new Set(ctes.map((cte) => cte.open)))
   const queries = new QueryColumns(tokens, inside, start, end, references, ctes, (parts) => suggestions.resolve(parts))
@@ -2027,9 +2041,13 @@ export function complete(sql: string, offset: number, context: CompletionContext
     const follows = position.place === 'follows'
     const starred = follows && (isPunct(previous, '*') || STAR_WORDS.has(tokens[openingBracket(tokens, inside, before) - 1]?.word ?? ''))
     const aggregated = follows && !mayNameTable && callEnds(tokens, inside, before, suggestions.reservedWords)
+    // COPY t TO 'f.csv' and COPY (SELECT ...) TO 'f.csv', outside the brackets, where TO can come after nothing.
+    const copied = follows && tokens[start].word === 'copy' && cursorBracket(tokens, inside, start, before) === -1
     const expected = (word: string): boolean =>
-      (starred && STAR_WORDS.has(word)) || (aggregated && CALL_WORDS.has(word)) || (follows && !mayNameTable && word === 'collate')
+      (copied && word === 'to') || (starred && STAR_WORDS.has(word)) || (aggregated && CALL_WORDS.has(word)) || (follows && !mayNameTable && word === 'collate')
     suggestions.keywords((word) => (expected(word) ? RANK.expected : keywordRank(word, position)))
+    // SHOW DATABASES, which is no keyword in DuckDB's own list.
+    if (previous?.word === 'show' && before === start) suggestions.word('databases', RANK.expected)
     if (position.place === 'type') suggestions.types(RANK.column)
     suggestions.databases(RANK.database)
   }
@@ -2056,13 +2074,57 @@ export function complete(sql: string, offset: number, context: CompletionContext
  * The text Monaco is to look for what is typed in, `typed` being that when the list is made. For a table outside the
  * main schema that is its bare name and then the name with the schema: a match at the start counts for more than one
  * further on, so by the name with its schema alone, sales.regions would come after everything that starts with "reg".
- * The other way around where only the schema starts with what is typed.
+ * The other way around where only the schema starts with what is typed. One of those `givingWay` tells has a space
+ * after its name, with which what is typed is never all of it.
  */
-export function filterText({ label, bare }: CompletionItem, typed: string): string {
-  if (bare === undefined) return label
+export function filterText(item: CompletionItem, typed: string, giving?: ReadonlySet<CompletionItem>): string {
+  const { label, bare } = item
+  if (bare === undefined) return giving?.has(item) ? `${label} ` : label
   const start = typed.toLowerCase()
   const bySchema = !bare.toLowerCase().startsWith(start) && label.toLowerCase().startsWith(start)
   return bySchema ? label : `${bare} ${label}`
+}
+
+/** What a query can read by name. */
+const NAMED = new Set<CompletionKind>(['column', 'alias', 'table', 'view'])
+
+/**
+ * Whether a function or a keyword gives way to a name. To a column or an alias it does, as the query reads it. A table
+ * is offered whether the query reads it or not, and only what is written seldom gives way to that: with a table
+ * "counts" in the database, "select count" is still the function, and so is a macro of the user's own.
+ */
+function yields({ kind, rank }: CompletionItem, name: CompletionItem): boolean {
+  if (kind !== 'function' && kind !== 'keyword') return false
+  return name.kind === 'column' || name.kind === 'alias' || rank > RANK.common
+}
+
+/**
+ * The suggestions that must not come first for being typed out whole. Monaco puts one that is spelled exactly as what
+ * is typed above all others, whatever their rank: after WHERE x = 1, "ord" would be the function ord() and not ORDER,
+ * and after WHERE it would come before order_id. These are the ones whose whole name another that fits the place
+ * better starts with: a keyword that is expected there, or, for functions and keywords, a name of better rank that
+ * they give way to, see `yields`. Any other keeps its place at the top once it is typed out, as sum does in a select list.
+ *
+ * This goes by the list and not by what is typed, as Monaco narrows the same list while typing goes on.
+ */
+export function givingWay(items: readonly CompletionItem[]): ReadonlySet<CompletionItem> {
+  const named = new Map<string, CompletionItem[]>()
+  for (const item of items) {
+    const name = item.label.toLowerCase()
+    named.set(name, [...(named.get(name) ?? []), item])
+  }
+  const giving = new Set<CompletionItem>()
+  for (const better of items) {
+    const expected = better.kind === 'keyword' && better.rank === RANK.expected
+    if (!expected && !NAMED.has(better.kind)) continue
+    const name = (better.bare ?? better.label).toLowerCase()
+    for (let length = 1; length < name.length; length++) {
+      for (const item of named.get(name.slice(0, length)) ?? []) {
+        if (item.rank > better.rank && (expected || yields(item, better))) giving.add(item)
+      }
+    }
+  }
+  return giving
 }
 
 /** What there is to say of a suggestion besides its detail, as Markdown; undefined when there is nothing. */

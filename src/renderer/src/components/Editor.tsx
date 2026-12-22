@@ -2,9 +2,8 @@ import { useEffect, useImperativeHandle, useRef } from 'react'
 import type { Ref } from 'react'
 import * as monaco from 'monaco-editor/editor/editor.api.js'
 import 'monaco-editor/features/register.all.js'
-import 'monaco-editor/languages/definitions/sql/register.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
-import { complete, describeItem, enterTakes, filterText, offeredUnasked } from '../../../shared/completion'
+import { complete, describeItem, enterTakes, filterText, givingWay, offeredUnasked } from '../../../shared/completion'
 import type { Completion, CompletionItem, CompletionKind } from '../../../shared/completion'
 import type { AppCommand, CatalogDatabase, FormatProblem, FormatResult, PieceLine, ScriptPlace, Vocabulary } from '../../../shared/protocol'
 import { statementAt } from '../../../shared/statementAt'
@@ -20,7 +19,7 @@ import { placeNow } from '../places'
 import { keepUnkeptSql, loadSql, saveSql, stageSql, unstageSql } from '../state/storage'
 import { registerSqlHelp } from '../sqlHelp'
 import { suggestionKeys } from '../suggestionKeys'
-import { duckdbLanguage } from '../sqlLanguage'
+import { duckdbConfiguration, duckdbLanguage } from '../sqlLanguage'
 import { changeBetween } from '../textChange'
 import type { TextChange } from '../textChange'
 import { acceptTextDrops } from '../textDrops'
@@ -178,6 +177,9 @@ const TEXT_INPUT = '.native-edit-context, .ime-text-area, .inputarea'
 /** Format SQL as a command of the editor's, for a key chord to be bound to. */
 const FORMAT_COMMAND = 'queryworkshop.format'
 
+/** Tells what the name at the cursor is, as Monaco's own command does, once the list of suggestions is out of its way. */
+const HOVER_COMMAND = 'queryworkshop.showHover'
+
 /** The app's commands the command palette (F1) has besides Execute, as its menus call them. */
 const PALETTE_COMMANDS: [AppCommand, string][] = [
   ['cancel', 'Cancel Executing Query'],
@@ -199,6 +201,8 @@ const EDITOR_COMMANDS: Record<EditorCommand, string> = {
   replace: 'editor.action.startFindReplaceAction',
   goToLine: 'editor.action.gotoLine',
   toggleComment: 'editor.action.commentLine',
+  upperCase: 'editor.action.transformToUppercase',
+  lowerCase: 'editor.action.transformToLowercase',
   toggleTabFocus: 'editor.action.toggleTabFocusMode'
 }
 
@@ -223,6 +227,28 @@ interface Formatter {
 const LF = monaco.editor.EndOfLinePreference.LF
 
 /**
+ * Has the right-click menu and the command palette show Shift+Alt+F beside what it does: Format Selection while text is
+ * selected, and otherwise Format Document, which is where Monaco always has it. The page takes the key itself, see
+ * `format`, so this only says so. It is told as the selection changes and not by a condition on the key: of a command
+ * whose conditions are not met Monaco shows the key all the same.
+ */
+function showFormatKey(editor: monaco.editor.IStandaloneCodeEditor): monaco.IDisposable[] {
+  const keybinding = monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyF
+  let selected: boolean | null = null
+  let shown: monaco.IDisposable | undefined
+  const show = (): void => {
+    const now = (editor.getSelections() ?? []).some((selection) => !selection.isEmpty())
+    if (now === selected) return
+    selected = now
+    shown?.dispose()
+    shown = monaco.editor.addKeybindingRule({ keybinding, command: `editor.action.${now ? 'formatSelection' : 'formatDocument'}` })
+  }
+  const removed = monaco.editor.addKeybindingRule({ keybinding, command: '-editor.action.formatDocument' })
+  show()
+  return [removed, editor.onDidChangeCursorSelection(show), editor.onDidChangeModel(show), { dispose: () => shown?.dispose() }]
+}
+
+/**
  * The text of the selections that have any, in the order they are in the script and each on lines
  * of its own, or the whole script when none has.
  */
@@ -230,8 +256,8 @@ export function selectedText(
   model: Pick<monaco.editor.ITextModel, 'getValue' | 'getValueInRange' | 'getEOL'>,
   selections: readonly monaco.IRange[]
 ): RunText {
-  // Every selection, not only the first: a column block or a second selection made with
-  // Alt+click is highlighted like the rest, and running a part of it would be a surprise.
+  // Every selection, not only the first: a column block, made with Alt and the mouse, or a second selection, made with
+  // Ctrl or Cmd held, is highlighted like the rest, and running a part of it would be a surprise.
   const ranges = selections
     .filter((range) => range.startLineNumber !== range.endLineNumber || range.startColumn !== range.endColumn)
     .sort((a, b) => a.startLineNumber - b.startLineNumber || a.startColumn - b.startColumn)
@@ -682,6 +708,9 @@ export function Editor(props: Props) {
       monaco.editor.defineTheme(editorTheme(theme, false), { ...EDITOR_COLOURS[theme], inherit: true })
       monaco.editor.defineTheme(editorTheme(theme, true), { ...CONTRAST_COLOURS[theme], inherit: true })
     }
+    // Not by Monaco's own module for SQL, which gives the language its brackets and quotes only once it has loaded them,
+    // and so over those said below.
+    monaco.languages.register({ id: 'sql', extensions: ['.sql'], aliases: ['SQL'] })
     const editor = monaco.editor.create(hostRef.current!, {
       model: null,
       language: 'sql',
@@ -695,6 +724,11 @@ export function Editor(props: Props) {
       fontFamily: "Consolas, 'Cascadia Mono', Menlo, 'DejaVu Sans Mono', monospace",
       scrollBeyondLastLine: false,
       renderLineHighlight: 'line',
+      // A double-click selects the word it is on. Monaco would otherwise take all there is in the brackets or quotes when
+      // it lands beside one, as on the first letter of the first argument of a function.
+      doubleClickSelectsBlock: false,
+      // Alt and the mouse select a column block, as in SSMS. A second cursor is made with Ctrl+click, or Cmd+click.
+      multiCursorModifier: 'ctrlCmd',
       // Suggestions come from the catalog, not from words that happen to be in the script.
       wordBasedSuggestions: 'off',
       // Tab takes a suggestion, and Enter starts a new line: a short alias at the end of a line
@@ -776,6 +810,7 @@ export function Editor(props: Props) {
         const lower = typed === typed.toLowerCase()
         const items = suggesting.asked() ? result.items : offeredUnasked(result, typed)
         offered = { completion: { ...result, items }, model, from: result.from }
+        const giving = givingWay(items)
         const range = monaco.Range.fromPositions(model.getPositionAt(result.from), model.getPositionAt(result.to))
         return {
           incomplete: result.startsOnly,
@@ -788,7 +823,7 @@ export function Editor(props: Props) {
             documentation: documented(item),
             // The brackets come with the name, and nobody types them: what goes in them is shown as if they had.
             command: item.snippet ? { id: 'editor.action.triggerParameterHints', title: '' } : undefined,
-            filterText: lower ? filterText(item, typed).toLowerCase() : filterText(item, typed).toUpperCase(),
+            filterText: lower ? filterText(item, typed, giving).toLowerCase() : filterText(item, typed, giving).toUpperCase(),
             // What fits the place best first: see `RANK`.
             sortText: `${item.rank}${item.label.toLowerCase()}`,
             range
@@ -796,12 +831,14 @@ export function Editor(props: Props) {
         }
       }
     })
+    const shifted = monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift
     const formatters: monaco.IDisposable[] = [
       suggesting,
       completion,
       ...registerSqlHelp(editor, () => completionRef.current),
       // In place of the SQL Monaco comes with, which knows the words of SQL Server.
       monaco.languages.setMonarchTokensProvider('sql', duckdbLanguage),
+      monaco.languages.setLanguageConfiguration('sql', duckdbConfiguration),
       monaco.languages.registerDocumentFormattingEditProvider('sql', {
         displayName: 'DuckDB',
         provideDocumentFormattingEdits: (model, _options, token) =>
@@ -824,6 +861,26 @@ export function Editor(props: Props) {
         ),
         command: FORMAT_COMMAND,
         when: 'editorTextFocus'
+      }),
+      ...showFormatKey(editor),
+      // As in SSMS. Monaco has no keys for these, and has Ctrl+Shift+L for selecting every place a word is at.
+      monaco.editor.addKeybindingRules([
+        { keybinding: shifted | monaco.KeyCode.KeyL, command: '-editor.action.selectHighlights' },
+        { keybinding: shifted | monaco.KeyCode.KeyU, command: EDITOR_COMMANDS.upperCase, when: 'editorTextFocus' },
+        { keybinding: shifted | monaco.KeyCode.KeyL, command: EDITOR_COMMANDS.lowerCase, when: 'editorTextFocus' }
+      ]),
+      // What the name at the cursor is, in place of the list of suggestions and not on top of it.
+      monaco.editor.registerCommand(HOVER_COMMAND, () => {
+        suggesting.close()
+        editor.trigger('keyboard', 'editor.action.showHover', null)
+      }),
+      monaco.editor.addKeybindingRule({
+        keybinding: monaco.KeyMod.chord(
+          monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK,
+          monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyI
+        ),
+        command: HOVER_COMMAND,
+        when: 'editorTextFocus && suggestWidgetVisible'
       })
     ]
     // Monaco's key for letting Tab leave the editor is Ctrl+M on Windows and Linux, which

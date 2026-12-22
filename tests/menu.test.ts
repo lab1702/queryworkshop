@@ -74,21 +74,23 @@ describe('the Edit menu', () => {
       ['Find…', 'CmdOrCtrl+F'],
       ['Replace…', mac ? 'Cmd+Alt+F' : 'Ctrl+H'],
       ['Go to Line…', 'Ctrl+G'],
-      ['Toggle Line Comment', 'CmdOrCtrl+/']
+      ['Toggle Line Comment', 'CmdOrCtrl+/'],
+      ['Make Uppercase', 'CmdOrCtrl+Shift+U'],
+      ['Make Lowercase', 'CmdOrCtrl+Shift+L']
     ]
     for (const [label, accelerator] of items) {
       // The editor listens for the keys itself: taken by the menu, they would do it twice.
       expect(item(edit, label)).toMatchObject({ accelerator, registerAccelerator: false })
       item(edit, label).click!()
     }
-    expect(sent).toEqual(['find', 'replace', 'goToLine', 'toggleComment'])
+    expect(sent).toEqual(['find', 'replace', 'goToLine', 'toggleComment', 'upperCase', 'lowerCase'])
   })
 
   it('leaves the editor alone while a dialog of macOS has the keyboard, whose keys come to the menu', async () => {
     focused = null
     const { menu, sent } = await menuOn('darwin')
     const edit = named(menu, 'editMenu')
-    for (const label of ['Find…', 'Replace…', 'Go to Line…', 'Toggle Line Comment']) item(edit, label).click!()
+    for (const label of ['Find…', 'Replace…', 'Go to Line…', 'Toggle Line Comment', 'Make Uppercase', 'Make Lowercase']) item(edit, label).click!()
     expect(sent).toEqual([])
     item(edit, 'Find…').click!(undefined, {})
     expect(sent).toEqual(['find'])

@@ -133,6 +133,27 @@ describe('the keywords of a script', () => {
   })
 })
 
+describe('a string', () => {
+  it.each([
+    ["select $$ it's $$ from t", "$$ it's $$"],
+    ["select $a$ it's $$ from $b$ or $a$ from t", "$a$ it's $$ from $b$ or $a$"],
+    ["select $a$ from $$a$ from t", '$a$ from $$a$'],
+    ["select $$ from\n where $5 $$ from t", '$$ from where $5 $$'],
+    ["select e'it\\'s from', E'a\\\\' from t", "e'it\\'s from' E'a\\\\'"],
+    ["select 'a\\' from t", "'a\\'"],
+    ["select 'it''s from' from t", "'it''s from'"]
+  ])('is all of %s', (script, wanted) => {
+    expect(of('string', script)).toEqual(wanted.split(' '))
+    expect(of('keyword', script)).toEqual(['select', 'from'])
+  })
+
+  it('is to Monaco what a name in quotes is too, where it closes no brackets, though it is coloured as a name', () => {
+    const quoted = kinds('select "size (cm" from t').filter(([, type]) => type.split('.').includes('string'))
+    expect(quoted.map(([word]) => word)).toEqual(['"', 'size', 'cm', '"'])
+    expect(of('string', 'select "size (cm" from t')).toEqual([])
+  })
+})
+
 /** How light a colour is to the eye, by WCAG 2. */
 function luminance(hex: string): number {
   const [r, g, b] = [0, 2, 4]

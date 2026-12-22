@@ -189,6 +189,29 @@ describe('completion', () => {
     }
   })
 
+  it('puts what fits first though what is typed is the whole name of a function or of another keyword', async () => {
+    await type('create table visits(order_id integer, first_seen date, last_seen date)')
+    await page.keyboard.press('Escape')
+    await runToEnd(page)
+    await page.locator('.tree-row', { hasText: 'main.visits' }).waitFor()
+    const cases = [
+      ['select * from visits where order_id = 1 ord', 'order', 'select * from visits where order_id = 1 order'],
+      ['select * from visits where ord', 'order_id', 'select * from visits where order_id'],
+      ['select * from visits order by last', 'last_seen', 'select * from visits order by last_seen'],
+      ['insert in', 'into', 'insert into'],
+      // With nothing in the query that starts so, the function is what is meant, and Tab writes its brackets.
+      ['select sum', 'sum', 'select sum()'],
+      ['select count', 'count', 'select count()'],
+      ['select first', 'first', 'select first()']
+    ]
+    for (const [typed, word, written] of cases) {
+      await type(typed)
+      await expect.poll(async () => (await suggestions())[0], { message: typed }).toBe(word)
+      await page.keyboard.press('Tab')
+      await expect.poll(editorText).toBe(written)
+    }
+  })
+
   it('takes no word of a type or a unit for an alias of the select list', async () => {
     // Tab wrote "precision" and "days", which DuckDB has no column of: the columns are named CAST(...) and to_days(...).
     for (const typed of ['select id::double precision from people where p', 'select interval 3 days from people where d']) {
