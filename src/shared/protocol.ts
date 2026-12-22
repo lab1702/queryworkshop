@@ -361,6 +361,18 @@ interface RunScoped {
   runId: string
 }
 
+/** Where a query window's connection is, as it last said. */
+export interface WindowPlace {
+  /** The connection's current database. */
+  database: string
+  /** That database's file, or null for one without; absent where the engine could not say. */
+  file?: string | null
+  /** Its current schema; left out where that is main. */
+  schema?: string
+  /** Its temporary tables and views, which no other window sees; left out when it has none. */
+  temporary?: CatalogObject[]
+}
+
 export type RunEvent =
   /** `source` is there when the result is of a query that can be run again to write the result to a file. */
   | (RunScoped & { type: 'resultStart'; resultId: number; columns: ColumnInfo[]; source?: ResultSource })
@@ -384,8 +396,7 @@ export type RunEvent =
   /** `number` is which statement of the script the plan is of, from 1. Those without a plan are counted too. */
   | (RunScoped & { type: 'plan'; planId: number; number: number; plan: QueryPlan })
   /**
-   * `database` is the tab's current database once the run is over; a script may have changed it.
-   * `file` is that database's file, or null for one without; absent where the engine could not say.
+   * The `WindowPlace` is where the tab is once the run is over; a script may have changed it.
    *
    * `transaction` is true when the run left the tab inside a transaction: there is work that is
    * neither committed nor rolled back, and closing the tab or the app will lose it. `transactionFailed`
@@ -393,12 +404,10 @@ export type RunEvent =
    *
    * `refused` is there for an estimated plan that was not made, nor begun, as the tab is inside a transaction.
    */
-  | (RunScoped & {
+  | (RunScoped & WindowPlace & {
       type: 'runEnd'
       status: RunStatus
       elapsedMs: number
-      database: string
-      file?: string | null
       transaction?: boolean
       transactionFailed?: true
       refused?: true
@@ -416,11 +425,16 @@ export type EngineEvent =
    */
   | { type: 'transactions'; tabIds: string[]; failed?: string[] }
   /**
-   * The database each query window's connection is in, said to a page as it connects. A run
+   * Where each query window's connection is, said to a page as it connects. A run
    * that a reload interrupted may have moved its window with USE, and the page before it was
    * the one to be told at the end of that run.
    */
-  | { type: 'tabDatabases'; databases: { tabId: string; database: string; file?: string | null }[] }
+  | { type: 'tabDatabases'; databases: ({ tabId: string } & WindowPlace)[] }
+  /**
+   * The schema a query window is in once it has been switched to `database`, said after the answer to that. It is the
+   * main one, but for a window that was in the database already, or is back in it. Left out where it is main.
+   */
+  | { type: 'tabSchema'; tabId: string; database: string; schema?: string }
   | { type: 'fatal'; text: string }
   | { type: 'catalog'; catalog: CatalogDatabase[] }
   /** The catalog could not be read, so the page has an old one. The next `catalog` says that it can be again. */

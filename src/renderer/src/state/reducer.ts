@@ -1,6 +1,6 @@
 import { fileName } from '../../../shared/files'
 import { sameName } from '../../../shared/names'
-import type { CatalogDatabase, EngineEvent } from '../../../shared/protocol'
+import type { CatalogDatabase, EngineEvent, WindowPlace } from '../../../shared/protocol'
 import { databaseFileOf, notAttached, withLastRead } from './databaseLists'
 import { blankTab, updateTab } from './model'
 import type { AppState, LogMessage, Notice, QueryTab, ResultPane, TabFile, UnavailableDatabase } from './model'
@@ -46,13 +46,13 @@ export type Action =
   | { type: 'tabMovesFocus'; on: boolean }
 
 /**
- * A query window in the database the engine says it is in, and that database's file. Where the
+ * A query window where the engine says it is, with the temporary tables it says it has. Where the
  * engine could not say the file, the one known for a database of the same name still holds: a run
  * that was refused, because another file has the name now, leaves the window where it was.
  */
-function inDatabase(tab: QueryTab, database: string, file: string | null | undefined): QueryTab {
+function placedAt(tab: QueryTab, { database, file, schema, temporary }: WindowPlace): QueryTab {
   const known = sameName(database, tab.database) ? tab.databaseFile : undefined
-  return { ...tab, database, databaseFile: file === undefined ? known : file }
+  return { ...tab, database, databaseFile: file === undefined ? known : file, schema, temporary }
 }
 
 /** Added to why the engine stopped, in a query window that had run BEGIN and not yet COMMIT or ROLLBACK. */
@@ -161,9 +161,12 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
         ...state,
         tabs: state.tabs.map((tab) => {
           const said = tab.runId === null ? event.databases.find(({ tabId }) => tabId === tab.id) : undefined
-          return said === undefined ? tab : inDatabase(tab, said.database, said.file)
+          return said === undefined ? tab : placedAt(tab, said)
         })
       }
+    case 'tabSchema':
+      // Of the database it names: the window may have been switched again since.
+      return updateTab(state, event.tabId, (tab) => (sameName(tab.database, event.database) ? { ...tab, schema: event.schema } : tab))
     case 'fatal':
       return {
         ...state,
@@ -173,7 +176,9 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
         catalog: [],
         namedCatalog: [],
         catalogProblem: null,
-        tabs: state.tabs.map((tab) => {
+        tabs: state.tabs.map((was) => {
+          // Its next connection is a new one, which starts in the main schema and has nothing temporary.
+          const tab = was.schema === undefined && was.temporary === undefined ? was : { ...was, schema: undefined, temporary: undefined }
           const interrupted = tab.status === 'running'
           // The engine's transactions ended with it. A window that had one is told so, wherever the
           // user is: its next run would otherwise be taken for a part of it.
@@ -254,7 +259,7 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
         return { ...tab, plans: [...tab.plans, { ...event.plan, id: event.planId, number: event.number }] }
       case 'runEnd':
         return {
-          ...inDatabase(tab, event.database, event.file),
+          ...placedAt(tab, event),
           // An estimated plan that was refused was never begun: the status bar has a notice of it.
           status: event.refused ? 'idle' : event.status,
           unseen: tab.id === state.activeId || event.refused || event.status === 'cancelled' ? undefined : event.status,
@@ -320,7 +325,13 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'forgetDatabase':
       return { ...state, unavailable: state.unavailable.filter((entry) => entry.path !== action.path) }
     case 'setTabDatabase':
-      return updateTab(state, action.tabId, (tab) => ({ ...tab, database: action.database, databaseFile: action.file }))
+      // A window that chooses the database it is in stays in its schema, and in another it is in main unless `tabSchema` says otherwise.
+      return updateTab(state, action.tabId, (tab) => ({
+        ...tab,
+        database: action.database,
+        databaseFile: action.file,
+        schema: sameName(tab.database, action.database) ? tab.schema : undefined
+      }))
     case 'databaseDetached':
       // Only the windows in that database, matched as DuckDB matches a name: "äpfel" is another
       // database from "Äpfel", and its windows stay where they are.
@@ -328,7 +339,7 @@ export function reducer(state: AppState, action: Action): AppState {
         ...state,
         tabs: state.tabs.map((tab) =>
           sameName(tab.database, action.name)
-            ? { ...tab, database: action.home, databaseFile: databaseFileOf(state.catalog, action.home) }
+            ? { ...tab, database: action.home, databaseFile: databaseFileOf(state.catalog, action.home), schema: undefined }
             : tab
         )
       }

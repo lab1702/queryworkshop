@@ -84,20 +84,23 @@ function statementAround(tokens: Token[], index: number): { start: number; end: 
 }
 
 /** The user's macro a name means, as DuckDB finds it, or else one of that name in any schema: see `Suggestions.resolve`. */
-function findMacro({ catalog, database }: CompletionContext, parts: string[]): { macro: CatalogMacro; database: string } | undefined {
+function findMacro({ catalog, database, schema: current = 'main' }: CompletionContext, parts: string[]): { macro: CatalogMacro; database: string } | undefined {
   const name = parts.at(-1)!
   const schema = parts.at(-2)
   const all = catalog.flatMap((each) =>
     each.macros.filter((macro) => sameName(macro.name, name)).map((macro) => ({ macro, database: each.name }))
   )
   const here = all.filter((each) => sameName(each.database, database))
-  if (parts.length === 1) return here.find(({ macro }) => sameName(macro.schema, 'main')) ?? here[0] ?? all[0]
+  // A bare name, or one after its database alone, is looked up in the window's current schema first.
+  const own = here.find(({ macro }) => sameName(macro.schema, current))
+  if (parts.length === 1) return own ?? here.find(({ macro }) => sameName(macro.schema, 'main')) ?? here[0] ?? all[0]
   if (parts.length > 3 || schema === undefined) return undefined
   if (parts.length === 3) {
     return all.find((each) => sameName(each.database, parts[0]) && sameName(each.macro.schema, schema))
   }
   return (
     here.find(({ macro }) => sameName(macro.schema, schema)) ??
+    (sameName(schema, database) ? own : undefined) ??
     all.find((each) => sameName(each.database, schema) && sameName(each.macro.schema, 'main'))
   )
 }
@@ -213,10 +216,11 @@ export function callHelp(sql: string, offset: number, context: CompletionContext
   }
 }
 
-/** A table or view: its kind, database and schema. */
-function describeTable(object: CatalogObject, database: string): string {
+/** A table or view: its kind, database and schema. Without a database it is a temporary one of the query window. */
+function describeTable(object: CatalogObject, database: string | undefined): string {
   const { kind, schema, name, columns } = object
   const count = `${columns.length} ${columns.length === 1 ? 'column' : 'columns'}`
+  if (database === undefined) return `${codeBlock(name)}\nTemporary ${kind} of this query window, ${count}`
   return `${codeBlock(name)}\n${kind === 'view' ? 'View' : 'Table'} in ${plainText(`${database}.${schema}`)}, ${count}`
 }
 
@@ -255,6 +259,7 @@ export function nameHelp(sql: string, offset: number, context: CompletionContext
 
   const table = (parts: string[]): string | null => {
     const object = suggestions.resolve(parts)
+    if (object && suggestions.isTemporary(object)) return describeTable(object, undefined)
     const database = object && context.catalog.find(({ objects }) => objects.includes(object))
     return object && database ? describeTable(object, database.name) : null
   }

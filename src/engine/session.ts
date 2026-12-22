@@ -22,7 +22,8 @@ import type {
   RunStatus,
   ScriptAction,
   ScriptPlace,
-  Vocabulary
+  Vocabulary,
+  WindowPlace
 } from '../shared/protocol'
 import { ActualPlans } from './actualPlans'
 import { attachesOf } from './attachOptions'
@@ -75,6 +76,7 @@ import {
   takesFromSequence
 } from './statements'
 import { discard } from './tempFiles'
+import { TemporaryTables, mayChangeTemporaryTables } from './temporaryTables'
 import { literal } from './text'
 import { NOTHING_SHOWN, heldByLock } from './touched'
 import type { RunTrace } from './touched'
@@ -105,6 +107,7 @@ export interface SessionOptions {
 interface MovedTab {
   tabId: string
   searchPath: string | null
+  schema?: string
   identity?: DatabaseIdentity
 }
 
@@ -113,6 +116,8 @@ interface Tab {
   readonly connection: DuckDBConnection
   /** The connection's current database, as last seen. */
   database?: string
+  /** Its current schema, as last seen: a connection inside a transaction that has failed cannot say. */
+  schema?: string
   /**
    * Which database that name stood for when the tab went into it: from the dropdown, by a USE of its own,
    * or as its connection was made. DuckDB knows a connection's database by its name only, and another
@@ -136,6 +141,11 @@ interface Tab {
   strandedPath: string | null
   /** Whether the transaction the tab is inside had failed when it was last asked about: see `openTransaction`. */
   transactionFailed?: boolean
+}
+
+/** The schema a query window is in as the page is told of it: left out where it is main. */
+function schemaBesidesMain(schema: string | undefined): { schema?: string } {
+  return schema === undefined || sameName(schema, 'main') ? {} : { schema }
 }
 
 /** How long putting a saved file in place may go without any of it getting there before it is taken to be stuck. */
@@ -185,6 +195,7 @@ export class EngineSession {
    */
   private readonly temporaryMacros = new WeakMap<DuckDBConnection, string[]>()
   private readonly profiling = new ConnectionProfiling()
+  private readonly temporaryTables = new TemporaryTables(this.profiling)
   private readonly catalogReader = new CatalogReader()
   /** What of the session's own database is in no file: see `homeTables`. */
   private readonly homeSaved: HomeSaved
@@ -301,6 +312,7 @@ export class EngineSession {
       }
       if (connection && !run.closeWhenDone) {
         await this.syncDatabase(tabId, connection)
+        await this.temporaryTables.refresh(connection)
         place = this.placeOf(request)
       }
       this.runs.delete(tabId)
@@ -348,7 +360,7 @@ export class EngineSession {
       for (let previous = this.runs.get(tabId); previous; previous = this.runs.get(tabId)) {
         if (!previous.cancelled && !previous.probe) {
           emit({ ...scope, type: 'message', severity: 'error', text: 'A query is already running in this tab.' })
-          emit({ ...scope, type: 'runEnd', status: 'error', elapsedMs: 0, database: this.databaseOf(tabId), ...this.fileOf(tabId) })
+          emit({ ...scope, type: 'runEnd', status: 'error', elapsedMs: 0, ...this.placeOf(request) })
           return false
         }
         await previous.finished
@@ -470,6 +482,7 @@ export class EngineSession {
       if (run.cancelled) return 'stop'
       // Forgotten before it runs: one that fails part way may still have made or dropped a macro.
       if (mayChangeTemporaryMacros(type, text)) this.temporaryMacros.delete(connection)
+      if (mayChangeTemporaryTables(type, text)) this.temporaryTables.mayChange(connection)
       if (mayChangeProfiling(type, text)) this.profiling.forgetMode(connection)
 
       const mark = this.homeSaved.mark()
@@ -1158,12 +1171,12 @@ export class EngineSession {
   }
 
   /**
-   * The database each query window's connection is in, as last seen. For a page that connects
+   * Where each query window's connection is, and its temporary tables, as last seen. For a page that connects
    * to windows it did not see the last run of: ask once what was running for the page before
    * it has let go, since a run notes where its USE took it as it ends.
    */
-  tabDatabaseList(): { tabId: string; database: string; file?: string | null }[] {
-    return [...this.tabs.keys()].map((tabId) => ({ tabId, database: this.databaseOf(tabId), ...this.fileOf(tabId) }))
+  tabDatabaseList(): ({ tabId: string } & WindowPlace)[] {
+    return [...this.tabs].map(([tabId, tab]) => ({ tabId, ...this.placeIn(tabId, tab) }))
   }
 
   cancel(tabId: string, runId: string): void {
@@ -1689,15 +1702,32 @@ export class EngineSession {
     return identity ? { file: identity.path } : {}
   }
 
+  private placeIn(tabId: string, tab: Tab): WindowPlace {
+    const temporary = this.temporaryTables.of(tab.connection)
+    return {
+      database: this.databaseOf(tabId),
+      ...this.fileOf(tabId),
+      ...schemaBesidesMain(tab.schema),
+      ...(temporary.length > 0 ? { temporary } : {})
+    }
+  }
+
+  /** The database and the schema of a query window as last seen, for after a switch of its database; undefined without a connection. */
+  schemaOf(tabId: string): Pick<WindowPlace, 'database' | 'schema'> | undefined {
+    const tab = this.tabs.get(tabId)
+    return tab && { database: this.databaseOf(tabId), ...schemaBesidesMain(tab.schema) }
+  }
+
   /**
-   * Where a run leaves its tab, for the end of the run: the tab's database and that database's file. A tab
+   * Where a run leaves its tab, for the end of the run: see `WindowPlace`. A tab
    * without a connection, which is refused one where its database is gone or is another one now, is still
    * where its window has it. The file that has the name now is not said then: the window would take it for
    * its own, and the next run would go there.
    */
-  private placeOf(request: RunRequest): { database: string; file?: string | null } {
+  private placeOf(request: RunRequest): WindowPlace {
     const { tabId, database, file } = request
-    if (this.tabs.has(tabId)) return { database: this.databaseOf(tabId), ...this.fileOf(tabId) }
+    const tab = this.tabs.get(tabId)
+    if (tab) return this.placeIn(tabId, tab)
     return { database: database ?? this.database, ...(file === undefined ? {} : { file }) }
   }
 
@@ -1722,43 +1752,45 @@ export class EngineSession {
     return entry && entry.name
   }
 
-  /** As `currentDatabase`, with the identity of that database. */
+  /** As `currentDatabase`, with the identity of that database and the connection's current schema. */
   private async currentEntry(
     connection: DuckDBConnection
-  ): Promise<{ name: string; identity: DatabaseIdentity } | null | undefined> {
+  ): Promise<{ name: string; identity: DatabaseIdentity; schema: string } | null | undefined> {
     try {
       const listed = await this.listedDatabases(connection)
       // current_database() echoes whatever spelling USE was given; report the attached name instead.
-      return byName(listed.databases, (entry) => entry.name, listed.current) ?? null
+      const entry = byName(listed.databases, ({ name }) => name, listed.current)
+      return entry ? { ...entry, schema: listed.schema } : null
     } catch {
       return undefined
     }
   }
 
   /**
-   * The databases attached now, each with its identity, and the connection's current database as
-   * current_database() gives it. Throws where the connection cannot say, as in a failed transaction.
+   * The databases attached now, each with its identity, and the connection's current database and schema as
+   * current_database() and current_schema() give them. Throws where the connection cannot say, as in a failed transaction.
    */
   private listedDatabases(
     connection: DuckDBConnection
-  ): Promise<{ current: string; databases: { name: string; identity: DatabaseIdentity }[] }> {
+  ): Promise<{ current: string; schema: string; databases: { name: string; identity: DatabaseIdentity }[] }> {
     return this.profiling.unprofiled(connection, async () => {
       // A connection still names a database that has been detached, so the attached ones are read with it.
-      // Nothing but the two functions, named in full: anything else, an operator included, is looked up
+      // Nothing but the three functions, named in full: anything else, an operator included, is looked up
       // along the search path, and fails when that names a detached database, be it the current one or not.
       const reader = await connection.runAndReadAll(
-        'SELECT system.main.current_database(), database_name, database_oid, path, type FROM system.main.duckdb_databases()'
+        'SELECT system.main.current_database(), system.main.current_schema(), database_name, database_oid, path, type FROM system.main.duckdb_databases()'
       )
       const rows = reader.getRowsJson() as Json[][]
       return {
         current: String(rows[0][0]),
-        databases: rows.map(([, name, oid, path, type]) => ({ name: String(name), identity: identityOf(oid, path, type) }))
+        schema: String(rows[0][1]),
+        databases: rows.map(([, , name, oid, path, type]) => ({ name: String(name), identity: identityOf(oid, path, type) }))
       }
     })
   }
 
   /**
-   * Records the connection's current database, if it can be told, and returns the recorded one. The database
+   * Records the connection's current database and schema, if they can be told, and returns the recorded database. The database
    * a name stands for is noted as the tab goes into it, and also where `entered` says the tab chose it, or an
    * ATTACH OR REPLACE of its own that has just run may have put another under that name; not otherwise. A run that
    * ends where it began, or a statement that does not move the window, must not make another database
@@ -1772,6 +1804,7 @@ export class EngineSession {
     if (entry) {
       if (entered || tab.database === undefined || !sameName(tab.database, entry.name) || !tab.identity) tab.identity = entry.identity
       tab.database = entry.name
+      tab.schema = entry.schema
     }
     return this.databaseOf(tabId)
   }
@@ -1897,11 +1930,11 @@ export class EngineSession {
    */
   private async moveTabsOff(name: string): Promise<MovedTab[]> {
     const moved: MovedTab[] = []
-    for (const [tabId, { connection, database, identity, stranded, strandedPath }] of [...this.tabs]) {
+    for (const [tabId, { connection, database, schema, identity, stranded, strandedPath }] of [...this.tabs]) {
       if (database === undefined || !sameName(database, name)) continue
       // A stranded tab's connection has another path than the tab is to have again.
       const searchPath = stranded ? strandedPath : await this.searchPath(connection)
-      moved.push({ tabId, searchPath, ...(identity ? { identity } : {}) })
+      moved.push({ tabId, searchPath, schema, ...(identity ? { identity } : {}) })
     }
     await this.moveTabsTo(
       moved.map((tab) => tab.tabId),
@@ -1925,9 +1958,11 @@ export class EngineSession {
       const tab = this.tabs.get(tabId)
       if (identity && tab) tab.identity = identity
     }
-    for (const { tabId, searchPath } of moved) {
+    for (const { tabId, searchPath, schema } of moved) {
       const tab = this.tabs.get(tabId)
       if (!tab) continue
+      // Also of one whose path cannot be put back: its next run is refused, and says that it is in main from then on.
+      tab.schema = schema
       tab.strandedPath = searchPath
       tab.stranded ||= !(await this.restorePath(tab.connection, database, searchPath))
     }
@@ -1935,9 +1970,9 @@ export class EngineSession {
 
   /** Has the tabs `moveTabsOff` moved be in `database` still, which has been detached since: see `Tab.stranded`. */
   private strand(moved: MovedTab[], database: string): void {
-    for (const { tabId, identity, searchPath } of moved) {
+    for (const { tabId, identity, searchPath, schema } of moved) {
       const tab = this.tabs.get(tabId)
-      if (tab) Object.assign(tab, { database, identity, stranded: true, strandedPath: searchPath })
+      if (tab) Object.assign(tab, { database, schema, identity, stranded: true, strandedPath: searchPath })
     }
   }
 
@@ -1998,6 +2033,7 @@ export class EngineSession {
         // tell a window put home by a detach, on its next run, that its home database had been replaced.
         // `moveTabsBack` gives a tab put back in the database it was in the one it knew there.
         tab.database = database
+        tab.schema = undefined
         tab.identity = undefined
         tab.stranded = true
         tab.strandedPath = ''

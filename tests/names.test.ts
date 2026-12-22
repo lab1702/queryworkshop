@@ -3,6 +3,7 @@ import { DuckDBInstance } from '@duckdb/node-api'
 import type { DuckDBConnection } from '@duckdb/node-api'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { nameInSql, objectNameParts, quotedName } from '../src/shared/names'
+import type { NameScope } from '../src/shared/names'
 
 /** Databases named in other letter cases than schemas, by a keyword, in other letters than A to Z, and with quotes. */
 const DATABASES = ['memory', 'sales', 'Order', 'äpfel', 'My Db', 'x"y']
@@ -71,6 +72,39 @@ describe('the name of a table or macro', () => {
     expect(named('memory', 'ÄPFEL', 't', 'memory')).toBe('"ÄPFEL".t')
     expect(named('memory', 'Sales', 't', 'memory')).toBe('memory.Sales.t')
     expect(named('memory', 'temp', 't', 'memory')).toBe('memory.temp.t')
+  })
+
+  // Where the window's schema is not main, or a temporary table has the name, DuckDB finds another by the bare one.
+  it.each(['Order', 'memory'])('is the one DuckDB finds it by in every schema of %s, also beside temporary tables', async (current) => {
+    for (const temporary of [false, true]) {
+      if (temporary) await connection.run("create temp table t as select 'temporary' as place")
+      try {
+        for (const own of SCHEMAS) {
+          await connection.run(`use ${quotedName(current)}.${quotedName(own)}`)
+          const scope = { schema: own, temporary: temporary ? ['T'] : [] }
+          for (const schema of SCHEMAS) {
+            const wanted = [[`${current}/${schema}`]]
+            const by = (name: string, given = scope): string =>
+              objectNameParts({ database: current, schema, name }, current, DATABASES, given)
+                .map((part) => nameInSql(part, reserved))
+                .join('.')
+            expect(await rows(`select place from ${by('t')}`), `${by('t')} in ${own}`).toEqual(wanted)
+            expect(await rows(`select ${by('m', { schema: own, temporary: [] })}()`), `${by('m')} in ${own}`).toEqual(wanted)
+          }
+        }
+      } finally {
+        if (temporary) await connection.run('drop table temp.main.t')
+      }
+    }
+  })
+
+  it('is written with main only where the window is in another schema or has a temporary table of the name', () => {
+    const by = (schema: string, scope: NameScope): string =>
+      objectNameParts({ database: 'sales', schema, name: 't' }, 'sales', DATABASES, scope).join('.')
+    expect(by('main', { schema: 'MAIN', temporary: ['other'] })).toBe('t')
+    expect(by('main', { schema: 'plain' })).toBe('main.t')
+    expect(by('plain', { schema: 'plain', temporary: ['t'] })).toBe('plain.t')
+    expect(by('main', { temporary: ['T'] })).toBe('sales.main.t')
   })
 
   it('is found by DuckDB with every keyword for its schema', async () => {

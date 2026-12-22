@@ -315,6 +315,8 @@ export function App() {
             engine={state.engine}
             vocabulary={state.vocabulary}
             currentDatabase={activeTab.database}
+            currentSchema={activeTab.schema}
+            temporary={activeTab.temporary}
             catalog={state.catalog}
             catalogProblem={state.catalogProblem}
             unavailable={state.unavailable}
@@ -364,6 +366,8 @@ export function App() {
               onFormatted={onFormatted}
               catalog={state.namedCatalog}
               database={activeTab.database}
+              schema={activeTab.schema}
+              temporary={activeTab.temporary}
               vocabulary={state.vocabulary}
               startsDirty={startsDirty}
               onDirty={onDirty}
