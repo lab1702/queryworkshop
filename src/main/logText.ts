@@ -33,7 +33,7 @@ const QUOTED = /(?<!\w)(?:'(?:.*?'(?!\w)|.*$)|"(?:.*?"(?!\w)|.*$)|`(?:.*?`|.*$))
 /** A path that is not in quotes. It may have spaces in it, so nothing says where it ends. */
 const PATH = /(?<![\w.:/\\])(?:file:\/\/|[A-Za-z]:[\\/]|\\\\|\/(?=[\w.~]))\S.*$/
 /** The name of a file of the kinds people work with here. */
-const FILE_NAME = /[^\s\\/:]+\.(?:sql|duckdb|ddb|db|wal|csv|tsv|parquet|parq|json|jsonl|ndjson|gz|zst|part)\b/gi
+const FILE_NAME = /[^\s\\/:]+\.(?:sql|duckdb|ddb|db|wal|csv|tsv|parquet|parq|json|jsonl|ndjson|xlsx?|gz|zst|part)\b/gi
 
 /** The most of a line that is looked at, in characters: a page of text on one line must not keep the app busy. */
 const LINE_LENGTH = 2000

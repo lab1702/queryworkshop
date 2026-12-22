@@ -178,7 +178,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   JSON has no way to write these, so some other programs refuse such a file (the grid and Copy keep
   them in quotes).
 - A name ending in `.gz` or `.zst` is refused, since what is written is not compressed and could not
-  be read back under that name.
+  be read back under that name. One ending in `.xlsx` or `.xls` is refused too, since no Excel
+  workbooks are written: save as `.csv`, which Excel opens.
 - Name it `.parquet` or `.parq` and DuckDB runs the query again and writes all of its result as
   Parquet, each column with the type it has where Parquet has that type. Where it has not, the
   column is written as the nearest type it has: a HUGEINT or UHUGEINT (which is what the sum of a

@@ -131,7 +131,7 @@ describe('the kinds of file Save Results As offers', () => {
   ].filter((extension) => formatOrRefused(`results.${extension}`) !== 'csv')
 
   it('finds the extensions formatOf goes by', () => {
-    expect(known).toEqual(expect.arrayContaining(['gz', 'zst', 'json', 'jsonl', 'parquet', 'parq', 'tsv']))
+    expect(known).toEqual(expect.arrayContaining(['gz', 'zst', 'xls', 'xlsx', 'json', 'jsonl', 'parquet', 'parq', 'tsv']))
   })
 
   // Windows adds the first extension offered to a name whose own is not offered:
@@ -144,7 +144,7 @@ describe('the kinds of file Save Results As offers', () => {
   it('offers CSV first, and each kind under the format its names are saved in', () => {
     expect(RESULT_FILTERS[0].extensions).toEqual(['csv'])
     const formats = RESULT_FILTERS.map((filter) => [...new Set(filter.extensions.map((extension) => formatOrRefused(`results.${extension}`)))])
-    expect(formats).toEqual([['csv'], ['tsv'], ['json'], ['ndjson'], ['parquet'], ['refused']])
+    expect(formats).toEqual([['csv'], ['tsv'], ['json'], ['ndjson'], ['parquet'], ['refused'], ['refused']])
   })
 })
 

@@ -430,6 +430,13 @@ describe('numbers and JSON inside nested values', () => {
 })
 
 describe('formatOf and compressed or other names', () => {
+  it('refuses the name of an Excel workbook, and says what to save as for Excel', () => {
+    for (const name of ['out.xlsx', 'out.xls', 'C:\\out\\a.XLSX']) {
+      expect(() => formatOf(name)).toThrow(/does not write Excel workbooks\. .*\.csv, which Excel opens/)
+    }
+    expect(formatOf('/old.xlsx/out.csv')).toBe('csv')
+  })
+
   it('saves a .parq file as Parquet, as one dropped on the window is read', () => {
     expect(formatOf('/out/a.parq')).toBe('parquet')
     expect(formatOf('C:\\out\\a.PARQ')).toBe('parquet')
