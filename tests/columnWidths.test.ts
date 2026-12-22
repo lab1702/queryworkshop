@@ -101,6 +101,19 @@ describe('the width a column is fitted to', () => {
     expect(fittingWidth(['⚠\ufe0f\tb'], ten)).toBe(90 + 15)
   })
 
+  it('takes only the start of a long text apart when that fills the room, and all of it when not', () => {
+    const match = vi.spyOn(String.prototype, 'match')
+    const taken = (text: string): { width: number; most: number } => {
+      match.mockClear()
+      const width = fittingWidth([text], (part) => (part === '\u200b' ? 0 : 10))
+      return { width, most: Math.max(...match.mock.contexts.map((part) => String(part).length)) }
+    }
+    const long = taken('👍🏽 '.repeat(200))
+    expect(long.width).toBe(MAX_FIT_WIDTH)
+    expect(long.most).toBeLessThan(500)
+    expect(taken('\u200b'.repeat(600) + '👍🏽 ok')).toEqual({ width: 40 + 15, most: 607 })
+  })
+
   it('takes the figures to be as wide as the 0, but not a key with a figure on it', () => {
     const measured: string[] = []
     const context = { font: '', measureText: (text: string) => (measured.push(text), { width: text.length }) }

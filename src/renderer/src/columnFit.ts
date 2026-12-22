@@ -18,6 +18,9 @@ const USUAL_CHARACTER = 7.3
 /** A tab is drawn up to the next stop, of which there is one every so many spaces: what `tab-size` is in CSS. */
 const TAB_SPACES = 8
 
+/** How much of a long text is looked at first. */
+const START_OF_TEXT = 200
+
 /**
  * What takes no room of its own: accents and other marks drawn over the character before them, and characters that are
  * not drawn at all. Measured by itself, a mark can be as wide as a letter.
@@ -88,15 +91,22 @@ export function fittingWidth(texts: Iterable<string>, widthOf: (character: strin
   const room = most - CELL_EXTRA
   const space = widthOf(' ')
   const stop = TAB_SPACES * space
-  let widest = 0
-  for (const text of texts) {
+  const drawn = (text: string): number => {
     let width = 0
     for (const character of MAY_JOIN.test(text) ? text.match(DRAWN_AS_ONE)! : text) {
       // A stop less than half a space away is passed over for the next one, as CSS has it.
       if (character === '\t') width = (Math.floor((width + space / 2) / stop) + 1) * stop
       else width += widthOf(character)
-      if (width >= room) return most
+      if (width >= room) break
     }
+    return width
+  }
+  let widest = 0
+  for (const text of texts) {
+    // The start of a long text nearly always fills the room, and all of it is only taken apart when it does not.
+    let width = drawn(text.slice(0, START_OF_TEXT))
+    if (width < room && text.length > START_OF_TEXT) width = drawn(text)
+    if (width >= room) return most
     widest = Math.max(widest, width)
   }
   return Math.ceil(widest) + CELL_EXTRA
