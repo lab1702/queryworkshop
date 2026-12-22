@@ -113,6 +113,8 @@ describe('Reopen Closed Query', () => {
     await expect.poll(() => database().inputValue()).toBe('other')
     await type('select 2 as two')
     await page.keyboard.press('ControlOrMeta+S')
+    // Closed before it is saved, it would be asked about.
+    await status(/^Saved .*report\.sql/)
     await page.getByTitle('Close report.sql').click()
     await expect.poll(tabTitles).not.toContain('report.sql')
     await database().selectOption('memory')
