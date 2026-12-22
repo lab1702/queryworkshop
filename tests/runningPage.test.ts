@@ -34,6 +34,17 @@ describe('Execute Statement', () => {
     expect(app.runs()[0]).toMatchObject({ sql: 'select 2', pieces: [{ line: 1, script: 3 }] })
   })
 
+  it('is not run by its key in a text box of the page, also where the menu hears of the key as well', async () => {
+    const app = await startPage({ main: { platform: 'darwin' } })
+    app.one<HTMLElement>('.explorer input').focus()
+    await app.press('Enter', { metaKey: true })
+    await app.command('executeStatement')
+    expect(app.runs()).toEqual([])
+    app.one<HTMLElement>('.tree-row').focus()
+    await app.press('Enter', { metaKey: true })
+    expect(app.runs()).toHaveLength(1)
+  })
+
   it('shows the plan too when that is asked for', async () => {
     const app = await startPage()
     await app.command('toggleActualPlan')

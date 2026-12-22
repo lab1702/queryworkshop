@@ -208,7 +208,12 @@ function fakeEditor(state: { loadSql(tabId: string): string; keepUnkeptSql(textO
       // Asked once for each window shown, as the real one does.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
     }, [activeId])
-    return <textarea className="fake-editor" ref={text} readOnly />
+    // In what Monaco has around its own, by which the script is told from any other text box.
+    return (
+      <div className="monaco-editor">
+        <textarea className="fake-editor" ref={text} readOnly />
+      </div>
+    )
   }
 
   return {

@@ -7,8 +7,7 @@ export function commandForKey(event: KeyboardEvent, mac: boolean): AppCommand | 
   const plain = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
   const modOnly = mod && !event.altKey && !event.shiftKey
   if (event.key === 'F5' && plain) return 'executeOrRefresh'
-  // Not from the boxes the editor opens: those of Find and Replace have it for a new line and, on macOS, for Replace All.
-  if (event.key === 'Enter' && modOnly && !inEditorBox(event.target)) return 'executeStatement'
+  if (statementKey(event, mac) && !inTextBox(event.target)) return 'executeStatement'
   // As in Windows programs: F6 goes on to the next pane, also out of the editor, where Tab indents.
   if (event.key === 'F6' && !event.ctrlKey && !event.metaKey && !event.altKey) {
     return event.shiftKey ? 'previousPane' : 'nextPane'
@@ -48,9 +47,28 @@ function inEditor(target: EventTarget | null): boolean {
   return (target as Element | null)?.closest?.('.monaco-editor') != null
 }
 
-/** Whether a key is pressed in one of those boxes, and not in the script. */
-function inEditorBox(target: EventTarget | null): boolean {
-  return (target as Element | null)?.closest?.('.monaco-editor .editor-widget, .quick-input-widget') != null
+/**
+ * Whether a key is pressed in a text box that is not the script: one of those the editor opens, or one of the page,
+ * such as Find in Results.
+ */
+function inTextBox(target: EventTarget | null): boolean {
+  const element = target as Element | null
+  if (element?.closest?.('.monaco-editor .editor-widget, .quick-input-widget') != null) return true
+  return element?.closest?.('input, textarea') != null && !inEditor(target)
+}
+
+function statementKey(event: KeyboardEvent, mac: boolean): boolean {
+  const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+  return event.key === 'Enter' && mod && !event.altKey && !event.shiftKey
+}
+
+/**
+ * Whether a key press is that of Execute Statement in a text box that is not the script. It runs nothing there: Enter
+ * alone goes to the next match in such a box, and a statement run by a slip of the hand can change data. Those of Find
+ * and Replace in the editor have the key for a new line and, on macOS, for Replace All.
+ */
+export function statementKeyInTextBox(event: KeyboardEvent, mac: boolean): boolean {
+  return statementKey(event, mac) && inTextBox(event.target)
 }
 
 /**

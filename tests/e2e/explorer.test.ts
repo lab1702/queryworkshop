@@ -211,7 +211,22 @@ describe('F5', () => {
     await page.keyboard.press('F5')
     await status('Object Explorer refreshed.')
     expect(await focused()).toBe('main.people')
+    // A click on the title or below the last row takes the keyboard from the editor to the row that had it.
+    const tree = (await page.locator('.explorer-tree').boundingBox())!
+    const last = (await page.locator('.explorer-tree .tree-row').last().boundingBox())!
+    expect(tree.y + tree.height - last.y - last.height).toBeGreaterThan(10)
+    for (const click of [
+      () => page.locator('.explorer-title span').first().click(),
+      () => page.mouse.click(tree.x + tree.width / 2, tree.y + tree.height - 5)
+    ]) {
+      await page.locator('.monaco-editor').first().click()
+      await expect.poll(focused).not.toBe('main.people')
+      await click()
+      await expect.poll(focused).toBe('main.people')
+    }
+    await page.keyboard.press('F5')
     await page.locator('.monaco-editor').first().click()
+    // Had one of them run it, the table would be there and this would fail.
     await runToEnd(page)
     await status('Query executed successfully.')
     await row('main.run_once').waitFor()

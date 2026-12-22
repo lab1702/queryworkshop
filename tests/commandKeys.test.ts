@@ -1,6 +1,6 @@
 // Which command each shortcut is, on Windows and Linux and on macOS.
 import { describe, expect, it } from 'vitest'
-import { commandForKey, editorKey } from '../src/renderer/src/commandKeys'
+import { commandForKey, editorKey, statementKeyInTextBox } from '../src/renderer/src/commandKeys'
 
 const none = { ctrlKey: false, metaKey: false, altKey: false, shiftKey: false }
 /** A key as the browser tells of it: what it makes, where it is, and the number it has had since before either. */
@@ -98,6 +98,34 @@ describe('Ctrl+Enter', () => {
     for (const mac of [false, true]) expect([from(false, mac), from(true, mac)]).toEqual(['executeStatement', null])
     expect(pressed('Enter', 'mod shift', false)).toBeNull()
     expect(pressed('Enter', '', false)).toBeNull()
+  })
+})
+
+describe('Ctrl+Enter in a text box of the page', () => {
+  /** An element inside those that the selectors name. */
+  const inside = (...around: string[]) => ({ closest: (selector: string) => (around.some((each) => selector.split(', ').includes(each)) ? {} : null) })
+  const key = <T>(target: object, held: string, mac: boolean, ask: (event: KeyboardEvent, mac: boolean) => T): T => {
+    let said: T
+    pressed('Enter', held, mac, (event, onMac) => {
+      said = ask(Object.assign({}, event, { target }) as KeyboardEvent, onMac)
+      return null
+    })
+    return said!
+  }
+
+  it('runs no statement, and is known for the menu of macOS not to either', () => {
+    for (const mac of [false, true]) {
+      for (const box of [inside('input'), inside('textarea'), inside('textarea', '.monaco-editor', '.monaco-editor .editor-widget')]) {
+        expect(key(box, 'mod', mac, commandForKey)).toBeNull()
+        expect(key(box, 'mod', mac, statementKeyInTextBox)).toBe(true)
+        expect(key(box, '', mac, statementKeyInTextBox)).toBe(false)
+      }
+      // The script is a text box too, and a grid is none.
+      for (const place of [inside('textarea', '.monaco-editor'), inside('.grid')]) {
+        expect(key(place, 'mod', mac, commandForKey)).toBe('executeStatement')
+        expect(key(place, 'mod', mac, statementKeyInTextBox)).toBe(false)
+      }
+    }
   })
 })
 

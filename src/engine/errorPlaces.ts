@@ -110,13 +110,16 @@ export function whereabouts(
  * The text of an error of a batch that starts at line `startLine` of what was run, as the user is shown it, and
  * where in the script the error is. DuckDB counts the lines from the start of the batch: they are given as the
  * script's own, also when only a selection was run. `where` says where an error is that names no
- * line of it. An error that a habit from SQL Server makes comes with a hint: see `sqlServerHint`.
+ * line of it. An error that a habit from SQL Server makes comes with a hint: see `sqlServerHint`. It is looked for
+ * in `statement` alone, where it is known which the error is of: to go through the whole batch for each error of a
+ * long script, all of whose plans are estimated, takes many seconds.
  */
 export function errorInScript(
   error: unknown,
   { sql, startLine }: { sql: string; startLine: number },
   pieces: PieceLine[] | undefined,
-  where: Whereabouts
+  where: Whereabouts,
+  statement?: StatementPiece
 ): { text: string; place?: ScriptPlace } {
   const text = errorText(error)
   const found = ERROR_PLACE.exec(text)
@@ -132,6 +135,8 @@ export function errorInScript(
   const index = cut < -3 ? 0 : cut + indexAtWidth(shown, mark.indexOf('^') - `LINE ${number}: `.length)
   const column = missing + Math.max(index, 0)
   const place = scriptPlace({ line: startLine + Number(number) - 1, column: column + 1 }, pieces)
-  const hint = sqlServerHint(text, sql, lineStart(sql, Number(number)) + column)
+  const at = lineStart(sql, Number(number)) + column
+  const { text: read, start } = statement && at >= statement.start && at <= statement.stop ? statement : { text: sql, start: 0 }
+  const hint = sqlServerHint(text, read, at - start)
   return { text: withHint(text.replace(ERROR_PLACE, () => placeText(place.line, number, shown, mark)), hint), place }
 }

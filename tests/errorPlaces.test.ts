@@ -176,6 +176,7 @@ describe('statementPieces', () => {
     const pieces = statementPieces(batch)
     expect(pieces.map((piece) => piece.text)).toEqual(['select 1', "-- why\nselect ';'", 'select 3'])
     for (const { text, start } of pieces) expect(batch.slice(start, start + text.length)).toBe(text)
+    expect(pieces.map(({ start, stop }) => batch.slice(start, stop))).toEqual(['select 1;', "-- why\nselect ';' ;", 'select 3'])
   })
 })
 

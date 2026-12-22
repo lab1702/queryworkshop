@@ -265,7 +265,7 @@ export class EngineSession {
         const current: Batch = script?.batch ?? { sql: '', startLine: 1 }
         const { piece, alone = true } = script?.at ?? {}
         const where = whereabouts(current, piece, request.pieces, { alone, onlyBatch: batches.length === 1 })
-        emit({ ...scope, type: 'message', severity: 'error', ...errorInScript(error, current, request.pieces, where) })
+        emit({ ...scope, type: 'message', severity: 'error', ...errorInScript(error, current, request.pieces, where, piece) })
       }
     } finally {
       // The script may have changed database with USE. What it chose was recorded as it chose it: what is
@@ -297,6 +297,8 @@ export class EngineSession {
     }
     if (script) {
       const alone = batches.length === 1 && statementPieces(sql).length === 1
+      // The status bar says that there is no plan, and to look here for why.
+      if (request.plan === 'actual' && status === 'ok' && batches.length === 0) info('(no actual plan: there was no statement to run)')
       // Not counted above: a script that only makes a view still says that it did.
       for (const text of script.missing.lines(alone)) emit({ ...scope, type: 'message', severity: 'info', text })
     }

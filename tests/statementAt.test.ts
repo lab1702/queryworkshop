@@ -31,6 +31,23 @@ describe('the statement the cursor is in', () => {
     expect(at('|\n\n/* one; */\nselect 1; select 2')).toBe('select 1')
   })
 
+  it('is the one a semicolon on a later line ends, up to and behind that semicolon', () => {
+    for (const marked of [
+      'select 1\n;|\nselect 2\n;',
+      'select 1\n|;\nselect 2\n;',
+      'select 1\n|\n;\nselect 2',
+      'select 1\r\n;|\r\nselect 2',
+      'select 0;\nselect 1\n; -- do|ne\nselect 2',
+      'select 0\nGO\nselect 1\n;|\nselect 2'
+    ]) {
+      expect(at(marked), marked).toBe('select 1')
+    }
+    expect(at('select 1\n-- why; not|\n;\nselect 2')).toBe('select 1\n-- why; not')
+    expect(at('select 1\n;|select 2')).toBe('select 2')
+    expect(at('select 1\n;\n|select 2')).toBe('select 2')
+    expect(at('select 1\n;\n|\nselect 2')).toBe('select 2')
+  })
+
   it('is the last one after all of them, and none in a script without any', () => {
     expect(at('select 1;\nselect 2;\n\n\n|')).toBe('select 2')
     expect(at('-- only; this\n|')).toBeNull()

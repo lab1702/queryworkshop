@@ -52,7 +52,11 @@ export class MissingPlans {
     const byReason = new Map<WithoutPlan, number[]>()
     for (const [position, reason] of [...this.reasons].sort(([a], [b]) => a - b)) {
       // DuckDB runs some statements as several, a PIVOT for one: that has its plan if any of them has.
-      if (!this.given.has(position)) byReason.set(reason, [...(byReason.get(reason) ?? []), position])
+      if (this.given.has(position)) continue
+      // Added to the list there is: a copy for each statement would take many seconds of a script of very many.
+      const positions = byReason.get(reason)
+      if (positions) positions.push(position)
+      else byReason.set(reason, [position])
     }
     return [...byReason].map(([reason, numbers]) => {
       const { one, many } = REASONS[reason]

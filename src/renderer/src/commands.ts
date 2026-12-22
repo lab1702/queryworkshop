@@ -1,5 +1,5 @@
 import type { AppCommand } from '../../shared/protocol'
-import { commandForKey, editorKey } from './commandKeys'
+import { commandForKey, editorKey, statementKeyInTextBox } from './commandKeys'
 import type { DatabaseActions } from './components/ObjectExplorer'
 import { dialogOpen } from './dialogs'
 import { EDIT_EVENT, FIND_EVENT, SELECT_ALL_EVENT, editTextBox } from './keys'
@@ -187,6 +187,10 @@ export function pageCommands(page: Page, parts: CommandParts) {
     const inEditor = editorKey(event, api.platform === 'darwin')
     if (inEditor && (event.target as Element | null)?.closest?.('.monaco-editor')) {
       lastShortcut = { command: inEditor, source: 'key', at: performance.now() }
+    }
+    // Nor may it run a statement for a key that is for a text box.
+    if (statementKeyInTextBox(event, api.platform === 'darwin')) {
+      lastShortcut = { command: 'executeStatement', source: 'key', at: performance.now() }
     }
     const command = commandForKey(event, api.platform === 'darwin')
     if (!command) return
