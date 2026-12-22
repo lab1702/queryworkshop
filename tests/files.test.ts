@@ -22,6 +22,9 @@ describe('fileKind', () => {
   it('goes by the extension, whatever its case', () => {
     expect(fileKind('C:\\data\\Sales.CSV')).toBe('csv')
     expect(fileKind('/data/sales.tsv')).toBe('csv')
+    // Named so by Save Results As, and by many other programs.
+    expect(fileKind('/data/out.txt')).toBe('csv')
+    expect(fileKind('/data/out.tab')).toBe('csv')
     expect(fileKind('/data/sales.parquet')).toBe('parquet')
     expect(fileKind('/data/events.ndjson')).toBe('json')
     expect(fileKind('/data/shop.duckdb')).toBe('database')
@@ -37,7 +40,7 @@ describe('fileKind', () => {
   })
 
   it('does not know files without a usable extension', () => {
-    expect(fileKind('/data/notes.txt')).toBeNull()
+    expect(fileKind('/data/notes.log')).toBeNull()
     expect(fileKind('/data/folder')).toBeNull()
     expect(fileKind('/data.csv/folder')).toBeNull()
     expect(fileKind('/data/.csv')).toBeNull()
@@ -48,14 +51,21 @@ describe('fileKind', () => {
 describe('previewScript', () => {
   it('writes one query per data file and skips the rest', () => {
     expect(previewScript(['C:\\data\\a.csv', '/x/shop.duckdb', '/x/b.parquet', '/x/readme.md'])).toBe(
-      "-- a.csv\nSELECT * FROM system.main.read_csv('C:\\data\\a.csv') LIMIT 1000;\n\n" +
-        "-- b.parquet\nSELECT * FROM system.main.read_parquet('/x/b.parquet') LIMIT 1000;\n"
+      "-- a.csv: its first 1,000 rows at most. Remove LIMIT 1000 to read all of it.\n" +
+        "SELECT * FROM system.main.read_csv('C:\\data\\a.csv')\nLIMIT 1000;\n" +
+        "-- To keep it as a table:\n-- CREATE TABLE \"a\" AS SELECT * FROM system.main.read_csv('C:\\data\\a.csv');\n\n" +
+        "-- b.parquet: its first 1,000 rows at most. Remove LIMIT 1000 to read all of it.\n" +
+        "SELECT * FROM system.main.read_parquet('/x/b.parquet')\nLIMIT 1000;\n" +
+        "-- To keep it as a table:\n-- CREATE TABLE \"b\" AS SELECT * FROM system.main.read_parquet('/x/b.parquet');\n"
     )
     expect(previewScript(['/x/readme.md'])).toBe('')
   })
 
   it('keeps a line break in a file name out of the comment', () => {
-    expect(previewScript(['/x/odd\nname.csv']).split('\n')[0]).toBe('-- odd name.csv')
+    const script = previewScript(['/x/odd\nname.csv'])
+    expect(script.split('\n')[0]).toMatch(/^-- odd name\.csv: /)
+    // Nor is it in the comment with the whole path, where what follows it would be run.
+    expect(script).not.toContain('CREATE TABLE')
     expect(fileName('/x/y\\z.csv')).toBe('z.csv')
   })
 })
@@ -102,6 +112,16 @@ describe('preview queries against real files', () => {
     })
   })
 
+  it('keeps all rows of a file as a table with the statement in its comment, also of delimited text by another name', async () => {
+    const txt = join(dir, 'big orders.txt')
+    writeFileSync(txt, `id|name\n${Array.from({ length: 1200 }, (_each, at) => `${at}|n${at}`).join('\n')}\n`)
+    const script = previewScript([txt], new Set())
+    expect(rowCounts(await run(script))).toEqual([1000])
+    const create = /^-- (CREATE TABLE .*)$/m.exec(script)![1]
+    expect((await run(create)).at(-1)).toMatchObject({ type: 'runEnd', status: 'ok' })
+    expect(rows(await run('select count(*), min(name) from "big orders"'))).toEqual([['1200', 'n0']])
+  })
+
   it('reads the dropped file itself when its name looks like a pattern matching another file', async () => {
     writeFileSync(join(dir, 'a[1].csv'), 'who\nbracketed\n')
     writeFileSync(join(dir, 'a1.csv'), 'who\nplain\n')
@@ -113,18 +133,18 @@ describe('preview queries against real files', () => {
 
   it('writes a statement for each known data file only', () => {
     expect(previewStatement('/x/shop.duckdb')).toBeNull()
-    expect(previewStatement("/x/it's.csv")).toBe("SELECT * FROM system.main.read_csv('/x/it''s.csv') LIMIT 1000;")
-    expect(previewStatement('/x/a*b?[c].csv')).toBe("SELECT * FROM system.main.read_csv('/x/a[*]b[?][[]c].csv') LIMIT 1000;")
+    expect(previewStatement("/x/it's.csv")).toBe("SELECT * FROM system.main.read_csv('/x/it''s.csv')\nLIMIT 1000;")
+    expect(previewStatement('/x/a*b?[c].csv')).toBe("SELECT * FROM system.main.read_csv('/x/a[*]b[?][[]c].csv')\nLIMIT 1000;")
   })
 
   it('stands a ? in for a backslash in a name, where DuckDB would split the path at it', () => {
     // DuckDB splits a pattern at a backslash on Linux and macOS too, so no escape keeps the name whole.
-    expect(previewStatement('/home/u/a\\b [1].csv')).toBe("SELECT * FROM system.main.read_csv('/home/u/a?b [[]1].csv') LIMIT 1000;")
-    expect(previewStatement('/home/a\\b/c [1].csv')).toBe("SELECT * FROM system.main.read_csv('/home/a?b/c [[]1].csv') LIMIT 1000;")
+    expect(previewStatement('/home/u/a\\b [1].csv')).toBe("SELECT * FROM system.main.read_csv('/home/u/a?b [[]1].csv')\nLIMIT 1000;")
+    expect(previewStatement('/home/a\\b/c [1].csv')).toBe("SELECT * FROM system.main.read_csv('/home/a?b/c [[]1].csv')\nLIMIT 1000;")
     // A path with no [, * or ? is not a pattern, and DuckDB opens it as it is written, backslash and all.
-    expect(previewStatement('/home/u/a\\b.csv')).toBe("SELECT * FROM system.main.read_csv('/home/u/a\\b.csv') LIMIT 1000;")
+    expect(previewStatement('/home/u/a\\b.csv')).toBe("SELECT * FROM system.main.read_csv('/home/u/a\\b.csv')\nLIMIT 1000;")
     // On Windows a backslash separates the parts.
-    expect(previewStatement('C:\\data\\a [1].csv')).toBe("SELECT * FROM system.main.read_csv('C:\\data\\a [[]1].csv') LIMIT 1000;")
+    expect(previewStatement('C:\\data\\a [1].csv')).toBe("SELECT * FROM system.main.read_csv('C:\\data\\a [[]1].csv')\nLIMIT 1000;")
   })
 
   it('matches a name with a backslash in it, as DuckDB matches a part of a pattern', async () => {

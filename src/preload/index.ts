@@ -34,6 +34,7 @@ const api: QueryWorkshopApi = {
   confirmOverwrite: (name, unfinished) => invoke('dialog:confirmOverwrite', name, unfinished === true),
   confirmSave: (name, incomplete) => invoke('dialog:confirmSave', name, incomplete === true),
   confirmClose: (name, warnings) => invoke('dialog:confirmClose', name, warnings),
+  showInFolder: (path) => invoke('file:showInFolder', path),
   setActualPlan: (on) => ipcRenderer.send('menu:actualPlan', on),
   setTabMovesFocus: (on) => ipcRenderer.send('menu:tabMovesFocus', on),
   setTheme: (theme) => ipcRenderer.send('theme:set', theme),

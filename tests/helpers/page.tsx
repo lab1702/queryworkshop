@@ -294,6 +294,7 @@ export async function startPage({ stored = {}, session = {}, room, main = {}, tr
       return () => undefined
     },
     fileIsGone: async () => false,
+    showInFolder: async () => undefined,
     copyText: vi.fn(),
     startExport: async () => null,
     parquetDone: vi.fn(),

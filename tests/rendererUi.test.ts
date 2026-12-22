@@ -7,12 +7,25 @@ import { Splitter, maxExplorerWidth, maxResultsHeight, splitterSize } from '../s
 import type { QueryTab } from '../src/renderer/src/state/model'
 import { QueryTabs, queryTabKey, tabKeysDone } from '../src/renderer/src/tabStrip'
 import { databaseChoices } from '../src/renderer/src/toolbar'
+import type { TabActions } from '../src/renderer/src/tabMenu'
 import { tagsWith } from './helpers/markup'
 
 // The tabs look at the platform as they are drawn.
 const onPlatform = (platform: string): void => void vi.stubGlobal('window', { queryWorkshop: { platform } })
 beforeEach(() => onPlatform('win32'))
 afterEach(() => void vi.unstubAllGlobals())
+
+const nothing = (): void => undefined
+const actions: TabActions = {
+  save: nothing,
+  rename: nothing,
+  move: nothing,
+  closeAll: nothing,
+  copyPath: nothing,
+  showInFolder: nothing,
+  sqlOf: () => '',
+  toEditor: nothing
+}
 
 const tabs = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }]
 
@@ -118,7 +131,8 @@ describe('the query tabs', () => {
         panelId: 'editor-panel',
         tabIdOf: (id: string) => `query-tab-${id}`,
         onActivate: never,
-        onClose: never
+        onClose: never,
+        actions
       })
     )
 
@@ -197,7 +211,8 @@ describe('the keys in the query tab strip', () => {
         panelId: 'panel',
         tabIdOf: (id: string) => `tab-${id}`,
         onActivate: () => undefined,
-        onClose: () => undefined
+        onClose: () => undefined,
+        actions
       })
     )
     const marked = (html.match(/<button[^>]*role="tab"[^>]*>/g) ?? []).map((tag) => /data-tab-id="(\w+)"/.exec(tag)?.[1])
@@ -225,7 +240,8 @@ describe('the delete key of a Mac on a query tab', () => {
           panelId: 'panel',
           tabIdOf: (id: string) => `tab-${id}`,
           onActivate: () => undefined,
-          onClose: () => undefined
+          onClose: () => undefined,
+        actions
         })
       )
       return /aria-keyshortcuts="([^"]*)"/.exec(html)?.[1]

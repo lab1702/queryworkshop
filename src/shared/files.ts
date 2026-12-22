@@ -1,3 +1,5 @@
+import { nameInSql } from './names'
+
 /** What Query Workshop can do with a file dropped on its window. */
 export type FileKind = 'csv' | 'parquet' | 'json' | 'database' | 'sql'
 
@@ -21,6 +23,9 @@ const EXTENSIONS: Record<string, FileKind> = {
   sql: 'sql',
   csv: 'csv',
   tsv: 'csv',
+  // What Save Results As also writes tab-separated, and how other programs name delimited text: the reader finds the delimiter.
+  tab: 'csv',
+  txt: 'csv',
   parquet: 'parquet',
   parq: 'parquet',
   json: 'json',
@@ -68,12 +73,39 @@ export function fileKind(path: string): FileKind | null {
   return compressed && kind !== 'csv' && kind !== 'json' ? null : kind
 }
 
-/** A query showing the first rows of a data file, or null if the file is not a data file. */
-export function previewStatement(path: string): string | null {
+/** The name of a file without the extension that says its kind, nor the one of its compression: `sales` for `sales.csv.gz`. */
+export function nameWithoutKind(path: string): string {
+  const name = fileName(path)
+  if (fileKind(name) === null) return name
+  const whole = name.replace(new RegExp(COMPRESSED, 'i'), '')
+  return whole.slice(0, whole.lastIndexOf('.'))
+}
+
+/** How the rows of a data file are read in a query, or null if the file is not a data file. */
+function readerCall(path: string): string | null {
   const kind = fileKind(path)
   if (kind === null || kind === 'database' || kind === 'sql') return null
-  const literal = literalPattern(path)
-  return `SELECT * FROM ${READERS[kind]}('${literal.replaceAll("'", "''")}') LIMIT ${PREVIEW_ROWS};`
+  return `${READERS[kind]}('${literalPattern(path).replaceAll("'", "''")}')`
+}
+
+/** A query showing the first rows of a data file, or null if the file is not a data file. */
+export function previewStatement(path: string): string | null {
+  const rows = readerCall(path)
+  // On a line of its own, where the end of a long path does not put the limit out of sight.
+  return rows === null ? null : `SELECT * FROM ${rows}\nLIMIT ${PREVIEW_ROWS};`
+}
+
+/** What would end a line comment, or a line in the editor. A file name may hold anything, even a line break. */
+const LINE_BREAKERS = /[\u0000-\u001f\u007f\u2028\u2029]/g
+const onOneLine = (name: string): string => name.replace(LINE_BREAKERS, ' ')
+
+/**
+ * The statement that keeps all rows of a data file as a table named after it, as a comment under its preview. Null for a
+ * path a comment cannot hold: what comes after a line break in it would be run. `reserved` is as for `nameInSql`.
+ */
+function keepAsTable(path: string, reserved: ReadonlySet<string> | null): string | null {
+  if (path.search(LINE_BREAKERS) !== -1) return null
+  return `-- To keep it as a table:\n-- CREATE TABLE ${nameInSql(nameWithoutKind(path), reserved)} AS SELECT * FROM ${readerCall(path)};`
 }
 
 /**
@@ -92,15 +124,48 @@ function literalPattern(path: string): string {
   return path.startsWith('/') ? bracketed.replaceAll('\\', '?') : bracketed
 }
 
-/** One preview query per data file, each under a comment naming the file. Other files are skipped. */
-export function previewScript(paths: string[]): string {
+/**
+ * One preview query per data file, each under a comment that names the file and says that these need not be all of its
+ * rows, which is not known before it is read. Other files are skipped. `reserved` is as for `nameInSql`.
+ */
+export function previewScript(paths: string[], reserved: ReadonlySet<string> | null = null): string {
   const parts: string[] = []
   for (const path of paths) {
     const statement = previewStatement(path)
-    // A file name may hold anything, even a line break, which would end the comment.
-    if (statement) parts.push(`-- ${fileName(path).replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, ' ')}\n${statement}`)
+    if (!statement) continue
+    const rows = PREVIEW_ROWS.toLocaleString('en-US')
+    const said = `-- ${onOneLine(fileName(path))}: its first ${rows} rows at most. Remove LIMIT ${PREVIEW_ROWS} to read all of it.`
+    const table = keepAsTable(path, reserved)
+    parts.push([said, statement, ...(table === null ? [] : [table])].join('\n'))
   }
   return parts.length === 0 ? '' : `${parts.join('\n\n')}\n`
+}
+
+/**
+ * What the query window with the previews of these files is called, and the file it shows when that is one: its folder
+ * tells the window from one for another file of the same name. The window is not on the file, and is never saved to it.
+ */
+export function previewName(paths: string[]): { title: string; previewOf?: string } {
+  const files = paths.filter((path) => readerCall(path) !== null)
+  const title = onOneLine(fileName(files[0] ?? ''))
+  return files.length === 1 ? { title, previewOf: files[0] } : { title: `${title} and ${files.length - 1} more` }
+}
+
+/**
+ * The name Save As suggests for a query window that has no file. Always that of a script: a window named after the data
+ * file it shows must not be saved over that. What cannot be in the name of a file on every system is left out.
+ */
+export function scriptFileName(title: string): string {
+  const name = title.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_')
+  return /\.sql$/i.test(name) ? name : `${nameWithoutKind(name)}.sql`
+}
+
+/** A statement to try on a file Query Workshop does not open, going by its name: most are text of some kind. */
+export function otherWayToRead(path: string): string {
+  const quoted = `'${literalPattern(path).replaceAll("'", "''")}'`
+  if (/\.xlsx$/i.test(path)) return `SELECT * FROM read_xlsx(${quoted});`
+  if (/\.sqlite3?$/i.test(path)) return `ATTACH '${path.replaceAll("'", "''")}' (TYPE sqlite);`
+  return `SELECT * FROM read_csv(${quoted});`
 }
 
 /** How the lines of a text end. */

@@ -185,9 +185,10 @@ function savedDatabaseFile(saved: unknown, database: string, remembered: SavedDa
 
 export function saveTabs(state: AppState): void {
   const saved = {
-    tabs: state.tabs.map(({ id, title, database, databaseFile, file, dirty }) => ({
+    tabs: state.tabs.map(({ id, title, previewOf, database, databaseFile, file, dirty }) => ({
       id,
       title,
+      previewOf,
       database,
       databaseFile: keptDatabaseFile(databaseFile),
       file: keptFile(id, file),
@@ -290,7 +291,7 @@ export function initialState(): AppState {
   }
   try {
     const saved = JSON.parse(localStorage.getItem(TABS_KEY) ?? 'null') as {
-      tabs?: { id: string; title: string; database?: unknown; databaseFile?: unknown; file?: unknown; dirty?: unknown }[]
+      tabs?: { id: string; title: string; previewOf?: unknown; database?: unknown; databaseFile?: unknown; file?: unknown; dirty?: unknown }[]
       activeId?: string
       nextNumber?: number
     } | null
@@ -303,6 +304,7 @@ export function initialState(): AppState {
         return {
           ...blankTab(tab.id, 0, database, savedDatabaseFile(tab.databaseFile, database, remembered)),
           title: tab.title,
+          previewOf: typeof tab.previewOf === 'string' ? tab.previewOf : undefined,
           file,
           // A window whose file may be incomplete has changes until a save succeeds.
           dirty: tab.dirty === true || file?.incomplete === true

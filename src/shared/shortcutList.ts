@@ -78,7 +78,9 @@ export const SHORTCUTS: Shortcut[] = [
     ['Next query', ['Ctrl+Tab']],
     ['Previous query', ['Ctrl+Shift+Tab']],
     ['On the query tabs: go to another', ['Left', 'Right', 'Home', 'End']],
-    ['On the query tabs: close', ['Delete'], ['Delete', 'Backspace']]
+    ['On the query tabs: close', ['Delete'], ['Delete', 'Backspace']],
+    ['On the query tabs: move the tab', ['Alt+Left', 'Alt+Right'], ['Option+Left', 'Option+Right']],
+    ['On the query tabs: rename a query without a file', ['F2']]
   ]),
   ...group('Results', [
     ['Show or hide the results pane', ['Ctrl+R'], ['Cmd+R']],

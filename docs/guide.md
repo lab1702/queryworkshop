@@ -134,9 +134,12 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - Query tabs, each with its own connection (temporary tables stay per tab). Long queries in several
   windows do not keep another window, or Object Explorer, waiting to begin. A `*` after a tab's name
   marks changes that are not saved in its file, and a green triangle before it a query that is
-  running. The status bar says "Open transaction" for as long as the window has one, or where it is
+  running. When a query ends while you are in another window, its tab has a mark until you go to it:
+  a tick when it was executed, and an exclamation mark in a red disc when it had errors. A query you
+  cancelled leaves none. The status bar says "Open transaction" for as long as the window has one, or where it is
   narrow shows the ring the tab has (its tooltip says what it is). When there are more tabs than fit,
-  the row scrolls, and the arrow at its end lists all of them
+  the row scrolls, and the arrow at its end lists all of them, each with its first line of SQL that is
+  not a comment and its database
 - If the database engine stops, Messages says how it ended, and so does the log (Help > Open Log
   Folder). When it stops, the query window you are in, those that were running and those that had a
   transaction open say so in Messages, and that the open transaction was rolled back, or, in one
@@ -234,6 +237,13 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   mixes line endings is saved with the kind most of its lines have. Only a plain file is opened as a
   script: a device, a pipe or a folder, or a link to one, is refused, and so is a file larger than
   64 MiB, even one that grows past that while it is being read
+- Two windows with the same name have the folder of their file after it, as in `report.sql (north)`. A
+  window without a file can be given a name: double-click its tab, press F2 on it, or choose Rename
+  from its right-click menu. It keeps that name for the next launch, and Save suggests it
+- Right-click a tab, or press Shift+F10 on it, for Save, Rename, Close, Close Others and Close All,
+  and for a window on a file Copy Full Path and Open Containing Folder. Close Others and Close All ask
+  about each window that has something to lose, and Cancel leaves that one and the rest open. Drag a
+  tab to move it, or press Alt+Left and Alt+Right on it; the tabs are in that order at the next launch
 - A file that another program changed is not saved over without asking: Overwrite keeps the text in
   the window, and Reload from Disk takes what the file holds now. Undo brings the replaced text
   back. When you come back to Query Workshop or open the file again, a window with no changes of its
@@ -261,14 +271,20 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - Query text is saved as you type and restored on the next launch, whether or not it is in a file; a
   query that was never saved to a file closes without asking about its text. File > Reopen Closed
   Query (Ctrl+Shift+T) brings back the one closed last, and then those before it, up to 20 of them,
-  until Query Workshop closes: one that was never saved with the text it had, and a script from its
+  and all that were closed together with Close Others or Close All, until Query Workshop closes: one that was never saved with the text it had, and a script from its
   file, or with the text it had if the file is gone, each in the database it was in. Closing a query
   window that is running a query or saving results, or that has an open transaction, asks first,
   since the query would be cancelled and the transaction rolled back
 - Drag `.sql` files onto the window to open them; drag CSV, TSV, JSON or Parquet files onto the
   window to get a new query window with a `SELECT * FROM system.main.read_csv('...') LIMIT 1000`
   query for each, already run (the full name means a database you have open cannot put a `read_csv`
-  of its own in place of DuckDB's); drop a DuckDB database file to open it. Line-delimited JSON
+  of its own in place of DuckDB's); drop a DuckDB database file to open it. The query shows the first
+  1,000 rows at most, as the comment above it says: take out `LIMIT 1000` to read all of the file.
+  Under it is a `CREATE TABLE ... AS` for all of its rows, as a comment: select it from `CREATE` on and
+  press F5 to keep the file as a table. The window is named after the file but is not on it: Save asks
+  for the name of a `.sql` file. `.txt` and `.tab` files are read as CSV, and DuckDB finds out what
+  separates their columns. For a file of another kind, click what the status bar says for a query to
+  try. Line-delimited JSON
   (`.jsonl`, `.ndjson`) and `.parq` count too, and so do CSV, TSV and JSON files compressed with
   gzip or zstd (`.csv.gz`, `.json.zst`)
 - `.sql` and database files given on the command line, or through "Open with", are opened, also when
@@ -292,12 +308,13 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   the status bar says so, until Ctrl+Shift+M is pressed again. Ctrl+Shift+M, and the keys of Find,
   Replace, Go to Line and Toggle Line Comment, work from wherever the keyboard is, and take it to the
   editor; but Ctrl+F in Object Explorer goes to its filter. On the query tabs themselves the
-  arrow keys, Home and End move to another tab, and Delete closes the one that has the keyboard. The
+  arrow keys, Home and End move to another tab, Alt+Left and Alt+Right move the tab itself, F2
+  renames a query without a file, and Delete closes the one that has the keyboard. The
   splitters beside Object Explorer and above the results take the keyboard too: the arrow keys move
   them, and Home and End make the pane as small or as large as it goes. In a grid, Alt+Right and
   Alt+Left widen and narrow the column of the active cell. Shift+F10 or the Menu key opens the
-  right-click menu of the row the keyboard is on in Object Explorer, or of the active cell in a
-  grid, on macOS too. When that row goes, as after Detach, the keyboard moves to the row next to it,
+  right-click menu of the row the keyboard is on in Object Explorer, of the active cell in a
+  grid, or of the query tab the keyboard is on, on macOS too. When that row goes, as after Detach, the keyboard moves to the row next to it,
   or the one it was under.
 - On macOS the shortcuts above are pressed with Cmd where they say Ctrl (Cmd+O, Cmd+L, Cmd+K Cmd+D
   and so on), with these exceptions: Ctrl+Tab and Ctrl+Shift+Tab stay as they are, and so does

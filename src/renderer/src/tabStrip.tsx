@@ -1,10 +1,17 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { ContextMenu } from './components/ContextMenu'
 import type { MenuState } from './components/ContextMenu'
 import { tabTarget } from './components/ResultsPane'
+import { ENDED, RunMark } from './components/RunMark'
+import { TabRename } from './components/TabRename'
+import { asksForMenu } from './keys'
 import { isMac } from './platform'
 import type { QueryTab } from './state/model'
+import { useTabDrag } from './tabDrag'
+import { tabMenu } from './tabMenu'
+import type { TabActions } from './tabMenu'
+import { firstSqlLine, tellingFolders } from './tabNames'
 
 /** What was done with the keys in the tab strip, which is to leave the keyboard there. */
 export type TabKeys = { activated: string } | { closed: string }
@@ -48,10 +55,11 @@ const changed = (tab: QueryTab): boolean => tab.file !== null && tab.dirty
  * (or Backspace on a Mac) closes the tab the keyboard is on. The close buttons are for the mouse,
  * so they are left out of the Tab order and out of the tab list a screen reader is told of: Delete
  * and Ctrl+F4 do what they do. The tabs keep their width, and a strip too narrow for them all
- * scrolls: the button after it lists every query.
+ * scrolls: the button after it lists every query. A tab has a right-click menu, is dragged to another place, or moved
+ * with Alt and the arrow keys, and one without a file is renamed with a double-click or F2.
  * `byKeys` says that a tab was gone to or closed with the keys, and not with the mouse.
  */
-export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClose }: {
+export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClose, actions }: {
   tabs: QueryTab[]
   activeId: string
   panelId: string
@@ -59,6 +67,7 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
   tabIdOf(id: string): string
   onActivate(id: string, byKeys: boolean): void
   onClose(id: string, byKeys: boolean): void
+  actions: TabActions
 }) {
   const stripRef = useRef<HTMLDivElement>(null)
   const [list, setList] = useState<MenuState | null>(null)
@@ -70,12 +79,34 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
     setTimeout(() => (listClosed.current = false))
   }
   const leaveClosed = useRef(false)
+  const [menu, setMenu] = useState<MenuState | null>(null)
+  /** The window being renamed, and whether that began with the keys, which then stay in the strip. */
+  const [renaming, setRenaming] = useState<{ id: string; byKeys: boolean } | null>(null)
+  const drag = useTabDrag(stripRef, actions.move)
+  const folders = tellingFolders(tabs)
+  /** The name of a window, with the folder of its file where another has the same. */
+  const nameOf = (tab: QueryTab): string => tab.title + (folders.has(tab.id) ? ` (${folders.get(tab.id)})` : '')
+
+  const tabElement = (id: string): HTMLElement | undefined =>
+    [...(stripRef.current?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [])].find((each) => each.dataset.tabId === id)
+  /** The tab that is to have the keyboard once the strip is drawn again: the one just moved loses it, being taken out and put in. */
+  const keepOn = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (keepOn.current !== null) tabElement(keepOn.current)?.focus()
+    keepOn.current = null
+  }, [tabs, renaming])
+
+  const openMenu = (tab: QueryTab, at: { x: number; y: number }, byKeys: boolean): void => {
+    const rename = (): void => setRenaming({ id: tab.id, byKeys })
+    const close = (): void => onClose(tab.id, byKeys)
+    setMenu({ ...at, items: tabMenu(tab, tabs, { active: tab.id === activeId, byKeys }, actions, rename, close) })
+  }
 
   // A tab the keyboard moved to, a new one, or one gone to with Ctrl+Tab may be scrolled out of
   // a strip too narrow for all of them: it is brought into view. So is one that a mark makes wider, but not
   // one that loses a mark: a query that ends must not take the strip from under the pointer.
   const active = tabs.find((tab) => tab.id === activeId)
-  const place = `${activeId}\n${tabs.length}\n${active?.title}`
+  const place = `${activeId}\n${tabs.length}\n${active?.title}\n${active ? tabs.indexOf(active) : -1}`
   const marks = active ? Number(changed(active)) + Number(active.status === 'running') + Number(active.transaction) : 0
   const last = useRef({ place: '', marks: 0 })
   useEffect(() => {
@@ -86,10 +117,30 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
   }, [place, marks])
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
-    // The tab the keys go from is the one that has the keyboard, which a right-click can put on a
-    // tab that is not showing. Anywhere else in the strip they go from the tab that is showing.
+    // The tab the keys go from is the one that has the keyboard, which need not be the one that is
+    // showing. Anywhere else in the strip they go from the tab that is showing.
     const focused = (event.target as Element).closest<HTMLElement>('[role="tab"]')?.dataset.tabId
+    const from = tabs.findIndex((tab) => tab.id === (focused ?? activeId))
+    if (from !== -1 && asksForMenu(event)) {
+      event.preventDefault()
+      const box = (tabElement(tabs[from].id) ?? event.currentTarget).getBoundingClientRect()
+      openMenu(tabs[from], { x: box.left, y: box.bottom }, true)
+      return
+    }
+    if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      event.preventDefault()
+      const to = from + (event.key === 'ArrowLeft' ? -1 : 1)
+      if (from === -1 || to < 0 || to >= tabs.length) return
+      keepOn.current = tabs[from].id
+      actions.move(tabs[from].id, to)
+      return
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+    if (event.key === 'F2' && from !== -1 && !tabs[from].file) {
+      event.preventDefault()
+      setRenaming({ id: tabs[from].id, byKeys: true })
+      return
+    }
     const action = queryTabKey(tabs, focused ?? activeId, event.key, isMac())
     if (!action) return
     event.preventDefault()
@@ -114,44 +165,73 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
         event.currentTarget.scrollLeft += event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY
       }}
     >
-      {tabs.map((tab) => {
+      {tabs.map((tab, index) => {
         const active = tab.id === activeId
         const running = tab.status === 'running'
         return (
           <div
             key={tab.id}
             role="presentation"
-            className={'doc-tab' + (active ? ' is-active' : '')}
+            className={
+              'doc-tab' +
+              (active ? ' is-active' : '') +
+              (drag.gap === index ? ' is-drop-before' : '') +
+              (drag.gap === tabs.length && index === tabs.length - 1 ? ' is-drop-after' : '')
+            }
+            // The keyboard stays where it is, and is there again once the menu is closed.
+            onMouseDown={(e) => e.button === 2 && e.preventDefault()}
+            onContextMenu={(e) => {
+              if ((e.target as Element).closest('input')) return
+              e.preventDefault()
+              openMenu(tab, { x: e.clientX, y: e.clientY }, false)
+            }}
             onAuxClick={(e) => e.button === 1 && onClose(tab.id, false)}
           >
-            <button
-              role="tab"
-              id={active ? tabIdOf(tab.id) : undefined}
-              aria-selected={active}
-              aria-controls={active ? panelId : undefined}
-              aria-keyshortcuts={isMac() ? 'Delete Backspace' : 'Delete'}
-              data-tab-id={tab.id}
-              tabIndex={active ? 0 : -1}
-              className={
-                'doc-tab-title' +
-                (running ? ' is-running' : '') +
-                (changed(tab) ? ' is-changed' : '') +
-                (tab.transaction ? ' is-in-transaction' : '')
-              }
-              // Says the whole of a long name that is cut short, and what the marks beside it are.
-              title={[
-                tab.file?.path ?? tab.title,
-                ...(changed(tab) ? ['Unsaved changes'] : []),
-                ...(running ? ['Executing'] : []),
-                ...(tab.transaction ? [OPEN_TRANSACTION] : [])
-              ].join('\n')}
-              onClick={() => onActivate(tab.id, false)}
-            >
-              {running && <span className="doc-tab-running" role="img" aria-label="Executing" />}
-              <span className="doc-tab-name">{tab.title}</span>
-              {changed(tab) && <span className="doc-tab-changed">*</span>}
-              {tab.transaction && <span className="doc-tab-transaction" role="img" aria-label={OPEN_TRANSACTION} />}
-            </button>
+            {renaming?.id === tab.id && !tab.file ? (
+              <TabRename
+                title={tab.title}
+                onDone={(title, byKey) => {
+                  setRenaming(null)
+                  if (title !== null) actions.rename(tab.id, title)
+                  if (byKey && renaming.byKeys) keepOn.current = tab.id
+                  else if (byKey) actions.toEditor()
+                }}
+              />
+            ) : (
+              <button
+                role="tab"
+                id={active ? tabIdOf(tab.id) : undefined}
+                aria-selected={active}
+                aria-controls={active ? panelId : undefined}
+                aria-keyshortcuts={isMac() ? 'Delete Backspace' : 'Delete'}
+                data-tab-id={tab.id}
+                tabIndex={active ? 0 : -1}
+                className={
+                  'doc-tab-title' +
+                  (running ? ' is-running' : '') +
+                  (tab.unseen ? ' has-ended' : '') +
+                  (changed(tab) ? ' is-changed' : '') +
+                  (tab.transaction ? ' is-in-transaction' : '')
+                }
+                // Says the whole of a long name that is cut short, and what the marks beside it are.
+                title={[
+                  tab.file?.path ?? tab.title,
+                  ...(changed(tab) ? ['Unsaved changes'] : []),
+                  ...(running ? ['Executing'] : []),
+                  ...(tab.unseen ? [ENDED[tab.unseen]] : []),
+                  ...(tab.transaction ? [OPEN_TRANSACTION] : [])
+                ].join('\n')}
+                onPointerDown={(e) => drag.start(e, tab.id, index)}
+                onClick={() => !drag.moved() && onActivate(tab.id, false)}
+                onDoubleClick={() => !tab.file && setRenaming({ id: tab.id, byKeys: false })}
+              >
+                {running && <span className="doc-tab-running" role="img" aria-label="Executing" />}
+                {tab.unseen && <RunMark ended={tab.unseen} />}
+                <span className="doc-tab-name">{nameOf(tab)}</span>
+                {changed(tab) && <span className="doc-tab-changed">*</span>}
+                {tab.transaction && <span className="doc-tab-transaction" role="img" aria-label={OPEN_TRANSACTION} />}
+              </button>
+            )}
             <button
               className="doc-tab-close"
               aria-hidden="true"
@@ -189,9 +269,11 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
             const { left, bottom } = e.currentTarget.getBoundingClientRect()
             const items = tabs.map((tab) => ({
               label:
-                `${tab.title}${changed(tab) ? '*' : ''}${tab.status === 'running' ? ' (executing)' : ''}` +
+                `${nameOf(tab)}${changed(tab) ? '*' : ''}${tab.status === 'running' ? ' (executing)' : ''}` +
+                (tab.unseen ? ` (${ENDED[tab.unseen].toLowerCase()})` : '') +
                 (tab.transaction ? ' (open transaction)' : ''),
               title: tab.file?.path,
+              details: [firstSqlLine(actions.sqlOf(tab.id)), tab.database],
               current: tab.id === activeId,
               run: () => onActivate(tab.id, false)
             }))
@@ -200,6 +282,7 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
         />
       )}
       {list && <ContextMenu menu={list} onClose={closeList} />}
+      {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
     </div>
   )
 }

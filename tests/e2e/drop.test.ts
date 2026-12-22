@@ -47,7 +47,7 @@ beforeAll(async () => {
   dataDir = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-drop-'))
   writeFileSync(file('people.csv'), 'id,name\n1,ann\n2,bob\n3,cy\n')
   writeFileSync(file('events.jsonl'), '{"kind":"click"}\n{"kind":"view"}\n')
-  writeFileSync(file('notes.txt'), 'not data')
+  writeFileSync(file('notes.log'), 'not data')
   writeFileSync(file('report.sql'), 'select 1 as one;\n')
   writeFileSync(file('other.sql'), 'select 3 as three;\n')
   app = await launchApp({
@@ -85,21 +85,22 @@ describe('dropping files', () => {
     // The run is sent with the new window, so its result can come before the editor has drawn its text.
     await expect.poll(editorText).toContain('-- people.csv')
     const text = await editorText()
-    expect(text).toContain(`SELECT * FROM system.main.read_csv('${file('people.csv')}') LIMIT 1000;`)
+    expect(text).toContain(`SELECT * FROM system.main.read_csv('${file('people.csv')}')`)
+    expect(text).toContain('LIMIT 1000;')
     await expect(page.locator('.status-bar').innerText()).resolves.toContain('3 rows')
     await expect.poll(() => page.locator('.grid-hcell-text').allInnerTexts()).toEqual(expect.arrayContaining(['id', 'name']))
   })
 
   it('writes one query per file when several are dropped, and reports files it cannot open', async () => {
     const before = await tabCount()
-    await dropFiles([file('people.csv'), file('notes.txt'), file('events.jsonl')], 120, 300)
-    await status(/Cannot open "notes.txt"/)
+    await dropFiles([file('people.csv'), file('notes.log'), file('events.jsonl')], 120, 300)
+    await status(/Cannot open "notes.log"/)
     expect(await tabCount()).toBe(before + 1)
     // The notice comes with the new window, before the editor has drawn its text.
     await expect.poll(editorText).toContain('read_csv(')
     const text = await editorText()
     expect(text).toContain('read_json(')
-    expect(text).not.toContain('notes.txt')
+    expect(text).not.toContain('notes.log')
     await page.locator('.grid').nth(1).waitFor()
     // The grids are there before the run is over, and F5 does nothing in this window until it is.
     await page.locator('.doc-tab-running').waitFor({ state: 'detached' })
@@ -111,8 +112,8 @@ describe('dropping files', () => {
     await page.locator('.doc-tabs [role="tab"][aria-selected="true"]').click()
     await page.locator('.status-bar', { hasText: 'Cannot open' }).waitFor({ state: 'detached' })
     const before = await tabCount()
-    await dropFiles([file('notes.txt')])
-    await status(/Cannot open "notes.txt"/)
+    await dropFiles([file('notes.log')])
+    await status(/Cannot open "notes.log"/)
     expect(await tabCount()).toBe(before)
   })
 

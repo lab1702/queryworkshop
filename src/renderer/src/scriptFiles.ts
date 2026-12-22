@@ -1,4 +1,4 @@
-import { fileName, savedText } from '../../shared/files'
+import { fileName, savedText, scriptFileName } from '../../shared/files'
 import type { FileStamp, WriteOutcome } from '../../shared/protocol'
 import { trimBlanks } from '../../shared/tokens'
 import type { ClosedQueries, ClosedQuery } from './closedQueries'
@@ -82,7 +82,7 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
     try {
       if (!file || as) {
         // With the file's own path, so that the dialog opens in the folder the file is in.
-        const path = await api.chooseSavePath(current?.path ?? tab.title)
+        const path = await api.chooseSavePath(current?.path ?? scriptFileName(tab.title))
         if (path === null) return false
         // Two windows on one file would overwrite each other's work without a word.
         // Nor onto a file another window is still being saved to, which it is not on yet.

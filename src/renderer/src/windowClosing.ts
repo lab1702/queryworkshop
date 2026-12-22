@@ -113,10 +113,13 @@ export function windowClosing(
         })
 
   const closing = new Set<string>()
-  /** Closes a query window, once what it would lose has been asked about. `onClosed` is called as it is closed. */
-  const close = async (tabId: string, onClosed?: () => void): Promise<void> => {
+  /**
+   * Closes a query window, once what it would lose has been asked about. `onClosed` is called as it is closed. Resolves
+   * to false when it stays open. `many` counts those closed together with it that can be brought back.
+   */
+  const close = async (tabId: string, onClosed?: () => void, many = { kept: 0, scratch: false }): Promise<boolean> => {
     const tab = state().tabs.find((t) => t.id === tabId)
-    if (!tab || closing.has(tabId)) return
+    if (!tab || closing.has(tabId)) return false
     // Asked about once, however many times closing is tried while a question is open.
     closing.add(tabId)
     try {
@@ -132,26 +135,28 @@ export function windowClosing(
         confirmSave: (name, incomplete) => api.confirmSave(name, incomplete),
         save: () => scripts.save(tabId, false)
       })
-      if (!close) return
+      if (!close) return false
     } finally {
       closing.delete(tabId)
     }
     const current = state().tabs.find((t) => t.id === tabId)
-    if (!current) return
+    if (!current) return false
     // A run waiting for a database switch goes with the window, and is never sent. Nor are the
     // window's switches that are still to be sent: they would come after the window is closed.
     // The window that takes its place, if it was the last, is in the database chosen for it.
     const database = switches.chosen(tabId)
     // Taken from the editor, which has what was typed a moment ago. A window with nothing in it is not kept.
     const sql = page.editor()?.snapshot(tabId).text ?? ''
-    const { title, file, dirty } = current
+    const { title, previewOf, file, dirty } = current
     const scratch = file === null && trimBlanks(sql) !== ''
     if (file !== null || scratch) {
       const place =
         database === undefined
           ? { database: current.database, databaseFile: current.databaseFile }
           : { database, databaseFile: databaseFileOf(state().catalog, database) }
-      closed.add({ title, dirty, sql, ...place, ...(file ? { path: file.path } : {}) })
+      many.kept++
+      if (scratch) many.scratch = true
+      closed.add({ title, previewOf, dirty, sql, ...place, ...(file ? { path: file.path } : {}) }, many.kept)
     }
     runs.forget(tabId)
     switches.close(tabId)
@@ -162,14 +167,29 @@ export function windowClosing(
     scripts.forget(tabId)
     onClosed?.()
     // Its text is nowhere else, and it was closed without a question.
-    const notice = scratch
-      ? { text: `Closed ${title}. ${api.platform === 'darwin' ? '⇧⌘T' : 'Ctrl+Shift+T'} brings it back.`, error: false }
-      : undefined
+    const keys = api.platform === 'darwin' ? '⇧⌘T' : 'Ctrl+Shift+T'
+    const text = many.kept > 1 ? `Closed ${many.kept} queries. ${keys} brings them back, one at a time.` : `Closed ${title}. ${keys} brings it back.`
+    const notice = scratch || (many.scratch && many.kept > 1) ? { text, error: false } : undefined
     dispatch({ type: 'closeTab', id: tabId, replacementId: crypto.randomUUID(), database, notice })
+    return true
+  }
+
+  /**
+   * Closes several query windows one after the other, each asked about as when it is closed alone. The first that stays
+   * open, as when a question is called off, stops the rest. The one in front goes last: each time it went, the next
+   * would come in front, and would count as seen.
+   */
+  const closeAll = async (tabIds: string[]): Promise<void> => {
+    const { activeId } = state()
+    const many = { kept: 0, scratch: false }
+    for (const tabId of [...tabIds.filter((id) => id !== activeId), ...tabIds.filter((id) => id === activeId)]) {
+      if (!(await close(tabId, undefined, many))) return
+    }
   }
 
   return {
-    close,
+    close: (tabId: string, onClosed?: () => void): Promise<boolean> => close(tabId, onClosed),
+    closeAll,
     /** Whether a query window is being closed, which can take as long as a question is open. */
     isClosing: (tabId: string): boolean => closing.has(tabId),
     /** To be called once the engine has said which query windows are inside a transaction. */

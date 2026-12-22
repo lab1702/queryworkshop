@@ -1,0 +1,232 @@
+/**
+ * The query tabs of the real app: their right-click menu, dragging, renaming, the marks of runs that ended unseen, the
+ * names of previews, and how an empty window says to begin.
+ */
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import type { ElectronApplication, Page } from 'playwright-core'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { closeAndRemove, closeForRelaunch, launchApp } from './app'
+
+const root = resolve(__dirname, '../..')
+const isMac = process.platform === 'darwin'
+
+let app: ElectronApplication
+let page: Page
+let userData: string
+let dir: string
+
+const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const names = (): Promise<string[]> => page.locator('.doc-tabs .doc-tab-name').allInnerTexts()
+const activeName = (): Promise<string> => page.locator('.doc-tab.is-active .doc-tab-name').innerText()
+const tab = (name: string) => page.locator('.doc-tabs [role="tab"]', { hasText: name })
+const editorText = async (): Promise<string> =>
+  (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
+const keyboardIn = (selector: string): Promise<boolean> =>
+  page.evaluate((within) => document.activeElement?.closest(within) != null, selector)
+
+/** Has the Open dialog give these files, and opens them. */
+async function open(...paths: string[]): Promise<void> {
+  await app.evaluate(({ dialog }, filePaths) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths })
+  }, paths)
+  await page.keyboard.press('ControlOrMeta+O')
+}
+
+async function newQuery(sql: string): Promise<string> {
+  const before = await page.locator('.doc-tab').count()
+  await page.keyboard.press('ControlOrMeta+N')
+  await expect.poll(() => page.locator('.doc-tab').count()).toBe(before + 1)
+  // The tab is drawn before the editor shows the empty text of its query.
+  await expect.poll(editorText).toBe('')
+  await page.locator('.monaco-editor').first().click()
+  await page.keyboard.insertText(sql)
+  await expect.poll(editorText).toBe(sql)
+  return activeName()
+}
+
+async function choose(name: string, item: string): Promise<void> {
+  await tab(name).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: item, exact: true }).click()
+}
+
+async function launch(): Promise<void> {
+  app = await launchApp({
+    args: [root],
+    cwd: root,
+    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
+  })
+  page = await app.firstWindow()
+  await page.locator('.monaco-editor').first().waitFor()
+  await status('DuckDB v')
+}
+
+beforeAll(async () => {
+  userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
+  dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-tabs-')))
+  for (const folder of ['x', 'y']) {
+    mkdirSync(join(dir, folder))
+    writeFileSync(join(dir, folder, 'report.sql'), `select '${folder}'`)
+  }
+  writeFileSync(join(dir, 'orders.txt'), `id|name\n${Array.from({ length: 1200 }, (_each, at) => `${at}|n${at}`).join('\n')}\n`)
+  await launch()
+})
+
+afterAll(() => closeAndRemove(app, userData, dir))
+
+describe('an empty query window', () => {
+  it('says how to begin, and opens a delimited text file from there as a preview named after it', async () => {
+    const empty = page.locator('.results-empty')
+    await expect.poll(() => empty.innerText()).toContain(isMac ? '(⌘O)' : '(Ctrl+O)')
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+    }, join(dir, 'orders.txt'))
+    await empty.getByRole('button', { name: 'Open…' }).click()
+    await expect.poll(names).toEqual(['SQLQuery1.sql', 'orders.txt'])
+    // The rows end at the limit, which the first line says.
+    await page.locator('.status-bar .status-item', { hasText: /^1,000 rows$/ }).waitFor()
+    await status('Query executed successfully.')
+    await expect.poll(editorText).toContain('-- orders.txt: its first 1,000 rows at most.')
+    expect(await editorText()).toMatch(/^-- CREATE TABLE orders AS SELECT \* FROM system\.main\.read_csv\(/m)
+  })
+
+  it('goes back to the first window, which has not run, and there says only how to execute what is typed', async () => {
+    await tab('SQLQuery1.sql').click()
+    await expect.poll(() => page.locator('.results-open').count()).toBe(1)
+    await expect.poll(editorText).toBe('')
+    await page.locator('.monaco-editor').first().click()
+    await page.keyboard.insertText('select 1')
+    await expect.poll(() => page.locator('.results-empty').innerText()).toBe('Press F5 to execute the query.')
+  })
+})
+
+describe('names of query windows', () => {
+  it('have the folder of the file where two are the same, in the strip and in the list', async () => {
+    await open(join(dir, 'x', 'report.sql'), join(dir, 'y', 'report.sql'))
+    await expect.poll(names).toEqual(['SQLQuery1.sql', 'orders.txt', 'report.sql (x)', 'report.sql (y)'])
+    await page.getByRole('button', { name: 'Open queries' }).click()
+    const item = page.getByRole('menuitem', { name: 'report.sql (x)' })
+    expect(await item.getAttribute('aria-description')).toBe("select 'x', memory")
+    // Said beside the name too, with room for it.
+    const seen = await item.locator('.context-menu-detail').evaluateAll((all) => all.map((each) => each.getBoundingClientRect().width))
+    expect(Math.min(...seen)).toBeGreaterThan(30)
+    await page.keyboard.press('Escape')
+    await expect.poll(() => page.getByRole('menu').count()).toBe(0)
+  })
+
+  it('are changed in place, by a double-click and from the menu', async () => {
+    await tab('SQLQuery1.sql').dblclick()
+    await page.locator('.doc-tab-rename').waitFor()
+    await page.keyboard.insertText('load')
+    await page.keyboard.press('Enter')
+    // Typed over all but the extension.
+    await expect.poll(activeName).toBe('load.sql')
+    await expect.poll(() => keyboardIn('.monaco-editor')).toBe(true)
+
+    await choose('orders.txt', 'Rename')
+    await page.locator('.doc-tab-rename').waitFor()
+    await page.keyboard.press('ControlOrMeta+A')
+    await page.keyboard.insertText('big orders')
+    await page.keyboard.press('Enter')
+    await expect.poll(names).toEqual(['load.sql', 'big orders', 'report.sql (x)', 'report.sql (y)'])
+  })
+})
+
+describe('moving a tab', () => {
+  /** Presses the mouse on one tab and takes it to the right or left end of another. */
+  async function drag(from: string, to: string, end: 'left' | 'right'): Promise<void> {
+    const [a, b] = [(await tab(from).boundingBox())!, (await page.locator('.doc-tab', { hasText: to }).boundingBox())!]
+    await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(end === 'left' ? b.x + 3 : b.x + b.width - 3, b.y + b.height / 2, { steps: 8 })
+  }
+
+  it('is done by dragging it, with a mark where it would go, and does not go to it', async () => {
+    await drag('big orders', 'report.sql (y)', 'right')
+    await page.locator('.doc-tab.is-drop-after').waitFor()
+    // It is no drag of files.
+    expect(await page.locator('.drop-overlay').count()).toBe(0)
+    await page.mouse.up()
+    await expect.poll(names).toEqual(['load.sql', 'report.sql (x)', 'report.sql (y)', 'big orders'])
+    expect(await page.locator('.is-drop-after, .is-drop-before').count()).toBe(0)
+    expect(await activeName()).toBe('load.sql')
+    await expect.poll(() => keyboardIn('.monaco-editor')).toBe(true)
+  })
+
+  it('is called off with Escape', async () => {
+    await drag('big orders', 'load.sql', 'left')
+    await page.locator('.doc-tab.is-drop-before').waitFor()
+    await page.keyboard.press('Escape')
+    await page.locator('.doc-tab.is-drop-before').waitFor({ state: 'detached' })
+    await page.mouse.up()
+    expect(await names()).toEqual(['load.sql', 'report.sql (x)', 'report.sql (y)', 'big orders'])
+  })
+
+  it('is done with the keys, and is there at the next launch as the new names are', async () => {
+    await tab('load.sql').focus()
+    await page.keyboard.press('Alt+ArrowRight')
+    const moved = ['report.sql (x)', 'load.sql', 'report.sql (y)', 'big orders']
+    await expect.poll(names).toEqual(moved)
+    await expect.poll(() => tab('load.sql').evaluate((element) => element === document.activeElement)).toBe(true)
+    // The list of windows is kept as the page is drawn, just after the tabs are.
+    await expect
+      .poll(() => page.evaluate(() => (JSON.parse(localStorage.getItem('queryworkshop.tabs')!) as { tabs: { title: string }[] }).tabs[1].title))
+      .toBe('load.sql')
+    await closeForRelaunch(app)
+    await launch()
+    await expect.poll(names).toEqual(moved)
+  })
+})
+
+describe('a run that ends while another query is in front', () => {
+  it('leaves a mark on its tab, another for a failure than for a success, until that is gone to', async () => {
+    const other = 'report.sql (x)'
+    // Long enough for the key pressed right after F5 to be there first, also on a slow machine.
+    const slow = 'select sum(hash(range)) from range(400000000)'
+    for (const [sql, said] of [[slow, 'Finished'], [`${slow}; select * from nowhere`, 'Finished with errors']]) {
+      const name = await newQuery(sql)
+      await page.keyboard.press('F5')
+      // From the last tab round to the first.
+      await page.keyboard.press('Control+Tab')
+      await expect.poll(activeName).toBe(other)
+      await tab(name).getByRole('img', { name: said, exact: true }).waitFor({ timeout: 60_000 })
+      expect(await tab(name).getAttribute('title')).toBe(`${name}\n${said}`)
+      await tab(name).click()
+      await expect.poll(() => tab(name).getByRole('img').count()).toBe(0)
+    }
+  })
+})
+
+describe('the right-click menu of a tab', () => {
+  it('copies the path of a file and opens its folder', async () => {
+    await app.evaluate(({ clipboard, shell }) => {
+      const noted = globalThis as { copied?: string; shown?: string }
+      clipboard.writeText = ((text: string) => void (noted.copied = text)) as never
+      shell.showItemInFolder = (path) => void (noted.shown = path)
+    })
+    const noted = (key: 'copied' | 'shown'): Promise<string | undefined> =>
+      app.evaluate((_electron, name) => (globalThis as { copied?: string; shown?: string })[name], key)
+    const path = join(dir, 'y', 'report.sql')
+    await choose('report.sql (y)', 'Copy Full Path')
+    await expect.poll(() => noted('copied')).toBe(path)
+    await choose('report.sql (y)', 'Open Containing Folder')
+    await expect.poll(() => noted('shown')).toBe(path)
+  })
+
+  it('closes the other queries, all of which can be brought back', async () => {
+    const before = await names()
+    // With the keys: from the tab that has the keyboard, which is another than the one in front.
+    await tab('report.sql (x)').focus()
+    await page.keyboard.press('Shift+F10')
+    await page.getByRole('menuitem', { name: 'Close Others' }).click()
+    // The name alone now, as no other is called the same.
+    await expect.poll(names).toEqual(['report.sql'])
+    await status(`Closed ${before.length - 1} queries.`)
+    for (let count = 2; count <= before.length; count++) {
+      await page.keyboard.press('ControlOrMeta+Shift+T')
+      await expect.poll(() => page.locator('.doc-tab').count()).toBe(count)
+    }
+    expect((await names()).sort()).toEqual(before.sort())
+  })
+})
