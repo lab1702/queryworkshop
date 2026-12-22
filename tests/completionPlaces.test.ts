@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
 import { complete } from '../src/shared/completion'
 import type { CompletionContext, CompletionItem } from '../src/shared/completion'
-import { RANK, functionRank } from '../src/shared/completionRanks'
+import { NOW, RANK, functionRank } from '../src/shared/completionRanks'
 
 let session: EngineSession
 let context: CompletionContext
@@ -161,7 +161,7 @@ describe('the first suggestion', () => {
 
   it('only sorts: whatever the place, every keyword and function is still there', () => {
     const { keywords, functions } = context.vocabulary
-    const wanted = keywords.length + functions.filter((fn) => fn.value).length
+    const wanted = keywords.length + functions.filter((fn) => fn.value).length + [...NOW.keys()].filter((name) => !functions.some((fn) => fn.name === name)).length
     for (const sql of ['|', 'select |', 'select * from orders |', 'select (|', 'select 1 union |']) {
       const kinds = at(sql).items.filter((item) => item.kind === 'keyword' || item.kind === 'function')
       expect(kinds, sql).toHaveLength(wanted)

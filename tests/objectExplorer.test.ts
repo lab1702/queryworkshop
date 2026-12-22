@@ -36,7 +36,10 @@ const vocabulary: Vocabulary = {
     { name: 'abort', reserved: false }
   ],
   functions: [],
-  types: []
+  types: [],
+  help: [],
+  settings: [],
+  pragmas: []
 }
 
 type Props = Parameters<typeof ObjectExplorer>[0]

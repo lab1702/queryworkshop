@@ -284,7 +284,7 @@ export function initialState(): AppState {
     catalog: [],
     namedCatalog: [],
     catalogProblem: null,
-    vocabulary: { keywords: [], functions: [], types: [] },
+    vocabulary: { keywords: [], functions: [], types: [], help: [], settings: [], pragmas: [] },
     unavailable: [],
     transactionsKnown: false
   }

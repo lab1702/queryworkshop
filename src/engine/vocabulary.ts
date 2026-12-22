@@ -1,6 +1,62 @@
 /** The words of DuckDB's SQL that the editor suggests. */
 import type { DuckDBConnection } from '@duckdb/node-api'
-import type { CellValue, Vocabulary } from '../shared/protocol'
+import { shortestFirst } from '../shared/functionHelp'
+import type { CellValue, FunctionHelp, FunctionSignature, Vocabulary } from '../shared/protocol'
+
+/** What was read of DuckDB's functions on a connection, and the names it had them for. */
+const helpRead = new WeakMap<DuckDBConnection, { names: string; read: Pick<Vocabulary, 'help' | 'pragmas'> }>()
+
+/**
+ * How DuckDB's functions are called and what they do, and the calls PRAGMA takes: thousands of overloads, which take
+ * longer to read than all the other words together. The words are read again after every run, as a script may load an
+ * extension, and these only when that brought functions, which `names` then has.
+ */
+async function readHelp(connection: DuckDBConnection, names: string): Promise<Pick<Vocabulary, 'help' | 'pragmas'>> {
+  const before = helpRead.get(connection)
+  if (before?.names === names) return before.read
+  const rows = (
+    await connection.runAndReadAll(
+      `SELECT function_name, function_type IN ('table', 'table_macro'), parameters, parameter_types, varargs, return_type, description, examples
+       FROM system.main.duckdb_functions()
+       WHERE internal AND function_type <> 'pragma' AND system.main.regexp_matches(function_name, '^[A-Za-z][A-Za-z0-9_]*$')
+       ORDER BY function_name ASC, description ASC NULLS LAST, examples ASC NULLS LAST`
+    )
+  ).getRowsJson() as [string, boolean, string[] | null, (string | null)[] | null, string | null, string | null, string | null, string[] | null][]
+  const help = new Map<string, FunctionHelp>()
+  const signatures = new Map<string, FunctionSignature>()
+  for (const [name, table, parameters, types, more, returns, description, examples] of rows) {
+    let entry = help.get(name)
+    if (!entry) help.set(name, (entry = { name, description: null, example: null, signatures: [] }))
+    entry.description ??= description
+    entry.example ??= examples?.[0] ?? null
+    const names = parameters ?? []
+    const key = JSON.stringify([name, table, names, more])
+    let signature = signatures.get(key)
+    if (!signature) {
+      signature = { parameters: names.map((each) => ({ name: each, types: [] })), more, returns: [], table }
+      signatures.set(key, signature)
+      entry.signatures.push(signature)
+    }
+    if (returns !== null && !signature.returns.includes(returns)) signature.returns.push(returns)
+    signature.parameters.forEach((parameter, i) => {
+      const type = types?.[i]
+      if (type && !parameter.types.includes(type)) parameter.types.push(type)
+    })
+  }
+  for (const entry of help.values()) {
+    entry.signatures.sort(shortestFirst)
+    for (const { parameters, returns } of entry.signatures) for (const list of [returns, ...parameters.map(({ types }) => types)]) list.sort()
+  }
+  const pragmas = (
+    await connection.runAndReadAll(
+      `SELECT function_name, system.main.bool_or(system.main.len(parameters) > 0) FROM system.main.duckdb_functions()
+       WHERE internal AND function_type = 'pragma' GROUP BY 1 ORDER BY 1 ASC`
+    )
+  ).getRowsJson() as [string, boolean][]
+  const read = { help: [...help.values()], pragmas: pragmas.map(([name, given]) => ({ name, arguments: given })) }
+  helpRead.set(connection, { names, read })
+  return read
+}
 
 /** DuckDB's keywords and function names, for the editor to suggest. */
 export async function readVocabulary(connection: DuckDBConnection): Promise<Vocabulary> {
@@ -35,7 +91,17 @@ export async function readVocabulary(connection: DuckDBConnection): Promise<Voca
        AND system.main.lower(type_name) NOT IN (SELECT keyword_name FROM system.main.duckdb_keywords())
      ORDER BY 1 ASC`
   )
+  // Not their values, among which passwords can be.
+  const settings = await read(
+    'SELECT name, input_type, description FROM system.main.duckdb_settings() ORDER BY 1 ASC'
+  )
   return {
+    ...(await readHelp(connection, JSON.stringify(functions))),
+    settings: settings.map(([name, type, description]) => ({
+      name: String(name),
+      type: String(type),
+      description: String(description ?? '')
+    })),
     types: types.map(([name]) => String(name)),
     keywords: keywords.map(([name, reserved]) => ({ name: String(name), reserved: reserved === true })),
     functions: functions.map(([name, kind, table, value]) => ({

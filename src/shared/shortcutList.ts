@@ -51,6 +51,8 @@ export const SHORTCUTS: Shortcut[] = [
     ['Show suggestions', ['Ctrl+Space'], ['Ctrl+Space', 'Cmd+I']],
     ['Take the highlighted suggestion', ['Tab']],
     ['Take a suggestion moved to with the arrow keys', ['Enter']],
+    ["Show a function's parameters", ['Ctrl+Shift+Space'], ['Cmd+Shift+Space']],
+    ['Tell what the name at the cursor is', ['Ctrl+K Ctrl+I'], ['Cmd+K Cmd+I']],
     ['Format SQL', ['Shift+Alt+F', 'Ctrl+K Ctrl+D'], ['Shift+Option+F', 'Cmd+K Cmd+D']],
     ['Toggle comment', ['Ctrl+/'], ['Cmd+/']],
     ['Comment lines', ['Ctrl+K Ctrl+C'], ['Cmd+K Cmd+C']],

@@ -161,6 +161,34 @@ export interface QueryPlan {
   root: PlanNode
 }
 
+/** One way to call a function. Overloads that differ only in the types they take are one. */
+export interface FunctionSignature {
+  /** In order; of a table function its options are among them, after what it must be given. */
+  parameters: { name: string; types: string[] }[]
+  /** The type of any more arguments it takes after those, or null when it takes none. */
+  more: string | null
+  /** The types it can give; none for a table function, whose columns DuckDB does not say. */
+  returns: string[]
+  /** Whether it is called after FROM, and not in an expression. */
+  table: boolean
+}
+
+/** What DuckDB says of one of its functions. */
+export interface FunctionHelp {
+  name: string
+  description: string | null
+  /** One call of it, as an example. */
+  example: string | null
+  signatures: FunctionSignature[]
+}
+
+/** One of DuckDB's settings, for SET, RESET and PRAGMA. Its value is not told: it can be a password. */
+export interface Setting {
+  name: string
+  type: string
+  description: string
+}
+
 /** The words DuckDB knows, for the editor's suggestions. */
 export interface Vocabulary {
   /** Lower-case. `reserved` ones cannot be used as a name without quotes. */
@@ -173,6 +201,11 @@ export interface Vocabulary {
   functions: { name: string; kind: 'scalar' | 'aggregate' | 'table' | 'macro'; table: boolean; value: boolean }[]
   /** Lower-case. The names of DuckDB's own types that are not keywords, such as date and uuid, for after `::`. */
   types: string[]
+  /** How the functions are called and what they do. */
+  help: FunctionHelp[]
+  settings: Setting[]
+  /** The calls that only PRAGMA takes, such as table_info. `arguments`: whether it is given any. */
+  pragmas: { name: string; arguments: boolean }[]
 }
 
 /** The scripts Object Explorer can write for a table or view. */
