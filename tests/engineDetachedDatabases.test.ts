@@ -8,7 +8,7 @@ import { end, inSession, messages, quoted, rowsOf, texts } from './helpers/engin
 
 let dir: string
 let session: EngineSession
-const { run, value } = inSession(() => session)
+const { run, start, value, holdAdmin } = inSession(() => session)
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'queryworkshop-detached-databases-'))
@@ -100,6 +100,18 @@ describe('a tab in a schema of a database that is detached and opened again', ()
     await open()
     await run('drop schema a.s2 cascade', 'other')
     if (from === 'that window') await session.useDatabase('tab', 'a')
+    await refusedOnce()
+  })
+
+  it('still says so after a run that was cancelled while it waited for a database to be opened', async () => {
+    await open()
+    await run('drop schema a.s2 cascade', 'other')
+    const release = holdAdmin()
+    const { events, done } = start('tab', insert, 'cancelled')
+    session.cancel('tab', 'cancelled')
+    release()
+    await done
+    expect(end(events).status).toBe('cancelled')
     await refusedOnce()
   })
 

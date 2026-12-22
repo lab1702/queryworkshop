@@ -1582,9 +1582,9 @@ export class EngineSession {
     })
     const path = tab.strandedPath
     const restored = await this.restorePath(connection, database, path)
-    if (!restored && saving) return
-    tab.stranded = false
-    if (restored) return
+    // A run cancelled by now says only that it was, so this too is left for the next one.
+    tab.stranded = !restored && (saving || this.runs.get(tabId)?.cancelled === true)
+    if (restored || saving) return
     throw new Error(
       `This query window is in the main schema of "${database}" now, so nothing was run: the search path it had there` +
         `${path === null ? '' : `, ${path},`} could not be set again. Choose a schema with USE, or run the script again to run it in the main schema.`
