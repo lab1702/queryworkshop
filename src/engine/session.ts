@@ -29,7 +29,17 @@ import { BatchStatements } from './batchStatements'
 import { CatalogReader } from './catalog'
 import type { Asking } from './catalog'
 import { columnTypes, typeHas } from './columnTypes'
-import { attachedDatabases, byName, identityOf, realPath, sameDatabase, samePath, searchPathEntries, unrepeatable } from './databases'
+import {
+  attachedDatabases,
+  byName,
+  identityOf,
+  realPath,
+  renameInSearchPath,
+  sameDatabase,
+  samePath,
+  searchPathEntries,
+  unrepeatable
+} from './databases'
 import type { AttachedDatabase, DatabaseIdentity } from './databases'
 import { errorInScript, whereabouts } from './errorPlaces'
 import { errorText, logFailure, movedMeanwhile, notAttached, replacedMeanwhile, untouched } from './errors'
@@ -85,8 +95,8 @@ export interface SessionOptions {
 }
 
 /**
- * A tab moved off its database for a while, and the search path it had there; null when there is none to
- * put back. With which database it was, which it is again when it is put back: Reopen opens the same file.
+ * A tab moved off its database for a while, and the search path it had there, as in `Tab.strandedPath`.
+ * With which database it was, which it is again when it is put back: Reopen opens the same file.
  */
 interface MovedTab {
   tabId: string
@@ -111,11 +121,15 @@ interface Tab {
    * Set when the tab's database has been detached, from Object Explorer or by a script, and the connection was
    * sent home: to be let go of, or to be asked about its transaction. The window still shows the
    * database that is gone, and so does `database`: nothing runs in the tab
-   * until that database is back or the window picks another.
+   * until that database is back or the window picks another. It stays set where the tab is back in its database
+   * without the search path it had there, until a run has been refused to say so: see `rejoin`.
    */
   stranded: boolean
-  /** The search path a stranded tab had in its database, to have again once that is back; null when it is not known. */
-  strandedPath?: string | null
+  /**
+   * The search path a stranded tab had in its database, to have again once that is back: empty for one that was never
+   * set, null when it is not known.
+   */
+  strandedPath: string | null
   /** Whether the transaction the tab is inside had failed when it was last asked about: see `openTransaction`. */
   transactionFailed?: boolean
 }
@@ -235,12 +249,10 @@ export class EngineSession {
       // than end that transaction touches no database, and must be able to run, or the window could never
       // end it; and while it is open no database file can be closed.
       const endsOnly = endsTransactionOnly(batches)
-      const elsewhere = await this.rejoin(tabId, connection).catch((error: unknown) => {
-        if (!endsOnly) throw error
-      })
-      // Not counted as a message of the script's own, which says by itself how it went.
-      if (elsewhere) emit({ ...scope, type: 'message', severity: 'info', text: elsewhere })
-      if (!endsOnly) await this.requireSameDatabase(tabId, connection)
+      if (!endsOnly) {
+        await this.rejoin(tabId, connection)
+        await this.requireSameDatabase(tabId, connection)
+      }
 
       startedIn = this.databaseOf(tabId)
       script = {
@@ -794,17 +806,29 @@ export class EngineSession {
       if (use.closed) return database
       await this.holdTabs(tabId)
       if (this.runs.has(tabId)) throw new Error('A query is running in this tab.')
-      const existing = this.tabs.get(tabId)?.connection
-      if (existing) await this.switchTo(existing, database)
+      const before = this.tabs.get(tabId)
+      const own = (entry: { identity: DatabaseIdentity } | null | undefined): boolean =>
+        !!entry && !!before?.identity && sameDatabase(before.identity, entry.identity)
+      if (before && !before.stranded) {
+        const at = await this.currentEntry(before.connection)
+        // In it already, as where its open file is opened again from that window: it stays in the schema it is in.
+        if (at && sameName(at.name, database) && own(at)) return this.syncDatabase(tabId, before.connection, true)
+      }
+      const path = before && (before.stranded ? before.strandedPath : await this.searchPath(before.connection))
+      if (before) await this.switchTo(before.connection, database)
       // A tab without a connection gets one in `database` or none at all: one left behind in the
       // home database would run the tab's next script there, whatever its window shows.
-      const connection = existing ?? (await this.connectionFor(tabId, database))
-      const tab = this.tabs.get(tabId)
-      if (tab) {
-        // The window's own database, opened again from that window: it goes on as it was there. Where it cannot, it
-        // stays stranded, so that its next run says so.
-        const back = tab.stranded && sameName(this.databaseOf(tabId), database) && (await this.stillThere(tabId, connection))
-        tab.stranded = back && !(await this.restorePath(connection, database, tab.strandedPath ?? null))
+      const connection = before?.connection ?? (await this.connectionFor(tabId, database))
+      if (before && path !== undefined) {
+        before.stranded = false
+        const now = await this.currentEntry(connection)
+        // The window's own database, opened again from that window: it goes on there as it was, also where the
+        // database has another name now. Where it cannot, it is stranded, so that its next run says so.
+        if (now && own(now)) {
+          const strandedPath = path && renameInSearchPath(path, this.databaseOf(tabId), now.name)
+          const stranded = !(await this.restorePath(connection, now.name, strandedPath))
+          Object.assign(before, { database: now.name, identity: now.identity, stranded, strandedPath })
+        }
       }
       // Chosen in the dropdown: whatever database has the name now is the one the window is in.
       return this.syncDatabase(tabId, connection, true)
@@ -855,6 +879,8 @@ export class EngineSession {
       // The user's own profiling, if they have turned it on, is off throughout: their file would otherwise hold
       // the profile of the query run again here, or of a lookup around it, in the place of their own query's.
       return await this.profiling.unprofiled(connection, async (): Promise<ExportResult> => {
+        // Where the window cannot have the schema it had, the check of the context below refuses a result from there,
+        // and the window's next run says so.
         await this.rejoin(tabId, connection, true)
         await this.requireSameDatabase(tabId, connection, true)
         // Run somewhere else, the query could read another table of the same name. This also
@@ -1464,7 +1490,7 @@ export class EngineSession {
       connection.closeSync()
       throw error
     }
-    this.tabs.set(tabId, { connection, stranded: false })
+    this.tabs.set(tabId, { connection, stranded: false, strandedPath: '' })
     await this.syncDatabase(tabId, connection)
     return connection
   }
@@ -1533,12 +1559,14 @@ export class EngineSession {
   /**
    * Puts a stranded tab back in the database its window shows, if that
    * database is attached again. Throws when it is not: the tab's connection is
-   * in the home database, and nothing may run there under another name. `saving` is for a save as Parquet.
-   * Resolves to what the user is to be told where the tab could not have the search path it had, and so its schema.
+   * in the home database, and nothing may run there under another name. Throws as well, once, when the tab could not
+   * have the search path it had, and so its schema: the script would find and change other tables than it did
+   * before, and the user is told of that before it does and not after. The next run then goes ahead, in the main
+   * schema. `saving` is for a save as Parquet, which leaves this to be said by the next run.
    */
-  private async rejoin(tabId: string, connection: DuckDBConnection, saving = false): Promise<string | undefined> {
+  private async rejoin(tabId: string, connection: DuckDBConnection, saving = false): Promise<void> {
     const tab = this.tabs.get(tabId)
-    if (!tab?.stranded) return undefined
+    if (!tab?.stranded) return
     const database = this.databaseOf(tabId)
     // Another database may have been opened under its name meanwhile, from a file of the same name in another
     // folder say. The connection is not taken there: it stays at home, and the tab stranded, until its window
@@ -1552,18 +1580,28 @@ export class EngineSession {
     await this.switchTo(connection, database).catch(() => {
       throw notAttached(database, saving)
     })
-    tab.stranded = false
-    const path = tab.strandedPath ?? null
-    if (await this.restorePath(connection, database, path)) return undefined
-    return `This query window is in the main schema of "${database}" now: the search path it had there, ${path}, could not be set again.`
+    const path = tab.strandedPath
+    const restored = await this.restorePath(connection, database, path)
+    // A run cancelled by now says only that it was, so this too is left for the next one.
+    tab.stranded = !restored && (saving || this.runs.get(tabId)?.cancelled === true)
+    if (restored || saving) return
+    throw new Error(
+      `This query window is in the main schema of "${database}" now, so nothing was run: the search path it had there` +
+        `${path === null ? '' : `, ${path},`} could not be set again. Choose a schema with USE, or run the script again to run it in the main schema.`
+    )
   }
 
   /**
    * Gives a connection that has just gone back into `database` the search path it had there, and with that its schema.
-   * False, with the connection in the database's main schema, where that cannot be. Null is for none to put back.
+   * False, with the connection in the database's main schema, where that cannot be. `searchPath` is as in
+   * `Tab.strandedPath`.
    */
   private async restorePath(connection: DuckDBConnection, database: string, searchPath: string | null): Promise<boolean> {
-    if (searchPath === null) return true
+    if (searchPath === null) return false
+    // Nothing to set, as for one that was in the main schema, where the connection is now.
+    if (searchPath === '' || searchPath === (await this.searchPath(connection))) return true
+    // A SET that fails, as where the schema has been dropped, would have DuckDB abort an open transaction.
+    if (await this.inTransaction(connection)) return false
     try {
       // The path is as DuckDB gave it, with the database in every entry; its first entry is the current schema.
       // Unprofiled, as is everything a tab is asked, for the reason `switchTo` gives.
@@ -1762,9 +1800,10 @@ export class EngineSession {
       // like a failed transaction. Its connection is sent home to be asked, but its
       // window is not told, so the tab stays marked as stranded and runs nothing there.
       if ((await this.currentDatabase(connection)) === null) {
+        // Its search path can still be asked for, but not once it is home. One that was stranded before has it already.
+        const strandedPath = tab.stranded ? tab.strandedPath : await this.searchPath(connection)
         await this.switchTo(connection, this.database).then(
-          // Its search path cannot be asked for any more.
-          () => Object.assign(tab, { stranded: true, strandedPath: null }),
+          () => Object.assign(tab, { stranded: true, strandedPath }),
           () => undefined
         )
       }
@@ -1835,9 +1874,9 @@ export class EngineSession {
     const moved: MovedTab[] = []
     for (const [tabId, { connection, database, identity, stranded, strandedPath }] of [...this.tabs]) {
       if (database === undefined || !sameName(database, name)) continue
-      // A stranded tab's connection is at home already, and the path it has there is not one of `name`.
-      const asked = stranded ? strandedPath : await this.searchPath(connection)
-      moved.push({ tabId, searchPath: asked || null, ...(identity ? { identity } : {}) })
+      // A stranded tab's connection has another path than the tab is to have again.
+      const searchPath = stranded ? strandedPath : await this.searchPath(connection)
+      moved.push({ tabId, searchPath, ...(identity ? { identity } : {}) })
     }
     await this.moveTabsTo(
       moved.map((tab) => tab.tabId),
@@ -1849,7 +1888,7 @@ export class EngineSession {
   /**
    * Puts the tabs `moveTabsOff` moved back in `database`, each in the schema
    * and with the search path it had. One whose path cannot be put back is in
-   * the database's main schema, as a tab that goes there for the first time.
+   * the database's main schema, and stays stranded, so that its next run says so.
    */
   private async moveTabsBack(moved: MovedTab[], database: string): Promise<void> {
     await this.moveTabsTo(
@@ -1864,8 +1903,8 @@ export class EngineSession {
     for (const { tabId, searchPath } of moved) {
       const tab = this.tabs.get(tabId)
       if (!tab) continue
-      if (tab.stranded) tab.strandedPath = searchPath
-      else await this.restorePath(tab.connection, database, searchPath)
+      tab.strandedPath = searchPath
+      tab.stranded ||= !(await this.restorePath(tab.connection, database, searchPath))
     }
   }
 
@@ -1881,18 +1920,25 @@ export class EngineSession {
    * Takes a detached database out of the search path of every tab that still
    * names it there: DuckDB looks every name along the whole path, and fails
    * for one that is gone. The connections that were in it have been moved already;
-   * the first entry of a path is the schema the tab is in, so one is left.
+   * the first entry of a path is the schema the tab is in, so one is left. A stranded tab
+   * is to have its path again, without what was detached meanwhile: a file opened under that name
+   * since may be another. Its own database stays in the path, as it is waited for.
    */
   private async dropFromSearchPaths(name: string): Promise<void> {
-    for (const { connection, stranded } of this.tabs.values()) {
-      // A stranded tab's connection is at home, with a path of nothing else.
-      if (stranded) continue
-      const path = await this.searchPath(connection)
+    for (const [tabId, tab] of this.tabs) {
+      const { connection, stranded } = tab
+      if (stranded && sameName(this.databaseOf(tabId), name)) continue
+      const path = stranded ? tab.strandedPath : await this.searchPath(connection)
       if (!path) continue
       const entries = searchPathEntries(path)
       const kept = entries.filter((entry) => entry.database === undefined || !sameName(entry.database, name))
       if (kept.length === entries.length) continue
-      const reset = kept.length > 0 ? `SET search_path = ${literal(kept.map((entry) => entry.text).join(','))}` : 'RESET search_path'
+      const left = kept.map((entry) => entry.text).join(',')
+      if (stranded) {
+        tab.strandedPath = left
+        continue
+      }
+      const reset = left !== '' ? `SET search_path = ${literal(left)}` : 'RESET search_path'
       await this.profiling.unprofiled(connection, () => connection.run(reset)).catch(() => undefined)
     }
   }
@@ -1929,6 +1975,7 @@ export class EngineSession {
         tab.database = database
         tab.identity = undefined
         tab.stranded = true
+        tab.strandedPath = ''
       }
     }
   }

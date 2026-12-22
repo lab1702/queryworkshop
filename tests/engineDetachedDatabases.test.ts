@@ -1,5 +1,5 @@
 /** What is left for a query window of a database that has been detached: its search path, its transaction, its connection. */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -8,7 +8,7 @@ import { end, inSession, messages, quoted, rowsOf, texts } from './helpers/engin
 
 let dir: string
 let session: EngineSession
-const { run, value } = inSession(() => session)
+const { run, start, value, holdAdmin } = inSession(() => session)
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'queryworkshop-detached-databases-'))
@@ -82,15 +82,125 @@ describe('a tab in a schema of a database that is detached and opened again', ()
     expect(rowsOf(await run(place))).toEqual([['main']])
   })
 
-  it.each(['another window', 'that window'])('says so where the schema is gone, with the file opened from %s', async (from) => {
+  const insert = `insert into t values (1); ${place}`
+  /** The next run writes nothing and says why, once: the one after it runs in the main schema. */
+  const refusedOnce = async (path = 'a.s2'): Promise<void> => {
+    const refused = await run(insert)
+    expect(messages(refused)).toEqual([
+      `This query window is in the main schema of "a" now, so nothing was run: the search path it had there, ${path}, could not be ` +
+        'set again. Choose a schema with USE, or run the script again to run it in the main schema.'
+    ])
+    expect(end(refused)).toMatchObject({ status: 'error', database: 'a' })
+    expect(await value('select count(*)::int from a.main.t')).toBe(0)
+    expect(rowsOf(await run(insert)).at(-1)).toEqual(['main'])
+    expect(await value('select count(*)::int from a.main.t')).toBe(1)
+  }
+
+  it.each(['another window', 'that window'])('says so before it runs anything where the schema is gone, with the file opened from %s', async (from) => {
     await open()
     await run('drop schema a.s2 cascade', 'other')
     if (from === 'that window') await session.useDatabase('tab', 'a')
-    const events = await run(place)
-    expect(rowsOf(events)).toEqual([['main']])
-    expect(texts(events)).toContain('This query window is in the main schema of "a" now: the search path it had there, a.s2, could not be set again.')
-    // Once.
-    expect(texts(await run(place)).join('\n')).not.toContain('main schema')
+    await refusedOnce()
+  })
+
+  it('still says so after a run that was cancelled while it waited for a database to be opened', async () => {
+    await open()
+    await run('drop schema a.s2 cascade', 'other')
+    const release = holdAdmin()
+    const { events, done } = start('tab', insert, 'cancelled')
+    session.cancel('tab', 'cancelled')
+    release()
+    await done
+    expect(end(events).status).toBe('cancelled')
+    await refusedOnce()
+  })
+
+  it('still says so after the database was reopened read-only and read-write', async () => {
+    await open()
+    await run('drop schema a.s2 cascade', 'other')
+    await session.setReadOnly('a', true)
+    await session.setReadOnly('a', false)
+    await refusedOnce()
+  })
+
+  it('still says so after a result of the main schema was saved as Parquet', async () => {
+    await open()
+    const events = await run('use a.main; select 1 as i; use a.s2')
+    const source = events.flatMap((event) => (event.type === 'resultStart' && event.source ? [event.source] : []))[0]
+    await session.detach('a')
+    await open()
+    await run('drop schema a.s2 cascade', 'other')
+    const saved = await session.exportParquet({ tabId: 'tab', runId: 'save', source, path: join(dir, 'o.parquet'), part: join(dir, 'o.part') })
+    expect(saved.rows).toBe(1)
+    await refusedOnce()
+  })
+
+  it('goes on in that schema where a script detached it and another database was detached or reopened then', async () => {
+    const b = await session.attach({ path: join(dir, 'b.duckdb'), readOnly: false, create: true })
+    for (const act of [() => session.setReadOnly(b.name, true), () => session.detach(b.name)]) {
+      await open()
+      expect(rowsOf(await run(place))).toEqual([['s2']])
+      expect(end(await run('detach a', 'other')).status).toBe('ok')
+      await act()
+      await open()
+      expect(rowsOf(await run(place))).toEqual([['s2']])
+    }
+  })
+
+  it('does so where a script detached it and the file was opened from that window', async () => {
+    await open()
+    expect(rowsOf(await run(place))).toEqual([['s2']])
+    expect(end(await run('detach a', 'other')).status).toBe('ok')
+    await open()
+    await session.useDatabase('tab', 'a')
+    expect(rowsOf(await run(place))).toEqual([['s2']])
+  })
+
+  it('does so without another database of its search path that was detached meanwhile', async () => {
+    const b = await session.attach({ path: join(dir, 'b.duckdb'), readOnly: false, create: true })
+    await run('create table b.main.z as select 1 as i', 'other')
+    await open()
+    expect(end(await run(`set search_path = 'a.s2,b.main'`)).status).toBe('ok')
+    await session.detach('a')
+    await session.detach(b.name)
+    mkdirSync(join(dir, 'x'))
+    await session.attach({ path: join(dir, 'x', 'b.duckdb'), readOnly: false, create: true })
+    await run('create table b.main.z as select 99 as i', 'other')
+    await open()
+    expect(rowsOf(await run(insert)).at(-1)).toEqual(['s2'])
+    expect(texts(await run('select * from z')).join('\n')).toMatch(/z does not exist/)
+  })
+
+  it('does so where the file has another name now', async () => {
+    await open()
+    await run('create schema a."s.2"; create table a."s.2".t(i int)')
+    for (const [schema, name] of [['s2', 'a_2'], ['s.2', 'my "own".db']]) {
+      await session.useDatabase('tab', 'a')
+      expect(end(await run(`use a."${schema}"`)).status).toBe('ok')
+      await session.detach('a')
+      await session.attach({ path: path(), readOnly: false, create: false, alias: name })
+      expect(await session.useDatabase('tab', name)).toBe(name)
+      const events = await run(`insert into t values (1); select current_database(), current_schema()`)
+      expect(rowsOf(events).at(-1)).toEqual([name, schema])
+      await session.useDatabase('tab', 'memory')
+      await session.detach(name)
+      await open()
+    }
+  })
+
+  it('is told of a schema that is gone without losing the transaction it has open', async () => {
+    await open()
+    const b = await session.attach({ path: join(dir, 'b.duckdb'), readOnly: false, create: true })
+    expect(rowsOf(await run(place))).toEqual([['s2']])
+    expect(end(await run('begin; create temp table kept as select 7 as i')).status).toBe('ok')
+    expect(end(await run('detach a', 'other')).status).toBe('ok')
+    // Refused, but the window's connection has been sent home to be asked.
+    await expect(session.detach(b.name)).rejects.toThrow(/open transaction/)
+    await open()
+    await run('drop schema a.s2 cascade', 'other')
+    expect(end(await run(place)).status).toBe('error')
+    expect(end(await run('commit')).status).toBe('ok')
+    expect(await value('select i from kept', 'tab')).toBe(7)
   })
 })
 

@@ -37,10 +37,12 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   window, and one for a script you open, starts in the database of the window you were in
 - Right-click a database to reopen it read-only or read-write, or to detach it, which releases the
   file so other programs can open it. Query windows that are in a database you detach stay in it, and
-  the status bar says how many there are: they run nothing until you open the file again, in
-  the schema they were in, or pick another database for them. It is not opened again at the next launch. A database that a script
-  attached with an encryption key or
-  other `ATTACH` options is not reopened this way, since the app cannot repeat them: it is left as
+  the status bar says how many there are: they run nothing until you open the file again, or pick
+  another database for them. With the file open they go on in the schema they were in, also where the file has
+  another name now and you pick that for them. Where they cannot, as when the schema has been dropped
+  meanwhile, the next run is refused and says so, and the one after it runs in the main schema. A
+  database you detach is not opened again at the next launch. A database that a script attached with
+  an encryption key or other `ATTACH` options is not reopened this way, since the app cannot repeat them: it is left as
   it is, and you are told to `DETACH` and `ATTACH` it again in a query window. If the file cannot be
   opened again either way, as when a network drive has dropped, the database stays listed as "not
   available" so you can try again
@@ -65,7 +67,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   changed; Ctrl+E runs the script from there too. A database that cannot be read, as when another
   program has it locked, says so in its place
   and does not keep the others from being shown; until it can be read, new keys and indexes of the
-  others are not shown, and an index you drop there stays listed
+  others are not shown, and an index you drop there stays listed. In a database that is not DuckDB's own, as a SQLite
+  file, a table you drop and make again under the same name then stays listed with its old keys and indexes too
 - A column says whether it is in the primary key (PK), which table a foreign key of it is to
   (`FK -> sales.customer`), and whether it is generated, and then its type. A table's indexes are in a
   folder after its columns. A database that has sequences, or schemas besides `main`, has a folder for
