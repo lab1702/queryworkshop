@@ -1033,6 +1033,7 @@ describe('names out of Object Explorer', () => {
     draw()
     click(row('main.people'))
     const item = menuItems(label).find((each) => each.textContent === 'Copy Name')!
+    expect(item.getAttribute('aria-keyshortcuts')).toBe('Control+C')
     click(item)
     expect(copied.mock.calls).toEqual([[name]])
   })

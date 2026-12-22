@@ -26,7 +26,7 @@ import type {
   ScriptAction,
   Vocabulary
 } from '../../../shared/protocol'
-import { asksForMenu, letterOf } from '../keys'
+import { asksForMenu, keyHint, letterOf } from '../keys'
 import { countFound, databaseIsNamed, everythingIn, objectFinder } from '../objectFilter'
 import type { FoundDatabase, FoundIn, FoundObject } from '../objectFilter'
 import { loadOpenNodes, saveOpenNodes, withChoice } from '../openNodes'
@@ -576,6 +576,7 @@ export function ObjectExplorer(props: Props) {
   }
   const copyItem = (name: () => string): MenuItem => ({
     label: 'Copy Name',
+    shortcut: keyHint('Mod+C'),
     run: () => window.queryWorkshop.copyText(name())
   })
   /** What there is for the file of a database, also of one that could not be opened. */
