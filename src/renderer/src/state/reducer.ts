@@ -10,9 +10,9 @@ import { resultKey } from './rows'
 export type Action =
   | { type: 'engine'; event: EngineEvent; now: number }
   /** `databaseFile` is the file of `database`, where that is known and need not be the one the catalog has under its name. */
-  | { type: 'newTab'; id: string; database?: string; databaseFile?: string | null; file?: TabFile }
+  | { type: 'newTab'; id: string; database?: string; databaseFile?: string | null; file?: TabFile; title?: string; previewOf?: string }
   /** A query window that was closed, as it was then. */
-  | { type: 'reopenTab'; id: string; closed: Pick<QueryTab, 'title' | 'database' | 'databaseFile' | 'dirty'> }
+  | { type: 'reopenTab'; id: string; closed: Pick<QueryTab, 'title' | 'previewOf' | 'database' | 'databaseFile' | 'dirty'> }
   | { type: 'tabFile'; tabId: string; file: TabFile }
   | { type: 'tabDirty'; tabId: string; dirty: boolean }
   | { type: 'exporting'; tabId: string; runId: string | null }
@@ -29,6 +29,10 @@ export type Action =
    */
   | { type: 'closeTab'; id: string; replacementId: string; database?: string; notice?: Notice }
   | { type: 'activate'; id: string }
+  /** `to` is the place the window has once it is moved. */
+  | { type: 'moveTab'; id: string; to: number }
+  /** Only a window without a file: one on a file has the file's name. */
+  | { type: 'renameTab'; id: string; title: string }
   /** `script` is as in `QueryTab`, also when only a part of it is run. */
   | { type: 'runStarted'; tabId: string; runId: string; now: number; planOnly?: boolean; actualPlans?: boolean; script?: string }
   | { type: 'setPane'; tabId: string; pane: ResultPane }
@@ -80,6 +84,23 @@ function besideProblem(shown: Notice | null, news: Notice | null): Notice | null
   if (!news?.onReturn || !problem?.error || problem.text === news.text) return news
   const detail = [problem.detail ?? problem.text, news.detail ?? news.text].join('\n\n')
   return { text: `${problem.text} ${news.text}`, detail, error: true, onReturn: true, besides: problem }
+}
+
+/** The state once the window in front has been seen, and how its last run ended with it. */
+function frontSeen(state: AppState): AppState {
+  return state.tabs.some((tab) => tab.id === state.activeId && tab.unseen !== undefined)
+    ? updateTab(state, state.activeId, ({ unseen: _seen, ...tab }) => tab)
+    : state
+}
+
+/** A name for a new window, with a number after it where another window shows the same data file by that name already. */
+function freeTitle(tabs: QueryTab[], title: string, previewOf: string | undefined): string {
+  if (previewOf === undefined) return title
+  const taken = (name: string): boolean => tabs.some((tab) => tab.previewOf !== undefined && samePath(tab.previewOf, previewOf) && tab.title === name)
+  if (!taken(title)) return title
+  let number = 2
+  while (taken(`${title} (${number})`)) number++
+  return `${title} (${number})`
 }
 
 function applyEngineEvent(state: AppState, event: EngineEvent, now: number): AppState {
@@ -144,6 +165,7 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
             ...tab,
             transaction: false,
             status: interrupted || tab.transaction ? 'error' : tab.status,
+            ...(tab.id === state.activeId ? {} : { unseen: 'error' as const }),
             elapsedMs: interrupted && tab.startedAt !== null ? now - tab.startedAt : tab.elapsedMs,
             // A result that was still arriving is short of its rows, and saving it must say so.
             results: tab.results.map((result) => (result.done ? result : { ...result, done: true, partial: true })),
@@ -204,6 +226,7 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
         return {
           ...inDatabase(tab, event.database, event.file),
           status: event.status,
+          unseen: tab.id === state.activeId || event.status === 'cancelled' ? undefined : event.status,
           elapsedMs: event.elapsedMs,
           transaction: event.transaction === true,
           // Like SSMS: show Messages when something went wrong or there is no grid to show.
@@ -277,15 +300,18 @@ export function reducer(state: AppState, action: Action): AppState {
       const blank = startingTab(state, action.id, action.database, current)
       // A window on a file is named after the file and does not use up a query number.
       const named = action.file ? { ...blank, title: fileName(action.file.path), file: action.file } : blank
-      const tab = action.databaseFile === undefined ? named : { ...named, databaseFile: action.databaseFile }
-      const nextNumber = state.nextNumber + (action.file ? 0 : 1)
+      const placed = action.databaseFile === undefined ? named : { ...named, databaseFile: action.databaseFile }
+      // Nor does one that is given a name.
+      const { title, previewOf } = action
+      const tab = title === undefined ? placed : { ...placed, title: freeTitle(state.tabs, title, previewOf), previewOf }
+      const nextNumber = state.nextNumber + (action.file || title !== undefined ? 0 : 1)
       return { ...state, notice: afterAction(state.notice), tabs: [...state.tabs, tab], activeId: tab.id, nextNumber }
     }
     case 'reopenTab': {
       // Under its own name, which no window made since has been given, and in the database it was in: as when
       // the app starts, one that is gone by now is told of when something is run in it.
-      const { title, database, databaseFile, dirty } = action.closed
-      const tab = { ...blankTab(action.id, 0, database, databaseFile), title, dirty }
+      const { title, previewOf, database, databaseFile, dirty } = action.closed
+      const tab = { ...blankTab(action.id, 0, database, databaseFile), title, previewOf, dirty }
       return { ...state, notice: afterAction(state.notice), tabs: [...state.tabs, tab], activeId: tab.id }
     }
     case 'closeTab': {
@@ -302,10 +328,24 @@ export function reducer(state: AppState, action: Action): AppState {
         state.activeId === action.id ? tabs[Math.min(index, tabs.length - 1)].id : state.activeId
       const front = tabs.find((tab) => tab.id === activeId)
       const busy = front !== undefined && (front.status === 'running' || front.exporting !== null)
-      return { ...state, notice: busy ? null : notice, tabs, activeId }
+      return frontSeen({ ...state, notice: busy ? null : notice, tabs, activeId })
     }
     case 'tabFile':
-      return updateTab(state, action.tabId, (tab) => ({ ...tab, file: action.file, title: fileName(action.file.path) }))
+      return updateTab(state, action.tabId, (tab) => ({
+        ...tab,
+        file: action.file,
+        title: fileName(action.file.path),
+        previewOf: undefined
+      }))
+    case 'moveTab': {
+      const tab = state.tabs.find((each) => each.id === action.id)
+      if (!tab) return state
+      const tabs = state.tabs.filter((each) => each !== tab)
+      tabs.splice(action.to, 0, tab)
+      return { ...state, tabs }
+    }
+    case 'renameTab':
+      return updateTab(state, action.id, (tab) => (tab.file ? tab : { ...tab, title: action.title, previewOf: undefined }))
     case 'exporting':
       return {
         ...updateTab(state, action.tabId, (tab) => ({ ...tab, exporting: action.runId })),
@@ -319,7 +359,7 @@ export function reducer(state: AppState, action: Action): AppState {
         : state
     case 'activate':
       return state.tabs.some((tab) => tab.id === action.id)
-        ? { ...state, notice: afterAction(state.notice), activeId: action.id }
+        ? frontSeen({ ...state, notice: afterAction(state.notice), activeId: action.id })
         : state
     case 'runStarted':
       return {
@@ -327,6 +367,7 @@ export function reducer(state: AppState, action: Action): AppState {
           ...tab,
           runId: action.runId,
           status: 'running',
+          unseen: undefined,
           results: [],
           planOnly: action.planOnly === true,
           actualPlans: action.actualPlans === true,

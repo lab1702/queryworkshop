@@ -1,4 +1,4 @@
-import { fileKind, fileName, previewScript } from '../../shared/files'
+import { fileKind, fileName, otherWayToRead, previewName, previewScript } from '../../shared/files'
 import { sameName } from '../../shared/names'
 import { recentAttachMode } from './databaseOpening'
 import type { Databases } from './databases'
@@ -49,7 +49,9 @@ export function fileOpening(
       if (notice) scriptNotices.push(notice)
     }
 
-    const sql = previewScript(paths)
+    const words = state().vocabulary.keywords
+    const reserved = words.length === 0 ? null : new Set(words.filter((word) => word.reserved).map((word) => word.name))
+    const sql = previewScript(paths, reserved)
     if (sql !== '') {
       // The preview's window starts in the database of the active one, which a switch of it that
       // is under way decides: it is waited for, and the database it left the window in is taken,
@@ -62,16 +64,17 @@ export function fileOpening(
       const usable = active !== undefined && current.catalog.some((entry) => sameName(entry.name, active))
       const database = attached ?? (usable ? active : current.engine.database || 'memory')
       // Among the notices of the drop, or the one about a database opened with it would take its place.
-      if (!openQueryWindow(sql, database, true)) notices.push(STORAGE_FULL)
+      if (!openQueryWindow(sql, database, true, undefined, previewName(paths))) notices.push(STORAGE_FULL)
     }
 
     const unknown = paths.filter((path) => fileKind(path) === null)
     if (unknown.length > 0) {
       const names = unknown.map(fileName)
-      const kinds = 'Query Workshop opens SQL, CSV, TSV, JSON, Parquet and DuckDB database files.'
+      const kinds =
+        'Query Workshop opens SQL, CSV, TSV, TXT, JSON, Parquet and DuckDB database files. Click here for a query to try.'
       const text =
         names.length === 1 ? `Cannot open "${names[0]}": ${kinds}` : `Cannot open ${names.length} of the files: ${kinds}`
-      notices.push({ text, detail: unknown.join('\n'), error: true })
+      notices.push({ text, detail: unknown.map((path) => `${path}\nTry in a query window: ${otherWayToRead(path)}`).join('\n\n'), error: true })
     }
 
     notices.push(...scriptNotices)

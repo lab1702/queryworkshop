@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, UIEvent as ReactUIEvent } from 'react'
 import { flushSync } from 'react-dom'
-import { FIND_EVENT, GO_TO_CELL_EVENT, SELECT_ALL_EVENT, letterOf } from '../keys'
+import { FIND_EVENT, GO_TO_CELL_EVENT, SELECT_ALL_EVENT, keyHint, letterOf } from '../keys'
 import type { ScriptPlace } from '../../../shared/protocol'
 import type { LogMessage, QueryTab, ResultPane, ResultSet } from '../state/model'
 import type { GridCell } from '../state/rows'
@@ -32,6 +32,8 @@ interface Props {
   onProblem?(text: string): void
   /** An error's line was chosen, to go to its place in the script. */
   onPlace?(place: ScriptPlace): void
+  /** Set while the window has nothing in it: shows the Open dialog, for a user who has yet to begin. */
+  onOpen?(): void
 }
 
 /**
@@ -156,8 +158,25 @@ function Message({ message, onPlace }: { message: LogMessage; onPlace?(place: Sc
   )
 }
 
+/** How to begin, in a query window with nothing to execute. */
+function Beginning({ onOpen }: { onOpen(): void }) {
+  return (
+    <div className="results-empty">
+      <p>Write a query and press F5 to execute it.</p>
+      <p>
+        To see what is in a CSV, Parquet, JSON or database file, drop it on this window or choose{' '}
+        {/* As a toolbar button: the keyboard stays where it is. */}
+        <button className="results-open" onMouseDown={(event) => event.preventDefault()} onClick={onOpen}>
+          Open…
+        </button>{' '}
+        ({keyHint('Mod+O')}).
+      </p>
+    </div>
+  )
+}
+
 /** The Results / Messages / Execution Plan tabs under the editor. */
-export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace }: Props) {
+export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }: Props) {
   const single = tab.results.length === 1
   // The plan tab is only there when the last run made plans.
   const hasPlans = tab.plans.length > 0
@@ -385,7 +404,8 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace }: Props) 
         <PlanView plans={tab.plans} panel={panel} />
       ) : pane === 'results' ? (
         <div key="results" className={'results-body' + (single ? ' is-single' : '')} ref={bodyRef} onKeyDown={onGridKey} {...panel}>
-          {tab.results.length === 0 && (
+          {tab.results.length === 0 && tab.status === 'idle' && onOpen && <Beginning onOpen={onOpen} />}
+          {tab.results.length === 0 && !(tab.status === 'idle' && onOpen) && (
             <div className="results-empty">
               {tab.status === 'running' ? 'Executing query…' : 'Press F5 to execute the query.'}
             </div>

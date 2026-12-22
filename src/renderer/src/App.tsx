@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { fileName } from '../../shared/files'
 import type { PieceLine } from '../../shared/protocol'
+import { trimBlanks } from '../../shared/tokens'
 import { closedQueries } from './closedQueries'
 import { pageCommands } from './commands'
 import { Editor } from './components/Editor'
@@ -24,10 +26,11 @@ import type { AppState } from './state/model'
 import { STORAGE_FULL, formattedNotice } from './state/notices'
 import { reducer } from './state/reducer'
 import { keepRows } from './state/rows'
-import { forgetStraySql, initialState, saveTabs, sqlStorage } from './state/storage'
+import { forgetStraySql, initialState, loadSql, saveTabs, sqlStorage } from './state/storage'
 import { databaseSwitches } from './switches'
 import { QueryTabs, tabKeysDone } from './tabStrip'
 import type { TabKeys } from './tabStrip'
+import type { TabActions } from './tabMenu'
 import { Toolbar, databaseChoices, runButtons } from './toolbar'
 import { useFileDrop } from './useFileDrop'
 import { usePaneSizes } from './usePaneSizes'
@@ -66,7 +69,7 @@ export function App() {
   const [waitingTabs, setWaitingTabs] = useState<ReadonlySet<string>>(() => new Set())
 
   // Made once: what they remember, as which runs wait, is for as long as the page is there.
-  const [{ databases, runs, closing, scripts, files, actions, exports, commands }] = useState(() => {
+  const [{ databases, runs, closing, scripts, files, actions, exports, commands, tabActions }] = useState(() => {
     const page = pageOf({
       state: () => stateRef.current,
       dispatch,
@@ -108,7 +111,18 @@ export function App() {
       onShortcuts: () => setShortcuts(true),
       onActualPlan: setActualPlan
     })
-    return { databases, runs, closing, scripts, files, actions, exports, commands }
+    const tabActions: TabActions = {
+      save: (id) => void scripts.save(id, false),
+      rename: (id, title) => dispatch({ type: 'renameTab', id, title }),
+      move: (id, to) => dispatch({ type: 'moveTab', id, to }),
+      closeAll: (ids) => void closing.closeAll(ids),
+      copyPath: page.api.copyText,
+      showInFolder: (path) =>
+        void page.api.showInFolder(path).catch((error) => page.failed(`Could not open the folder of "${fileName(path)}"`, error, path)),
+      sqlOf: (id) => page.editor()?.snapshot(id).text ?? loadSql(id),
+      toEditor: () => page.editor()?.focus()
+    }
+    return { databases, runs, closing, scripts, files, actions, exports, commands, tabActions }
   })
 
   const activeTab = state.tabs.find((tab) => tab.id === state.activeId) ?? state.tabs[0]
@@ -238,6 +252,13 @@ export function App() {
   )
   // A run waiting for the window's switches can be called off from the toolbar too.
   const buttons = runButtons(activeTab, waitingTabs.has(activeTab.id))
+  // Looked at as the window comes in front and as its text is first changed, or changed back: often enough to say how to
+  // begin only where nothing has been.
+  const empty = useMemo(
+    () => activeTab.status === 'idle' && trimBlanks(tabActions.sqlOf(activeTab.id)) === '',
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+    [tabActions, activeTab.id, activeTab.status, activeTab.dirty]
+  )
   const panelId = `${useId()}-panel`
   const tabIdOf = (id: string): string => `${panelId}-tab-${id}`
 
@@ -316,6 +337,7 @@ export function App() {
               tabKeys.current = null
               void closing.close(id, byKeys ? () => (tabKeys.current = { closed: id }) : undefined)
             }}
+            actions={tabActions}
           />
 
           <div
@@ -363,6 +385,7 @@ export function App() {
                   onSave={exports.save}
                   onProblem={(text) => dispatch({ type: 'notice', notice: { text, error: true } })}
                   onPlace={(place) => editorRef.current?.goTo(place, activeTab.script)}
+                  onOpen={empty ? () => commands.run('openFile', 'button') : undefined}
                 />
               </div>
             </div>

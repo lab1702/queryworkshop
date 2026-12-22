@@ -103,6 +103,11 @@ export type NumberedPlan = QueryPlan & { id: number; number: number }
 export interface QueryTab {
   id: string
   title: string
+  /**
+   * The data file the window was opened to show, while it is named after it. It is no `file` of the window's: saving
+   * asks where to.
+   */
+  previewOf?: string
   /** Null for a query that has never been saved to a file. */
   file: TabFile | null
   /** True when the text differs from the file, or for an unsaved query, from how it started. */
@@ -118,6 +123,11 @@ export interface QueryTab {
   databaseFile?: string | null
   runId: string | null
   status: TabStatus
+  /**
+   * How a run ended while another window was in front, until this one is gone to. Not of a run that was cancelled,
+   * which is no news to the user who did that.
+   */
+  unseen?: 'ok' | 'error'
   results: ResultSet[]
   /** Set while a result of this tab is being saved by the engine: the id to cancel it by. */
   exporting: string | null

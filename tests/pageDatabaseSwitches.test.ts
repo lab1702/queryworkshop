@@ -219,7 +219,7 @@ describe('what else runs in a query window or takes its database', () => {
     expect(app.runs()).toEqual([])
     await app.answer('useDatabase', 'x')
     expect(app.runs()).toMatchObject([{ database: 'x', file: pathOf('x') }])
-    expect(app.databases()).toEqual({ 'SQLQuery1.sql': 'x', 'SQLQuery2.sql': 'x' })
+    expect(app.databases()).toEqual({ 'SQLQuery1.sql': 'x', 'rows.csv': 'x' })
   })
 
   it('starts a new query window in the database chosen for the one it came from', async () => {

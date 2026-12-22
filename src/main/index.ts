@@ -17,6 +17,7 @@ import { createEngineHost, exitReason } from './engineHost'
 import * as exportFiles from './exportFiles'
 import { answerExportRequests } from './exportRequests'
 import { answerFileRequests } from './fileRequests'
+import { answerFolderRequests } from './folderRequests'
 import { fromPage } from './fromPage'
 import { createLaunches } from './launches'
 import { openLog } from './log'
@@ -246,6 +247,7 @@ function createWindow(): void {
 
 const page = fromPage(ipcMain, currentWindow)
 answerFileRequests(page, dialog)
+answerFolderRequests(page, shell)
 const exportRequests = answerExportRequests(page, dialog, currentWindow, engine.current)
 
 page.on('engine:connect', (window) => {

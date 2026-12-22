@@ -4,9 +4,9 @@ import { ariaKeys } from '../keys'
 
 /**
  * `title` says more of it when the pointer is on it. `current` marks the one of several that is chosen now, in a
- * menu that chooses among them. `shortcut` is the key that does the same without the menu, as `keyHint` writes it.
+ * menu that chooses among them. `details` are said after it in grey, each in a column of its own. `shortcut` is the key that does the same without the menu, as `keyHint` writes it.
  */
-export type MenuItem = { label: string; title?: string; current?: boolean; shortcut?: string; run(): void } | 'separator'
+export type MenuItem = { label: string; title?: string; details?: string[]; current?: boolean; shortcut?: string; run(): void } | 'separator'
 
 export interface MenuState {
   x: number
@@ -183,6 +183,7 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): voi
             role="menuitem"
             aria-current={item.current || undefined}
             aria-keyshortcuts={item.shortcut && ariaKeys(item.shortcut)}
+            aria-description={item.details?.filter((detail) => detail !== '').join(', ') || undefined}
             title={item.title}
             key={index}
             onClick={() => {
@@ -192,6 +193,10 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): voi
           >
             {item.label}
             {/* Written by the styles, and no part of what the item is called: a screen reader has it from the attribute. */}
+            {/* As the shortcut below: read out from the description, after the name. */}
+            {item.details?.map((detail, at) => (
+              <span className="context-menu-detail" data-text={detail} aria-hidden="true" key={at} />
+            ))}
             {item.shortcut && <span className="context-menu-shortcut" data-keys={item.shortcut} aria-hidden="true" />}
           </button>
         )

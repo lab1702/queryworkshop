@@ -18,7 +18,7 @@ export type CommandSource = 'key' | 'menu' | 'button'
 /** What the commands are done with. */
 export interface CommandParts {
   runs: Pick<QueryRuns, 'execute' | 'cancel'>
-  closing: { close(tabId: string): Promise<void> }
+  closing: { close(tabId: string): Promise<unknown> }
   scripts: Pick<ScriptFiles, 'save' | 'reopenClosed'>
   files: { openFiles(paths: string[], tabId: string): Promise<void> }
   databases: Pick<DatabaseActions, 'open' | 'refresh'>
