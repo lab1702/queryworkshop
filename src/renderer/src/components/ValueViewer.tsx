@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CellValue, ColumnInfo, NumberShape } from '../../../shared/protocol'
 import { cellText, indentedJson, isNested, pasteText, strictJson } from '../../../shared/results'
+import { keyboardBack } from '../dialogs'
 import { SELECT_ALL_EVENT, letterOf } from '../keys'
 
 /** How many members of a list or struct are shown before "Show more". */
@@ -259,7 +260,10 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
     <dialog
       className="value-viewer"
       ref={ref}
-      onClose={onClose}
+      onClose={() => {
+        onClose()
+        keyboardBack()
+      }}
       onKeyDown={(event) => {
         const held = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
         if (held && letterOf(event.nativeEvent) === 'a') return selectAll(event)

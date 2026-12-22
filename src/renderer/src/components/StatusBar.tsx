@@ -154,12 +154,8 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
           at={read.at}
           places={read.places && isOpen?.(read.places.tabId) ? read.places.at : undefined}
           onPlace={onPlace && ((place) => onPlace(place, read.places!.script, read.places!.tabId))}
-          onClose={() => {
-            setRead(null)
-            // The browser gives the keyboard back to what had it, if that is still there.
-            const held = document.activeElement
-            if (!held || held === document.body || held.closest('.notice-detail')) onKeyboardLost?.()
-          }}
+          onClose={() => setRead(null)}
+          onKeyboardLost={onKeyboardLost}
         />
       )}
       {/* The items below give way to what is said where the bar is narrow, so each has all of itself in its tooltip. */}

@@ -415,7 +415,7 @@ export function App() {
           />
         </div>
       </div>
-      {shortcuts && <ShortcutsDialog onClose={() => setShortcuts(false)} />}
+      {shortcuts && <ShortcutsDialog onClose={() => setShortcuts(false)} onKeyboardLost={() => editorRef.current?.focus()} />}
       {dropping && (
         <div className="drop-overlay" aria-hidden="true">
           <div className="drop-message">Drop SQL, CSV, Parquet, JSON or database files to open them</div>

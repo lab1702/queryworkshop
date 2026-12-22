@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import type { ScriptPlace } from '../../../shared/protocol'
+import { keyboardBack } from '../dialogs'
 import { SELECT_ALL_EVENT, letterOf } from '../keys'
 import { linkedText } from '../places'
 import { PlaceLink } from './PlaceLink'
@@ -19,6 +20,8 @@ interface Props {
   places?: ScriptPlace[]
   onPlace?(place: ScriptPlace): void
   onClose(): void
+  /** Called as it closes when what had the keyboard before has gone meanwhile. */
+  onKeyboardLost?(): void
 }
 
 /**
@@ -26,7 +29,7 @@ interface Props {
  * for (`at`), and to be read, selected and copied. A modal dialog, so that Escape closes it, and the keyboard goes
  * back by itself to where it was.
  */
-export function NoticeDetail({ text, at, places = [], onPlace, onClose }: Props) {
+export function NoticeDetail({ text, at, places = [], onPlace, onClose, onKeyboardLost }: Props) {
   const ref = useRef<HTMLDialogElement>(null)
   const bodyRef = useRef<HTMLPreElement>(null)
   /** Whether the mouse went down beside the dialog: text selected out of it and let go of there does not close it. */
@@ -52,7 +55,10 @@ export function NoticeDetail({ text, at, places = [], onPlace, onClose }: Props)
       ref={ref}
       aria-label="Message"
       style={{ left: at.left, bottom: at.bottom, maxWidth: `min(680px, calc(100vw - ${at.left + 8}px))` }}
-      onClose={onClose}
+      onClose={() => {
+        onClose()
+        keyboardBack(onKeyboardLost)
+      }}
       onMouseDown={(event) => (pressedBeside.current = beside(event))}
       onClick={(event) => {
         if (pressedBeside.current && beside(event)) ref.current?.close()
