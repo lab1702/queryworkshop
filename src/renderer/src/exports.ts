@@ -1,4 +1,4 @@
-import { fileName } from '../../shared/files'
+import { fileName, resultsFileName } from '../../shared/files'
 import { sameName } from '../../shared/names'
 import type { ExportResult } from '../../shared/protocol'
 import { exportEnd, exportRows, exportStart, formatOf, parquetNotice, resultText, savedNotice } from '../../shared/results'
@@ -85,7 +85,7 @@ export function resultExports(page: Page) {
     const which = number && resultText(number)
     let target: { id: number | null; path: string; part?: string } | null
     try {
-      target = await api.startExport('results.csv', number)
+      target = await api.startExport(tab ? resultsFileName(tab, number?.number) : 'results.csv', number)
     } catch (error) {
       failed(`Could not save ${which ?? 'the results'}`, error)
       return

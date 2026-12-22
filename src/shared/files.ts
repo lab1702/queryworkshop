@@ -163,12 +163,18 @@ export function previewName(paths: string[]): { title: string; previewOf?: strin
   return files.length === 1 ? { title, previewOf: files[0] } : { title: `${title} and ${files.length - 1} more` }
 }
 
+/** `name` without what cannot be in the name of a file on every system. */
+const legalInNames = (name: string): string => name.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_')
+
+/** `name` as one that can begin the name of a file: not what Windows takes for a device, as `con`, nor hidden or empty. */
+const legalStart = (name: string): string => (/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)|^\.|^$/i.test(name) ? `_${name}` : name)
+
 /**
  * The name Save As suggests for a query window that has no file. Always that of a script: a window named after the data
  * file it shows must not be saved over that. What cannot be in the name of a file on every system is left out.
  */
 export function scriptFileName(title: string): string {
-  const name = title.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_')
+  const name = legalInNames(title)
   return /\.sql$/i.test(name) ? name : `${nameWithoutKind(name)}.sql`
 }
 
@@ -177,8 +183,27 @@ export function scriptFileName(title: string): string {
  * cannot be in the name of a file on every system is left out, and so is what Windows takes for a device, as `con`.
  */
 export function databaseFileName(name: string): string {
-  const legal = name.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_')
-  return `${/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)|^\.|^$/i.test(legal) ? '_' : ''}${Array.from(legal).slice(0, 100).join('')}.duckdb`
+  return `${legalStart(Array.from(legalInNames(name)).slice(0, 100).join(''))}.duckdb`
+}
+
+/** The name a query window has until it is given one, also with the number that tells two of them apart. */
+const UNNAMED = /^SQLQuery\d+(?: \(\d+\))?\.sql$/
+
+/**
+ * The name Save Results As suggests for a result of a query window: that of the window, with `number` where there are
+ * several results, so that what is saved from one window after the other does not all go to one name. A window
+ * nobody has named gives `results.csv`. One named after the data file it shows (`previewOf`) never gives the name of
+ * that file, which the results would then be saved over.
+ */
+export function resultsFileName(window: { title: string; previewOf?: string; file: { path: string } | null }, number?: number): string {
+  const { title, previewOf, file } = window
+  if (!file && UNNAMED.test(title)) return 'results.csv'
+  const name = nameWithoutKind(legalInNames(file ? fileName(file.path) : title)).trim().replace(/[. ]+$/, '')
+  const which = `${previewOf === undefined ? '' : ' results'}${number === undefined ? '' : ` (result ${number})`}`
+  // Cut where it would leave no room for the rest: a name has room for 255 bytes, and a character takes up to four.
+  let short = name
+  while (new TextEncoder().encode(short).length > 200) short = Array.from(short).slice(0, -1).join('')
+  return `${legalStart(short)}${which}.csv`
 }
 
 /** A statement to try on a file Query Workshop does not open, going by its name: most are text of some kind. */
