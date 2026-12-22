@@ -377,9 +377,9 @@ differences met first:
 - The dialog suggests the name of the query window, as `monthly.csv` for `monthly.sql`, and the
   number of the result where there are several, as `monthly (result 2).csv`. For a window without a
   name of its own, such as `SQLQuery1.sql`, it is `results.csv`
-- A CSV file starts with the mark that tells Excel it is UTF-8, except where the name of its first
-  column has to be in quotes, as `round(x, 2)` has, since DuckDB would then read the columns wrong.
-  A name or value with a `#` in it is put in quotes, as DuckDB does, so that it is not read as a
+- A CSV file, and one of tab-separated text, starts with the mark that tells Excel it is UTF-8,
+  except where the name of its first column has to be in quotes, as `round(x, 2)` has in a CSV file,
+  since DuckDB would then read the columns wrong. A name or value with a `#` in it is put in quotes, as DuckDB does, so that it is not read as a
   comment.
 - In JSON, a FLOAT or DOUBLE that is infinite or not a number is written as `Infinity`, `-Infinity`
   or `NaN` without quotes, as DuckDB writes it, so DuckDB reads the column back as numbers; so is

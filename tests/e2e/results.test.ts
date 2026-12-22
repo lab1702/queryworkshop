@@ -743,7 +743,7 @@ describe('Save Results As', () => {
     await status('Saved result 2 of 2 (12,000 rows) to')
     expect(await app.evaluate(() => (globalThis as { savedTitle?: string }).savedTitle)).toBe('Save Results As - result 2 of 2')
     const lines = readFileSync(path, 'utf8').split('\n')
-    expect(lines.slice(0, 3)).toEqual(['second_result', '0', '1'])
+    expect(lines.slice(0, 3)).toEqual(['\uFEFFsecond_result', '0', '1'])
     expect(lines).toHaveLength(12002)
     expect(lines.at(-2)).toBe('11999')
   })

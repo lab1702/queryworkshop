@@ -86,6 +86,7 @@ describe('the text of a saved file', () => {
     expect(exportStart('csv', [column('a,b'), column('é')])).toBe('"a,b",é\n')
     expect(exportStart('csv', [column('#'), column('é')])).toBe('"#",é\n')
     expect(exportStart('csv', [column('')])).toBe('""\n')
+    expect(exportStart('tsv', [column('é'), column('a\tb')])).toBe(BOM + 'é\t"a\tb"\n')
     expect(exportStart('tsv', [column('a\tb')])).toBe('"a\tb"\n')
   })
 
