@@ -3,6 +3,7 @@
  * says little, or names another function. The list is short on purpose, and a hint is only given where both the error
  * and the script at the error's place are what that habit makes: a wrong hint is worse than none.
  */
+import { closeSync, openSync, readSync, statSync } from 'node:fs'
 import { LINE_BLANKS, scanSql } from '../shared/tokens'
 
 /** The words of a SELECT that TOP comes after. */
@@ -352,10 +353,39 @@ export function sqlServerHint(error: string, sql: string, at: number): string | 
 const NO_DBO = /^Catalog Error: (?:Table with name "[^\n]*" does not exist because schema "dbo" does not exist\.|Schema with name dbo does not exist!)/i
 const NOT_UTF8 = /\nInvalid unicode \(byte sequence mismatch\) detected\. This file is not utf-8 encoded\.(?=\n)/
 
+/**
+ * Whether the CSV file that an error is of is in UTF-16, as Windows programs write it for "Unicode": any of it can be read
+ * as latin-1 too, but gives nonsense. DuckDB reads the one with the low byte first, and not the 'other'. Null where it is
+ * not in UTF-16, or that cannot be told, as of a file on the web.
+ */
+function inUtf16(error: string): 'little' | 'other' | null {
+  // DuckDB shows the zero bytes between the letters like this, where it shows the line.
+  if (/\nOriginal Line: [^\\\n]\\0/.test(error)) return 'little'
+  const path = /\n {2}file = ([^\r\n]+)/.exec(error)?.[1]
+  const start = Buffer.alloc(2)
+  try {
+    // Of anything but a file, such as a pipe, a read could wait for ever.
+    if (path === undefined || !statSync(path).isFile()) return null
+    const file = openSync(path, 'r')
+    try {
+      readSync(file, start, 0, 2, 0)
+    } finally {
+      closeSync(file)
+    }
+  } catch {
+    return null
+  }
+  const mark = start.toString('hex')
+  return mark === 'fffe' ? 'little' : mark === 'feff' ? 'other' : null
+}
+
 /** The hint for an error that says by itself what is wrong, also where it names no place in the script. */
 export function hintOfText(error: string): string | null {
   if (NO_DBO.test(error)) return 'DuckDB has no schema dbo: its own is called main, and can be left out.'
   if (!error.startsWith('Invalid Input Error: CSV Error') || !NOT_UTF8.test(error)) return null
+  const wide = inUtf16(error)
+  if (wide === 'other') return null
+  if (wide === 'little') return "this file is in UTF-16: give its encoding, as in read_csv('...', encoding = 'utf-16')."
   // Not windows-1252, for which DuckDB has to download an extension.
   return "if the file comes from Excel or another Windows program, give its encoding: read_csv('...', encoding = 'latin-1')."
 }

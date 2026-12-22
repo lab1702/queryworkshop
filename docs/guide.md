@@ -485,11 +485,11 @@ differences met first:
   `CREATE` to the end of the line and press F5 to keep the file as a table. With only comments
   selected, F5 says that nothing was executed. A CSV file that Excel or another Windows program has
   not written in UTF-8 cannot be read until its encoding is given, as in `read_csv('people.csv',
-  encoding = 'latin-1')`; the error says so. The window is named after the file but is not on it:
-  Save asks for the name of a `.sql` file. `.txt` and `.tab` files are read as CSV, and DuckDB finds
-  out what separates their columns. For a file of another kind, click what the status bar says for a
-  query to try. Line-delimited JSON (`.jsonl`, `.ndjson`) and `.parq` count too, and so do CSV, TSV
-  and JSON files compressed with gzip or zstd (`.csv.gz`, `.json.zst`)
+  encoding = 'latin-1')`; the error says which one to give. The window is named after the file but
+  is not on it: Save asks for the name of a `.sql` file. `.txt` and `.tab` files are read as CSV,
+  and DuckDB finds out what separates their columns. For a file of another kind, click what the
+  status bar says for a query to try. Line-delimited JSON (`.jsonl`, `.ndjson`) and `.parq` count
+  too, and so do CSV, TSV and JSON files compressed with gzip or zstd (`.csv.gz`, `.json.zst`)
 - `.sql` and database files given on the command line, or through "Open with", are opened, also when
   Query Workshop is already running. A database opened this way, or with a double-click, is opened
   read-write, even if it was open read-only last time. If it is open read-only already, as it is

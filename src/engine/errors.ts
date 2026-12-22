@@ -117,3 +117,6 @@ export function isConflict(error: string): boolean {
     error
   )
 }
+
+/** Whether a conflict can also be with what the same transaction did before: DuckDB makes no index on rows it has updated. */
+export const mayBeOwn = (conflict: string): boolean => conflict.startsWith('TransactionContext Error: Cannot create index with outstanding updates')

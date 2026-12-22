@@ -69,8 +69,9 @@ export async function semicolonHint(connection: DuckDBConnection, error: string,
     if (!STARTS[word](scanSql(sql.slice(start + word.length)).tokens)) continue
     const before = scanSql(sql.slice(0, start))
     const last = before.tokens.at(-1)
-    // DuckDB takes a list that ends in a comma, but whoever wrote it had more to come.
-    if (before.open || last === undefined || last === ';' || last === ',') continue
+    // DuckDB takes a list that ends in a comma, but whoever wrote it had more to come. An EXISTS with no bracket after
+    // it is a name to DuckDB, and to its writer hardly ever.
+    if (before.open || last === undefined || last === ';' || last === ',' || last === 'exists') continue
     const statement = statementPieces(sql.slice(0, start)).at(-1)?.text
     if (statement === undefined) continue
     // DuckDB also takes the FROM of a query before its SELECT.

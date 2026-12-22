@@ -1,5 +1,6 @@
 /** What is said of a run that did not go through all of its script: for an error, for a cancel, or as there was nothing to run. */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { DuckDBConnection } from '@duckdb/node-api'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { withConflict } from '../src/renderer/src/openTransactions'
 import { blankTab } from '../src/renderer/src/state/model'
 import { EngineSession } from '../src/engine/session'
@@ -69,24 +70,24 @@ describe('a cancelled script', () => {
   type Said = Extract<RunEvent, { type: 'message' }>
   const last = (events: RunEvent[]): Said => events.filter((event): event is Said => event.type === 'message').at(-1)!
 
-  /** Cancels a run as soon as DuckDB says how far it is with a statement, which it does only while one is under way. */
-  async function cancelledUnderWay(sql: string, pieces?: RunRequest['pieces']): Promise<RunEvent[]> {
+  /** Cancels a run as soon as DuckDB says how far it is with the statement at `line`, which it does only while that is under way. */
+  async function cancelledUnderWay(sql: string, line?: number, pieces?: RunRequest['pieces']): Promise<RunEvent[]> {
     const events: RunEvent[] = []
     await session.run({ type: 'run', tabId: 'tab', runId: 'long', sql, pieces }, (event) => {
       events.push(event)
-      if (event.type === 'progress' && event.percent !== null) session.cancel('tab', 'long')
+      if (event.type === 'progress' && event.percent !== null && event.line === line) session.cancel('tab', 'long')
     })
     expect(end(events).status).toBe('cancelled')
     return events
   }
 
   it('says in which statement it was stopped, with its place', async () => {
-    const events = await cancelledUnderWay(`create table z as select 1 i;\nupdate z set i = 2;\n  ${LONG};\ndrop table z`)
+    const events = await cancelledUnderWay(`create table z as select 1 i;\nupdate z set i = 2;\n  ${LONG};\ndrop table z`, 3)
     expect(last(events)).toMatchObject({ text: 'Query was cancelled by user, in the statement at line 3.', place: { line: 3, column: 3 } })
   })
 
   it('names the line of the script where a selection or a later batch was run', async () => {
-    const events = await cancelledUnderWay(`select 1\nGO\n${LONG}`, [{ line: 1, script: 11 }])
+    const events = await cancelledUnderWay(`select 1\nGO\n${LONG}`, 13, [{ line: 1, script: 11 }])
     expect(last(events)).toMatchObject({ text: 'Query was cancelled by user, in the statement at line 13.', place: { line: 13, column: 1 } })
   })
 
@@ -120,6 +121,21 @@ describe('a cancelled script', () => {
     }
     expect(await count('t')).toBe(2)
   })
+})
+
+it('does not say of a cancel that came while the next batch was read that it was before the statement that had just run', async () => {
+  const read = Object.getOwnPropertyDescriptor(DuckDBConnection.prototype, 'extractStatements')!.value as DuckDBConnection['extractStatements']
+  const reading = vi.spyOn(DuckDBConnection.prototype, 'extractStatements').mockImplementation(function (this: DuckDBConnection, sql) {
+    if (sql.includes('selct')) session.cancel('tab', 'reading')
+    return read.call(this, sql)
+  })
+  try {
+    const { events, done } = start('tab', 'select 1\nGO\nselct 2', 'reading')
+    await done
+    expect(texts(events)).toEqual(['(1 row)', 'Query was cancelled by user, before the statement at line 3.'])
+  } finally {
+    reading.mockRestore()
+  }
 })
 
 describe('a script with no statement in it', () => {
@@ -208,6 +224,14 @@ describe('a change that another transaction is in the way of', () => {
     }
     await run('rollback; begin; delete from t where id = 1', 'theirs')
     expect(await conflictOf('delete from t')).toEqual({ tabIds: ['theirs'], own: false })
+  })
+
+  it("is not told of an index on rows that the window's own transaction has updated", async () => {
+    await run('begin; select 1', 'reader')
+    expect(await conflictOf('begin; update t set x = 7; create index i on t(x)')).toBeUndefined()
+    await run('rollback', 'mine')
+    await run('begin; update t set x = 8', 'theirs')
+    expect(await conflictOf('create index i on t(x)')).toEqual({ tabIds: ['reader', 'theirs'], own: false })
   })
 
   it('is told of a COMMIT that fails for one that is over', async () => {

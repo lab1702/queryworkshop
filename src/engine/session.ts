@@ -45,7 +45,7 @@ import {
 } from './databases'
 import type { AttachedDatabase, DatabaseIdentity } from './databases'
 import { errorInScript, whereabouts } from './errorPlaces'
-import { errorText, inTransactions, isConflict, logFailure, movedMeanwhile, notAttached, replacedMeanwhile, untouched } from './errors'
+import { errorText, inTransactions, isConflict, logFailure, mayBeOwn, movedMeanwhile, notAttached, replacedMeanwhile, untouched } from './errors'
 import { estimatePlans } from './estimates'
 import { formatScript } from './formatting'
 import { copyOfHome, HomeSaved } from './homeSaved'
@@ -288,8 +288,8 @@ export class EngineSession {
         const { piece, alone = true } = script?.at ?? {}
         const where = whereabouts(current, piece, request.pieces, { alone, onlyBatch: batches.length === 1 })
         const said = await errorInScript(error, current, request.pieces, where, { statement: piece, connection: run.connection })
-        const conflict = run.connection && isConflict(failure) ? { conflict: await this.conflictOf(tabId, run.connection, script?.under) } : {}
-        emit({ ...scope, type: 'message', severity: 'error', ...said, ...conflict })
+        const conflict = run.connection && isConflict(failure) ? await this.conflictOf(tabId, run.connection, failure, script?.under) : null
+        emit({ ...scope, type: 'message', severity: 'error', ...said, ...(conflict ? { conflict } : {}) })
         const left = script && leftUndone(script, batches)
         if (left) info(left)
       }
@@ -412,15 +412,15 @@ export class EngineSession {
       script.batch = batch
       script.at = undefined
       script.begun = false
+      // A cancel here, also while the batch is read, came before its first statement.
+      const places = new StatementPlaces(batch, script.request.pieces)
+      const [first, second] = statementPieces(batch.sql)
+      script.place = first && (batches.length > 1 || second) ? places.of(first) : undefined
       if (run.cancelled) {
-        const [first, second] = statementPieces(batch.sql)
-        const alone = batches.length === 1 && second === undefined
-        script.place = first && !alone ? new StatementPlaces(batch, script.request.pieces).of(first) : undefined
         run.stopped = true
         return
       }
       const statements = await BatchStatements.read(connection, batch, run)
-      const places = new StatementPlaces(batch, script.request.pieces)
       const only = batches.length === 1 && statements.count === 1
       for (let index = 0; index < statements.count; index++) {
         script.under = statements.textOf(index) ?? batch.sql
@@ -562,13 +562,18 @@ export class EngineSession {
     }
   }
 
-  /** What may be in the way of a change that failed for another transaction, made in the query window `tabId` by `statement`. */
-  private async conflictOf(tabId: string, connection: DuckDBConnection, statement = ''): Promise<Conflict> {
+  /**
+   * What may be in the way of a change that failed with `error` for another transaction, made in the query window `tabId`
+   * by `statement`. Null where it may as well be the window's own transaction, and no other.
+   */
+  private async conflictOf(tabId: string, connection: DuckDBConnection, error: string, statement = ''): Promise<Conflict | null> {
+    // A COMMIT that fails so has ended its transaction, and lost all of it.
+    const own = TRANSACTION_COMMITS.has(firstWord(statement)) || (await this.failedTransaction(connection))
+    if (own && mayBeOwn(error)) return null
     const tabIds: string[] = []
     // One that is running something cannot be asked, and is left out.
     for (const other of [...this.tabs.keys()]) if (other !== tabId && (await this.openTransaction(other))) tabIds.push(other)
-    // A COMMIT that fails so has ended its transaction, and lost all of it.
-    return { tabIds, own: TRANSACTION_COMMITS.has(firstWord(statement)) || (await this.failedTransaction(connection)) }
+    return { tabIds, own }
   }
 
   /** Whether what was just copied to the database `name` is in a file: not in memory, nor in a transaction yet to be committed. */

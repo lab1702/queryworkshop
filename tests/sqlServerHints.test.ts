@@ -245,6 +245,7 @@ describe('a semicolon that is missing between two statements', () => {
     'select * from orders\njoin\nselect 2',
     'select * from orders order by\nselect 2',
     'select case when true then 2\nselect 2',
+    'select * from orders where exists\nselect 2',
     'create table made\nselect 1',
     'update orders\nselect 1',
     'insert into orders values (1,\nselect 2',
@@ -316,6 +317,20 @@ describe('a CSV file that is not in UTF-8', () => {
       )
     }
     expect(rowsOf(await run(`select name from read_csv(${path}, encoding = 'latin-1')`))).toEqual([['Jos\u00e9'], ['Bo']])
+  })
+
+  it('is told from one in UTF-16, which latin-1 would make nonsense of', async () => {
+    const wide = Buffer.from('id,name\n1,Jos\u00e9\n2,Bo\n', 'utf16le')
+    const files = { marked: Buffer.concat([Buffer.from([0xff, 0xfe]), wide]), unmarked: wide }
+    for (const [name, content] of Object.entries(files)) {
+      writeFileSync(join(dir, `${name}.csv`), content)
+      const path = quoted(join(dir, `${name}.csv`))
+      expect((await failure(`select * from ${path}`)).text, name).toContain("\nHint: this file is in UTF-16: give its encoding, as in read_csv('...', encoding = 'utf-16').\n\nPossible Solution: ")
+      expect(rowsOf(await run(`select name from read_csv(${path}, encoding = 'utf-16')`)), name).toEqual([['Jos\u00e9'], ['Bo']])
+    }
+    // DuckDB does not read the one with the high byte first.
+    writeFileSync(join(dir, 'high.csv'), Buffer.from(files.marked).swap16())
+    expect((await failure(`select * from ${quoted(join(dir, 'high.csv'))}`)).text).not.toContain('Hint:')
   })
 })
 
