@@ -172,7 +172,10 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   and schema, what an alias stands for, or how a function is called. Ctrl+K Ctrl+I (Cmd+K Cmd+I on
   macOS) shows it for the name at the cursor, and closes the list of suggestions
 - Brackets and quotes are closed as you open them, but not inside a string, a comment or a name in
-  quotes, where they are characters like any other
+  quotes, where they are characters like any other. Type the closing one yourself if you like: it
+  takes the place of the one that is there, also when that has moved to a later line, and a bracket
+  alone on its line goes under the line it was opened on. After Tab has written `count()`, a `(`
+  typed next is the one that is there already
 - Drag with Alt held (Option on macOS) to select a column block, as in SSMS. Ctrl+click (Cmd+click on
   macOS) adds a cursor, and Alt+click (Option+click on macOS) on a web address in a script opens it in
   the browser. A double-click selects the word under the mouse

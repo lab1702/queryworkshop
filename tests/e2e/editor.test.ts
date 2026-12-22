@@ -311,6 +311,62 @@ describe('brackets and quotes', () => {
     await type('select sum(')
     await expect.poll(script).toBe('select sum()')
   })
+
+  it.each([
+    [
+      'create table t (\nid int,\nname varchar\n);\nselect 1;',
+      'create table t (\n    id int,\n    name varchar\n);\nselect 1;'
+    ],
+    ['select * from (\nselect 1\n) t', 'select * from (\n    select 1\n) t'],
+    // Closed at the end of the last line, and one in the other.
+    ['select * from (\nselect (1 +\n2)) t', 'select * from (\n    select (1 +\n    2)) t'],
+    ["select [\n1\n] as l, 'a\nb' as s;", "select [\n    1\n] as l, 'a\nb' as s;"],
+    // Not by what is none.
+    ["select (\n')' -- )\n);", "select (\n    ')' -- )\n);"]
+  ])('take the place of those the editor made, over several lines: %j', async (typed, wanted) => {
+    await type('')
+    for (const [index, line] of typed.split('\n').entries()) {
+      if (index > 0) {
+        // Enter is for the script only: a list that has opened by itself takes it for no suggestion nobody has gone to.
+        await page.keyboard.press('Enter')
+      }
+      await page.keyboard.type(line, { delay: 15 })
+    }
+    await expect.poll(script).toBe(wanted)
+  })
+
+  it('are put back where they were by one Undo', async () => {
+    await type('select (')
+    await page.keyboard.press('Enter')
+    await page.keyboard.type('1')
+    await page.keyboard.press('Enter')
+    await expect.poll(script).toBe('select (\n    1\n    \n)')
+    await page.keyboard.type(')')
+    await expect.poll(script).toBe('select (\n    1\n)')
+    await page.keyboard.press('ControlOrMeta+Z')
+    await expect.poll(script).toBe('select (\n    1\n    \n)')
+  })
+
+  it('are not doubled by the bracket typed after a suggestion that wrote them, but are by a second one', async () => {
+    const taken = async (): Promise<void> => {
+      await type('select coun')
+      await expect.poll(highlighted).toBe('count')
+      await page.keyboard.press('Tab')
+      await expect.poll(script).toBe('select count()')
+    }
+    await taken()
+    await page.keyboard.type('(*) as n from orders;')
+    await expect.poll(script).toBe('select count(*) as n from orders;')
+    await taken()
+    await page.keyboard.type('((id)) from orders;')
+    await expect.poll(script).toBe('select count((id)) from orders;')
+    // Any other key says that the brackets have been seen.
+    await taken()
+    await page.keyboard.press('ArrowLeft')
+    await page.keyboard.press('ArrowRight')
+    await page.keyboard.type('(id)')
+    await expect.poll(script).toBe('select count((id))')
+  })
 })
 
 describe('the mouse in the script', () => {

@@ -23,6 +23,7 @@ import { duckdbConfiguration, duckdbLanguage } from '../sqlLanguage'
 import { changeBetween } from '../textChange'
 import type { TextChange } from '../textChange'
 import { acceptTextDrops } from '../textDrops'
+import { typedBrackets } from '../typedBrackets'
 import { CONTRAST_COLOURS, EDITOR_COLOURS, currentTheme, editorTheme, onForcedColorsChange, onThemeChange } from '../theme'
 
 self.MonacoEnvironment = {
@@ -182,6 +183,9 @@ const FORMAT_COMMAND = 'queryworkshop.format'
 
 /** Tells what the name at the cursor is, as Monaco's own command does, once the list of suggestions is out of its way. */
 const HOVER_COMMAND = 'queryworkshop.showHover'
+
+/** What follows a suggestion that wrote the brackets of a function: what goes in them is shown as if they had been typed. */
+const BRACKETS_COMMAND = 'queryworkshop.bracketsWritten'
 
 /** The app's commands the command palette (F1) has besides Execute, as its menus call them. */
 const PALETTE_COMMANDS: [AppCommand, string][] = [
@@ -824,8 +828,7 @@ export function Editor(props: Props) {
             insertTextRules: item.snippet ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
             detail: item.detail,
             documentation: documented(item),
-            // The brackets come with the name, and nobody types them: what goes in them is shown as if they had.
-            command: item.snippet ? { id: 'editor.action.triggerParameterHints', title: '' } : undefined,
+            command: item.snippet ? { id: BRACKETS_COMMAND, title: '' } : undefined,
             filterText: lower ? filterText(item, typed, giving).toLowerCase() : filterText(item, typed, giving).toUpperCase(),
             // What fits the place best first: see `RANK`.
             sortText: sortText(item),
@@ -835,8 +838,14 @@ export function Editor(props: Props) {
       }
     })
     const shifted = monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift
+    const brackets = typedBrackets(editor)
     const formatters: monaco.IDisposable[] = [
       suggesting,
+      brackets,
+      monaco.editor.registerCommand(BRACKETS_COMMAND, () => {
+        brackets.wrote()
+        editor.trigger('keyboard', 'editor.action.triggerParameterHints', null)
+      }),
       completion,
       ...registerSqlHelp(editor, () => completionRef.current),
       // In place of the SQL Monaco comes with, which knows the words of SQL Server.
