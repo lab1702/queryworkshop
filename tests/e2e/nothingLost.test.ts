@@ -188,7 +188,7 @@ describe('the in-memory database', () => {
     await row().click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Save to Database File…' }).click()
     await expect.poll(editorText).toContain('COPY FROM DATABASE "memory" TO "kept"')
-    await status('Query executed successfully.')
+    await status('Saved memory to "kept.duckdb". The new query window is in the file')
     expect(existsSync(path)).toBe(true)
     await run('select * from kept.main.people')
     await expect.poll(cells).toEqual(['7', 'Ada'])

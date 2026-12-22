@@ -286,7 +286,8 @@ describe('Query Workshop', () => {
     // The keyboard is not taken from anywhere else.
     await replaceScript('select 1')
     await page.locator('.explorer-tree .tree-row').first().focus()
-    await page.keyboard.press('F5')
+    // Not F5, which refreshes Object Explorer from there.
+    await runToEnd(page, () => page.keyboard.press('ControlOrMeta+E'))
     await ended('Query executed successfully.')
     expect(await page.evaluate(() => document.activeElement?.closest('.explorer-tree') !== null)).toBe(true)
   })

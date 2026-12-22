@@ -51,7 +51,7 @@ describe('the main process', () => {
     const other = new FakeWindow().webContents
     const refused = (channel: string, ...args: unknown[]): Promise<unknown> => ipc.invoke(channel, other, ...args)
     expect(await refused('dialog:open')).toEqual([])
-    for (const channel of ['dialog:database', 'dialog:saveScript', 'file:stamp', 'export:start']) expect(await refused(channel, path)).toBeNull()
+    for (const channel of ['dialog:database', 'dialog:memoryFile', 'dialog:saveScript', 'file:stamp', 'export:start']) expect(await refused(channel, path)).toBeNull()
     expect(await refused('dialog:confirmSave', 'a.sql')).toBe('cancel')
     expect(await refused('dialog:confirmOverwrite', 'a.sql')).toBe('cancel')
     expect(await refused('dialog:confirmClose', 'a.sql', [])).toBe(false)
@@ -108,6 +108,24 @@ describe('the New Database dialog', () => {
     expect(dialogs.boxes.map((box) => box.message)).toEqual(['shop.duckdb already exists.'])
     // Open Database takes it.
     expect(await ask('dialog:database', 'open')).toBe(path)
+  })
+})
+
+describe('the dialog of Save to Database File', () => {
+  it('is called after the database, and says of a file that is there how to go on', async () => {
+    const path = join(real, 'my shop.duckdb')
+    dialogs.picked = [path]
+    expect(await ask('dialog:memoryFile', 'memory')).toBe(path)
+    expect(dialogs.saved[0]).toMatchObject({ title: 'Save memory to Database File', buttonLabel: 'Save' })
+    writeFileSync(path, 'x')
+    expect(await ask('dialog:memoryFile', 'memory')).toBeNull()
+    const [{ message, detail }] = dialogs.boxes
+    expect(message).toBe('my shop.duckdb already exists.')
+    expect(detail).toContain('Save to Database File always makes a new file')
+    expect(detail).toContain('CREATE TABLE "my shop".t AS FROM memory.t')
+    expect(readFileSync(path, 'utf8')).toBe('x')
+    dialogs.picked = []
+    expect(await ask('dialog:memoryFile', 'memory')).toBeNull()
   })
 })
 

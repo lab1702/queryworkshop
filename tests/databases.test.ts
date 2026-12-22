@@ -266,7 +266,7 @@ describe('current database of a tab', () => {
   it('sends tabs home to the home database, not to a schema called after it', async () => {
     await session.useDatabase('tab', 'sales')
     await run('create schema memory')
-    await session.detach('sales')
+    await session.useDatabase('tab', 'memory')
     const home = await run('select current_database(), current_schema()')
     expect(home.end).toMatchObject({ status: 'ok', database: 'memory' })
     expect(home.events).toContainEqual(expect.objectContaining({ type: 'rows', rows: [['memory', 'main']] }))
@@ -319,15 +319,38 @@ describe('detach', () => {
     await session.attach({ path: file('sales.duckdb'), readOnly: false, create: true })
   })
 
-  it('releases the file and moves idle tabs that were on it back home', async () => {
+  it('releases the file, and leaves idle tabs in it, which run nothing until it is opened again', async () => {
     await session.useDatabase('tab', 'sales')
     await run('create table t(a int)')
     await session.detach('sales')
     expect(await names()).toEqual(['memory'])
-    expect((await run('select 1')).end).toMatchObject({ status: 'ok', database: 'memory' })
     // Released: another DuckDB instance can open the file now.
     const other = await EngineSession.open(file('sales.duckdb'))
     other.close()
+    const refused = await run('create table important(a int)')
+    expect(refused.end).toMatchObject({ status: 'error', database: 'sales' })
+    expect(texts(refused.events)).toEqual([
+      'Database "sales" is not attached, so nothing was run. Open it again, or pick another database for this query window.'
+    ])
+    expect((await session.catalog()).flatMap((database) => database.objects)).toEqual([])
+    // Another file can be detached meanwhile, and the window is still in the one it was in.
+    await session.attach({ path: file('d2.duckdb'), readOnly: false, create: true })
+    await session.detach('d2')
+    await session.attach({ path: file('sales.duckdb'), readOnly: false, create: false })
+    expect((await run('insert into t values (1)')).end).toMatchObject({ status: 'ok', database: 'sales' })
+  })
+
+  it('leaves a tab that is given another database meanwhile there', async () => {
+    await session.useDatabase('tab', 'sales')
+    await session.detach('sales')
+    expect(await session.useDatabase('tab', 'memory')).toBe('memory')
+    expect((await run('select 1')).end).toMatchObject({ status: 'ok', database: 'memory' })
+  })
+
+  it('sends tabs home when the file is deleted with it, as it cannot be opened again', async () => {
+    await session.useDatabase('tab', 'sales')
+    expect(await session.detach('sales', file('sales.duckdb'))).toBeUndefined()
+    expect((await run('select 1')).end).toMatchObject({ status: 'ok', database: 'memory' })
   })
 
   it('deletes the file too when asked, but only of a database with nothing in it', async () => {
@@ -394,7 +417,7 @@ describe('detach', () => {
     expect((await run('select 1', 'stranded')).end).toMatchObject({ status: 'ok', database: 'memory' })
   })
 
-  it('saves nothing as Parquet for a window that is moved while its database is being detached, and says why', async () => {
+  it('saves nothing as Parquet for a window whose database is being detached, and says why', async () => {
     await session.useDatabase('tab', 'sales')
     await run('create table t as select 1 as a')
     const detaching = session.detach('sales')
@@ -408,7 +431,7 @@ describe('detach', () => {
       database: 'sales'
     })
     // What is said is about the result, not about a script that was sent.
-    await expect(saving).rejects.toThrow(/This result is from sales\.main, and the query window is now in memory\.main/)
+    await expect(saving).rejects.toThrow(/"sales" is not attached, so nothing was saved/)
     await detaching
   })
 
@@ -421,16 +444,16 @@ describe('detach', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     const late = await run('drop table t', 'tab', 'sales')
     await detaching
-    // The window showed sales when the script was sent. Run in the home database, it would drop the table there.
-    expect(late.end).toMatchObject({ status: 'error', database: 'memory' })
+    // The window shows sales. Run in the home database, where its connection is by now, it would drop the table there.
+    expect(late.end).toMatchObject({ status: 'error', database: 'sales' })
     expect(texts(late.events)).toEqual([
-      'This query window was in "sales" when the script was sent, and has been moved to "memory" since, so nothing was run. ' +
-        'Run it again to run it there, or pick another database for this query window.'
+      'Database "sales" is not attached, so nothing was run. Open it again, or pick another database for this query window.'
     ])
     expect((await run('select count(*) from memory.main.t', 'home')).events).toContainEqual(
       expect.objectContaining({ type: 'rows', rows: [['1']] })
     )
-    // Sent again from the window as it now is, it runs.
+    // Put in the home database by the user, it runs there.
+    await session.useDatabase('tab', 'memory')
     expect((await run('drop table t', 'tab', 'memory')).end).toMatchObject({ status: 'ok', database: 'memory' })
   })
 

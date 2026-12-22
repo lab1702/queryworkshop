@@ -293,7 +293,7 @@ describe('a query window whose database is detached and another attached under i
     }
   })
 
-  it('goes on running at home when a detach could not take its connection home with the window', async () => {
+  it('can be put in another database when a detach could not take its connection home', async () => {
     const internals = session as unknown as {
       tabs: Map<string, { connection: unknown }>
       switchTo: (connection: unknown, database: string) => Promise<void>
@@ -311,7 +311,9 @@ describe('a query window whose database is detached and another attached under i
     try {
       await session.detach('x')
       expect(failed).toBe(true)
-      // The window shows the home database, and is not told that it has been replaced there.
+      // The window is still in the one detached, and once it is put at home is not told that it has been replaced there.
+      expect(errors(await run('select 42', 'w', 'x'))).toEqual([expect.stringContaining('"x" is not attached')])
+      expect(await session.useDatabase('w', 'memory')).toBe('memory')
       const events = await run('select 42', 'w', 'memory')
       expect(errors(events)).toEqual([])
       expect(rowsOf(events)).toEqual([[42]])

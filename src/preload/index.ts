@@ -26,6 +26,7 @@ const api: QueryWorkshopApi = {
   platform: process.platform,
   pathForFile: (file) => webUtils.getPathForFile(file),
   chooseDatabase: (mode) => invoke('dialog:database', mode),
+  chooseMemoryFile: (name) => invoke('dialog:memoryFile', name),
   chooseFiles: () => invoke('dialog:open'),
   chooseSavePath: (suggestedName) => invoke('dialog:saveScript', suggestedName),
   readTextFile: (path) => invoke('file:read', path),

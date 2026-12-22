@@ -267,6 +267,147 @@ describe('the filter box of Object Explorer', () => {
   })
 })
 
+describe('what Object Explorer shows of a database beyond its tables', () => {
+  const orders: CatalogObject = {
+    ...table('orders', [], 'sales'),
+    comment: 'One row for each order',
+    columns: [
+      { name: 'id', type: 'INTEGER', nullable: false, primaryKey: true, comment: 'Counted by order_ids' },
+      { name: 'customer', type: 'INTEGER', nullable: true, references: [{ schema: 'sales', name: 'customers' }, { schema: 'main', name: 'people' }] },
+      { name: 'tax', type: 'DOUBLE', nullable: true, generated: true }
+    ],
+    indexes: [
+      { name: 'by_customer', unique: false, on: ['customer', '(tax + 1)'], comment: 'For the monthly report' },
+      { name: 'by_tax', unique: true, on: [] }
+    ]
+  }
+  const rich = (): CatalogDatabase =>
+    database('shop', [orders, table('customers', ['id'], 'sales')], {
+      sequences: [{ schema: 'main', name: 'order_ids', comment: 'For orders' }],
+      schemas: ['fresh', 'sales'],
+      macros: [{ ...macro('vat'), comment: 'In percent' }]
+    })
+
+  it('says of a column which keys it is in, and that it is generated, before its type', () => {
+    draw({ catalog: [rich()] })
+    click(row('sales.orders'))
+    expect(detail('id')).toBe('PK, INTEGER, not null')
+    expect(detail('customer')).toBe('FK -> sales.customers, FK -> main.people, INTEGER, null')
+    expect(detail('tax')).toBe('generated, DOUBLE, null')
+  })
+
+  it('has comments as tooltips', () => {
+    draw({ catalog: [rich()] })
+    click(row('sales.orders'))
+    const said = ['sales.orders', 'id', 'customer', 'by_customer', 'main.order_ids', 'main.vat'].map((label) => row(label).getAttribute('title'))
+    expect(said).toEqual(['One row for each order', 'Counted by order_ids', null, 'For the monthly report', 'For orders', 'In percent'])
+  })
+
+  it('has a folder of indexes under a table with any, after its columns', () => {
+    draw({ catalog: [rich()] })
+    click(row('sales.customers'))
+    expect(labels()).not.toContain('Indexes')
+    click(row('sales.orders'))
+    expect(labels().slice(labels().indexOf('tax'), labels().indexOf('tax') + 4)).toEqual(['tax', 'Indexes', 'by_customer', 'by_tax'])
+    expect(['aria-level', 'aria-posinset', 'aria-setsize'].map((name) => row('Indexes').getAttribute(name))).toEqual(['5', '4', '4'])
+    expect(row('tax').getAttribute('aria-setsize')).toBe('4')
+    expect(detail('by_customer')).toBe('on customer, (tax + 1)')
+    expect(detail('by_tax')).toBe('unique')
+    click(row('Indexes'))
+    expect(labels()).not.toContain('by_tax')
+  })
+
+  it('has folders of sequences and of schemas only in a database with any', () => {
+    draw({ catalog: [database('memory', []), rich()] })
+    expect(labels()).toEqual([
+      'Local (DuckDB 1.2.3)',
+      ...['memory', 'Tables', 'Views', 'Macros'],
+      ...['shop', 'Tables', 'sales.orders', 'sales.customers', 'Views', 'Macros', 'main.vat', 'Sequences', 'main.order_ids', 'Schemas', 'fresh', 'sales'],
+      'gone'
+    ])
+  })
+
+  it('starts a folder of hundreds of sequences closed, as one of tables', () => {
+    const sequences = Array.from({ length: 101 }, (_each, index) => ({ schema: 'main', name: `s${index}` }))
+    draw({ catalog: [database('memory', [], { sequences, schemas: ['one'] })] })
+    expect(row('Sequences').getAttribute('aria-expanded')).toBe('false')
+    expect(row('Schemas').getAttribute('aria-expanded')).toBe('true')
+    draw({ catalog: [database('memory', [], { sequences: sequences.slice(0, 3) })] })
+    expect(row('Sequences').getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it.each([
+    ['by_customer', 'shop.sales.by_customer'],
+    ['main.order_ids', 'shop.main.order_ids'],
+    ['fresh', 'shop.fresh']
+  ])('copies and drags the name of %s', (label, name) => {
+    draw({ catalog: [rich()] })
+    click(row('sales.orders'))
+    const items = menuItems(label)
+    expect(items.map((each) => each.textContent)).toEqual(['Copy Name'])
+    click(items[0])
+    expect(copied.mock.calls).toEqual([[name]])
+    const setData = vi.fn()
+    const event = Object.assign(new Event('dragstart', { bubbles: true, cancelable: true }), { dataTransfer: { setData } })
+    act(() => void row(label).dispatchEvent(event))
+    expect(setData.mock.calls).toEqual([['text/plain', name]])
+  })
+
+  it('names a schema alone in the query window that is in its database', () => {
+    draw({ catalog: [rich()], currentDatabase: 'shop' })
+    click(menuItems('fresh')[0])
+    expect(copied.mock.calls).toEqual([['fresh']])
+  })
+
+  it('is found by the filter: a table by its indexes, and sequences and schemas by their names', () => {
+    draw({ catalog: [rich()] })
+    filter('by_cust')
+    expect(labels().slice(1)).toEqual(['shop', 'Tables', 'sales.orders', 'Indexes', 'by_customer'])
+    expect(says()).toBe('1 match')
+    filter('order_id')
+    expect(labels().slice(1)).toEqual(['shop', 'Sequences', 'main.order_ids'])
+    filter('FRE')
+    expect(labels().slice(1)).toEqual(['shop', 'Schemas', 'fresh'])
+    expect(detail('Schemas')).toBe('1 of 2')
+    // Found by its own name, it has all it has, once it is opened.
+    filter('orders')
+    click(row('sales.orders'))
+    expect(labels()).toEqual(expect.arrayContaining(['id', 'Indexes', 'by_tax']))
+  })
+})
+
+describe('the current row of Object Explorer', () => {
+  const current = (): (string | null)[] =>
+    rows().filter((each) => each.getAttribute('aria-selected') === 'true').map((each) => each.querySelector('.tree-label')!.textContent)
+
+  it('is the one the keyboard was on last, also while its menu is open or the keyboard is elsewhere', () => {
+    draw()
+    expect(current()).toEqual([])
+    act(() => row('main.pets').focus())
+    expect(current()).toEqual(['main.pets'])
+    press('ArrowDown')
+    expect(current()).toEqual(['main.tasks'])
+    menuItems('main.people')
+    expect(document.activeElement!.getAttribute('role')).toBe('menuitem')
+    expect(current()).toEqual(['main.people'])
+    press('Escape')
+    act(() => box().focus())
+    expect(current()).toEqual(['main.people'])
+    // Its row gone, no other is taken for it.
+    draw({ catalog: [shop()] })
+    expect(current()).toEqual([])
+  })
+})
+
+describe('Refresh in Object Explorer', () => {
+  it('shows its key on the button and in the menu', () => {
+    draw()
+    expect(host.querySelector('[aria-label="Refresh Object Explorer"]')!.getAttribute('title')).toBe('Refresh (F5)')
+    const refresh = menuItems('Local (DuckDB 1.2.3)').at(-1)!
+    expect([refresh.textContent, refresh.getAttribute('aria-keyshortcuts')]).toEqual(['Refresh', 'F5'])
+  })
+})
+
 describe('typing to find a row of Object Explorer', () => {
   it('finds the next name that starts so, going round, and steps on with the same letter', () => {
     const names = ['Local', 'memory', 'Tables', 'people', 'pets', 'tasks']

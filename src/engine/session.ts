@@ -101,8 +101,8 @@ interface Tab {
    */
   identity?: DatabaseIdentity
   /**
-   * Set when a script detached the tab's database, and the connection then had to be
-   * sent home to be asked about its transaction. The window still shows the
+   * Set when the tab's database has been detached, from Object Explorer or by a script, and the connection was
+   * sent home: to be let go of, or to be asked about its transaction. The window still shows the
    * database that is gone, and so does `database`: nothing runs in the tab
    * until that database is back or the window picks another.
    */
@@ -649,11 +649,15 @@ export class EngineSession {
   }
 
   /**
-   * Detaches a database, which closes its file. Tabs that were using it are
+   * Detaches a database, which closes its file. The connections of the tabs that were using it are
    * switched to the home database first: a connection whose database vanishes
-   * can run nothing until it is given another one. With `discard`, the path of
-   * its file, that file is deleted as well, and nothing is done if the database is another one by now or has
-   * anything in it. Resolves to why the file could not be deleted, if so: the database is detached all the same.
+   * can run nothing until it is given another one. The tabs themselves stay in the database that is gone, as after a
+   * script's DETACH, and run nothing until it is back or they are given another: what was written for it is not
+   * to run in the home database, whose window the user need not be looking at.
+   *
+   * With `discard`, the path of its file, that file is deleted as well, and nothing is done if the database is
+   * another one by now or has anything in it. The tabs then go home, as that database does not come back. Resolves
+   * to why the file could not be deleted, if so: the database is detached all the same.
    */
   detach(name: string, discard?: string): Promise<string | undefined> {
     return this.admin(async (connection) => {
@@ -667,6 +671,7 @@ export class EngineSession {
         await this.moveTabsBack(moved, name)
         throw error
       }
+      if (file === null) this.strand(moved, name)
       await this.dropFromSearchPaths(name)
       if (file === null) return undefined
       try {
@@ -1407,7 +1412,7 @@ export class EngineSession {
       const start = await this.currentDatabase(connection)
       if (!start || !sameName(start, asked)) {
         await this.switchTo(connection, asked).catch(() => {
-          throw notAttached(asked)
+          throw notAttached(asked, saving)
         })
       }
       if (file !== undefined) {
@@ -1505,7 +1510,7 @@ export class EngineSession {
     )
     if (recorded && now && !sameDatabase(recorded, now.identity)) throw replacedMeanwhile(database, saving)
     await this.switchTo(connection, database).catch(() => {
-      throw notAttached(database)
+      throw notAttached(database, saving)
     })
     tab.stranded = false
   }
@@ -1519,7 +1524,7 @@ export class EngineSession {
    */
   private async requireSameDatabase(tabId: string, connection: DuckDBConnection, saving = false): Promise<void> {
     const entry = await this.currentEntry(connection)
-    if (entry === null) throw notAttached(this.databaseOf(tabId))
+    if (entry === null) throw notAttached(this.databaseOf(tabId), saving)
     if (entry === undefined || !sameName(entry.name, this.databaseOf(tabId))) return
     const recorded = this.tabs.get(tabId)?.identity
     if (recorded && !sameDatabase(recorded, entry.identity)) throw replacedMeanwhile(entry.name, saving)
@@ -1809,10 +1814,18 @@ export class EngineSession {
     }
   }
 
+  /** Has the tabs `moveTabsOff` moved be in `database` still, which has been detached since: see `Tab.stranded`. */
+  private strand(moved: MovedTab[], database: string): void {
+    for (const { tabId, identity } of moved) {
+      const tab = this.tabs.get(tabId)
+      if (tab) Object.assign(tab, { database, identity, stranded: true })
+    }
+  }
+
   /**
    * Takes a detached database out of the search path of every tab that still
    * names it there: DuckDB looks every name along the whole path, and fails
-   * for one that is gone. The tabs that were in it have been moved already;
+   * for one that is gone. The connections that were in it have been moved already;
    * the first entry of a path is the schema the tab is in, so one is left.
    */
   private async dropFromSearchPaths(name: string): Promise<void> {

@@ -405,11 +405,34 @@ describe('database files', () => {
     expect(await page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['2'])
   })
 
-  it('detaches the database, releasing the file and moving the query window home', async () => {
+  it('detaches the database, and runs nothing in the query window that was in it until the file is opened again', async () => {
+    await chooseFromMenu('shop', 'Detach (Release File)')
+    await status('Detached "shop". Its file is released. 1 query window is still in it')
+    await expect.poll(treeText).not.toContain('shop')
+    expect(await currentDatabase()).toBe('shop')
+    await runScript('create table important(a int)')
+    await status('Query completed with errors.')
+    expect(await page.getByTestId('messages').innerText()).toContain('"shop" is not attached, so nothing was run')
+    expect(await treeText()).not.toContain('main.important')
+
+    await chooseFromMenu('Local', 'Open Database…')
+    await status('Opened "shop".')
+    await page.locator('.tree-row', { hasText: 'main.items' }).waitFor()
+    await runScript('select count(*) as n from items')
+    await status('Query executed successfully.')
+    await expect.poll(cells).toEqual(['2'])
+
+    // Detached, it is not opened again at the next launch, and the window still says which database it is for.
     await chooseFromMenu('shop', 'Detach (Release File)')
     await status('Detached "shop".')
     await expect.poll(treeText).not.toContain('shop')
-    expect(await currentDatabase()).toBe('memory')
+    await closeForRelaunch(app)
+    await launch()
+    expect(await currentDatabase()).toBe('shop')
+    // What is remembered is asked for before anything is run, so by now it would be listed.
+    await runScript('select 1')
+    await status('Query completed with errors.')
+    expect(await treeText()).not.toContain('shop')
   })
 
   it('does not take the name of a file that is already there for a new database, and says so', async () => {
@@ -452,7 +475,7 @@ describe('database files', () => {
     await chooseFromMenu('later', 'Detach (Release File)')
     await status('Detached "later".')
     await expect.poll(treeText).not.toContain('later')
-    expect(await currentDatabase()).toBe('memory')
+    expect(await currentDatabase()).toBe('later')
     // The file is as it was.
     await chooseFromMenu('Local', 'Open Database…')
     await status('Opened "shop".')
@@ -482,7 +505,7 @@ describe('database files', () => {
     await chooseFromMenu('shop', 'Detach (Release File)')
     await status('Detached "shop".')
     await expect.poll(treeText).not.toContain('shop')
-    expect(await currentDatabase()).toBe('memory')
+    expect(await currentDatabase()).toBe('shop')
   })
 
   it('opens an existing database with Ctrl+O', async () => {
@@ -616,7 +639,7 @@ describe('database files and the query windows they are opened for', () => {
     await status('Query executed successfully.')
     await chooseFromMenu('stock', 'New Query')
     await expect.poll(currentDatabase).toBe('stock')
-    // By a script in the window before it, as Object Explorer's Detach would take this one out of the database.
+    // By a script in the window before it, so that the one that has the name after it is another one.
     await page.keyboard.press('Control+Shift+Tab')
     await expect.poll(currentDatabase).toBe('memory')
     await runScript(`detach stock; attach ${quoted(shops[1])} as stock;`)

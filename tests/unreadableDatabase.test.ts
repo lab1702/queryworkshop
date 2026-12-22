@@ -81,21 +81,26 @@ describe.skipIf(sqlite === null || !(await hasSqlite()))('a SQLite file that can
 
   it('does not keep the other databases from being listed while another program has it locked', { timeout: 90_000 }, async () => {
     const path = await attached()
-    expect(shown(await session.catalog())).toEqual({ memory: [], lite: ['one'] })
+    await run('create table keyed (id int primary key)')
+    const keyed = async (): Promise<unknown> => (await session.catalog())[0].objects.find(({ name }) => name === 'keyed')?.columns
+    expect(await keyed()).toEqual([{ name: 'id', type: 'INTEGER', nullable: false, primaryKey: true }])
+    expect(shown(await session.catalog())).toEqual({ memory: ['keyed'], lite: ['one'] })
     const other = new sqlite!.DatabaseSync(path)
     try {
       other.exec('BEGIN EXCLUSIVE')
       await run('create table two (a int); create macro twice(a) as a * 2')
       const [memory, lite] = await session.catalog()
-      expect(shown([memory])).toEqual({ memory: ['two', 'twice'] })
+      expect(shown([memory])).toEqual({ memory: ['keyed', 'two', 'twice'] })
       expect(memory).not.toHaveProperty('problem')
       expect(lite).toEqual({ name: 'lite', path: expect.stringContaining('lite.sqlite'), readOnly: false, objects: [], macros: [], problem: expect.stringMatching(/locked/) })
 
       // DuckDB waits for seconds before it gives a locked file up. That is not done again after every run.
       await run('create table three (a int)')
       const asked = performance.now()
-      expect(shown(await session.catalog())).toMatchObject({ memory: ['three', 'two', 'twice'], lite: expect.stringMatching(/locked/) })
+      expect(shown(await session.catalog())).toMatchObject({ memory: ['keyed', 'three', 'two', 'twice'], lite: expect.stringMatching(/locked/) })
       expect(performance.now() - asked).toBeLessThan(2_000)
+      // DuckDB would wait for it to list the keys of the others too, which are as they were instead.
+      expect(await keyed()).toEqual([{ name: 'id', type: 'INTEGER', nullable: false, primaryKey: true }])
     } finally {
       other.exec('COMMIT')
       other.close()
@@ -104,7 +109,7 @@ describe.skipIf(sqlite === null || !(await hasSqlite()))('a SQLite file that can
     const [, lite] = await session.catalog(true)
     expect(shown([lite])).toEqual({ lite: ['one'] })
     expect(lite).not.toHaveProperty('problem')
-    expect(shown(await session.catalog())).toEqual({ memory: ['three', 'two', 'twice'], lite: ['one'] })
+    expect(shown(await session.catalog())).toEqual({ memory: ['keyed', 'three', 'two', 'twice'], lite: ['one'] })
   })
 
   it('is waited for once when locked, and read again as soon as a run has touched it once let go of', { timeout: 90_000 }, async () => {

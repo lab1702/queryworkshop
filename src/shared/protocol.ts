@@ -38,6 +38,29 @@ export interface CatalogColumn {
   name: string
   type: string
   nullable: boolean
+  /** Set for a column of the table's primary key, which may have others in it. */
+  primaryKey?: true
+  /** The tables its foreign keys are to, once each; left out when it is in none. */
+  references?: { schema: string; name: string }[]
+  /** Set for a generated column, whose value is worked out from others. */
+  generated?: true
+  /** What COMMENT ON says of it; left out when there is none, here and below. */
+  comment?: string
+}
+
+/** An index made with CREATE INDEX. The ones DuckDB makes for a key are not listed. */
+export interface CatalogIndex {
+  name: string
+  unique: boolean
+  /** The columns and expressions it is on, as SQL has them; empty where the database does not say. */
+  on: string[]
+  comment?: string
+}
+
+export interface CatalogSequence {
+  schema: string
+  name: string
+  comment?: string
 }
 
 export interface CatalogObject {
@@ -45,6 +68,9 @@ export interface CatalogObject {
   schema: string
   name: string
   columns: CatalogColumn[]
+  /** Left out for a table without any. */
+  indexes?: CatalogIndex[]
+  comment?: string
 }
 
 /** One parameter of a macro, as DuckDB lists it. */
@@ -66,6 +92,7 @@ export interface CatalogMacro {
   table: boolean
   /** Each overload's parameters, in order. */
   overloads: MacroParameter[][]
+  comment?: string
 }
 
 export interface CatalogDatabase {
@@ -82,6 +109,10 @@ export interface CatalogDatabase {
   reopenable?: false
   objects: CatalogObject[]
   macros: CatalogMacro[]
+  /** Left out when there are none. */
+  sequences?: CatalogSequence[]
+  /** The names of its schemas but for main, those with nothing in them too; left out when there are none. */
+  schemas?: string[]
   /**
    * Why what is in the database could not be read, as when another program has its file locked; its lists are then
    * empty, and the other databases are listed all the same.
@@ -421,6 +452,8 @@ export type WriteOutcome =
 
 export type AppCommand =
   | 'execute'
+  /** What F5 does: executes, or refreshes Object Explorer while the keyboard is in that. */
+  | 'executeOrRefresh'
   | 'cancel'
   | 'newQuery'
   | 'closeQuery'
@@ -462,6 +495,8 @@ export interface QueryWorkshopApi {
   pathForFile(file: File): string
   /** Shows a file dialog. Resolves to the chosen path, or null if the user cancelled. */
   chooseDatabase(mode: 'open' | 'create'): Promise<string | null>
+  /** Asks for the new file to save the in-memory database `name` in. Resolves to null if there is none to save it in. */
+  chooseMemoryFile(name: string): Promise<string | null>
   /** Shows the Open dialog. Resolves to the files picked; none if the user cancelled. */
   chooseFiles(): Promise<string[]>
   /** Shows the Save As dialog for a script. Resolves to null if the user cancelled. */

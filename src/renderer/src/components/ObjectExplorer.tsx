@@ -12,9 +12,12 @@ import {
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode, Ref } from 'react'
 import { nameInSql, objectNameParts } from '../../../shared/names'
 import type {
+  CatalogColumn,
   CatalogDatabase,
+  CatalogIndex,
   CatalogMacro,
   CatalogObject,
+  CatalogSequence,
   MacroScriptAction,
   ScriptAction,
   Vocabulary
@@ -108,11 +111,12 @@ interface Typed {
 const TYPING_PAUSE = 1000
 
 /**
- * A folder of more tables than this starts closed: open, it would push everything after it out of sight. That is
- * worked out as the folder first shows, and not again as tables are made or dropped, which would take away or bring
+ * A folder of more tables, sequences or schemas than this starts closed: open, it would push everything after it out of sight. That is
+ * worked out as the folder first shows, and not again as they are made or dropped, which would take away or bring
  * back all the rows the user was working with.
  */
 const MANY_TABLES = 100
+const FOLDERS_OF_MANY = ['tables', 'sequences', 'schemas']
 
 /**
  * Which row of the tree the Tab key stops at: the one that last had the
@@ -252,6 +256,9 @@ function TreeNode(props: NodeProps) {
   // Until a row has had the keyboard, Tab stops at the first row of the tree.
   const isTabStop = (): boolean => (tabStop.current() === null ? depth === 0 : tabStop.current() === id)
   const tabbable = useSyncExternalStore(tabStop.subscribe, isTabStop, isTabStop)
+  // The row clicked or gone to last, which stays marked when the keyboard goes to the editor or the row's menu.
+  const isCurrent = (): boolean => tabStop.current() === id
+  const current = useSyncExternalStore(tabStop.subscribe, isCurrent, isCurrent)
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     if (event.target !== event.currentTarget) return
@@ -322,6 +329,7 @@ function TreeNode(props: NodeProps) {
         aria-posinset={position}
         aria-setsize={of}
         aria-expanded={expandable ? open : undefined}
+        aria-selected={current}
         aria-haspopup={menu ? 'menu' : undefined}
         style={{ paddingLeft: 6 + depth * 16 }}
         onClick={(event) => {
@@ -362,17 +370,42 @@ export function macroSignature(macro: CatalogMacro, parameters: CatalogMacro['ov
   return `${macro.name}(${list.join(', ')})`
 }
 
+/** What is said of a column after its name: its part in the keys first, as SSMS has it, then its type. */
+export function columnDetail(column: CatalogColumn): string {
+  const keys = (column.references ?? []).map(({ schema, name }) => `FK -> ${schema}.${name}`)
+  return [
+    ...(column.primaryKey ? ['PK'] : []),
+    ...keys,
+    ...(column.generated ? ['generated'] : []),
+    column.type,
+    column.nullable ? 'null' : 'not null'
+  ].join(', ')
+}
+
+/** What is said of an index after its name: whether it is unique, and what it is on, where that is known. */
+export function indexDetail({ unique, on }: CatalogIndex): string | undefined {
+  const parts = [...(unique ? ['unique'] : []), ...(on.length > 0 ? [`on ${on.join(', ')}`] : [])]
+  return parts.length > 0 ? parts.join(' ') : undefined
+}
+
 const inWords = (count: number): string => count.toLocaleString('en-US')
 
 /** Everything in a database, listed as if it had all been found. */
 function allOf(database: CatalogDatabase): FoundDatabase {
   const all = <T,>(listed: T[]): FoundIn<T> => ({ count: listed.length, listed })
   const objects = (kind: CatalogObject['kind']): FoundIn<FoundObject> =>
-    all(database.objects.filter((object) => object.kind === kind).map((object) => ({ object, columns: null })))
-  return { database, tables: objects('table'), views: objects('view'), macros: all(database.macros) }
+    all(database.objects.filter((object) => object.kind === kind).map((object) => ({ object, columns: null, indexes: null })))
+  return {
+    database,
+    tables: objects('table'),
+    views: objects('view'),
+    macros: all(database.macros),
+    sequences: all(database.sequences ?? []),
+    schemas: all(database.schemas ?? [])
+  }
 }
 
-/** The SSMS-style tree on the left: connection, databases, tables, views and macros, columns. */
+/** The SSMS-style tree on the left: connection, databases, tables, views and macros, columns and indexes. */
 export function ObjectExplorer(props: Props) {
   const { engine, catalog, unavailable, actions, catalogProblem, vocabulary, currentDatabase, ref } = props
   // What the user has opened and closed, from the last launch on.
@@ -404,13 +437,14 @@ export function ObjectExplorer(props: Props) {
   }
 
   /**
-   * Whether the folder of tables of each database started closed, as it first showed with tables in it since the
+   * Whether the folder of tables, sequences or schemas of each database started closed, as it first showed with any in it since the
    * database came. One that goes, as a file is detached, is forgotten: attached again, it may hold other tables.
    */
   const startedClosed = useRef(new Map<string, boolean>())
   if (!filtering) {
     for (const id of startedClosed.current.keys()) {
-      if (!catalog.some((database) => nodeId('folder', database.name, 'tables') === id)) startedClosed.current.delete(id)
+      const kept = catalog.some((database) => FOLDERS_OF_MANY.some((kind) => nodeId('folder', database.name, kind) === id))
+      if (!kept) startedClosed.current.delete(id)
     }
   }
 
@@ -456,7 +490,11 @@ export function ObjectExplorer(props: Props) {
     { label: 'Open Database Read-Only…', run: () => act().open('readOnly') },
     { label: 'New Database…', run: () => act().open('create') }
   ]
-  const connectionMenu = (): MenuItem[] => [...openItems, 'separator', { label: 'Refresh', run: () => act().refresh() }]
+  const connectionMenu = (): MenuItem[] => [
+    ...openItems,
+    'separator',
+    { label: 'Refresh', shortcut: 'F5', run: () => act().refresh() }
+  ]
   const databaseMenu = (database: CatalogDatabase, name: () => string): MenuItem[] => {
     const items: MenuItem[] = [{ label: 'New Query', run: () => act().newQuery(database.name) }]
     // Only an attached file can be released or reopened; the session's own database stays.
@@ -522,6 +560,7 @@ export function ObjectExplorer(props: Props) {
         label={`${macro.schema}.${macro.name}`}
         name={macro.name}
         detail={macro.table ? 'table' : undefined}
+        title={macro.comment}
         startsClosed
         sqlName={sqlName}
         menu={() => macroMenu(database, macro, sqlName)}
@@ -546,12 +585,88 @@ export function ObjectExplorer(props: Props) {
     )
   }
 
-  const objectNode = (database: string, { object, columns }: FoundObject, position: number, of: number): ReactNode => {
+  /** The folder of a table's indexes, after its columns. */
+  const indexFolder = (database: string, object: CatalogObject, objectId: string, indexes: CatalogIndex[], position: number): ReactNode => {
+    const id = nodeId('indexes', objectId)
+    return (
+      <TreeNode key="indexes" id={id} depth={4} position={position} of={position} icon="folder" label="Indexes" {...common}>
+        {isOpen(id)
+          ? indexes.map((index, at) => {
+              const sqlName = (): string => objectInSql(database, object.schema, index.name)
+              return (
+                <TreeNode
+                  key={index.name}
+                  id={nodeId('index', objectId, index.name)}
+                  depth={5}
+                  position={at + 1}
+                  of={indexes.length}
+                  icon="index"
+                  label={index.name}
+                  detail={indexDetail(index)}
+                  title={index.comment}
+                  sqlName={sqlName}
+                  menu={() => [copyItem(sqlName)]}
+                  {...common}
+                />
+              )
+            })
+          : null}
+      </TreeNode>
+    )
+  }
+
+  const sequenceNode = (database: string, sequence: CatalogSequence, position: number, of: number): ReactNode => {
+    const id = nodeId('sequence', database, sequence.schema, sequence.name)
+    const sqlName = (): string => objectInSql(database, sequence.schema, sequence.name)
+    return (
+      <TreeNode
+        key={id}
+        id={id}
+        depth={3}
+        position={position}
+        of={of}
+        icon="sequence"
+        label={`${sequence.schema}.${sequence.name}`}
+        name={sequence.name}
+        title={sequence.comment}
+        sqlName={sqlName}
+        menu={() => [copyItem(sqlName)]}
+        {...common}
+      />
+    )
+  }
+
+  const schemaNode = (database: string, schema: string, position: number, of: number): ReactNode => {
+    const id = nodeId('schema', database, schema)
+    // With its database where a name in it would have that too.
+    const sqlName = (): string => {
+      const { currentDatabase: current, catalog: attached } = latest.current
+      return inSql(...objectNameParts({ database, schema, name: '' }, current, attached.map((each) => each.name)).slice(0, -1))
+    }
+    return (
+      <TreeNode
+        key={id}
+        id={id}
+        depth={3}
+        position={position}
+        of={of}
+        icon="schema"
+        label={schema}
+        sqlName={sqlName}
+        menu={() => [copyItem(sqlName)]}
+        {...common}
+      />
+    )
+  }
+
+  const objectNode = (database: string, { object, columns, indexes }: FoundObject, position: number, of: number): ReactNode => {
     const id = nodeId('object', database, object.kind, object.schema, object.name)
     const sqlName = (): string => objectInSql(database, object.schema, object.name)
-    // Found by its columns, it shows those, and is open for them to be seen.
+    // Found by its columns or indexes, it shows those, and is open for them to be seen.
     const startsClosed = columns === null
     const shown = columns ?? object.columns
+    const shownIndexes = indexes ?? object.indexes ?? []
+    const parts = shown.length + (shownIndexes.length > 0 ? 1 : 0)
     return (
       <TreeNode
         key={id}
@@ -562,14 +677,16 @@ export function ObjectExplorer(props: Props) {
         icon={object.kind}
         label={`${object.schema}.${object.name}`}
         name={object.name}
+        title={object.comment}
         startsClosed={startsClosed}
         sqlName={sqlName}
         menu={() => objectMenu(database, object, sqlName)}
         {...common}
       >
         {/* A table's columns are only built while it is open: most tables never are. */}
-        {isOpen(id, startsClosed)
-          ? shown.map((column, at) => {
+        {isOpen(id, startsClosed) ? (
+          <>
+            {shown.map((column, at) => {
               const columnName = (): string => inSql(column.name)
               return (
                 <TreeNode
@@ -577,22 +694,25 @@ export function ObjectExplorer(props: Props) {
                   id={nodeId('column', id, column.name)}
                   depth={4}
                   position={at + 1}
-                  of={shown.length}
+                  of={parts}
                   icon="column"
                   label={column.name}
-                  detail={`${column.type}, ${column.nullable ? 'null' : 'not null'}`}
+                  detail={columnDetail(column)}
+                  title={column.comment}
                   sqlName={columnName}
                   menu={() => [copyItem(columnName)]}
                   {...common}
                 />
               )
-            })
-          : null}
+            })}
+            {shownIndexes.length > 0 && indexFolder(database, object, id, shownIndexes, parts)}
+          </>
+        ) : null}
       </TreeNode>
     )
   }
 
-  const folderNodes = ({ database, tables, views, macros }: FoundDatabase): ReactNode => {
+  const folderNodes = ({ database, tables, views, macros, sequences, schemas }: FoundDatabase): ReactNode => {
     interface Folder {
       kind: string
       label: string
@@ -601,15 +721,18 @@ export function ObjectExplorer(props: Props) {
       found: FoundIn<unknown>
       nodes(of: number): ReactNode[]
       startsClosed?: boolean
+      /** Set for a folder that is only there where there is something in it, as most databases have nothing for it. */
+      ifAny?: true
     }
     const totalOf = (kind: CatalogObject['kind']): number => database.objects.filter((object) => object.kind === kind).length
     const objects = (from: FoundIn<FoundObject>) => (of: number) =>
       from.listed.map((each, index) => objectNode(database.name, each, index + 1, of))
     // What is found is shown open; anything else as the folder first showed with tables in it. A database listed
     // before it has any, as one not read yet, is decided when they come, so that hundreds then start closed.
-    const tablesId = nodeId('folder', database.name, 'tables')
-    if (!filtering && !startedClosed.current.has(tablesId) && tables.count > 0) {
-      startedClosed.current.set(tablesId, tables.count > MANY_TABLES)
+    const ofMany = (kind: string, count: number): boolean | undefined => {
+      const id = nodeId('folder', database.name, kind)
+      if (!filtering && !startedClosed.current.has(id) && count > 0) startedClosed.current.set(id, count > MANY_TABLES)
+      return !filtering && startedClosed.current.get(id)
     }
     const folders: Folder[] = [
       {
@@ -618,7 +741,7 @@ export function ObjectExplorer(props: Props) {
         total: totalOf('table'),
         found: tables,
         nodes: objects(tables),
-        startsClosed: !filtering && startedClosed.current.get(tablesId)
+        startsClosed: ofMany('tables', tables.count)
       },
       { kind: 'views', label: 'Views', total: totalOf('view'), found: views, nodes: objects(views) },
       {
@@ -627,9 +750,28 @@ export function ObjectExplorer(props: Props) {
         total: database.macros.length,
         found: macros,
         nodes: (of) => macros.listed.map((macro, index) => macroNode(database.name, macro, index + 1, of))
+      },
+      {
+        kind: 'sequences',
+        label: 'Sequences',
+        total: database.sequences?.length ?? 0,
+        found: sequences,
+        nodes: (of) => sequences.listed.map((sequence, index) => sequenceNode(database.name, sequence, index + 1, of)),
+        startsClosed: ofMany('sequences', sequences.count),
+        ifAny: true
+      },
+      {
+        // All but main, so that one just made is seen, which has nothing in it for the other folders to show it by.
+        kind: 'schemas',
+        label: 'Schemas',
+        total: database.schemas?.length ?? 0,
+        found: schemas,
+        nodes: (of) => schemas.listed.map((schema, index) => schemaNode(database.name, schema, index + 1, of)),
+        startsClosed: ofMany('schemas', schemas.count),
+        ifAny: true
       }
     ]
-    const shown = filtering ? folders.filter((folder) => folder.found.count > 0) : folders
+    const shown = folders.filter((folder) => folder.found.count > 0 || (!filtering && !folder.ifAny))
     return shown.map((folder, index) => {
       const id = nodeId('folder', database.name, folder.kind)
       const listed = folder.found.listed.length
@@ -858,7 +1000,7 @@ export function ObjectExplorer(props: Props) {
           >
             +
           </button>
-          <button className="icon-button" title="Refresh" aria-label="Refresh Object Explorer" onClick={actions.refresh}>
+          <button className="icon-button" title="Refresh (F5)" aria-label="Refresh Object Explorer" onClick={actions.refresh}>
             ⟳
           </button>
         </span>
@@ -871,7 +1013,7 @@ export function ObjectExplorer(props: Props) {
           aria-label="Filter objects"
           aria-controls={treeId}
           placeholder="Filter objects"
-          title="Shows the tables, views and macros with this in their names, and the tables and views with it in the name of a column"
+          title="Shows the tables, views, macros, sequences and schemas with this in their names, and the tables and views with it in the name of a column or an index"
           autoComplete="off"
           spellCheck={false}
           onChange={(event) => {

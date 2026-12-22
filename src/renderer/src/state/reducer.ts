@@ -18,6 +18,7 @@ export type Action =
   | { type: 'exporting'; tabId: string; runId: string | null }
   /** `file` is the file of `database`, as `QueryTab.databaseFile` has it. */
   | { type: 'setTabDatabase'; tabId: string; database: string; file?: string | null }
+  /** A database that is gone for good, its file with it: its query windows go home. The windows of one that can be opened again stay in it, and this is not sent. */
   | { type: 'databaseDetached'; name: string; home: string }
   | { type: 'unavailable'; databases: UnavailableDatabase[] }
   | { type: 'reopenFailed'; database: CatalogDatabase; error: string }

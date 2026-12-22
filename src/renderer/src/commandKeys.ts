@@ -6,7 +6,7 @@ export function commandForKey(event: KeyboardEvent, mac: boolean): AppCommand | 
   const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
   const plain = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
   const modOnly = mod && !event.altKey && !event.shiftKey
-  if (event.key === 'F5' && plain) return 'execute'
+  if (event.key === 'F5' && plain) return 'executeOrRefresh'
   // As in Windows programs: F6 goes on to the next pane, also out of the editor, where Tab indents.
   if (event.key === 'F6' && !event.ctrlKey && !event.metaKey && !event.altKey) {
     return event.shiftKey ? 'previousPane' : 'nextPane'

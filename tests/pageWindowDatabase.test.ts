@@ -42,7 +42,7 @@ describe("the file of a query window's database", () => {
     expect(await run(app)).toMatchObject({ database: 'lake', file: undefined })
   })
 
-  it('is the one picked in the dropdown or opened for the window, and none once it is detached', async () => {
+  it('is the one picked in the dropdown or opened for the window, also once it is detached', async () => {
     const app = await startPage({ main: { chooseDatabase: async () => other } })
     await app.catalog('sales')
     await app.pick('sales')
@@ -58,7 +58,7 @@ describe("the file of a query window's database", () => {
     await app.catalog('sales', listed('shop', other))
     await app.explorer('shop', 'Detach (Release File)')
     await app.answer('detach', undefined)
-    expect(await run(app)).toMatchObject({ database: 'memory', file: null })
+    expect(await run(app)).toMatchObject({ database: 'shop', file: other })
   })
 
   it('is sent with a result saved as Parquet', async () => {

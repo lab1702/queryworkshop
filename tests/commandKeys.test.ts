@@ -31,7 +31,7 @@ const pressed = (key: string | Key, held: string, mac: boolean, command = comman
 describe('the shortcuts', () => {
   it('are those of SSMS on every platform, with Cmd for Ctrl on macOS', () => {
     for (const mac of [false, true]) {
-      expect(pressed('F5', '', mac)).toBe('execute')
+      expect(pressed('F5', '', mac)).toBe('executeOrRefresh')
       expect(pressed('e', 'mod', mac)).toBe('execute')
       expect(pressed('l', 'mod', mac)).toBe('estimatedPlan')
       expect(pressed('r', 'mod', mac)).toBe('toggleResults')

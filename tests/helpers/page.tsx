@@ -277,6 +277,7 @@ export async function startPage({ stored = {}, session = {}, room, main = {}, tr
     platform: 'win32',
     pathForFile: (file) => (file as unknown as { path: string }).path,
     chooseDatabase: async () => null,
+    chooseMemoryFile: async () => null,
     chooseFiles: async () => [],
     chooseSavePath: async () => null,
     readTextFile: async () => ({ text: '', encoding: 'utf8', converted: false, stamp: { mtimeMs: 1, size: 1 } }),
