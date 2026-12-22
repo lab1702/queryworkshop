@@ -94,8 +94,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - Drag a database, schema, table, view, column, index, sequence or macro into a query to write its
   name there, in quotes where it needs them, and with its database where its schema has the name of
   a database, which DuckDB would not know it by otherwise. Copy Name on the right-click menu, or
-  Ctrl+C on the row, copies it. A database file, also one that is not available, has Copy Path and
-  Show in Folder there too
+  Ctrl+C on the row, copies it. A database file, also one that is not available, has Copy Full
+  Path and Open Containing Folder there too
 - Right-click a table or view in Object Explorer: Select Top 1000 Rows and Summarize run in a new
   query window; Script as CREATE, SELECT or DROP, and for a table Script as INSERT, writes the
   statement there for you to read first. To change a view, use Script as CREATE OR REPLACE, which

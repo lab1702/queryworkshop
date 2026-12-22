@@ -479,8 +479,8 @@ export function ObjectExplorer(props: Props) {
   })
   /** What there is for the file of a database, also of one that could not be opened. */
   const fileItems = (path: string): MenuItem[] => [
-    { label: 'Copy Path', run: () => window.queryWorkshop.copyText(path) },
-    ...(isFilePath(path) ? [{ label: 'Show in Folder', run: () => act().showInFolder(path) }] : [])
+    { label: 'Copy Full Path', run: () => window.queryWorkshop.copyText(path) },
+    ...(isFilePath(path) ? [{ label: 'Open Containing Folder', run: () => act().showInFolder(path) }] : [])
   ]
   const refreshItem: MenuItem = { label: 'Refresh', shortcut: 'F5', run: () => act().refresh() }
   /** All there is to do with a folder, so that a right-click on it is not without an answer. */

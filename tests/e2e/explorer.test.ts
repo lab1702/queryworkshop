@@ -144,15 +144,15 @@ describe('folders', () => {
 })
 
 describe('the file of a database', () => {
-  it('is copied by Copy Path and shown by Show in Folder', async () => {
+  it('is copied by Copy Full Path and shown by Open Containing Folder', async () => {
     await app.evaluate(({ shell }) => {
       shell.showItemInFolder = (path) => void ((globalThis as { shown?: string }).shown = path)
     })
     await row('shop').click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'Copy Path', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Copy Full Path', exact: true }).click()
     await expectCopied(join(dataDir, 'shop.duckdb'))
     await row('shop').click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'Show in Folder', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Open Containing Folder', exact: true }).click()
     await expect.poll(() => app.evaluate(() => (globalThis as { shown?: string }).shown ?? null)).toBe(join(dataDir, 'shop.duckdb'))
   })
 })

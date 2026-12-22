@@ -468,7 +468,7 @@ describe('a part of a script', () => {
     await page.locator('.monaco-editor').first().click()
     await selectPart()
     await page.keyboard.press('Shift+Alt+F')
-    await status('formatted: Batch starting at line 5:')
+    await status('formatted: line 5: syntax error')
   })
 })
 

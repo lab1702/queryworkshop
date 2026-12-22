@@ -174,14 +174,14 @@ describe('Save to Database File', () => {
   })
 })
 
-describe('Show in Folder', () => {
+describe('Open Containing Folder', () => {
   it('says so where the folder of a database is not there', async () => {
     const showInFolder = vi.fn(async () => {
       throw new Error('The folder is not there.')
     })
     const app = await startPage({ main: { showInFolder } })
     await app.catalog('shop')
-    await app.explorer('shop', 'Show in Folder')
+    await app.explorer('shop', 'Open Containing Folder')
     expect(showInFolder).toHaveBeenCalledWith(pathOf('shop'))
     await vi.waitFor(() => expect(app.notice()?.text).toBe('Could not open the folder of "shop.duckdb": The folder is not there.'))
   })

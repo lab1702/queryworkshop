@@ -568,9 +568,9 @@ describe('the file of a database', () => {
   ])('is copied and shown from the menu of %s', (label, path) => {
     draw()
     const item = (text: string): HTMLElement => menuItems(label).find((each) => each.textContent === text)!
-    click(item('Copy Path'))
+    click(item('Copy Full Path'))
     expect(copied.mock.calls).toEqual([[path]])
-    click(item('Show in Folder'))
+    click(item('Open Containing Folder'))
     expect(vi.mocked(actions.showInFolder).mock.calls).toEqual([[path]])
   })
 
@@ -581,8 +581,8 @@ describe('the file of a database', () => {
       press('Escape')
       return found
     }
-    expect(items('memory')).not.toContain('Copy Path')
-    expect(items('remote').slice(-2)).toEqual(['Copy Name', 'Copy Path'])
+    expect(items('memory')).not.toContain('Copy Full Path')
+    expect(items('remote').slice(-2)).toEqual(['Copy Name', 'Copy Full Path'])
   })
 })
 
