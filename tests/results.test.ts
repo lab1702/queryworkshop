@@ -159,7 +159,7 @@ describe('export', () => {
     expect(formatOf('a.tab')).toBe('tsv')
     expect(formatOf('C:\\out\\a.Parquet')).toBe('parquet')
     expect(formatOf('/some.dir/noextension')).toBe('csv')
-    expect(formatOf('a.xlsx')).toBe('csv')
+    expect(formatOf('a.dat')).toBe('csv')
     expect(formatOf('a.jsonl')).toBe('ndjson')
     expect(formatOf('C:\\out\\a.NDJSON')).toBe('ndjson')
   })

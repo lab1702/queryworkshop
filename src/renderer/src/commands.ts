@@ -2,7 +2,7 @@ import type { AppCommand } from '../../shared/protocol'
 import { commandForKey, editorKey } from './commandKeys'
 import type { DatabaseActions } from './components/ObjectExplorer'
 import { dialogOpen } from './dialogs'
-import { EDIT_EVENT, SELECT_ALL_EVENT, editTextBox } from './keys'
+import { EDIT_EVENT, FIND_EVENT, SELECT_ALL_EVENT, editTextBox } from './keys'
 import type { Page } from './page'
 import { nextPane } from './panes'
 import type { Panes } from './panes'
@@ -141,6 +141,8 @@ export function pageCommands(page: Page, parts: CommandParts) {
       case 'find':
         // What has the keyboard is what is searched: Object Explorer has a filter of its own for that.
         if (parts.panes().explorer?.contains(document.activeElement) && parts.filterExplorer()) break
+        // So do the results, while a grid has the keyboard.
+        if (!(document.activeElement ?? document.body).dispatchEvent(new CustomEvent(FIND_EVENT, { bubbles: true, cancelable: true }))) break
         page.editor()?.command(command)
         break
       case 'replace':

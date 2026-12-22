@@ -1,18 +1,26 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, UIEvent as ReactUIEvent } from 'react'
-import { SELECT_ALL_EVENT, letterOf } from '../keys'
+import { flushSync } from 'react-dom'
+import { FIND_EVENT, GO_TO_CELL_EVENT, SELECT_ALL_EVENT, letterOf } from '../keys'
 import type { ScriptPlace } from '../../../shared/protocol'
 import type { LogMessage, QueryTab, ResultPane, ResultSet } from '../state/model'
 import type { GridCell } from '../state/rows'
 import { gridViews, rowStore } from '../state/rows'
 import { aroundLine } from '../places'
+import { FindBar } from './FindBar'
+import type { FindRequest } from './FindBar'
 import { Grid, naturalGridHeight } from './Grid'
 import { PlanView } from './PlanView'
 import { ValueViewer } from './ValueViewer'
 import type { ViewedValue } from './ValueViewer'
 
-/** What each of several grids has at the least, if it has rows for it. Room there is besides is shared among them. */
+/** What each of many grids has at the least, if it has rows for it: the pane then scrolls anyway. */
 const STACKED_GRID_HEIGHT = 260
+/** What each of two or three has at the least, so that they all show in a pane of the usual height: the header and three rows. */
+const FEW_GRIDS = 3
+const LEAST_GRID_HEIGHT = 90
+/** The line that says a result was cut off, which takes its room from the grid above it. */
+const CUT_OFF_HEIGHT = 25
 const NO_ROWS: never[] = []
 
 interface Props {
@@ -85,12 +93,26 @@ export function scrollOwner(tab: Pick<QueryTab, 'results' | 'messages' | 'plans'
 }
 
 /**
- * The size of one of several grids in the pane: what its rows need, or if that is a lot, no less than
- * `STACKED_GRID_HEIGHT` and an equal share of the room the pane has besides.
+ * The heights of several grids in a pane with `room` for them. The small ones have all that their rows need, and the
+ * others share what is left, but none has less than the least there is for that many: then the pane scrolls.
  */
-export function stackedSize(rowCount: number): { flex: string; maxHeight: number } {
-  const natural = naturalGridHeight(rowCount)
-  return { flex: `1 0 ${Math.min(STACKED_GRID_HEIGHT, natural)}px`, maxHeight: natural }
+export function stackedHeights(results: Pick<ResultSet, 'rowCount' | 'truncated'>[], room: number): number[] {
+  const sizes = results.map(({ rowCount, truncated }) => {
+    const natural = naturalGridHeight(rowCount)
+    const least = results.length > FEW_GRIDS ? STACKED_GRID_HEIGHT : LEAST_GRID_HEIGHT + (truncated ? CUT_OFF_HEIGHT : 0)
+    return { natural, least: Math.min(natural, least) }
+  })
+  /** The heights when no grid has more than `most`, but for what it has at the least. */
+  const upTo = (most: number): number[] => sizes.map(({ natural, least }) => Math.max(least, Math.min(natural, most)))
+  // The most each can have for all of them to fit, found by halving.
+  let low = 0
+  let high = Math.max(0, Math.floor(room))
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2)
+    if (upTo(middle).reduce((sum, height) => sum + height, 0) <= room) low = middle
+    else high = middle - 1
+  }
+  return upTo(low)
 }
 
 /**
@@ -180,6 +202,21 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace }: Props) 
     }
   }
 
+  // The room for the grids, which is shared out among several. Until it is known, as the pane is first drawn, there is none.
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const [room, setRoom] = useState(0)
+  useLayoutEffect(() => {
+    const body = bodyRef.current
+    if (!body) return
+    const measure = (): void => setRoom(body.clientHeight)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(body)
+    return () => observer.disconnect()
+  }, [pane])
+  const hasRoom = room > 0
+  const heights = single ? [] : stackedHeights(tab.results, room)
+
   // The grids are memoised, so what they call must stay the same from one render to the next.
   const latest = useRef({ tab, onSave, onProblem })
   latest.current = { tab, onSave, onProblem }
@@ -206,7 +243,8 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace }: Props) 
     const top = owner && paneScroll.get(owner)
     const body = rootRef.current?.querySelector('[role="tabpanel"]')
     if (body && top !== undefined) body.scrollTop = top
-  }, [pane])
+    // Again once the grids have the heights they had, as there is not as much to scroll before that.
+  }, [pane, hasRoom])
 
   // The messages of a run are followed as they come, as in SSMS. When it has failed, its first error is what
   // is brought into view, which after a long script is far from where the messages start.
@@ -235,6 +273,55 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace }: Props) 
     return () => messages?.removeEventListener(SELECT_ALL_EVENT, selectMessages)
   }, [pane])
 
+  /** Find in Results, while it is open: the result it is for, and what it was last asked for. */
+  const [finding, setFinding] = useState<{ key: string; asked: FindRequest } | null>(null)
+  const [findText, setFindText] = useState('')
+  const found = pane === 'results' && finding ? tab.results.find((result) => result.key === finding.key) : undefined
+  /** The grid that shows a result. */
+  const gridOf = (key: string): HTMLElement | null => {
+    const slots = [...(rootRef.current?.querySelectorAll<HTMLElement>('.result-slot') ?? [])]
+    return slots.find((slot) => slot.dataset.result === key)?.querySelector<HTMLElement>('.grid') ?? null
+  }
+  /** The result whose grid `target` is in, or if that is in the find bar, the one that is searched. */
+  const searchedFrom = (target: EventTarget | null): string | undefined => {
+    const element = target as Element | null
+    if (element?.closest('.find-bar')) return finding?.key
+    return element?.closest('.grid')?.closest<HTMLElement>('.result-slot')?.dataset.result
+  }
+  const latestFrom = useRef(searchedFrom)
+  latestFrom.current = searchedFrom
+  // Ctrl+F searches what has the keyboard: here, the grid it is in.
+  useEffect(() => {
+    const root = rootRef.current
+    const onFind = (event: Event): void => {
+      const key = latestFrom.current(event.target)
+      if (key === undefined) return
+      event.preventDefault()
+      // At once, so that what is typed right after the key goes in the box.
+      flushSync(() => setFinding({ key, asked: {} }))
+    }
+    root?.addEventListener(FIND_EVENT, onFind)
+    return () => root?.removeEventListener(FIND_EVENT, onFind)
+  }, [])
+  // Left open, it would take the keyboard again when the results are next shown.
+  useEffect(() => {
+    if (pane !== 'results') setFinding(null)
+  }, [pane])
+  const closeFind = (): void => {
+    if (finding) gridOf(finding.key)?.focus({ preventScroll: true })
+    setFinding(null)
+  }
+  /** The keys of the open find bar that work from a grid too, which is then the one searched. */
+  const onGridKey = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (!found || event.ctrlKey || event.metaKey || event.altKey) return
+    const key = searchedFrom(event.target)
+    if (key === undefined) return
+    if (event.key === 'F3') setFinding({ key, asked: { way: event.shiftKey ? -1 : 1 } })
+    else if (event.key === 'Escape' && !event.shiftKey) setFinding(null)
+    else return
+    event.preventDefault()
+  }
+
   // Whether focus is in the pane as this render begins, before the page is changed: once a grid
   // has gone, focus has gone from it without a word, and can no longer be asked where it was.
   const hadFocus = useRef(false)
@@ -262,37 +349,54 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace }: Props) 
 
   return (
     <div className="results-pane" ref={rootRef}>
-      <div className="pane-tabs" role="tablist" aria-label="Query output" onKeyDown={onTabKey}>
-        {panes.map((each) => {
-          const shown = each.pane === pane
-          return (
-            <button
-              key={each.pane}
-              role="tab"
-              id={shown ? tabId : undefined}
-              aria-selected={shown}
-              aria-controls={shown ? panelId : undefined}
-              tabIndex={shown ? 0 : -1}
-              className={'pane-tab' + (shown ? ' is-active' : '')}
-              onClick={() => onPane(each.pane)}
-            >
-              {each.label}
-            </button>
-          )
-        })}
+      <div className="pane-head">
+        <div className="pane-tabs" role="tablist" aria-label="Query output" onKeyDown={onTabKey}>
+          {panes.map((each) => {
+            const shown = each.pane === pane
+            return (
+              <button
+                key={each.pane}
+                role="tab"
+                id={shown ? tabId : undefined}
+                aria-selected={shown}
+                aria-controls={shown ? panelId : undefined}
+                tabIndex={shown ? 0 : -1}
+                className={'pane-tab' + (shown ? ' is-active' : '')}
+                onClick={() => onPane(each.pane)}
+              >
+                {each.label}
+              </button>
+            )
+          })}
+        </div>
+        {found && finding && (
+          <FindBar
+            result={found}
+            text={findText}
+            asked={finding.asked}
+            onText={setFindText}
+            onGo={(detail) => gridOf(found.key)?.dispatchEvent(new CustomEvent(GO_TO_CELL_EVENT, { detail }))}
+            onClose={closeFind}
+          />
+        )}
       </div>
 
       {pane === 'plan' ? (
         <PlanView plans={tab.plans} panel={panel} />
       ) : pane === 'results' ? (
-        <div key="results" className={'results-body' + (single ? ' is-single' : '')} {...panel}>
+        <div key="results" className={'results-body' + (single ? ' is-single' : '')} ref={bodyRef} onKeyDown={onGridKey} {...panel}>
           {tab.results.length === 0 && (
             <div className="results-empty">
               {tab.status === 'running' ? 'Executing query…' : 'Press F5 to execute the query.'}
             </div>
           )}
-          {tab.results.map((result) => (
-            <div className="result-slot" key={result.key} style={single ? undefined : stackedSize(result.rowCount)}>
+          {tab.results.map((result, index) => (
+            <div
+              className={'result-slot' + (result === found ? ' is-searched' : '')}
+              key={result.key}
+              data-result={result.key}
+              style={single ? undefined : { height: heights[index] }}
+            >
               <Grid
                 viewKey={result.key}
                 columns={result.columns}

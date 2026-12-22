@@ -7,7 +7,7 @@ import type { ScriptFiles } from './scriptFiles'
 import { tabCloseWarnings } from './state/closing'
 import { databaseFileOf } from './state/databaseLists'
 import type { QueryTab } from './state/model'
-import { dropRows } from './state/rows'
+import { dropRows, forgetWidths } from './state/rows'
 import { forgetSql } from './state/storage'
 
 /**
@@ -158,6 +158,7 @@ export function windowClosing(
     engine.send({ type: 'closeTab', tabId })
     databases.forgetWindow(tabId)
     dropRows(current)
+    forgetWidths(tabId)
     forgetSql(tabId)
     scripts.forget(tabId)
     onClosed?.()

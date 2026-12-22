@@ -2,7 +2,7 @@
 /// <reference path="../src/renderer/src/env.d.ts" />
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reducer } from '../src/renderer/src/state/reducer'
-import { dropRows, keepRows, rowStore } from '../src/renderer/src/state/rows'
+import { dropRows, forgetWidths, gridViews, keepRows, rowStore } from '../src/renderer/src/state/rows'
 import { initialState } from '../src/renderer/src/state/storage'
 import type { AppState } from '../src/renderer/src/state/model'
 import type { EngineEvent } from '../src/shared/protocol'
@@ -85,5 +85,58 @@ describe('the rows of a result', () => {
     state = hears(state, { type: 'resultStart', tabId: 'first', runId: 'two', resultId: 0, columns: [column] })
     hears(state, rowsOf('two', 0, 2))
     expect([...rowStore.keys()]).toEqual(['two:0'])
+  })
+})
+
+describe('the widths set by hand in a result', () => {
+  const other = { ...column, name: 'other' }
+  /** Runs something in the window that gives results with these columns, by their place. */
+  const runs = (state: AppState, runId: string, results: { [place: number]: (typeof column)[] }): AppState => {
+    dropRows(state.tabs[0])
+    let now = reducer(state, { type: 'runStarted', tabId: 'first', runId, now: 0 })
+    for (const [place, columns] of Object.entries(results)) {
+      now = hears(now, { type: 'resultStart', tabId: 'first', runId, resultId: Number(place), columns })
+    }
+    return hears(now, { type: 'runEnd', tabId: 'first', runId, status: 'ok', elapsedMs: 1, database: 'memory' } as EngineEvent)
+  }
+  const sized = (key: string, resized: Record<number, number>): void => {
+    gridViews.set(key, { scrollTop: 50, scrollLeft: 0, resized, selection: null })
+  }
+  beforeEach(() => {
+    gridViews.clear()
+    forgetWidths('first')
+  })
+
+  it('are there again when the next run gives the same columns in the same place, and nothing else of the grid is', () => {
+    let state = runs(initialState(), 'a', { 0: [column], 1: [column, other] })
+    sized('a:1', { 1: 300 })
+    state = runs(state, 'b', { 0: [column], 1: [column, other] })
+    expect(gridViews.get('b:1')).toEqual({ scrollTop: 0, scrollLeft: 0, resized: { 1: 300 }, selection: null })
+    expect(gridViews.has('b:0')).toBe(false)
+    expect(gridViews.has('a:1')).toBe(false)
+    // Also when that run was not looked at, and after one that failed before it gave any result.
+    state = runs(state, 'c', { 0: [column], 1: [column, other] })
+    state = runs(state, 'failed', {})
+    runs(state, 'd', { 0: [column], 1: [column, other] })
+    expect(gridViews.get('d:1')?.resized).toEqual({ 1: 300 })
+  })
+
+  it('are not used for other columns, the same ones in another order, or once the window has closed', () => {
+    for (const columns of [[other, column], [column], [column, other, other]]) {
+      let state = runs(initialState(), 'a', { 0: [column, other] })
+      sized('a:0', { 0: 300 })
+      state = runs(state, 'b', { 0: columns })
+      expect(gridViews.has('b:0')).toBe(false)
+      // And they are forgotten then: what is in the place now has widths of its own.
+      runs(state, 'c', { 0: [column, other] })
+      expect(gridViews.has('c:0')).toBe(false)
+      forgetWidths('first')
+    }
+    const state = runs(initialState(), 'a', { 0: [column] })
+    sized('a:0', { 0: 300 })
+    dropRows(state.tabs[0])
+    forgetWidths('first')
+    runs(initialState(), 'b', { 0: [column] })
+    expect(gridViews.has('b:0')).toBe(false)
   })
 })

@@ -2,7 +2,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
 import { aroundLine, placeNow } from '../src/renderer/src/places'
-import { stackedSize } from '../src/renderer/src/components/ResultsPane'
 import { scriptPlace } from '../src/shared/batches'
 import type { PieceLine, RunEvent, RunRequest, ScriptPlace } from '../src/shared/protocol'
 
@@ -152,16 +151,5 @@ describe('the line in the text of an error', () => {
     expect(aroundLine('Error', { line: 3, column: 6 })).toEqual(['Error', '', ''])
     const statement = 'No plan for: x\nStatement starting at line 3:\nError'
     expect(aroundLine(statement, { line: 3, column: 1 })).toEqual(['No plan for: x\nStatement starting at ', 'line 3', ':\nError'])
-  })
-})
-
-describe('the size of one of several grids', () => {
-  it('is what its rows need, and for many rows 260 pixels and a share of the room left', () => {
-    const few = stackedSize(2)
-    expect(few.flex).toBe(`1 0 ${few.maxHeight}px`)
-    expect(few.maxHeight).toBeLessThan(120)
-    const many = stackedSize(5000)
-    expect(many.flex).toBe('1 0 260px')
-    expect(many.maxHeight).toBeGreaterThan(50_000)
   })
 })

@@ -91,6 +91,10 @@ export const SHORTCUTS: Shortcut[] = [
     ['Go to the first or last cell', ['Ctrl+Home', 'Ctrl+End'], ['Cmd+Home', 'Cmd+End']],
     ['Select more cells', ['Shift+arrow keys']],
     ['Make a column narrower or wider', ['Alt+Left', 'Alt+Right'], ['Option+Left', 'Option+Right']],
+    ['Fit a column to its values', ['Alt+Enter'], ['Option+Enter']],
+    ['Find in the results, when the keyboard is in a grid', ['Ctrl+F'], ['Cmd+F']],
+    ['In Find in Results: next match', ['Enter', 'F3'], ['Enter', 'Cmd+G', 'F3']],
+    ['In Find in Results: previous match', ['Shift+Enter', 'Shift+F3'], ['Shift+Enter', 'Cmd+Shift+G', 'Shift+F3']],
     ['On the pane’s tabs: go to another', ['Left', 'Right', 'Home', 'End']]
   ]),
   ...group('Moving around', [

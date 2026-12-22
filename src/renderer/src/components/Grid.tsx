@@ -8,7 +8,8 @@ import type {
 import type { CellValue, ColumnInfo, NumberShape } from '../../../shared/protocol'
 import { cellText, clipboardText } from '../../../shared/results'
 import type { CellRange } from '../../../shared/results'
-import { SELECT_ALL_EVENT, asksForMenu, keyHint, letterOf } from '../keys'
+import { characterWidths, fittingWidth } from '../columnFit'
+import { GO_TO_CELL_EVENT, SELECT_ALL_EVENT, asksForMenu, keyHint, letterOf } from '../keys'
 import { activeGrid, gridViews } from '../state/rows'
 import type { GridCell, GridSelection, GridView } from '../state/rows'
 import { ContextMenu } from './ContextMenu'
@@ -23,6 +24,8 @@ const MIN_COLUMN_WIDTH = 36
 const COLUMN_WIDTH_STEP = 16
 const MAX_AUTO_CHARS = 60
 const SAMPLE_ROWS = 200
+/** Of the rows that arrive later, how many of each lot are looked at for the widths of the columns. */
+const SAMPLE_OF_LATER_ROWS = 20
 const MAX_CELL_CHARS = 1000
 /** Columns this far outside the view are still in the DOM, so a result of ordinary width is all there. */
 const COLUMN_OVERSCAN = 2000
@@ -122,6 +125,14 @@ const nestedText = new WeakMap<object, { shape: NumberShape | undefined; text: s
  * and not as the "1" it arrives as.
  */
 export function formatCell(value: CellValue, shape?: NumberShape): string {
+  const shown = shownText(value, shape)
+  // A value in a result never changes, so its text is worked out once.
+  if (typeof value === 'object' && value !== null) nestedText.set(value, { shape, text: shown })
+  return shown
+}
+
+/** The same, for whoever goes over all the rows: the text of a nested value is not kept, as that of all of them would be a lot. */
+export function shownText(value: CellValue, shape?: NumberShape): string {
   if (value === null) return 'NULL'
   // As it is copied and saved: a negative zero keeps its sign.
   if (typeof value !== 'string' && typeof value !== 'object') return cellText(value)
@@ -131,10 +142,7 @@ export function formatCell(value: CellValue, shape?: NumberShape): string {
   const text = cellText(value, shape)
   const capped = text.length > MAX_CELL_CHARS ? text.slice(0, MAX_CELL_CHARS) + '…' : text
   // A row is one line high: show line breaks as a mark rather than hiding what follows them.
-  const shown = capped.replace(/\r\n|\r|\n/g, '↵')
-  // A value in a result never changes, so its text is worked out once.
-  if (typeof value === 'object') nestedText.set(value, { shape, text: shown })
-  return shown
+  return capped.replace(/\r\n|\r|\n/g, '↵')
 }
 
 /**
@@ -250,7 +258,48 @@ export function autoColumnWidth(column: ColumnInfo, index: number, rows: CellVal
   for (let r = 0; r < sample; r++) {
     chars = Math.max(chars, Math.min(formatCell(rows[r][index], column.numbers).length, MAX_AUTO_CHARS))
   }
-  return Math.round(chars * 7.3 + 18)
+  return widthOfChars(chars)
+}
+
+const widthOfChars = (chars: number): number => Math.round(chars * 7.3 + 18)
+
+/**
+ * The widths with each column that is too narrow for its value in one of the `sample` rows made wide enough, up to
+ * the most a column starts with: the first rows of a growing key are shorter than the later ones. No column gets
+ * narrower, and when none gets wider the same `widths` are given back. Looks at the columns from `first` up to `end`.
+ */
+export function grownWidths(
+  widths: number[],
+  columns: ColumnInfo[],
+  rows: CellValue[][],
+  sample: number[],
+  first = 0,
+  end = columns.length
+): number[] {
+  let grown = widths
+  for (const r of sample) {
+    if (!rows[r]) continue
+    for (let c = first; c < end; c++) {
+      const width = widthOfChars(Math.min(formatCell(rows[r][c], columns[c].numbers).length, MAX_AUTO_CHARS))
+      if (width <= grown[c]) continue
+      if (grown === widths) grown = [...widths]
+      grown[c] = width
+    }
+  }
+  return grown
+}
+
+/**
+ * The rows to look at for the widths when there were `before` rows and there are `count` now: all of the first ones,
+ * and a few of each lot that comes after them, its last among them.
+ */
+export function rowsToMeasure(before: number, count: number): number[] {
+  const sample: number[] = []
+  for (let r = before; r < Math.min(count, SAMPLE_ROWS); r++) sample.push(r)
+  const from = Math.max(before, SAMPLE_ROWS)
+  const step = Math.max(1, Math.ceil((count - from) / SAMPLE_OF_LATER_ROWS))
+  for (let r = count - 1; r >= from; r -= step) sample.push(r)
+  return sample
 }
 
 /**
@@ -398,6 +447,16 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
   const [viewHeight, setViewHeight] = useState(0)
   const [viewWidth, setViewWidth] = useState(0)
   const [resized, setResized] = useState<Record<number, number>>(() => viewOf(viewKey).resized)
+  /** The widths of the columns, but for those the user has sized. */
+  const [autoWidths, setAutoWidths] = useState<number[]>(() => {
+    const view = viewOf(viewKey)
+    view.auto ??= { widths: columns.map((column, c) => autoColumnWidth(column, c, rows)), measured: Math.min(rows.length, SAMPLE_ROWS) }
+    return view.auto.widths
+  })
+  /** Whether the edge of a column is being dragged. */
+  const resizing = useRef(false)
+  /** Counts the drags that are over, after which the columns may have to grow for what came into view meanwhile. */
+  const [dragsDone, setDragsDone] = useState(0)
   const [selection, setSelectionState] = useState<GridSelection | null>(() => viewOf(viewKey).selection)
   const [menu, setMenu] = useState<MenuState | null>(null)
   const focusId = useId()
@@ -424,13 +483,6 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     return () => observer.disconnect()
   }, [viewKey])
 
-  // Sized once from the header and the first rows to arrive.
-  const hasRows = rowCount > 0
-  const autoWidths = useMemo(
-    () => columns.map((column, c) => autoColumnWidth(column, c, rows)),
-    // oxlint-disable-next-line react-hooks/exhaustive-deps
-    [columns, hasRows]
-  )
   // Kept the same from one render to the next, so the rows that did not change are not rendered again.
   const widths = useMemo(() => autoWidths.map((width, c) => resized[c] ?? width), [autoWidths, resized])
   /** Where each column starts, and after the last one where the columns end. */
@@ -471,8 +523,11 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     const startX = event.clientX
     const startWidth = widths[column]
     handle.setPointerCapture(event.pointerId)
+    resizing.current = true
     const move = (e: PointerEvent): void => resize(column, startWidth + e.clientX - startX)
     const stop = (): void => {
+      resizing.current = false
+      setDragsDone((count) => count + 1)
       handle.removeEventListener('pointermove', move)
       handle.removeEventListener('pointerup', stop)
       handle.removeEventListener('pointercancel', stop)
@@ -480,6 +535,19 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     handle.addEventListener('pointermove', move)
     handle.addEventListener('pointerup', stop)
     handle.addEventListener('pointercancel', stop)
+  }
+
+  /** Makes a column as wide as its name and its widest value, for a double click on its edge, Alt+Enter and Fit Column. */
+  const fit = (column: number): void => {
+    // Not its `font`, which is empty where, as here, the figures are set to be of one width.
+    const { fontSize, fontFamily } = getComputedStyle(scrollerRef.current!)
+    const widthOf = characterWidths(`${fontSize} ${fontFamily}`)
+    const { name, numbers } = columns[column]
+    const texts = function* (): Generator<string> {
+      yield name
+      for (const row of rows) yield shownText(row[column], numbers)
+    }
+    resize(column, fittingWidth(texts(), widthOf))
   }
 
   /**
@@ -517,6 +585,42 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
       scroller.scrollLeft = Math.min(left, left + widths[cell.column] - room)
     }
   }
+
+  /** What was at the left of the view before the columns grew, and whether the active cell was in it. */
+  const heldPlace = useRef<{ column: number; past: number; active: boolean } | null>(null)
+  // The columns grow, and never shrink, for the rows that have arrived and those scrolled into view. Not under the
+  // pointer while it drags, over the cells or by the edge of a column: that is made up for once the drag is over.
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current!
+    if (drag.current || resizing.current) return
+    const view = viewOf(viewKey)
+    const inView = Array.from({ length: Math.max(0, last - first) }, (_, at) => first + at)
+    let grown = grownWidths(autoWidths, columns, rows, rowsToMeasure(view.auto?.measured ?? 0, rowCount))
+    grown = grownWidths(grown, columns, rows, inView, firstColumn, endColumn)
+    view.auto = { widths: grown, measured: rowCount }
+    if (grown === autoWidths) return
+    const left = scroller.scrollLeft
+    const column = columnWindow(offsets, left, left + 1).first
+    const right = left + scroller.clientWidth - ROW_NUMBER_WIDTH
+    heldPlace.current = {
+      column,
+      past: left - offsets[column],
+      active: active !== null && offsets[active.column] >= left && offsets[active.column + 1] <= right
+    }
+    setAutoWidths(grown)
+    // The rest follows from these.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewKey, rowCount, first, last, firstColumn, endColumn, dragsDone])
+  // What was at the left of the view stays there when columns out of view before it have grown, and the active cell
+  // stays in view, where a key may just have taken it.
+  useLayoutEffect(() => {
+    const held = heldPlace.current
+    if (!held) return
+    heldPlace.current = null
+    scrollerRef.current!.scrollLeft = offsets[held.column] + held.past
+    if (held.active && active) reveal(active, false)
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [offsets])
 
   const selectAll = (): void => {
     // `rows` is added to in place, so its length is right even when this was made for a menu a while ago.
@@ -609,6 +713,7 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
       window.removeEventListener('mouseup', stop)
       window.removeEventListener('blur', stop)
       drag.current = null
+      setDragsDone((count) => count + 1)
     }
     window.addEventListener('mousemove', move)
     window.addEventListener('mouseup', stop)
@@ -649,8 +754,8 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     select(columnSelection(anchorColumn, column, lastRow))
   }
 
-  /** Opens the menu at a place on the page. `cell` is the one View Value is for, if there is one. */
-  const openMenu = (cell: GridCell | null, x: number, y: number): void => {
+  /** Opens the menu at a place on the page. `cell` is the one View Value is for, and `header` the column Fit Column is for, where there is one. */
+  const openMenu = (cell: GridCell | null, x: number, y: number, header?: number): void => {
     const items: MenuItem[] = []
     if (rowCount > 0) items.push({ label: 'Copy', shortcut: keyHint('Mod+C'), run: () => copy(false) })
     items.push({ label: 'Copy with Headers', shortcut: keyHint('Mod+Shift+C'), run: () => copy(true) })
@@ -658,6 +763,7 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
       items.push({ label: 'Select All', shortcut: keyHint('Mod+A'), run: selectAll })
       if (cell) items.push('separator', { label: 'View Value', shortcut: 'Enter', run: () => onView(viewKey, cell) })
     }
+    if (header !== undefined) items.push('separator', { label: 'Fit Column', shortcut: keyHint('Alt+Enter'), run: () => fit(header) })
     items.push('separator', { label: 'Save Results As…', run: () => onSave(viewKey) })
     setMenu({ x, y, items })
   }
@@ -667,7 +773,8 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     // View Value is for the cell under the pointer, which need not be where the selection ends.
     const target = targetOf(event)
     const cell = target && target.column !== null ? { row: target.row, column: target.column } : null
-    openMenu(cell, event.clientX, event.clientY)
+    const header = (event.target as HTMLElement).closest<HTMLElement>('.grid-hcell')?.dataset.column
+    openMenu(cell, event.clientX, event.clientY, header === undefined ? undefined : Number(header))
   }
 
   /** Opens the menu for the cell the keyboard is on, which is the one View Value is for. */
@@ -700,6 +807,9 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     else if (key === 'Enter' && !mod && !event.altKey && selection && range) {
       // A key held down opens the viewer once.
       if (!event.repeat) onView(viewKey, activeCell(selection))
+    }
+    else if (event.altKey && !mod && !event.shiftKey && key === 'Enter' && selection && range) {
+      if (!event.repeat) fit(activeCell(selection).column)
     }
     else if (event.altKey && !mod && !event.shiftKey && (key === 'ArrowLeft' || key === 'ArrowRight') && selection && range) {
       // The handle on the edge of a header is for the mouse; this is the keyboard's way to it.
@@ -755,6 +865,26 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
     return () => scroller.removeEventListener(SELECT_ALL_EVENT, onSelectAll)
   }, [])
 
+  // Find in Results goes from match to match while the keyboard stays in its box. A match in the name of a column
+  // selects the column, from its first cell, and leaves the rows where they are.
+  const goTo = ({ row, column }: GridCell): void => {
+    if (row >= 0) {
+      select({ anchor: { row, column }, focus: { row, column } })
+      reveal({ row, column })
+      return
+    }
+    if (rowCount > 0) select(columnSelection(column, column, lastRow))
+    reveal({ row: 0, column }, false)
+  }
+  const latestGoTo = useRef(goTo)
+  latestGoTo.current = goTo
+  useEffect(() => {
+    const scroller = scrollerRef.current!
+    const onGoTo = (event: Event): void => latestGoTo.current((event as CustomEvent<GridCell>).detail)
+    scroller.addEventListener(GO_TO_CELL_EVENT, onGoTo)
+    return () => scroller.removeEventListener(GO_TO_CELL_EVENT, onGoTo)
+  }, [])
+
   // Edit > Copy arrives here rather than as a key press.
   const onCopy = (event: ReactClipboardEvent<HTMLDivElement>): void => {
     event.preventDefault()
@@ -800,12 +930,13 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
         key={c}
         role="columnheader"
         aria-colindex={c + 2}
+        data-column={c}
         style={{ width: widths[c] }}
         title={`${columns[c].name} (${columns[c].type})`}
         onMouseDown={(e) => onHeaderMouseDown(e, c)}
       >
         <span className="grid-hcell-text">{columns[c].name}</span>
-        <span className="grid-resizer" aria-hidden="true" onPointerDown={(e) => startResize(e, c)} />
+        <span className="grid-resizer" aria-hidden="true" onPointerDown={(e) => startResize(e, c)} onDoubleClick={() => fit(c)} />
       </div>
     )
   }
@@ -856,6 +987,13 @@ export const Grid = memo(function Grid({ viewKey, columns, rows, rowCount, onVie
           role="rowgroup"
           style={{ width: totalWidth, height: rowCount * ROW_HEIGHT }}
           onMouseDown={onBodyMouseDown}
+          onMouseOver={(event) => {
+            // A value that is cut short has all of it as its tooltip. Only the browser knows which are, so it is asked when it matters.
+            const cell = (event.target as HTMLElement).closest<HTMLElement>('.grid-cell')
+            if (!cell) return
+            if (cell.scrollWidth > cell.clientWidth) cell.title = cell.textContent ?? ''
+            else cell.removeAttribute('title')
+          }}
           onDoubleClick={(event) => {
             const target = targetOf(event)
             if (target && target.column !== null) onView(viewKey, { row: target.row, column: target.column })

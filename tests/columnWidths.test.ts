@@ -1,0 +1,141 @@
+// @vitest-environment happy-dom
+// How wide the columns of a grid are: they grow for the rows that come, and are fitted, or sized by hand, on request.
+import { afterEach, describe, expect, it } from 'vitest'
+import { MAX_FIT_WIDTH, characterWidths, fittingWidth } from '../src/renderer/src/columnFit'
+import { autoColumnWidth, grownWidths, rowsToMeasure } from '../src/renderer/src/components/Grid'
+import type { CellValue, ColumnInfo } from '../src/shared/protocol'
+import { settle, startPage, stopPage } from './helpers/page'
+
+afterEach(stopPage)
+
+const columns: ColumnInfo[] = [
+  { name: 'id', type: 'BIGINT', align: 'right' },
+  { name: 'code', type: 'VARCHAR', align: 'left' }
+]
+
+describe('columns that grow', () => {
+  const rows: CellValue[][] = [[1, 'C1'], [120000, 'C120000'], [2, 'x'.repeat(500)]]
+  const widths = columns.map((column, c) => autoColumnWidth(column, c, rows.slice(0, 1)))
+
+  it('are as wide as if the longer value had been there from the start, up to the same most', () => {
+    expect(grownWidths(widths, columns, rows, [1])).toEqual(columns.map((column, c) => autoColumnWidth(column, c, rows.slice(1, 2))))
+    expect(grownWidths(widths, columns, rows, [2])[1]).toBe(autoColumnWidth(columns[1], 1, rows))
+  })
+
+  it('never shrink, and are left as they were when nothing is too long', () => {
+    const grown = grownWidths(widths, columns, rows, [1])
+    expect(grownWidths(grown, columns, rows, [0])).toBe(grown)
+    expect(grownWidths(widths, columns, rows, [7])).toBe(widths)
+  })
+
+  it('are only looked at where asked', () => {
+    const [id, code] = grownWidths(widths, columns, rows, [1], 1, 2)
+    expect(id).toBe(widths[0])
+    expect(code).toBeGreaterThan(widths[1])
+  })
+
+  it('go by all of the first rows and a few of those after them, always the last', () => {
+    expect(rowsToMeasure(0, 3)).toEqual([0, 1, 2])
+    expect(rowsToMeasure(3, 3)).toEqual([])
+    const all = rowsToMeasure(0, 200_000)
+    expect(all).toContain(199)
+    expect(all).toContain(199_999)
+    expect(all.length).toBeLessThanOrEqual(220)
+    expect(rowsToMeasure(2000, 2001)).toEqual([2000])
+  })
+})
+
+describe('the width a column is fitted to', () => {
+  const ten = (): number => 10
+
+  it('is that of the widest text, by its characters, up to a most', () => {
+    expect(fittingWidth(['ab', 'abcd', 'a'], ten)).toBe(40 + 15)
+    expect(fittingWidth(['iiii', 'W'], (character) => (character === 'W' ? 90 : 3))).toBe(90 + 15)
+    expect(fittingWidth([], ten)).toBe(15)
+    expect(fittingWidth(['a', 'x'.repeat(5000)], ten)).toBe(MAX_FIT_WIDTH)
+  })
+
+  it('is worked out where the font cannot be measured too', () => {
+    expect(characterWidths('12px sans-serif')('a')).toBeGreaterThan(0)
+  })
+})
+
+describe('the columns of a grid in the page', () => {
+  const start = async () => {
+    const app = await startPage()
+    await app.result([[1], [2]])
+    const header = (): HTMLElement => app.one('.grid-hcell')
+    const width = (): number => Number.parseFloat(header().style.width)
+    const say = (type: string, how: MouseEventInit = {}, on: Element = header()): Promise<void> => {
+      on.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, ...how }))
+      return settle()
+    }
+    return { app, header, width, say }
+  }
+
+  it('grow as longer values arrive', async () => {
+    const { app, width } = await start()
+    const before = width()
+    await app.command('execute')
+    const { tabId, runId } = app.runs().at(-1)!
+    await app.say({ type: 'resultStart', tabId, runId, resultId: 0, columns: [{ name: 'a', type: 'INTEGER', align: 'right' }] })
+    const send = (from: number, count: number): Promise<void> =>
+      app.say({ type: 'rows', tabId, runId, resultId: 0, rows: Array.from({ length: count }, (_, at) => [from + at]) })
+    await send(0, 1000)
+    expect(width()).toBe(before)
+    await send(123_456_000, 1000)
+    expect(width()).toBeGreaterThan(before)
+    await app.end()
+  })
+
+  it('do not grow under the pointer while it drags over the cells, but once it is let go', async () => {
+    const { app, width, say } = await start()
+    await app.command('execute')
+    const { tabId, runId } = app.runs().at(-1)!
+    await app.say({ type: 'resultStart', tabId, runId, resultId: 0, columns: [{ name: 'a', type: 'INTEGER', align: 'right' }] })
+    await app.say({ type: 'rows', tabId, runId, resultId: 0, rows: [[1]] })
+    const before = width()
+    await say('mousedown', { buttons: 1 }, app.one('.grid-cell'))
+    await app.say({ type: 'rows', tabId, runId, resultId: 0, rows: [[123_456_789]] })
+    expect(width()).toBe(before)
+    window.dispatchEvent(new MouseEvent('mouseup'))
+    await settle()
+    expect(width()).toBeGreaterThan(before)
+    await app.end()
+  })
+
+  it('are fitted by a double click on the edge, Alt+Enter and Fit Column, and keep that for the next run', async () => {
+    const { app, header, width, say } = await start()
+    const auto = width()
+    const fits: (() => Promise<unknown>)[] = [
+      () => say('dblclick', {}, app.one('.grid-resizer')),
+      async () => {
+        await say('mousedown')
+        app.one('.grid').focus()
+        await app.press('Enter', { altKey: true })
+        // Not View Value, which is Enter without Alt.
+        expect(app.host.querySelector('dialog')).toBeNull()
+      },
+      async () => {
+        await say('contextmenu')
+        await app.click([...app.host.querySelectorAll('[role="menuitem"]')].find((each) => each.textContent === 'Fit Column')!)
+      }
+    ]
+    app.one('.grid').focus()
+    await say('mousedown')
+    for (const fit of fits) {
+      await app.press('ArrowRight', { altKey: true })
+      const wider = width()
+      await fit()
+      expect(width()).toBeLessThan(wider)
+      expect(width()).toBeLessThan(auto)
+    }
+    const fitted = width()
+    await app.result([[123456], [2]])
+    expect(header().isConnected).toBe(true)
+    expect(width()).toBe(fitted)
+    // Only a header's menu has it.
+    await say('contextmenu', {}, app.one('.grid-cell'))
+    expect([...app.host.querySelectorAll('[role="menuitem"]')].map((each) => each.textContent)).not.toContain('Fit Column')
+  })
+})

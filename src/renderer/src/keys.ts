@@ -29,6 +29,15 @@ export function asksForMenu(event: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ctr
  */
 export const SELECT_ALL_EVENT = 'queryworkshop:select-all'
 
+/**
+ * The event that asks what has the keyboard to find a text in it, for Ctrl+F and Edit > Find. Sent as
+ * `SELECT_ALL_EVENT` is; where nothing takes it, the editor's own Find is opened.
+ */
+export const FIND_EVENT = 'queryworkshop:find'
+
+/** The event that has a grid put its active cell somewhere and show it; `detail` is the cell, with row -1 for the name of a column. */
+export const GO_TO_CELL_EVENT = 'queryworkshop:go-to-cell'
+
 /** What the Edit menu does to a text that Chromium's own commands, as Edit > Cut is, do not reach in the editor. */
 export type EditCommand = 'undo' | 'redo' | 'delete'
 
