@@ -6,11 +6,12 @@ import {
   movesToOpened,
   readOnlyChoice,
   reopenFailure,
+  reopensReadOnly,
   reopensReadWrite,
   runMovedWindow,
   saveChosenReadOnly
 } from './databaseOpening'
-import type { OpenMode, ReadWriteReopen } from './databaseOpening'
+import type { ModeReopen, OpenMode } from './databaseOpening'
 import type { Page } from './page'
 import { errorText, problemNotice, reasonOf } from './problems'
 import { noteDatabase } from './recent'
@@ -188,7 +189,8 @@ export function attachedDatabases(page: Page, waits: (tabId: string) => boolean)
    * Attaches a database file and puts the query window it was asked for in it. Reports
    * nothing itself: resolves to what to tell the user, and to the database the
    * query window is now in, if it moved. `launched` is for a file the app was
-   * launched with, which is opened read-write: see `reopensReadWrite`.
+   * launched with, which is opened read-write: see `reopensReadWrite`. One asked for read-only is
+   * reopened so where it is open read-write.
    *
    * The window stays where it is if the user has chosen another database for it
    * since the file was asked for: see `movesToOpened`.
@@ -216,11 +218,13 @@ export function attachedDatabases(page: Page, waits: (tabId: string) => boolean)
       }))
       request.opened = true
       let opened = result
-      let reopen: ReadWriteReopen | null = null
-      if (reopensReadWrite(launched, mode, result, chosenReadOnly)) {
-        const why = await reopenDatabase(result.name, false)
+      let reopen: ModeReopen | null = null
+      const toReadOnly = reopensReadOnly(mode, result)
+      if (toReadOnly || reopensReadWrite(launched, mode, result, chosenReadOnly)) {
+        const why = await reopenDatabase(result.name, toReadOnly)
         reopen = why === null ? { reopened: true } : { error: why }
-        if (why === null) opened = { ...result, readOnly: false }
+        if (why === null) opened = { ...result, readOnly: toReadOnly }
+        if (why === null && toReadOnly) chooseReadOnly(result.path, true)
       } else {
         const readOnly = readOnlyChoice(mode, result)
         if (readOnly !== null) chooseReadOnly(result.path, readOnly)

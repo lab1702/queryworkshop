@@ -194,6 +194,7 @@ describe("the engine's entry point while a database is being opened", () => {
       database: 'memory',
       cancelAll: () => calls.push('cancelAll'),
       catalog: async () => [],
+      homeTables: () => 0,
       vocabulary: async () => ({ keywords: [], functions: [], types: [] }),
       tabsInTransaction: async () => [],
       askedSoFar: () => 0,

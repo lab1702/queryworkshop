@@ -112,6 +112,11 @@ function body(statement: string): string {
   }
 }
 
+/** Where in a statement its first word is, after the comments and blanks in front of it. */
+export function codeStart(statement: string): number {
+  return statement.length - body(statement).length
+}
+
 /** The word a statement starts with, in lower case. */
 export function firstWord(statement: string): string {
   return /^[A-Za-z_]+/.exec(body(statement))?.[0].toLowerCase() ?? ''

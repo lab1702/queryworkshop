@@ -1,5 +1,6 @@
 /** What an ATTACH statement says of the database it attaches, read from its text. */
 import { StatementType } from '@duckdb/node-api'
+import { unquotedName } from '../shared/names'
 import { splitStatements } from '../shared/plans'
 import { CONTINUED, scanSql } from '../shared/tokens'
 
@@ -32,8 +33,6 @@ export function attachOptions(text: string): AttachOptions | null {
   const tokens = scanSql(text).tokens.filter((token) => token !== CONTINUED)
   while (tokens.at(-1) === ';') tokens.pop()
   if (tokens[0] !== 'attach') return null
-  // A name as DuckDB takes it: in double quotes as it is, else in any case.
-  const unquoted = (token: string): string => (token.startsWith('"') ? token.slice(1, -1).replaceAll('""', '"') : token)
   const found: AttachOptions = { unlisted: [], replace: tokens[1] === 'or' && tokens[2] === 'replace' }
   let at = 1
   for (const word of ['or', 'replace', 'database', 'if', 'not', 'exists']) {
@@ -46,7 +45,7 @@ export function attachOptions(text: string): AttachOptions | null {
     while (tokens[at]?.startsWith("'")) path += tokens[at++].slice(1, -1).replaceAll("''", "'")
     found.path = path
     if (tokens[at] === 'as' && tokens[at + 1] !== undefined) {
-      found.alias = unquoted(tokens[at + 1])
+      found.alias = unquotedName(tokens[at + 1])
       at += 2
     }
     list = tokens[at] === '(' ? at : -1
@@ -67,7 +66,7 @@ export function attachOptions(text: string): AttachOptions | null {
   for (let index = list + 1, depth = 1, key = true; index < tokens.length && depth > 0; index++) {
     const token = tokens[index]
     if (depth === 1 && key) {
-      const name = unquoted(token).toLowerCase()
+      const name = unquotedName(token).toLowerCase()
       if (UNLISTED_OPTIONS.has(name) && !found.unlisted.includes(name)) found.unlisted.push(name)
     }
     key = false

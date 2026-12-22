@@ -23,6 +23,7 @@ import { openLog } from './log'
 import { engineLineCleaner, errorText } from './logText'
 import { installMenu } from './menu'
 import type { MenuState } from './menu'
+import { MEMORY_QUESTION_FILE, readAsksAboutMemory, stopAskingAboutMemory } from './memoryQuestion'
 import { createPageQueue } from './pageQueue'
 import { systemName } from './problemReport'
 import { createRelaunch } from './relaunch'
@@ -109,10 +110,14 @@ const engine = createEngineHost<UtilityProcess>({
   ...(app.isPackaged ? {} : { print: (to, chunk) => void process[to].write(chunk) })
 })
 
+/** Where it is kept that closing is not to ask about tables in memory. */
+const memoryQuestionPath = (): string => join(app.getPath('userData'), MEMORY_QUESTION_FILE)
+
 const flow = createCloseFlow({
   platform: process.platform,
   window: currentWindow,
   showMessageBox: (window, options) => dialog.showMessageBox(window, options),
+  memoryQuestion: { asks: () => readAsksAboutMemory(memoryQuestionPath()), stop: () => stopAskingAboutMemory(memoryQuestionPath()) },
   answers: ipcMain,
   engine,
   exports: exportFiles,

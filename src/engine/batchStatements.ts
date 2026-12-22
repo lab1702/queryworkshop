@@ -38,6 +38,11 @@ export class BatchStatements {
     return this.sources?.[index].text
   }
 
+  /** Where a statement is in the batch; undefined when it is not certain which text is its. */
+  pieceOf(index: number): StatementPiece | undefined {
+    return this.sources?.[index]
+  }
+
   prepare(index: number): Promise<DuckDBPreparedStatement> {
     return this.alone ? this.alone[index].prepare(0) : this.together!.prepare(index)
   }

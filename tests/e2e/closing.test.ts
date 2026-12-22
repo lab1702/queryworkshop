@@ -39,12 +39,16 @@ interface Asked {
  * Starts the app. The question before closing is answered with these buttons, one
  * after the other and the last one from then on: 0 Cancel, 1 Close Anyway.
  */
-async function launch(...buttons: number[]): Promise<void> {
-  app = await launchApp({
+const launch = (...buttons: number[]): Promise<void> => start(buttons, userData, false)
+
+/** As `launch`, with a profile of its own, and asking about tables in memory if `asksAboutMemory` says so. */
+async function start(buttons: number[], profile: string, asksAboutMemory: boolean): Promise<void> {
+  const options = {
     args: [root],
     cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
+    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: profile }
+  }
+  app = await launchApp(options, asksAboutMemory)
   launched = app
   const child = app.process()
   exited = new Promise((done) => child.once('exit', () => done()))
@@ -117,6 +121,36 @@ afterEach(async () => {
 })
 
 afterAll(() => removeFolders(userData, dataDir))
+
+describe('closing the app with tables in memory', () => {
+  it('asks first, and not once they are saved to a file', async () => {
+    const profile = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
+    const databases = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-data-'))
+    try {
+      await start([0], profile, true)
+      await app.evaluate(({ dialog }, path) => {
+        dialog.showSaveDialog = async () => ({ canceled: false, filePath: path })
+      }, join(databases, 'kept.duckdb'))
+      await runScript('create table precious as select 1 as i')
+      await closeWindow()
+      await expect.poll(async () => (await asked()).length).toBe(1)
+      expect((await asked())[0].detail).toMatch(/^The memory database has 1 table, which is lost/)
+      expect(await windowCount()).toBe(1)
+
+      await page.locator('.tree-row', { hasText: 'memory' }).first().click({ button: 'right' })
+      await page.getByRole('menuitem', { name: 'Save to Database File…', exact: true }).click()
+      await page.locator('.explorer-tree .tree-label', { hasText: /^kept$/ }).waitFor()
+      await page.locator('.status-bar', { hasText: 'Query executed successfully' }).waitFor()
+      await expect.poll(() => page.locator('.tree-row', { hasText: 'main.precious' }).count()).toBe(2)
+      await closeWindow().catch(() => undefined)
+      // Cancel is still the answer, so the app ends only if it does not ask.
+      await exited
+    } finally {
+      await closeApp(app)
+      removeFolders(profile, databases)
+    }
+  })
+})
 
 describe('closing the app', () => {
   it('quits without a question when nothing is at risk, and leaves no .wal file behind', async () => {

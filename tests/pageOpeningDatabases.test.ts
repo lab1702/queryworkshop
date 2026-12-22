@@ -9,6 +9,7 @@ import {
   movesToOpened,
   readOnlyChoice,
   recentAttachMode,
+  reopensReadOnly,
   reopensReadWrite,
   runMovedWindow,
   saveChosenReadOnly
@@ -226,6 +227,19 @@ describe('a database file the app is launched with', () => {
     vi.stubGlobal('sessionStorage', undefined)
     expect(loadChosenReadOnly()).toEqual([])
     expect(() => saveChosenReadOnly([path])).not.toThrow()
+  })
+
+  it('is reopened read-only when that is asked for and it is open read-write, and says so', () => {
+    const open = result({ readOnly: false })
+    expect(reopensReadOnly('readOnly', open)).toBe(true)
+    expect(reopensReadOnly('open', open)).toBe(false)
+    expect(reopensReadOnly('readOnly', result())).toBe(false)
+    expect(reopensReadOnly('readOnly', result({ readOnly: false, alreadyAttached: false }))).toBe(false)
+    expect(attachNotice(path, result(), { name: 'sales' }, { reopened: true }).text).toBe('"sales" was open read-write, and is now open read-only.')
+    expect(attachNotice(path, open, { name: 'sales' }, { error: 'A query is running.' })).toMatchObject({
+      text: '"sales" is already open (read-write), and could not be reopened read-only: A query is running.',
+      error: true
+    })
   })
 
   it('says that it was reopened read-write', () => {

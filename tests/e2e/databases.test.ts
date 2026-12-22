@@ -493,6 +493,14 @@ describe('database files', () => {
     // Already open: asking again changes nothing.
     await page.keyboard.press('ControlOrMeta+O')
     await status('"shop" is already open.')
+    // Asked for read-only, it is made so, and what would change it fails.
+    await clickFileMenu('Open Database Read-Only…')
+    await status('"shop" was open read-write, and is now open read-only.')
+    await runScript('drop table items')
+    await status('Query completed with errors.')
+    await page.locator('.tree-row', { hasText: 'main.items' }).waitFor()
+    await chooseFromMenu('shop', 'Reopen Read-Write')
+    await status('"shop" is now open read-write.')
   })
 
   it('keeps a database whose file cannot be opened on the list, and runs nothing against it', async () => {

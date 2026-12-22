@@ -1,3 +1,4 @@
+import { statementAtLine } from '../../shared/batches'
 import type { ScriptPlace } from '../../shared/protocol'
 
 const lines = (text: string): string[] => text.split(/\r\n|\r|\n/)
@@ -38,9 +39,15 @@ export function placeNow(place: ScriptPlace, before: string, now: string): Scrip
   return { line: Math.max(1, Math.min(place.line, current.length - sameAtEnd)), column: place.column }
 }
 
-/** What a message says before, in and after the "LINE 3" that names the line of its place, which is the last one in it. */
+/**
+ * What a message says before, in and after the "LINE 3" that names the line of its place, which is the last one in
+ * it. For an error that DuckDB gives no line of, it is the "line 3" its statement starts at.
+ */
 export function aroundLine(text: string, { line }: ScriptPlace): [string, string, string] {
-  const name = `LINE ${line}`
-  const at = text.lastIndexOf(`\n${name}: `) + 1
-  return at === 0 ? [text, '', ''] : [text.slice(0, at), name, text.slice(at + name.length)]
+  const around = (at: number, length: number): [string, string, string] => [text.slice(0, at), text.slice(at, at + length), text.slice(at + length)]
+  const statement = `\n${text}`.lastIndexOf(`\n${statementAtLine(line)}\n`)
+  const name = `line ${line}`
+  if (statement !== -1) return around(statement + statementAtLine(line).indexOf(name), name.length)
+  const at = text.lastIndexOf(`\n${name.toUpperCase()}: `) + 1
+  return at === 0 ? [text, '', ''] : around(at, name.length)
 }

@@ -8,6 +8,7 @@ import { complete, enterTakes, offeredUnasked } from '../../../shared/completion
 import type { Completion, CompletionKind } from '../../../shared/completion'
 import type { AppCommand, CatalogDatabase, FormatResult, PieceLine, ScriptPlace, Vocabulary } from '../../../shared/protocol'
 import { scanSql } from '../../../shared/tokens'
+import { leftByComment, withCommentMarks } from '../commentSelections'
 import { EDIT_EVENT, SELECT_ALL_EVENT } from '../keys'
 import type { EditCommand, EditorCommand } from '../keys'
 import { placeNow } from '../places'
@@ -380,6 +381,8 @@ export function Editor(props: Props) {
   const savedVersions = useRef(new Map<string, number>())
   /** The tabs whose selection a reload let go of, until the cursor moves or F5 has said so: see `RunText.unselected`. */
   const unselected = useRef(new Set<string>())
+  /** The texts whose selection a comment command left, or Undo or Redo: see `withCommentMarks`. */
+  const commented = useRef(new WeakSet<monaco.editor.ITextModel>())
   const reportDirty = (tabId: string, model: monaco.editor.ITextModel): void =>
     dirtyRef.current.onDirty(tabId, model.getAlternativeVersionId() !== savedVersions.current.get(tabId))
   const completionRef = useRef({ catalog, database, vocabulary })
@@ -452,7 +455,11 @@ export function Editor(props: Props) {
       const editor = editorRef.current
       const model = editor?.getModel()
       if (!editor || !model) return { sql: '' }
-      const run = { ...selectedText(model, editor.getSelections() ?? []), script: model.getValue() }
+      const selections = editor.getSelections() ?? []
+      const chosen = commented.current.has(model)
+        ? selections.map((selection) => withCommentMarks(selection, (line) => model.getLineContent(line)))
+        : selections
+      const run = { ...selectedText(model, chosen), script: model.getValue() }
       const tabId = shownTab.current
       if (tabId === null || !unselected.current.delete(tabId) || run.pieces) return run
       return { sql: '', unselected: true }
@@ -624,6 +631,14 @@ export function Editor(props: Props) {
     editor.onDidChangeCursorSelection(({ source }) => {
       const tabId = shownTab.current
       if (tabId !== null && source !== 'modelChange' && source !== 'restoreState') unselected.current.delete(tabId)
+    })
+    // Kept while another window is shown: only the user's own selection, or another edit, ends it.
+    editor.onDidChangeCursorSelection(({ source, reason }) => {
+      const model = editor.getModel()
+      if (!model) return
+      const { Undo, Redo } = monaco.editor.CursorChangeReason
+      if (leftByComment(source) || reason === Undo || reason === Redo) commented.current.add(model)
+      else if (source !== 'modelChange' && source !== 'restoreState') commented.current.delete(model)
     })
     // Nothing in the editor shows that Tab now leaves it, so the window is told and can say so.
     editor.onDidChangeConfiguration((event) => {

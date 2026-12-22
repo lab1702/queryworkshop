@@ -172,3 +172,6 @@ export function scriptPlace({ line, column }: ScriptPlace, pieces: PieceLine[] |
 export function scriptLine(line: number, pieces: PieceLine[] | undefined): number {
   return scriptPlace({ line, column: 1 }, pieces).line
 }
+
+/** What is said in front of an error that names no line: which statement of the script it is of. */
+export const statementAtLine = (line: number): string => `Statement starting at line ${line}:`

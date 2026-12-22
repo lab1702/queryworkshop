@@ -18,6 +18,11 @@ export function quotedName(name: string): string {
   return `"${name.replaceAll('"', '""')}"`
 }
 
+/** The name a token of SQL is: in double quotes as it stands in them, else the token itself. */
+export function unquotedName(token: string): string {
+  return token.startsWith('"') ? token.slice(1, -1).replaceAll('""', '"') : token
+}
+
 /**
  * A name as it is where SQL reads it as that name, and in double quotes otherwise. `reserved` holds the words, in
  * lower case, that cannot stand as a name without quotes. While it is not known which those are, every name is

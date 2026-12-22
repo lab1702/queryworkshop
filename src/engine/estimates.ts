@@ -1,11 +1,10 @@
 /** Estimated plans: what DuckDB would do for each statement of a script, none of which is run. */
 import { StatementType } from '@duckdb/node-api'
 import type { DuckDBConnection } from '@duckdb/node-api'
-import { scriptLine } from '../shared/batches'
 import type { Batch } from '../shared/batches'
 import { estimateOf, planFromExplain, statementPieces } from '../shared/plans'
 import type { CellValue } from '../shared/protocol'
-import { errorInScript, lineEnds, placed } from './errorPlaces'
+import { errorInScript, lineEnds, placed, whereabouts } from './errorPlaces'
 import type { ConnectionProfiling } from './profiling'
 import type { ScriptRun } from './runs'
 import { plural } from './text'
@@ -17,7 +16,9 @@ export async function estimatePlans(script: ScriptRun, batches: Batch[], profili
   let status: 'ok' | 'error' = 'ok'
   let planned = 0
   planning: for (const batch of batches) {
-    for (const { text: statement, start } of statementPieces(batch.sql)) {
+    const pieces = statementPieces(batch.sql)
+    for (const piece of pieces) {
+      const { text: statement, start } = piece
       if (run.cancelled) {
         run.stopped = true
         break planning
@@ -57,7 +58,8 @@ export async function estimatePlans(script: ScriptRun, batches: Batch[], profili
         // statement does, and is planned with a line of its own in front of it: see `explain`.
         const from = start + statement.length - estimate.sql.length
         const problem = placed(error, `\n${estimate.sql}`, lineEnds(batch.sql.slice(0, from)) - 1, from)
-        const where = batches.length > 1 ? `Batch starting at line ${scriptLine(batch.startLine, request.pieces)}:\n` : ''
+        const only = { alone: pieces.length === 1, onlyBatch: batches.length === 1 }
+        const where = whereabouts(batch, piece, request.pieces, only)
         const { text, place } = errorInScript(problem, batch, request.pieces, where)
         emit({ ...scope, type: 'message', severity: 'error', text: `No plan for: ${shown}\n${text}`, place })
       }

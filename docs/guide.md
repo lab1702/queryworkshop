@@ -17,13 +17,14 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 ## Databases
 
 - In-memory DuckDB session on launch, no connect dialog. What you make in the `memory` database is
-  gone when Query Workshop closes, without a question, and Object Explorer says "not saved" beside
-  it. To keep it, right-click `memory` and choose Save to Database File, which copies it to a new
+  gone when Query Workshop closes, which asks first when there are tables in it, and Object Explorer
+  says "not saved" beside it. To keep it, right-click `memory` and choose Save to Database File, which copies it to a new
   database file. What an open transaction has not committed is not copied. DuckDB cannot copy some
   databases, such as one with a table whose rows refer to others of the same table: then nothing is
   saved, and Query Workshop says so
 - Open Database, Open Database Read-Only and New Database, from the File menu or by right-clicking
-  in Object Explorer; several files can be open side by side. New Database does not take the name of
+  in Object Explorer; several files can be open side by side. Open Database Read-Only on a file that
+  is open read-write already reopens it read-only, or says why it could not. New Database does not take the name of
   a file that is already there. A database you open puts the query window you opened it from in it,
   also when you have gone to another window while the file was opening, unless you chose another
   database for that window meanwhile, in its dropdown or with a USE, or it is running a query when
@@ -121,7 +122,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   accepted as a batch separator. The `LINE` of an error is the line of the script, whichever batch
   or statement it is in and also when only a selection is run. Click it, or double-click the error,
   to put the cursor at the place, which is still found when you have edited lines above it. An error
-  DuckDB gives no line for names the line its batch starts at, in a script of several batches. A
+  DuckDB gives no line for, such as a duplicate key, names the line its statement starts at, in a
+  script of several statements. A
   query that also changes data, in its `WITH`, shows its rows as any other does. A `COMMIT` of a
   transaction that has failed is reported as the rollback DuckDB makes of it, and the script stops
   there. The results, the messages and the plans come back scrolled as they were left when you have
@@ -314,9 +316,14 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 ## Closing
 
 - Closing Query Workshop asks first if a query is running, results are being saved, a database file
-  is being opened or closed, a query window has an open transaction, or there are changes too large
-  to keep for the next launch, and also when the window is too busy to say; otherwise it closes
+  is being opened or closed, a query window has an open transaction, the `memory` database has
+  tables, or there are changes too large to keep for the next launch, and also when the window is too busy to say; otherwise it closes
   without a word
+- Tables in `memory` are not asked about once all of it is saved with Save to Database File, until
+  something there may have changed again. "Don't ask again about tables in memory" has closing leave them
+  out from then on. To be asked again, delete `memory-question.json` from the folder Query Workshop
+  keeps its settings in: `%APPDATA%\Query Workshop` on Windows, `~/Library/Application Support/Query
+  Workshop` on macOS and `~/.config/Query Workshop` on Linux
 - On the way out every database is closed properly, so what you committed is in the database file
   itself and not left in a `.wal` file beside it. Writing a large database out of its `.wal` file
   can take a while; the window is hidden meanwhile, and Query Workshop waits for as long as the work

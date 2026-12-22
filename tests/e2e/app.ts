@@ -8,10 +8,12 @@
  */
 import { spawnSync } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
-import { rmSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { _electron as electron } from 'playwright-core'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { expect } from 'vitest'
+import { MEMORY_QUESTION_FILE } from '../../src/main/memoryQuestion'
 
 type LaunchOptions = NonNullable<Parameters<typeof electron.launch>[0]>
 
@@ -54,8 +56,16 @@ export async function expectMenuUnder(page: Page, target: Locator, inset: number
 // Kept from the launch on: an app that has closed can no longer be asked for its process.
 const processes = new WeakMap<ElectronApplication, ChildProcess>()
 
-/** Starts the app, and remembers its process for `closeApp`. */
-export async function launchApp(options: LaunchOptions): Promise<ElectronApplication> {
+/**
+ * Starts the app, and remembers its process for `closeApp`. It does not ask about tables in memory as it closes,
+ * which most tests leave behind, unless `asksAboutMemory` says to leave that as it is.
+ */
+export async function launchApp(options: LaunchOptions, asksAboutMemory = false): Promise<ElectronApplication> {
+  const profile = options.env?.QUERY_WORKSHOP_USER_DATA
+  if (profile && !asksAboutMemory) {
+    mkdirSync(profile, { recursive: true })
+    writeFileSync(join(profile, MEMORY_QUESTION_FILE), JSON.stringify({ ask: false }))
+  }
   // Playwright would otherwise hold prefers-color-scheme at light, where the app sets it itself for its theme.
   const app = await electron.launch({ colorScheme: null, ...options })
   processes.set(app, app.process())

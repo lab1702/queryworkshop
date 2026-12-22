@@ -9,7 +9,7 @@
  * workflow that keeps the picture up to date only commits it when the UI did
  * change.
  */
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -27,6 +27,8 @@ where o.status = 'shipped'
 and o.amount > 100;`
 
 const userData = mkdtempSync(join(tmpdir(), 'queryworkshop-screenshot-'))
+// Nobody is there to say that the tables made here can go as the app closes.
+writeFileSync(join(userData, 'memory-question.json'), JSON.stringify({ ask: false }))
 const app = await electron.launch({
   args: [root],
   cwd: root,

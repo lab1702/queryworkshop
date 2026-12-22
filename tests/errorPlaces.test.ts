@@ -194,9 +194,9 @@ describe('the line of an error, where only what was selected is run or formatted
     expect(messages(await run(sql), 'error')).toEqual([expect.stringMatching(/\nLINE 3: select from from\n/)])
   })
 
-  it('is that of its batch where the error names no line', async () => {
+  it('is that of its statement where the error names no line', async () => {
     const failing = sql.replace('select from from', "select error('no')")
-    expect(messages(await run(failing, 'tab', { pieces }), 'error')).toEqual([expect.stringMatching(/^Batch starting at line 7:\n/)])
+    expect(messages(await run(failing, 'tab', { pieces }), 'error')).toEqual([expect.stringMatching(/^Statement starting at line 7:\n/)])
   })
 
   it("is the script's line in what could not be formatted", async () => {
@@ -204,5 +204,36 @@ describe('the line of an error, where only what was selected is run or formatted
     expect(problems).toEqual([expect.stringMatching(/^Batch starting at line 7: /), expect.stringMatching(/^Batch starting at line 22: /)])
     expect(problems[1]).toContain('\nLINE 22: select from from\n')
     expect((await session.format(sql)).problems[0]).toMatch(/^Batch starting at line 3: /)
+  })
+})
+
+describe('an error that names no line', () => {
+  /** What the one error of a script says first, and where it is. */
+  async function whereOf(sql: string, more: Partial<RunRequest> = {}): Promise<{ first: string; place: unknown }> {
+    const found = (await run(sql, 'tab', more)).flatMap((event) => (event.type === 'message' && event.severity === 'error' ? [event] : []))
+    expect(found).toHaveLength(1)
+    return { first: found[0].text.split('\n')[0], place: found[0].place }
+  }
+
+  it('is said to be of the statement it is of, and can be gone to', async () => {
+    await run('create table a(i int primary key)')
+    const script = 'insert into a values (1);\ninsert into a values (2);\n\n-- twice\n  insert into a\n  values (1);\nselect 1'
+    expect(await whereOf(script)).toEqual({ first: 'Statement starting at line 5:', place: { line: 5, column: 3 } })
+    expect(await whereOf('select 1; create table a(i int)')).toEqual({ first: 'Statement starting at line 1:', place: { line: 1, column: 11 } })
+  })
+
+  it('is of its statement in a later batch, and in what was selected', async () => {
+    await run('create table a(i int)')
+    expect(await whereOf('select 1\nGO\nselect 2;\ncreate table a(i int)')).toMatchObject({ place: { line: 4, column: 1 } })
+    const pieces = [{ line: 1, script: 10, column: 5 }]
+    expect(await whereOf('select 1;\ncreate table a(i int)', { pieces })).toEqual({ first: 'Statement starting at line 11:', place: { line: 11, column: 1 } })
+    expect(await whereOf('select 1; create table a(i int)', { pieces })).toMatchObject({ place: { line: 10, column: 15 } })
+  })
+
+  it('needs no more said of it when it is of the only statement', async () => {
+    await run('create table a(i int)')
+    const { first, place } = await whereOf('create table a(i int)')
+    expect(first).toMatch(/^Catalog Error/)
+    expect(place).toBeUndefined()
   })
 })

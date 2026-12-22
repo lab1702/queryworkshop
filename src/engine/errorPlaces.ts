@@ -1,5 +1,8 @@
 /** Where in the user's script an error is, worked out from where DuckDB says it is in the text it was given. */
-import { scriptPlace } from '../shared/batches'
+import { scriptLine, scriptPlace, statementAtLine } from '../shared/batches'
+import type { Batch } from '../shared/batches'
+import { codeStart } from '../shared/plans'
+import type { StatementPiece } from '../shared/plans'
 import type { PieceLine, ScriptPlace } from '../shared/protocol'
 import { errorText } from './errors'
 
@@ -68,17 +71,41 @@ function indexAtWidth(text: string, width: number): number {
   return index
 }
 
+/** What is put in front of an error that names no line, and the place in the script it then has. */
+export interface Whereabouts {
+  text: string
+  place?: ScriptPlace
+}
+
+/**
+ * Where in a script an error is that names no line of it, as that of a key that is there already: at the statement
+ * it is of or, where that is not known, in its batch. Nothing for the only statement of a script. `statement` is
+ * where the statement is in its batch, and `alone` and `onlyBatch` say that there is no other.
+ */
+export function whereabouts(
+  { sql, startLine }: Batch,
+  statement: StatementPiece | undefined,
+  pieces: PieceLine[] | undefined,
+  { alone, onlyBatch }: { alone: boolean; onlyBatch: boolean }
+): Whereabouts {
+  if (alone && onlyBatch) return { text: '' }
+  if (statement === undefined) return { text: onlyBatch ? '' : `Batch starting at line ${scriptLine(startLine, pieces)}:\n` }
+  const before = sql.slice(0, statement.start + codeStart(statement.text)).split(/\r\n|\r|\n/)
+  const place = scriptPlace({ line: startLine + before.length - 1, column: before.at(-1)!.length + 1 }, pieces)
+  return { text: `${statementAtLine(place.line)}\n`, place }
+}
+
 /**
  * The text of an error of a batch that starts at line `startLine` of what was run, as the user is shown it, and
  * where in the script the error is. DuckDB counts the lines from the start of the batch: they are given as the
- * script's own, also when only a selection was run. `where` says which batch it is, and is only
- * put in front of an error that names no line of it.
+ * script's own, also when only a selection was run. `where` says where an error is that names no
+ * line of it.
  */
 export function errorInScript(
   error: unknown,
   { sql, startLine }: { sql: string; startLine: number },
   pieces: PieceLine[] | undefined,
-  where: string
+  where: Whereabouts
 ): { text: string; place?: ScriptPlace } {
   const text = errorText(error)
   const found = ERROR_PLACE.exec(text)
@@ -87,7 +114,7 @@ export function errorInScript(
   const missing = Number(found?.[1]) === before.length ? before.at(-1)!.length : 0
   const line = found && sql.split(/\r\n|\r|\n/)[Number(found[1]) - 1]?.slice(missing)
   // A line the batch does not have is one of a text of DuckDB's own: see `placed`.
-  if (!found || !line || !lineShown(line).includes(lineShown(found[2]))) return { text: where + text }
+  if (!found || !line || !lineShown(line).includes(lineShown(found[2]))) return { ...where, text: where.text + text }
   const [, number, shown, mark] = found
   // Of a long line DuckDB shows only the part around the error.
   const cut = shown.startsWith('...') && !line.startsWith('...') ? line.indexOf(shown.replace(/^\.\.\.|\.\.\.$/g, '')) - 3 : 0

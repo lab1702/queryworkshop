@@ -150,6 +150,8 @@ describe('the line in the text of an error', () => {
     const text = 'Error: see\nLINE 3: no\n\nLINE 3: from nosuch\n             ^'
     expect(aroundLine(text, { line: 3, column: 6 })).toEqual(['Error: see\nLINE 3: no\n\n', 'LINE 3', ': from nosuch\n             ^'])
     expect(aroundLine('Error', { line: 3, column: 6 })).toEqual(['Error', '', ''])
+    const statement = 'No plan for: x\nStatement starting at line 3:\nError'
+    expect(aroundLine(statement, { line: 3, column: 1 })).toEqual(['No plan for: x\nStatement starting at ', 'line 3', ':\nError'])
   })
 })
 

@@ -10,10 +10,13 @@ let toEngine: Listener
 let answers: { type: string; id: number; [key: string]: unknown }[]
 let ask: (request: EngineRequest) => void
 /** Ends the work of each kind that is under way. */
+/** What the engine finds in the databases, once it has. */
+let catalog: Promise<unknown[]>
 let end: { run: () => void; exportParquet: () => void; attach: () => void }
 
 beforeEach(async () => {
   answers = []
+  catalog = Promise.resolve([])
   const work = (what: keyof typeof end) => (): Promise<null> => new Promise((resolve) => (end[what] = () => resolve(null)))
   end = { run: () => undefined, exportParquet: () => undefined, attach: () => undefined }
   parent.parentPort = {
@@ -27,7 +30,8 @@ beforeEach(async () => {
         duckdbVersion: 'v1',
         database: 'memory',
         cancelAll: () => undefined,
-        catalog: async () => [],
+        catalog: () => catalog,
+        homeTables: () => 2,
         vocabulary: async () => ({ keywords: [], functions: [], types: [] }),
         tabsInTransaction: async () => [],
         askedSoFar: () => 0,
@@ -95,11 +99,33 @@ describe('the engine, asked what closing would lose', () => {
   it('answers a quick question without asking any window, with the database files being opened', async () => {
     ask({ type: 'attach', requestId: 'a', path: 'shop.duckdb', readOnly: false, create: false })
     await vi.waitFor(async () =>
-      expect(await closing(true)).toEqual({ running: 0, exporting: 0, transactions: 0, databases: 1 })
+      expect(await closing(true)).toEqual({ running: 0, exporting: 0, transactions: 0, databases: 1, memoryTables: 2 })
     )
     end.attach()
     await vi.waitFor(async () =>
-      expect(await closing(true)).toEqual({ running: 0, exporting: 0, transactions: 0, databases: 0 })
+      expect(await closing(true)).toEqual({ running: 0, exporting: 0, transactions: 0, databases: 0, memoryTables: 2 })
     )
+  })
+
+  it('waits for the catalog being read before it says how many tables are in memory, but not for long', async () => {
+    const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20))
+    let read = (): void => undefined
+    catalog = new Promise((resolve) => (read = () => resolve([])))
+    ask({ type: 'run', tabId: 'running', runId: 'r', sql: 'create table t(a int)' })
+    await pause()
+    end.run()
+    await pause()
+    toEngine({ data: { type: ENGINE_CLOSE_RISKS, id: 1, quick: true }, ports: [] })
+    await pause()
+    expect(answers).toEqual([])
+    read()
+    await vi.waitFor(() => expect(answers).toHaveLength(1))
+    catalog = new Promise(() => undefined)
+    ask({ type: 'run', tabId: 'running', runId: 'r', sql: 'create table u(a int)' })
+    await pause()
+    end.run()
+    await pause()
+    toEngine({ data: { type: ENGINE_CLOSE_RISKS, id: 2, quick: true }, ports: [] })
+    await vi.waitFor(() => expect(answers.at(-1)).toMatchObject({ id: 2, memoryTables: 2 }), 1500)
   })
 })

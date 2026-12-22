@@ -5,7 +5,7 @@ import { DuckDBInstance, ResultReturnType, StatementType, version } from '@duckd
 import type { DuckDBConnection, DuckDBPreparedStatement, DuckDBResult, DuckDBType, Json } from '@duckdb/node-api'
 import { checkReplaceable, finishFile } from '../main/finishFile'
 import type { Batch } from '../shared/batches'
-import { scriptLine, splitBatches } from '../shared/batches'
+import { splitBatches } from '../shared/batches'
 import { foldName, quotedName as ident, sameName } from '../shared/names'
 import { firstWord } from '../shared/plans'
 import type {
@@ -31,10 +31,11 @@ import type { Asking } from './catalog'
 import { columnTypes, typeHas } from './columnTypes'
 import { attachedDatabases, byName, identityOf, realPath, sameDatabase, samePath, searchPathEntries, unrepeatable } from './databases'
 import type { AttachedDatabase, DatabaseIdentity } from './databases'
-import { errorInScript } from './errorPlaces'
+import { errorInScript, whereabouts } from './errorPlaces'
 import { errorText, logFailure, movedMeanwhile, notAttached, replacedMeanwhile, untouched } from './errors'
 import { estimatePlans } from './estimates'
 import { formatScript } from './formatting'
+import { copyOfHome, HomeSaved } from './homeSaved'
 import { scriptMacro } from './macros'
 import { RECAST_TYPES, WIDE_INTEGER_TYPES, parquetType, retypedColumns } from './parquetTypes'
 import type { RetypedColumn } from './parquetTypes'
@@ -155,6 +156,9 @@ export class EngineSession {
   private readonly temporaryMacros = new WeakMap<DuckDBConnection, string[]>()
   private readonly profiling = new ConnectionProfiling()
   private readonly catalogReader = new CatalogReader()
+  /** What of the session's own database is in no file: see `homeTables`. */
+  private readonly homeSaved: HomeSaved
+  private tablesAtHome = 0
   private readonly zonedCells = new ZonedCells(() => this.instance.connect())
   /**
    * The options a script attached a database with that DuckDB does not list for it, by the database's
@@ -168,7 +172,9 @@ export class EngineSession {
     /** Name of the database the instance was opened on: `memory` for an in-memory one. */
     readonly database: string,
     private readonly rowLimit: number
-  ) {}
+  ) {
+    this.homeSaved = new HomeSaved(database)
+  }
 
   static async open(database = ':memory:', options: SessionOptions = {}): Promise<EngineSession> {
     const instance = await DuckDBInstance.create(database)
@@ -233,7 +239,8 @@ export class EngineSession {
         failure = errorText(error)
         locked = heldByLock(failure)
         const current: Batch = script?.batch ?? { sql: '', startLine: 1 }
-        const where = batches.length > 1 ? `Batch starting at line ${scriptLine(current.startLine, request.pieces)}:\n` : ''
+        const { piece, alone = true } = script?.at ?? {}
+        const where = whereabouts(current, piece, request.pieces, { alone, onlyBatch: batches.length === 1 })
         emit({ ...scope, type: 'message', severity: 'error', ...errorInScript(error, current, request.pieces, where) })
       }
     } finally {
@@ -329,6 +336,7 @@ export class EngineSession {
     await plans.begin()
     for (const batch of batches) {
       script.batch = batch
+      script.at = undefined
       if (run.cancelled) {
         run.stopped = true
         return
@@ -336,6 +344,7 @@ export class EngineSession {
       const statements = await BatchStatements.read(connection, batch, run)
       for (let index = 0; index < statements.count; index++) {
         script.under = statements.textOf(index) ?? batch.sql
+        script.at = { piece: statements.pieceOf(index), alone: statements.count === 1 }
         // A cancel counts only while a statement is still to be run: after the last one it stopped nothing.
         if (run.cancelled || (await this.runStatement(script, statements, index, plans)) === 'stop') {
           run.stopped = true
@@ -400,7 +409,18 @@ export class EngineSession {
       if (mayChangeTemporaryMacros(type, text)) this.temporaryMacros.delete(connection)
       if (mayChangeProfiling(type, text)) this.profiling.forgetMode(connection)
 
-      const { outcome, unwritten, reading } = await this.send(script, prepared, { source, zone }, drop, plans)
+      const mark = this.homeSaved.mark()
+      const database = this.databaseOf(tabId)
+      let copiedTo: string | undefined
+      let sent: Awaited<ReturnType<EngineSession['send']>> | undefined
+      try {
+        sent = await this.send(script, prepared, { source, zone }, drop, plans)
+        copiedTo = copyOfHome(text, this.database)
+      } finally {
+        if (copiedTo === undefined) this.homeSaved.ran(connection, { type, text, database }, sent !== undefined)
+      }
+      if (copiedTo !== undefined && (await this.keptInFile(connection, copiedTo))) this.homeSaved.copied(mark)
+      const { outcome, unwritten, reading } = sent
       if (unwritten !== null) {
         // Said of what is so now, as for a change a cancel could not stop below.
         const kept = type === StatementType.SELECT ? null : await this.keptWhere(connection)
@@ -442,6 +462,16 @@ export class EngineSession {
       throw asStatementError(statements.placed(index, error), type)
     } finally {
       prepared.destroySync()
+    }
+  }
+
+  /** Whether what was just copied to the database `name` is in a file: not in memory, nor in a transaction yet to be committed. */
+  private async keptInFile(connection: DuckDBConnection, name: string): Promise<boolean> {
+    try {
+      const database = byName(await this.attachedDatabases(connection), (entry) => entry.name, name)
+      return database !== undefined && database.path !== null && !(await this.inTransaction(connection))
+    } catch {
+      return false
     }
   }
 
@@ -1076,7 +1106,20 @@ export class EngineSession {
    * can be read.
    */
   catalog(asking: Asking = false): Promise<CatalogDatabase[]> {
-    return this.utility(async (connection) => this.catalogReader.read(connection, await this.attachedDatabases(connection), asking))
+    return this.utility(async (connection) => {
+      const catalog = await this.catalogReader.read(connection, await this.attachedDatabases(connection), asking)
+      const home = catalog.find((entry) => entry.name === this.database)
+      if (home?.problem === undefined) this.tablesAtHome = home?.objects.filter(({ kind }) => kind === 'table').length ?? 0
+      return catalog
+    })
+  }
+
+  /**
+   * How many tables the session's own database has, as the catalog was last read, that go with the app: none
+   * where all of it has been copied to a database file since it last changed.
+   */
+  homeTables(): number {
+    return this.homeSaved.saved ? 0 : this.tablesAtHome
   }
 
   /** DuckDB's keywords and function names, for the editor to suggest. */

@@ -26,8 +26,13 @@ let port: MessagePortMain | null = null
 let lastCatalog = ''
 
 const sessionReady = EngineSession.open(':memory:')
-// Reported to the renderer when it connects; this only keeps the rejection handled.
-sessionReady.catch(() => undefined)
+/** The session once it is open, for what is answered without waiting for that. */
+let openSession: EngineSession | null = null
+// A failure is reported to the renderer when it connects; here it is only kept handled.
+sessionReady.then(
+  (session) => (openSession = session),
+  () => undefined
+)
 
 function openFailure(error: unknown): string {
   return `Could not open the database: ${errorText(error)}`
@@ -57,9 +62,15 @@ async function sendCatalog(session: EngineSession, force: boolean, asking: Askin
   }
 }
 
+/** The readings of the catalog under way that nobody waits for, which closing waits for a moment: see `answerQuickly`. */
+const reading = new Set<Promise<void>>()
+
 /** As `sendCatalog`, for when nobody waits for an answer. */
 async function pushCatalog(session: EngineSession, force: boolean, asking: Asking = false): Promise<void> {
-  await sendCatalog(session, force, asking).catch(() => undefined)
+  const read = sendCatalog(session, force, asking).catch(() => undefined)
+  reading.add(read)
+  await read
+  reading.delete(read)
 }
 
 let lastVocabulary = ''
@@ -273,19 +284,26 @@ async function answerCloseRisks(id: unknown): Promise<void> {
   process.parentPort.postMessage({ type: ENGINE_CLOSE_RISKS_ANSWER, id, running, exporting, transactions })
 }
 
+/** How long the quick question waits for the catalog. Less than it is waited for itself: see CLOSE_ANSWER_MS. */
+const CATALOG_WAIT_MS = 1000
+
 /**
  * Answers the main process's quick question, which it asks every time the app is to close:
- * at once, with what is known without asking any query window anything. The database files
- * being opened or closed are told only here.
+ * with what is known without asking any query window anything. The database files being opened
+ * or closed are told only here, and so are the tables of the memory database. A table made just
+ * now is in the catalog only once that has been read, which is waited for, but not for long: a
+ * locked database can hold it up.
  */
-function answerQuickly(id: unknown): void {
+async function answerQuickly(id: unknown): Promise<void> {
+  if (reading.size > 0) await Promise.race([Promise.all(reading), new Promise((done) => setTimeout(done, CATALOG_WAIT_MS))])
   process.parentPort.postMessage({
     type: ENGINE_CLOSE_RISKS_ANSWER,
     id,
     running: runningTabs.size,
     exporting: exportingTabs.size,
     transactions: 0,
-    databases: databaseWork
+    databases: databaseWork,
+    memoryTables: openSession?.homeTables() ?? 0
   })
 }
 
@@ -331,7 +349,7 @@ process.parentPort.on('message', (message) => {
   if (data?.type === ENGINE_CLOSE_RISKS) {
     // Not once shutting down: the main process has decided to close by then, and no longer asks.
     if (shuttingDown) return
-    if (data.quick === true) answerQuickly(data.id)
+    if (data.quick === true) void answerQuickly(data.id)
     else void answerCloseRisks(data.id)
     return
   }

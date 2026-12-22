@@ -43,7 +43,7 @@ export async function formatScript(connection: DuckDBConnection, script: string,
       part.sql = formatted
     } catch (error) {
       // The batch is said also with a line: the status bar has room for the first line of this only.
-      problems.push(where + errorInScript(error, part, pieces, '').text)
+      problems.push(where + errorInScript(error, part, pieces, { text: '' }).text)
     }
   }
   return { sql: joinScript(parts), problems }

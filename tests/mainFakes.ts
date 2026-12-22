@@ -78,14 +78,16 @@ export class FakeDialogs {
   readonly opened: { filters?: { name: string; extensions: string[] }[]; properties?: string[]; title?: string }[] = []
   readonly saved: { defaultPath?: string; filters?: { name: string; extensions: string[] }[]; title?: string }[] = []
   response = 0
+  /** Whether the box of a question is ticked. */
+  checked = false
   /** The files picked; none is Cancel. */
   picked: string[] = []
   /** Something that happens while the dialog is up. */
   meanwhile: () => void = () => undefined
-  showMessageBox = async (_window: unknown, options: MessageBoxOptions): Promise<{ response: number }> => {
+  showMessageBox = async (_window: unknown, options: MessageBoxOptions): Promise<{ response: number; checkboxChecked: boolean }> => {
     this.boxes.push(options)
     this.meanwhile()
-    return { response: this.response }
+    return { response: this.response, checkboxChecked: this.checked }
   }
   showOpenDialog = async (_window: unknown, options: (typeof this.opened)[number]): Promise<{ canceled: boolean; filePaths: string[] }> => {
     this.opened.push(options)

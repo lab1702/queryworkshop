@@ -1,6 +1,6 @@
 // Closing the window and quitting: what is asked, what is waited for, and in which order.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { CLOSE_ANSWER_MS, createCloseFlow, drivesHoldTheEnd, NO_ANSWER_WARNING, NO_ENGINE_ANSWER_WARNING } from '../src/main/closeFlow'
+import { CLOSE_ANSWER_MS, createCloseFlow, drivesHoldTheEnd, MEMORY_CHECKBOX, NO_ANSWER_WARNING, NO_ENGINE_ANSWER_WARNING } from '../src/main/closeFlow'
 import type { CloseFlow, CloseFlowParts } from '../src/main/closeFlow'
 import { NO_RISKS } from '../src/shared/closing'
 import type { CloseRisks } from '../src/shared/closing'
@@ -12,18 +12,21 @@ import { FakeDialogs, fakeEvent, FakeIpc, FakeWindow } from './mainFakes'
 class FakeEngine extends EventEmitter {
   risks: Partial<CloseRisks> | null = {}
   databases = 0
+  memoryTables = 0
   asked = 0
   postMessage(message: unknown): void {
     const { type, id, quick } = message as { type: string; id: number; quick?: boolean }
     if (type !== ENGINE_CLOSE_RISKS) return
     if (!quick) this.asked++
-    const { risks, databases } = this
+    const { risks, databases, memoryTables } = this
     if (risks === null) return
-    queueMicrotask(() => this.emit('message', { type: ENGINE_CLOSE_RISKS_ANSWER, id, ...(quick ? { databases } : risks) }))
+    queueMicrotask(() => this.emit('message', { type: ENGINE_CLOSE_RISKS_ANSWER, id, ...(quick ? { databases, memoryTables } : risks) }))
   }
 }
 
 let done: string[]
+/** Whether the user still wants to be asked about tables in memory. */
+let asksAboutMemory: boolean
 let window: FakeWindow | null
 let engine: FakeEngine | null
 let stopping: boolean
@@ -45,6 +48,7 @@ function make(platform: NodeJS.Platform = 'win32', changes: Partial<CloseFlowPar
     platform,
     window: () => window?.asWindow ?? null,
     showMessageBox: (_window, options) => dialogs.showMessageBox(_window, options),
+    memoryQuestion: { asks: () => asksAboutMemory, stop: () => void (asksAboutMemory = false) },
     answers: ipc.asIpc,
     engine: { current: () => engine, stopping: () => stopping, stop: wait('engine'), hurry: () => void done.push('engine: hurried') },
     exports: {
@@ -68,6 +72,7 @@ const settle = (ms = 0): Promise<unknown> => vi.advanceTimersByTimeAsync(ms)
 beforeEach(() => {
   vi.useFakeTimers()
   done = []
+  asksAboutMemory = true
   window = new FakeWindow((what) => void done.push(what))
   engine = new FakeEngine()
   stopping = false
@@ -117,6 +122,37 @@ describe('what is asked before the app closes', () => {
     await settle()
     expect(asked()).toHaveLength(2)
     expect(done.at(-1)).toBe('quit')
+  })
+
+  it('is whether the tables in memory can go, until the user says not to ask about them again', async () => {
+    engine!.memoryTables = 2
+    flow.beforeQuit(fakeEvent())
+    await settle()
+    expect(asked()[0][0]).toMatch(/^The memory database has 2 tables, which are lost/)
+    expect(dialogs.boxes[0].checkboxLabel).toBe(MEMORY_CHECKBOX)
+    expect(done).toEqual([])
+    // Ticked, but the app stays open: the user may be going to save them.
+    dialogs.checked = true
+    flow.beforeQuit(fakeEvent())
+    await settle()
+    expect(asksAboutMemory).toBe(true)
+    dialogs.response = 1
+    flow.beforeQuit(fakeEvent())
+    await settle()
+    expect(asksAboutMemory).toBe(false)
+    expect(done.at(-1)).toBe('quit')
+
+    flow = make()
+    flow.beforeQuit(fakeEvent())
+    await settle()
+    expect(dialogs.boxes).toHaveLength(3)
+    // What else would be lost is still asked about, with no box to tick.
+    pageAnswer = { ...NO_RISKS, running: 1 }
+    flow = make()
+    flow.beforeQuit(fakeEvent())
+    await settle()
+    expect(asked()[3]).toEqual([RUNNING])
+    expect(dialogs.boxes[3].checkboxLabel).toBeUndefined()
   })
 
   it('is asked once however often closing is tried while the question is up', async () => {

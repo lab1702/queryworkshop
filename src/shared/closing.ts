@@ -20,6 +20,11 @@ export interface CloseRisks {
    */
   databases?: number
   /**
+   * Tables of the database in memory, which goes with the app. None where all of it has been
+   * copied to a database file since it last changed. Only the engine knows; absent when none.
+   */
+  memoryTables?: number
+  /**
    * Set by a page that has not yet heard from the engine which of its query windows are inside
    * a transaction, as just after a reload: its count of them leaves out those the engine kept
    * from the page before it. The rest it can say, and the engine is asked for the transactions.
@@ -44,6 +49,7 @@ export function readCloseRisks(value: unknown): CloseRisks {
   const count = (field: unknown): number =>
     typeof field === 'number' && Number.isFinite(field) && field > 0 ? Math.floor(field) : 0
   const databases = count(answer.databases)
+  const memoryTables = count(answer.memoryTables)
   return {
     running: count(answer.running),
     exporting: count(answer.exporting),
@@ -52,6 +58,7 @@ export function readCloseRisks(value: unknown): CloseRisks {
       ? answer.unsaved.filter((title): title is string => typeof title === 'string')
       : [],
     ...(databases > 0 ? { databases } : {}),
+    ...(memoryTables > 0 ? { memoryTables } : {}),
     ...(answer.transactionsUnknown === true ? { transactionsUnknown: true } : {})
   }
 }
@@ -139,6 +146,13 @@ export function closeWarnings(risks: CloseRisks): string[] {
   if (risks.transactions > 0) {
     lines.push(
       `${windows(risks.transactions)} ${risks.transactions === 1 ? 'has' : 'have'} an open transaction. It will be rolled back.`
+    )
+  }
+  const tables = risks.memoryTables ?? 0
+  if (tables > 0) {
+    lines.push(
+      `The memory database has ${tables === 1 ? '1 table, which is' : `${tables.toLocaleString('en-US')} tables, which are`} lost when Query Workshop closes. ` +
+        `To keep ${tables === 1 ? 'it' : 'them'}, right-click memory in Object Explorer and choose Save to Database File.`
     )
   }
   if (risks.unsaved.length > 0) {

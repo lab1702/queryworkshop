@@ -1,6 +1,7 @@
 /** What is known of a run while it is under way: for a cancel to stop it by, and for its script to go through. */
 import type { DuckDBConnection } from '@duckdb/node-api'
 import type { Batch } from '../shared/batches'
+import type { StatementPiece } from '../shared/plans'
 import type { RunEvent, RunRequest } from '../shared/protocol'
 
 export interface ActiveRun {
@@ -44,6 +45,8 @@ export interface ScriptRun {
   readonly info: (text: string) => void
   /** Which batch is being run, for the place of an error in it. */
   batch: Batch
+  /** The statement of it under way, where it is known which it is, and whether the batch has no other: for the same. */
+  at?: { piece?: StatementPiece; alone: boolean }
   nextResultId: number
   nextPlanId: number
   /**

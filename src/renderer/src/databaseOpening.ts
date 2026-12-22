@@ -11,34 +11,36 @@ import type { SwitchResult } from './switches'
 export type OpenMode = 'open' | 'readOnly' | 'create'
 
 /**
- * How reopening read-write a database file that was asked to be opened read-write, and was found
- * open read-only, went: see `reopensReadWrite`.
+ * How reopening a database file that was found open in another mode than it was asked for in went:
+ * see `reopensReadWrite` and `reopensReadOnly`.
  */
-export type ReadWriteReopen = { reopened: true } | { error: string }
+export type ModeReopen = { reopened: true } | { error: string }
 
 /**
  * What to say once a database file is open: that it was opened, or was open already, and if the
  * query window could not be put in it, why. `moved` is null when the window was not to be moved,
  * and says it was closed when it was closed before it could be. `reopen` says how reopening it
- * read-write went, when it was found open read-only and was to be open read-write; `result` is
- * then how it is open now.
+ * in the mode it was asked for in went, when it was found open in the other; `result` is then how
+ * it is open now.
  */
 export function attachNotice(
   path: string,
   result: AttachResult,
   moved: SwitchResult | null,
-  reopen: ReadWriteReopen | null = null
+  reopen: ModeReopen | null = null
 ): Notice {
+  const [now, other] = result.readOnly ? ['read-only', 'read-write'] : ['read-write', 'read-only']
   const opened =
     reopen && 'reopened' in reopen
-      ? `"${result.name}" was open read-only, and is now open read-write`
+      ? `"${result.name}" was open ${other}, and is now open ${now}`
       : result.alreadyAttached
-        ? `"${result.name}" is already open${result.readOnly ? ' (read-only)' : ''}`
+        ? `"${result.name}" is already open${result.readOnly || reopen ? ` (${now})` : ''}`
         : `Opened "${result.name}"${result.readOnly ? ' read-only' : ''}`
   const notMoved = moved && 'error' in moved ? moved.error : null
   if (reopen && 'error' in reopen) {
-    // Said first: whatever is written in it now fails, which matters more than where the window is.
-    const text = `${opened}, and could not be reopened read-write: ${reasonOf(reopen.error, path, result.path)}`
+    // Said first: whatever is written in it now fails, or is not kept from being written, which
+    // matters more than where the window is.
+    const text = `${opened}, and could not be reopened ${other}: ${reasonOf(reopen.error, path, result.path)}`
     return { text, detail: [path, reopen.error, ...(notMoved === null ? [] : [notMoved])].join('\n'), error: true }
   }
   if (notMoved === null) return { text: `${opened}.`, error: false }
@@ -64,6 +66,14 @@ export function reopensReadWrite(
 ): boolean {
   if (!launched || mode !== 'open' || !result.alreadyAttached || !result.readOnly) return false
   return !chosenReadOnly.some((path) => samePath(path, result.path))
+}
+
+/**
+ * Whether a database file asked to be opened read-only is to be reopened so, having been found open
+ * read-write. It is asked for to keep the file from being changed, also from File > Open Recent.
+ */
+export function reopensReadOnly(mode: OpenMode, result: AttachResult): boolean {
+  return mode === 'readOnly' && result.alreadyAttached && !result.readOnly
 }
 
 /**

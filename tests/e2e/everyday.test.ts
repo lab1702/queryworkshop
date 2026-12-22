@@ -71,6 +71,68 @@ beforeAll(async () => {
 
 afterAll(() => closeAndRemove(app, userData, dir))
 
+describe('lines just made a comment', () => {
+  it.each([
+    ['with the whole script selected', 'ControlOrMeta+A', 'ControlOrMeta+/'],
+    ['with the first line selected', 'Shift+End', 'ControlOrMeta+/'],
+    ['as a block', 'Shift+End', process.platform === 'linux' ? 'Control+Shift+A' : 'Shift+Alt+A']
+  ])('are not run by F5, %s', async (_how, select, comment) => {
+    await run('create or replace table kept as select 1 as i')
+    await type('delete from kept;')
+    await page.keyboard.press(START_OF_SCRIPT)
+    await page.keyboard.press(select)
+    await page.keyboard.press(comment)
+    await expect.poll(editorText).toMatch(/^(-- delete from kept;|\/\* delete from kept; \*\/)$/)
+    await page.keyboard.press('F5')
+    await page.waitForTimeout(500)
+    await run('select count(*) as n from kept')
+    await expect.poll(() => page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['1'])
+  })
+})
+
+describe('a comment taken away or made again', () => {
+  const kept = async (): Promise<void> => {
+    await run('select count(*) as n from kept')
+    await expect.poll(() => page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['1'])
+  }
+
+  it('leaves selected what was, so that F5 runs no more than that', async () => {
+    await run('create or replace table kept as select 1 as i')
+    await type('delete from kept; select 5')
+    for (let i = 0; i < 'select 5'.length; i++) await page.keyboard.press('Shift+ArrowLeft')
+    await page.keyboard.press('ControlOrMeta+/')
+    await page.keyboard.press('ControlOrMeta+/')
+    await expect.poll(editorText).toBe('delete from kept; select 5')
+    await page.keyboard.press('F5')
+    await expect.poll(() => page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['5'])
+    await kept()
+  })
+
+  it('is not run after Redo, nor after another query window was looked at', async () => {
+    await run('create or replace table kept as select 1 as i')
+    await type('delete from kept;')
+    await page.keyboard.press('Shift+Home')
+    await page.keyboard.press('ControlOrMeta+/')
+    await page.keyboard.press('ControlOrMeta+Z')
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+Z' : 'Control+Y')
+    await expect.poll(editorText).toBe('-- delete from kept;')
+    await page.keyboard.press('F5')
+    await page.waitForTimeout(500)
+    await page.keyboard.press('ControlOrMeta+N')
+    await expect.poll(editorText).toBe('')
+    await page.keyboard.press('Control+Shift+Tab')
+    await expect.poll(editorText).toBe('-- delete from kept;')
+    await page.keyboard.press('F5')
+    await page.waitForTimeout(500)
+    await kept()
+    // The tests after this one count the query windows.
+    await page.keyboard.press('Control+Tab')
+    await expect.poll(editorText).toBe('')
+    await page.keyboard.press('ControlOrMeta+F4')
+    await expect.poll(() => page.locator('.doc-tabs [role="tab"]').count()).toBe(1)
+  })
+})
+
 describe('an error', () => {
   const failed = 'Query completed with errors.'
 
@@ -100,6 +162,14 @@ describe('an error', () => {
     await messages().getByText('Binder Error').dblclick({ position: { x: 20, y: 5 } })
     await page.keyboard.insertText('b.')
     await expect.poll(editorText).toBe('select 1;\nselect b.nope')
+  })
+
+  it('that names no line is gone to from the line of its statement', async () => {
+    await run('create or replace table once(i integer primary key);\ninsert into once values (1);\ninsert into once values (1);\nselect 1', failed)
+    expect(await messages().innerText()).toContain('Statement starting at line 3:\nConstraint Error')
+    await messages().getByRole('link', { name: 'line 3' }).click()
+    await page.keyboard.insertText('-- ')
+    await expect.poll(editorText).toContain('\n-- insert into once values (1);\nselect 1')
   })
 
   it('is brought into view after a long script, and left alone once the user has scrolled', async () => {
