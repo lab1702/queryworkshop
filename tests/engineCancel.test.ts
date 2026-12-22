@@ -182,7 +182,8 @@ describe('cancelling a script with more statements to come', () => {
     await running.done
     expect(end(running.events).status).toBe('cancelled')
     // What ran before the cancel is kept, as after an error.
-    expect(texts(running.events)).toEqual(['(1 row affected)', 'Query was cancelled by user, in the statement at line 1.'])
+    // The cancel meets the slow statement as it runs or, on a slow machine, before DuckDB has begun it.
+    expect(texts(running.events)).toEqual(['(1 row affected)', expect.stringMatching(/^Query was cancelled by user, (?:in|before) the statement at line 1\.$/)])
     expect(await tables()).toEqual(['staging'])
     expect(rows(await run('select count(*) from staging'))).toEqual([['0']])
   })

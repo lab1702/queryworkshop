@@ -1,7 +1,7 @@
 // What the status bar says when several files are opened one after the other.
 /// <reference path="../src/renderer/src/env.d.ts" />
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { combinedNotice, noticesInTurns, oneColumnNotice } from '../src/renderer/src/state/notices'
+import { combinedNotice, misreadNotice, noticesInTurns } from '../src/renderer/src/state/notices'
 import { reducer } from '../src/renderer/src/state/reducer'
 import { initialState } from '../src/renderer/src/state/storage'
 import type { AppState, Notice } from '../src/renderer/src/state/model'
@@ -107,7 +107,7 @@ describe('news found as the user comes back', () => {
     [shown, gone].reduce((state, notice) => reducer(state, { type: 'notice', notice }), initialState()).notice
 
   it('is said beside news that stays, which goes on offering its query', () => {
-    const offered = oneColumnNotice(['C:\\ragged.csv'])
+    const offered = misreadNotice([{ path: 'C:\\ragged.csv', skipped: 0 }])
     const both = found(offered)
     expect(both).toMatchObject({ text: `${offered.text} ${gone.text}`, query: offered.query, error: false, stays: true })
     expect(both?.detail).toBe(`${offered.detail}\n\n${gone.detail}`)
