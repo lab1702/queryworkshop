@@ -231,6 +231,45 @@ describe('a status bar with little room', () => {
     await transaction().waitFor({ state: 'detached' })
   })
 
+  it('says the count of the grid used last only where that cuts off nothing else, and an open transaction is never cut off', async () => {
+    const own = page.locator('.status-bar .status-own').first()
+    // Two counts of six figures with the most to say of them, and as the last statement one that fails.
+    await run('use memory;')
+    const script = 'begin; select * from range(200001); select * from range(300000);'
+    for (const [state, sql] of [
+      ['Open transaction', script],
+      ['Failed transaction', `${script} select no_such_column;`]
+    ]) {
+      await page.locator('.monaco-editor').first().click()
+      await page.keyboard.press('ControlOrMeta+A')
+      await page.keyboard.insertText(sql)
+      await runToEnd(page)
+      await page.locator('.status-bar .status-item', { hasText: state }).waitFor()
+      await page.getByRole('tab', { name: 'Results' }).click()
+      await page.locator('.grid').nth(1).locator('.grid-cell').first().click()
+      // Its words are there wherever the bar has no room for them, and are then not shown.
+      await expect.poll(() => own.textContent()).toBe('Result 2: 200,000+ rows, ')
+      const shown: boolean[] = []
+      // The widest is of a smaller text, so that the bar has room for everything with whatever font.
+      for (const [width, zoom] of [[1280, 0.8], [1280, 1], [1200, 1], [1120, 1], [1040, 1], [960, 1], [880, 1], [800, 1], [720, 1]]) {
+        await view(width, 800, zoom)
+        const isShown = await own.isVisible()
+        const { items } = await measured()
+        expect(items.find((item) => item.title.startsWith(state))!.cut, `${state}, ${width} at ${zoom * 100}%`).toBe(false)
+        shown.push(isShown)
+        if (!isShown) continue
+        const cut = await page
+          .locator('.status-bar')
+          .evaluate((bar) => [...bar.querySelectorAll('.status-text, .status-item')].filter((item) => item.scrollWidth > item.clientWidth).map((item) => item.textContent))
+        expect(cut, `${state}, ${width} at ${zoom * 100}%`).toEqual([])
+      }
+      expect([shown[0], shown.at(-1)]).toEqual([true, false])
+      await view(1280, 800, 1)
+      await run('rollback;')
+      await page.locator('.status-bar .status-item.is-transaction').waitFor({ state: 'detached' })
+    }
+  })
+
   it('leaves it its room when Object Explorer is made as wide as it goes, and says how wide that is', async () => {
     const splitter = page.getByRole('separator', { name: 'Object Explorer width' })
     const before = Number(await splitter.getAttribute('aria-valuenow'))

@@ -2072,8 +2072,9 @@ button {
 
 /*
  * Each item says all of itself in its tooltip, so the long or less needed ones are cut off first where there is
- * no room: the name of the database and the version most, the time only where nothing else is left, and the row
- * count not at all, as it would be read as a smaller number. Where the bar is narrowest it says less instead.
+ * no room: the name of the database and the version most, the time only where nothing else is left, and an open
+ * transaction and the row count not at all, as a count cut short would be read as a smaller number. Where the bar is
+ * narrowest it says less instead.
  */
 .status-item {
   position: relative;
@@ -2094,6 +2095,7 @@ button {
   flex-shrink: 8;
 }
 
+.status-item.is-transaction,
 .status-item.is-clock,
 .status-item.is-rows {
   flex-shrink: 0;
@@ -2105,11 +2107,10 @@ button {
 }
 
 /*
- * Where the bar is narrow, as in the smallest window or at a large zoom, the items say less. How narrow is in ch, the
- * width of a figure: what the items say is mostly figures, and a wide font, as Linux and macOS have, needs more room
- * for them.
+ * The count of one result is said only where there is room for all the items with it, an open transaction too, and for
+ * what is said of the run: no other item is to be cut off for it. The tooltip has it anyway.
  */
-@container status-bar (width < 81ch) {
+@container status-bar (width < 130ch) {
   .status-own {
     display: none;
   }
@@ -2117,7 +2118,14 @@ button {
   .status-alone {
     display: inline;
   }
+}
 
+/*
+ * Where the bar is narrow, as in the smallest window or at a large zoom, the items say less. How narrow is in ch, the
+ * width of a figure: what the items say is mostly figures, and a wide font, as Linux and macOS have, needs more room
+ * for them.
+ */
+@container status-bar (width < 81ch) {
   .status-item {
     padding: 0 6px;
   }
@@ -2136,10 +2144,6 @@ button {
   }
 
   /* An open transaction is then the ring its tab has. */
-  .status-item.is-transaction {
-    flex-shrink: 0;
-  }
-
   .status-item.is-transaction::before {
     content: '';
     display: inline-block;

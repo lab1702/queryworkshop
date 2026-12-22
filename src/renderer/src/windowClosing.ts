@@ -175,14 +175,18 @@ export function windowClosing(
     // Its Messages have all of it. It may not be the window in front, as when it is closed with the button on its tab.
     dispatch({ type: 'activate', id: tab.id })
     if (status === 'cancelled') {
-      const now = `Its transaction ${open ? 'is still open' : 'was rolled back'}.`
+      // The engine does not interrupt a COMMIT that has begun, so the transaction is there still. Where it is not said to be, nothing says how it ended.
+      const now = open ? 'Its transaction is still open.' : 'Check whether its changes were kept.'
       const text = `${name} was not closed: the commit was cancelled. ${now}`
       dispatch({ type: 'notice', notice: { text, error: true } })
     } else if (status === 'stopped') page.failed(`${name} was not closed, as its transaction may not have been committed`, why ?? '')
     else {
       // Without what is said before it already: the status bar has one line.
-      const reason = (why ?? '').replace(/^TransactionContext Error: Failed to commit:\s*/, '')
-      page.failed(`${name} was not closed: the commit failed${open ? '' : ' and the changes were rolled back'}`, reason)
+      const failed = /^TransactionContext Error: Failed to commit:\s*/
+      const reason = (why ?? '').replace(failed, '')
+      // Only of that error is it known what became of the changes: DuckDB then rolls them back.
+      const undone = !open && failed.test(why ?? '')
+      page.failed(`${name} was not closed: the commit failed${undone ? ' and the changes were rolled back' : ''}`, reason)
     }
     return false
   }

@@ -10,6 +10,12 @@ export interface ActiveRun {
   cancelled: boolean
   /** Set where a cancel made a script leave something undone. One that came too late for that is not reported. */
   stopped: boolean
+  /**
+   * Set while a BEGIN, COMMIT or ROLLBACK is under way, which a cancel leaves alone. DuckDB makes all of a COMMIT also
+   * when it is interrupted, and may then give the interrupt as its error all the same: whether the changes were kept
+   * could not be told. Left set where it fails, as its error is then the statement's own, whether or not a cancel came.
+   */
+  uninterrupted?: boolean
   /** Set when the tab was closed mid-run; the connection is dropped once the run ends. */
   closeWhenDone: boolean
   connection?: DuckDBConnection

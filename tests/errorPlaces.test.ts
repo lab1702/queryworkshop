@@ -3,6 +3,7 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
+import { errorMark } from '../src/renderer/src/errorMarks'
 import type { RunEvent, RunRequest } from '../src/shared/protocol'
 import { statementPieces } from '../src/shared/plans'
 import { messages } from './helpers/engineSession'
@@ -133,6 +134,39 @@ describe('an error in a later statement of a script', () => {
     expect(await session.openTransaction('tab')).toBe(true)
     expect(errorsOf(await run('rollback'))).toEqual([])
     expect(errorsOf(await run('create table t(i int)'))).toEqual([])
+  })
+})
+
+describe('an error on a line with blanks other than plain ones, as text from a web page has', () => {
+  /** What is underlined in the editor for the one error of a script, and whether the link of its line goes there. */
+  async function underlined(sql: string): Promise<{ text: string; atName: boolean }> {
+    const found = (await run(sql)).flatMap((event) => (event.type === 'message' && event.severity === 'error' ? [event] : []))
+    expect(found).toHaveLength(1)
+    const mark = errorMark(found[0], sql, sql)!
+    const line = sql.split('\n')[mark.line - 1]
+    return { text: line.slice(mark.column - 1, mark.end - 1), atName: found[0].place!.column - 1 === line.indexOf('citi') }
+  }
+  const right = { text: 'citi', atName: true }
+
+  it.each([
+    ['no-break', '\u00a0'],
+    ['em', '\u2003'],
+    ['zero-width', '\u200b'],
+    ['ideographic', '\u3000'],
+    ['word joiner', '\u2060']
+  ])('is at the name, with %s spaces for blanks', async (_name, blank) => {
+    const from = '(select 1 a, 2 b)'
+    expect(await underlined(`select a, b, citi from ${from}`.replaceAll(' ', blank))).toEqual(right)
+    expect(await underlined(`select 1;\nselect${blank}a,\n${blank}${blank}b, citi from ${from}`)).toEqual(right)
+    // In quotes DuckDB leaves them as they are, and a wide character or an emoji is counted as two.
+    expect(await underlined(`select${blank}'${blank}漢👨‍👩‍👧${blank}',${blank}\tciti from ${from}`)).toEqual(right)
+  })
+
+  it('is at the name also on a long line, of which DuckDB shows a part', async () => {
+    for (const count of [40, 41, 42, 43]) {
+      const many = Array.from({ length: count }, (_, i) => `${i}`).join(',\u2003')
+      expect(await underlined(`select\u00a0${many},\u00a0citi,\u00a0${many} from (select 1 a)`)).toEqual(right)
+    }
   })
 })
 

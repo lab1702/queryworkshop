@@ -1,4 +1,5 @@
 /** What Script as CREATE OR REPLACE adds to Script as CREATE, for a view or a macro. */
+import { sameName } from '../shared/names'
 import { literal } from './text'
 
 /** A CREATE statement of a view or a macro, made to put it in the place of the one that is there. */
@@ -7,6 +8,24 @@ export function orReplace(create: string): string {
   // Never written as a plain CREATE under this name: that would only fail when it is run.
   if (replacing === create) throw new Error(`This cannot be written with OR REPLACE: ${create.trim().split('\n')[0]}`)
   return replacing
+}
+
+/**
+ * The columns of a view that can be given a comment, with the one each has. Where a view has a name more than once, as
+ * of SELECT * over a join, DuckDB lists the later ones under names it makes up, such as id_1, with the comment of the
+ * first, but COMMENT ON COLUMN knows only the first. `names` has what the view itself calls them, in the same order.
+ * Where that cannot be told it is null, and a column is left out that looks as if DuckDB had named it.
+ */
+export function ownColumns<T extends { name: string; comment: unknown }>(listed: T[], names: string[] | null): T[] {
+  const known = names?.length === listed.length ? names : null
+  const own: T[] = []
+  for (const [index, column] of listed.entries()) {
+    const name = known ? known[index] : column.name
+    const before = known ? name : /^(.*)_\d+$/s.exec(name)?.[1]
+    const repeated = before !== undefined && own.some((other) => sameName(other.name, before) && (known !== null || other.comment === column.comment))
+    if (!repeated) own.push({ ...column, name })
+  }
+  return own
 }
 
 /**

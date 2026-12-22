@@ -6,7 +6,7 @@ import { quotedName as ident } from '../shared/names'
 import type { CellValue, ScriptAction } from '../shared/protocol'
 import { sameTokens, trimBlanks, withoutBlanks } from '../shared/tokens'
 import { errorText } from './errors'
-import { commentsAgain, orReplace } from './replacing'
+import { commentsAgain, orReplace, ownColumns } from './replacing'
 import { literal } from './text'
 
 /**
@@ -117,13 +117,21 @@ export async function scriptObject(
       for (const statement of statements) laidOut.push(await format(statement))
       if (replacing) {
         laidOut[0] = orReplace(laidOut[0])
-        const commented = await rows(
+        const listed = await rows(
           `SELECT column_name, comment FROM system.main.duckdb_columns()
-           WHERE database_name = $1 AND schema_name = $2 AND table_name = $3 AND comment IS NOT NULL ORDER BY column_index ASC`
+           WHERE database_name = $1 AND schema_name = $2 AND table_name = $3 ORDER BY column_index ASC`
+        )
+        const commented = ownColumns(
+          listed.map(([column, said]) => ({ name: String(column), comment: said })),
+          // Fails for a view that no longer works, as when its table has gone.
+          await rows('SELECT name FROM system.main.pragma_table_info($1) ORDER BY cid ASC', [[database, schema, name].map(ident).join('.')]).then(
+            (names) => names.map(([column]) => String(column)),
+            () => null
+          )
         )
         const comments = commentsAgain([
           { on: `VIEW ${target}`, comment },
-          ...commented.map(([column, said]) => ({ on: `COLUMN ${target}.${quote(String(column))}`, comment: said }))
+          ...commented.map((column) => ({ on: `COLUMN ${target}.${quote(column.name)}`, comment: column.comment }))
         ])
         if (comments.length > 0) laidOut.push(comments.join('\n'))
       }

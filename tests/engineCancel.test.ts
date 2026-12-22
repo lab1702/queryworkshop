@@ -1,6 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DuckDBConnection, DuckDBPreparedStatement, StatementType } from '@duckdb/node-api'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { shutDown } from '../src/engine/closing'
 import { EngineSession } from '../src/engine/session'
 import type { CellValue, RunEvent } from '../src/shared/protocol'
+import { quoted } from './helpers/engineSession'
 
 let session: EngineSession
 let runCounter = 0
@@ -219,4 +225,114 @@ describe('cancelling a query inside a transaction', () => {
     expect(rows(await run('rollback; select count(*) from t'))).toEqual([['1']])
     expect(await session.openTransaction('tab')).toBe(false)
   })
+})
+
+describe('cancelling a COMMIT', () => {
+  const ROWS = 200_000
+  const CAME_LATE = 'The cancel came while the COMMIT was under way and did not stop it: the transaction is committed.'
+  let dir: string
+
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'queryworkshop-commit-'))
+    // A file, and a key: its COMMIT then has much to write and to check.
+    await run(`attach ${quoted(join(dir, 'f.duckdb'))} as f; create table f.t(i bigint primary key)`, 'setup')
+    await run(`begin; insert into f.t select range from range(${ROWS})`)
+  })
+
+  afterEach(async () => {
+    vi.restoreAllMocks()
+    await run('rollback')
+    await run('detach f', 'setup')
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  /** Has `act` called as soon as DuckDB has been given the COMMIT. What it returns counts the interrupts since. */
+  function onceCommitting(act: () => void): () => number {
+    const { stream } = DuckDBPreparedStatement.prototype
+    const interrupt = vi.spyOn(DuckDBConnection.prototype, 'interrupt')
+    vi.spyOn(DuckDBPreparedStatement.prototype, 'stream').mockImplementation(function (this: DuckDBPreparedStatement, ...args) {
+      const committing = this.statementType === StatementType.TRANSACTION
+      const running = stream.apply(this, args)
+      // Not at once: the engine is still asking for it, as it would never be when the page's cancel arrives.
+      if (committing) queueMicrotask(() => (interrupt.mockClear(), act()))
+      return running
+    })
+    return () => interrupt.mock.calls.length
+  }
+  const kept = async (): Promise<unknown> => rows(await run('select count(*) from f.t', 'other'))[0][0]
+
+  it('that is under way lets it go through, and says so: DuckDB would keep the changes, and might say it was interrupted', async () => {
+    const interrupts = onceCommitting(() => session.cancel('tab', 'commit'))
+    const { events, done } = start('tab', 'commit', 'COMMIT;')
+    await done
+    expect(interrupts()).toBe(0)
+    expect([end(events).status, texts(events)]).toEqual(['ok', [CAME_LATE]])
+    expect(await session.openTransaction('tab')).toBe(false)
+    expect(await kept()).toBe(String(ROWS))
+  })
+
+  it('stops the script after it, whose end says that it was committed', async () => {
+    onceCommitting(() => session.cancel('tab', 'script'))
+    const { events, done } = start('tab', 'script', 'commit; drop table f.t')
+    await done
+    expect([end(events).status, texts(events)]).toEqual(['cancelled', [CAME_LATE, 'Query was cancelled by user.']])
+    expect(await kept()).toBe(String(ROWS))
+  })
+
+  it('that fails says why, and not that it was cancelled', async () => {
+    // Another window adds one of its keys first.
+    await run('begin; insert into f.t values (7)', 'other')
+    expect(end(await run('commit', 'other')).status).toBe('ok')
+    onceCommitting(() => session.cancel('tab', 'fails'))
+    const { events, done } = start('tab', 'fails', 'commit')
+    await done
+    expect([end(events).status, texts(events)]).toEqual(['error', [expect.stringMatching(/Failed to commit: .*duplicate key/)]])
+    expect(await kept()).toBe('1')
+  })
+
+  it('that has not begun leaves the transaction open, with its changes', async () => {
+    const { events, done } = start('tab', 'early', 'commit')
+    session.cancel('tab', 'early')
+    await done
+    expect([end(events).status, texts(events)]).toEqual(['cancelled', ['Query was cancelled by user.']])
+    expect(await session.openTransaction('tab')).toBe(true)
+    expect(await kept()).toBe('0')
+    expect(end(await run('commit')).status).toBe('ok')
+    expect(await kept()).toBe(String(ROWS))
+  })
+
+  it('by closing its window lets it go through too', async () => {
+    const interrupts = onceCommitting(() => session.closeTab('tab'))
+    await start('tab', 'closed', 'commit').done
+    expect(interrupts()).toBe(0)
+    expect(await kept()).toBe(String(ROWS))
+  })
+
+  it('by closing the app has it waited for, as long as it is under way', async () => {
+    let committed = (): void => undefined
+    const slow = new Promise<void>((resolve) => (committed = resolve))
+    const { stream } = DuckDBPreparedStatement.prototype
+    let begun = (): void => undefined
+    const committing = new Promise<void>((resolve) => (begun = resolve))
+    vi.spyOn(DuckDBPreparedStatement.prototype, 'stream').mockImplementation(async function (this: DuckDBPreparedStatement, ...args) {
+      if (this.statementType === StatementType.TRANSACTION) {
+        begun()
+        await slow
+      }
+      return stream.apply(this, args)
+    })
+    const { done } = start('tab', 'quitting', 'commit')
+    await committing
+    const pending = new Set<Promise<unknown>>([done])
+    void done.then(() => pending.delete(done))
+    const progress = vi.fn()
+    const shutting = shutDown(session, pending, progress)
+    // Writing the databases out calls it a few times. Then only what is under way does, each second.
+    await vi.waitFor(() => expect(progress.mock.calls.length).toBeGreaterThan(5), { timeout: 20_000 })
+    committed()
+    await shutting
+    session = await EngineSession.open(':memory:')
+    await run(`attach ${quoted(join(dir, 'f.duckdb'))} as f`, 'setup')
+    expect(await kept()).toBe(String(ROWS))
+  }, 40_000)
 })

@@ -26,7 +26,7 @@ export const SHUTDOWN_BEAT_MS = 1000
  * connection and the database itself, which releases the files. `progress` is
  * called before and after each step, and every SHUTDOWN_BEAT_MS while a database
  * is being written out, while `opening` says one is being opened or closed, or while
- * a saved Parquet file is being put in place, so
+ * a saved Parquet file is being put in place, or a transaction is being committed, so
  * that the main process waits for an engine whose files are still being worked on.
  * It is not called while only a cancelled query is let go of: that is quick, and
  * one that does not unwind is no reason to keep the app from quitting for minutes.
@@ -40,7 +40,7 @@ export async function shutDown(
   progress()
   let writing = false
   const beat = setInterval(() => {
-    if (writing || opening() || session.isPlacing()) progress()
+    if (writing || opening() || session.isPlacing() || session.isCommitting()) progress()
   }, SHUTDOWN_BEAT_MS)
   const writeOut = async (): Promise<void> => {
     writing = true

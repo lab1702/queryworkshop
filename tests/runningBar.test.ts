@@ -241,6 +241,24 @@ describe('the counts in Messages', () => {
     expect(document.activeElement).toBe(lines(app)[1])
   })
 
+  it('are text to select by a double click, which goes to the place of an error only', async () => {
+    const app = await startPage()
+    await results(app, [3, 1], false)
+    const { tabId, runId } = app.runs().at(-1)!
+    await app.say({ type: 'message', tabId, runId, severity: 'error', text: 'No.\n\nLINE 5: x\n        ^', place: { line: 5, column: 1 } })
+    await app.end({ status: 'error' })
+    await app.messages()
+    const [count, , error] = app.host.querySelectorAll('.message')
+    const twice = async (message: Element): Promise<void> => {
+      message.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
+      await settle()
+    }
+    await twice(count)
+    expect(app.editor.handle.goTo).not.toHaveBeenCalled()
+    await twice(error)
+    expect(app.editor.handle.goTo).toHaveBeenLastCalledWith({ line: 5, column: 1 }, undefined)
+  })
+
   it('are only counts where there is one', async () => {
     const app = await startPage()
     await results(app, [3])

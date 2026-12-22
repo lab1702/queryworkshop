@@ -4,6 +4,7 @@ import type { Batch } from '../shared/batches'
 import { codeStart } from '../shared/plans'
 import type { StatementPiece } from '../shared/plans'
 import type { PieceLine, ScriptPlace } from '../shared/protocol'
+import { UNICODE_SPACES } from '../shared/tokens'
 import { errorText } from './errors'
 import { sqlServerHint, withHint } from './sqlServerHints'
 
@@ -13,8 +14,10 @@ const ERROR_PLACE = /\n\nLINE (\d+): ?([^\n]*)\n([ \t]*\^+)\s*$/
 /** How many lines end in a text, by the line ends DuckDB counts. */
 export const lineEnds = (text: string): number => text.match(/\r\n|\r|\n/g)?.length ?? 0
 
+/** All that is shown as blanks, or not at all. */
+const SHOWN_BLANK = new RegExp(`[\\s\\uFFFD${UNICODE_SPACES}]+`, 'g')
 /** A line as an error shows it, and as the script has it, made alike: DuckDB shortens a long one at either end. */
-const lineShown = (line: string): string => line.replace(/^\.\.\.|\.\.\.$/g, '').replace(/[\s\uFFFD]+/g, ' ').trim()
+const lineShown = (line: string): string => line.replace(/^\.\.\.|\.\.\.$/g, '').replace(SHOWN_BLANK, ' ').trim()
 
 /** The place of an error, on line `now` where DuckDB said `line`. The mark stays under what it is under when that takes another digit. */
 function placeText(now: number, line: string, shown: string, mark: string): string {
@@ -70,6 +73,43 @@ function indexAtWidth(text: string, width: number): number {
     index += segment.length
   }
   return index
+}
+
+const UNICODE_SPACE = new RegExp(`[${UNICODE_SPACES}]`)
+
+/**
+ * How much of a line, from its character `from` on, the text `shown` is, or null where it is not the text there. Before
+ * it reads a statement DuckDB puts plain spaces in the place of each Unicode blank outside quotes, as many as it has
+ * bytes, and it is that text which its errors show: one no-break space of the script is two spaces there.
+ */
+function lengthInLine(line: string, from: number, shown: string): number | null {
+  let at = from
+  for (let index = 0; index < shown.length; at++) {
+    if (line[at] === shown[index]) index++
+    else if (shown[index] === ' ' && UNICODE_SPACE.test(line[at] ?? '')) {
+      // Fewer where the text ends among them, or was cut there.
+      for (let bytes = Buffer.byteLength(line[at]); bytes > 0 && shown[index] === ' '; bytes--) index++
+    } else return null
+  }
+  return at - from
+}
+
+/** The character of `line` that is under character `index` of `shown`, which is what an error shows of the line, or null. */
+function indexInLine(line: string, shown: string, index: number): number | null {
+  // Of a long line DuckDB shows only the part around the error.
+  const start = shown.startsWith('...') && !line.startsWith('...') ? 3 : 0
+  if (start === 0) return lengthInLine(line, 0, shown.slice(0, index)) ?? index
+  // It may begin among the spaces of one blank, so it is looked for by its first character that is none.
+  const part = shown.slice(start).replace(/(?:\.\.\.)?$/, '')
+  const blanks = part.length - part.trimStart().length
+  const text = part.trim()
+  if (text === '') return null
+  for (let from = line.indexOf(text[0]); from !== -1; from = line.indexOf(text[0], from + 1)) {
+    if (lengthInLine(line, from, text) === null) continue
+    const wanted = index - start - blanks
+    return wanted < 0 ? Math.max(0, from + wanted) : from + (lengthInLine(line, from, part.trimStart().slice(0, wanted)) ?? 0)
+  }
+  return null
 }
 
 /** Where line `line` of `text` begins, counted from 1, as an index into it. */
@@ -130,10 +170,7 @@ export function errorInScript(
   // A line the batch does not have is one of a text of DuckDB's own: see `placed`.
   if (!found || !line || !lineShown(line).includes(lineShown(found[2]))) return { ...where, text: where.text + text }
   const [, number, shown, mark] = found
-  // Of a long line DuckDB shows only the part around the error.
-  const cut = shown.startsWith('...') && !line.startsWith('...') ? line.indexOf(shown.replace(/^\.\.\.|\.\.\.$/g, '')) - 3 : 0
-  const index = cut < -3 ? 0 : cut + indexAtWidth(shown, mark.indexOf('^') - `LINE ${number}: `.length)
-  const column = missing + Math.max(index, 0)
+  const column = missing + (indexInLine(line, shown, indexAtWidth(shown, mark.indexOf('^') - `LINE ${number}: `.length)) ?? 0)
   const place = scriptPlace({ line: startLine + Number(number) - 1, column: column + 1 }, pieces)
   const at = lineStart(sql, Number(number)) + column
   const { text: read, start } = statement && at >= statement.start && at <= statement.stop ? statement : { text: sql, start: 0 }

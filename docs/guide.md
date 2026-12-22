@@ -201,14 +201,16 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   scrolled as they were left when you have looked at another tab of the pane or at another query
   window
 - Cancel a running query (toolbar, Query menu, or Alt+Break). The status bar says "Cancelling query…"
-  from then until it has stopped, which takes DuckDB some seconds in a few operations
+  from then until it has stopped, which takes DuckDB some seconds in a few operations. A `COMMIT`
+  that has begun is not stopped: it goes through or fails as it would have, Messages says so, and
+  only what comes after it in the script is not run
 - The status bar says how far a query is once it has run for a second, as `42%`, where DuckDB can
   tell; in a script of several statements it is of the one under way, which is named by its line.
   DuckDB goes by how much of the data it has read, so what comes after that, such as a sort, can
   take longer than the number suggests. It shows none for queries it cannot judge
-- In a script of several statements each row count in Messages is followed by the line its statement
-  starts at. Click that to go there, as from an error; with the keyboard, Tab goes to the first of
-  them, the up and down arrows between them, and Enter to the statement
+- Where a script gives more than one row count, each in Messages is followed by the line its
+  statement starts at. Click that to go there, as from an error; with the keyboard, Tab goes to the
+  first of them, the up and down arrows between them, and Enter to the statement
 - Messages tab with row counts and DuckDB's error text. It follows a running script, and shows the
   first error when it fails, from its first line where it is longer than the pane, unless you have
   scrolled it yourself. The last line is the time the run took. The status bar has that time too: it

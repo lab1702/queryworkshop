@@ -70,6 +70,20 @@ describe('Commit and Close', () => {
     expect(app.notice()?.text).toMatch(/^SQLQuery1\.sql was not closed, as its transaction may not have been committed: The database engine stopped/)
   })
 
+  it('says that the changes were rolled back only where that is known', async () => {
+    const { app, id } = await withTransaction('commit')
+    await app.command('closeQuery')
+    await app.end({ status: 'cancelled', transaction: false })
+    expect(app.notice()?.text).toBe('SQLQuery1.sql was not closed: the commit was cancelled. Check whether its changes were kept.')
+    await app.command('execute')
+    await app.end({ transaction: true })
+    await app.command('closeQuery')
+    const { runId } = app.runs().at(-1)!
+    await app.say({ type: 'message', tabId: id, runId, severity: 'error', text: 'IO Error: The drive is gone.' })
+    await app.end({ status: 'error', transaction: false })
+    expect(app.notice()?.text).toBe('SQLQuery1.sql was not closed: the commit failed: The drive is gone.')
+  })
+
   it('is not offered for a transaction that has failed, nor while a query runs', async () => {
     const { app, id, confirmClose } = await withTransaction('cancel')
     await app.command('execute')

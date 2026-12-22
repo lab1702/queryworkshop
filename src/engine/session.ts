@@ -275,7 +275,8 @@ export class EngineSession {
       if (request.plan === 'estimated') status = await this.estimate(script, batches)
       else await this.runBatches(script, batches)
     } catch (error) {
-      if (run.cancelled) {
+      // Why a COMMIT failed is told also after a cancel, which had no part in it.
+      if (run.cancelled && !run.uninterrupted) {
         run.stopped = true
       } else {
         status = 'error'
@@ -454,11 +455,8 @@ export class EngineSession {
       const before = attaching.some((found) => found.unlisted.length > 0) ? await this.databaseOids(connection) : null
       // DuckDB answers the COMMIT of a failed transaction as if it had committed, and rolls it back.
       // Asked before, so that the script stops there and says so, as for a statement that failed.
-      const discarding =
-        type === StatementType.TRANSACTION &&
-        text !== undefined &&
-        TRANSACTION_COMMITS.has(firstWord(text)) &&
-        (await this.failedTransaction(connection))
+      const commits = type === StatementType.TRANSACTION && text !== undefined && TRANSACTION_COMMITS.has(firstWord(text))
+      const discarding = commits && (await this.failedTransaction(connection))
       // What an ATTACH OR REPLACE of the window's own puts under the window's name is its choice, and is
       // recorded as soon as it has run. Only where the window was still in the database it went into as the
       // statement started: one that another window attached under the name since then, while this script
@@ -481,6 +479,8 @@ export class EngineSession {
       const over = watchProgress(connection, (percent) =>
         emit({ tabId, runId: request.runId, type: 'progress', percent, ...(place ? { line: place.line } : {}) })
       )
+      // From here a cancel stops the script after this statement, and not the statement.
+      if (type === StatementType.TRANSACTION) run.uninterrupted = true
       try {
         sent = await this.send(script, prepared, { source, zone }, drop, plans)
         copiedTo = copyOfHome(text, this.database)
@@ -506,6 +506,11 @@ export class EngineSession {
           'The transaction had failed, so DuckDB rolled it back instead of committing it: none of its changes were kept.'
         )
       }
+      // Said also where the script goes on: all that is said of the cancel is otherwise that it was one.
+      if (run.uninterrupted && run.cancelled && commits) {
+        info('The cancel came while the COMMIT was under way and did not stop it: the transaction is committed.')
+      }
+      run.uninterrupted = false
       if (before !== null) await this.noteUnlisted(connection, before, attaching)
       if (outcome === 'left') {
         // Said of what is so now, with the result closed: outside a transaction that is what commits the change.
@@ -634,7 +639,7 @@ export class EngineSession {
       // else can happen meanwhile. Interrupted, it is closed at once. Not a statement that changes data,
       // whose change closing the result commits. The same goes for a query cut off at the row limit, whose rows
       // to come nobody will see: outside of a fetch, the interrupt does an open transaction no harm.
-      if ((run.cancelled && !changing) || (outcome === 'cutOff' && drop)) connection.interrupt()
+      if ((run.cancelled && !changing && !run.uninterrupted) || (outcome === 'cutOff' && drop)) connection.interrupt()
       // An unread streaming result blocks its connection until closed.
       result.closeSync()
     }
@@ -1052,6 +1057,11 @@ export class EngineSession {
     return [...this.placing.values()].some((at) => Date.now() - at < PLACING_STALL_MS)
   }
 
+  /** Whether a transaction is being begun or ended in a query window: closing waits for a COMMIT that takes its time. */
+  isCommitting(): boolean {
+    return [...this.runs.values()].some((run) => run.uninterrupted === true)
+  }
+
   /**
    * Whether a query window is inside BEGIN ... COMMIT, a failed transaction
    * that has not been rolled back included. Asked of the window's own
@@ -1197,10 +1207,12 @@ export class EngineSession {
 
   /**
    * Marks a run cancelled, and interrupts whatever its connection is running. The run looks at the mark
-   * before each query of the user's, and `stoppable` goes on interrupting one that has been started.
+   * before each query of the user's, and `stoppable` goes on interrupting one that has been started. A
+   * statement that begins or ends a transaction runs to its end: see `uninterrupted`.
    */
   private stopRun(run: ActiveRun): void {
     run.cancelled = true
+    if (run.uninterrupted) return
     run.connection?.interrupt()
     run.stop?.()
   }
