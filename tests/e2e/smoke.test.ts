@@ -169,7 +169,7 @@ describe('Query Workshop', () => {
   it('leaves SQL that does not parse alone and says why', async () => {
     await replaceScript('selec 1 from')
     await page.keyboard.press('Shift+Alt+F')
-    await page.locator('.status-bar', { hasText: 'Not formatted:' }).waitFor()
+    await page.locator('.status-bar', { hasText: 'Not formatted: line 1: syntax error' }).waitFor()
     await expectScript('selec 1 from')
   })
 

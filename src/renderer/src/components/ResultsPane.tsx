@@ -11,6 +11,7 @@ import { FindBar } from './FindBar'
 import type { FindRequest } from './FindBar'
 import { timeTaken } from '../runSummary'
 import { Grid, naturalGridHeight } from './Grid'
+import { PlaceLink } from './PlaceLink'
 import { PlanView } from './PlanView'
 import { ValueViewer } from './ValueViewer'
 import type { ViewedValue } from './ValueViewer'
@@ -88,9 +89,9 @@ const readBack = new WeakSet<object>()
 const errorShown = new WeakSet<object>()
 
 /** What the scroll position of `pane` is kept by, if it shows anything. */
-export function scrollOwner(tab: Pick<QueryTab, 'results' | 'messages' | 'plans'>, pane: ResultPane): object | undefined {
+export function scrollOwner(tab: Pick<QueryTab, 'results' | 'messages' | 'plans' | 'earlierPlans'>, pane: ResultPane): object | undefined {
   if (pane === 'messages') return tab.messages[0]
-  if (pane === 'plan') return tab.plans[0]
+  if (pane === 'plan') return (tab.earlierPlans ?? tab.plans)[0]
   // A result is a new object for each batch of its rows; how its grid was left is not.
   return tab.results.length > 0 ? gridViews.get(tab.results[0].key) : undefined
 }
@@ -146,23 +147,7 @@ function Message({ message, onPlace }: { message: LogMessage; onPlace?(place: Sc
   return (
     <pre className={className} onDoubleClick={() => onPlace(place)}>
       {before}
-      {line !== '' && (
-        // No button: its text could not be selected with the rest.
-        <span
-          className="message-place"
-          role="link"
-          tabIndex={0}
-          title="Go to this place in the query"
-          onClick={() => onPlace(place)}
-          onKeyDown={(event) => {
-            if (event.key !== 'Enter') return
-            event.preventDefault()
-            onPlace(place)
-          }}
-        >
-          {line}
-        </span>
-      )}
+      {line !== '' && <PlaceLink text={line} onGo={() => onPlace(place)} />}
       {after}
     </pre>
   )
@@ -188,8 +173,9 @@ function Beginning({ onOpen }: { onOpen(): void }) {
 /** The Results / Messages / Execution Plan tabs under the editor. */
 export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }: Props) {
   const single = tab.results.length === 1
-  // The plan tab is only there when the last run made plans.
-  const hasPlans = tab.plans.length > 0
+  // The plan tab is only there when the last run made plans, or the one going on may.
+  const plans = tab.earlierPlans ?? tab.plans
+  const hasPlans = plans.length > 0
   const pane: ResultPane = tab.pane === 'plan' && !hasPlans ? 'results' : tab.pane
   const [viewed, setViewed] = useState<ViewedValue | null>(null)
   const id = useId()
@@ -419,7 +405,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
       </div>
 
       {pane === 'plan' ? (
-        <PlanView plans={tab.plans} panel={panel} />
+        <PlanView tabId={tab.id} plans={plans} earlier={tab.earlierPlans !== undefined} panel={panel} />
       ) : pane === 'results' ? (
         <div key="results" className={'results-body' + (single ? ' is-single' : '')} ref={bodyRef} onKeyDown={onGridKey} {...panel}>
           {tab.results.length === 0 && tab.status === 'idle' && onOpen && <Beginning onOpen={onOpen} />}

@@ -222,7 +222,7 @@ export function typedTarget(names: string[], index: number, text: string): numbe
 }
 
 /** Whether text is selected on the page that the user sees as selected, for which Copy is then meant. */
-function textIsSelected(): boolean {
+export function textIsSelected(): boolean {
   const selection = window.getSelection()
   if (!selection || selection.isCollapsed || selection.toString() === '') return false
   // For a screen reader, the editor has a copy of its text on the page that is not seen, and selects in that

@@ -3,6 +3,7 @@ import { trimBlanks } from '../../shared/tokens'
 import type { ClosedQueries } from './closedQueries'
 import type { Databases } from './databases'
 import type { Page } from './page'
+import { forgetPlanViews } from './planViews'
 import type { QueryRuns } from './runs'
 import type { ScriptFiles } from './scriptFiles'
 import { TRANSACTION_WARNING, mayCommit, tabCloseWarnings } from './state/closing'
@@ -250,6 +251,7 @@ export function windowClosing(
     databases.forgetWindow(tabId)
     dropRows(current)
     forgetWidths(tabId)
+    forgetPlanViews(tabId)
     forgetSql(tabId)
     scripts.forget(tabId)
     onClosed?.()

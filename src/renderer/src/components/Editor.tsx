@@ -6,12 +6,16 @@ import 'monaco-editor/languages/definitions/sql/register.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
 import { complete, describeItem, enterTakes, filterText, offeredUnasked } from '../../../shared/completion'
 import type { Completion, CompletionItem, CompletionKind } from '../../../shared/completion'
-import type { AppCommand, CatalogDatabase, FormatResult, PieceLine, ScriptPlace, Vocabulary } from '../../../shared/protocol'
+import type { AppCommand, CatalogDatabase, FormatProblem, FormatResult, PieceLine, ScriptPlace, Vocabulary } from '../../../shared/protocol'
 import { statementAt } from '../../../shared/statementAt'
 import { scanSql } from '../../../shared/tokens'
 import { leftByComment, withCommentMarks } from '../commentSelections'
+import { editorView, onEditorView, setEditorView } from '../editorView'
+import { errorMark } from '../errorMarks'
+import type { PlacedError } from '../errorMarks'
 import { EDIT_EVENT, SELECT_ALL_EVENT } from '../keys'
 import type { EditCommand, EditorCommand } from '../keys'
+import { addErrorMarks, clearErrorMarks } from '../modelMarks'
 import { placeNow } from '../places'
 import { keepUnkeptSql, loadSql, saveSql, stageSql, unstageSql } from '../state/storage'
 import { registerSqlHelp } from '../sqlHelp'
@@ -74,6 +78,11 @@ export interface EditorHandle {
    * was in, where that is known: the text may have changed since.
    */
   goTo(place: ScriptPlace, script: string | undefined): void
+  /**
+   * Underlines where errors are in a tab's text, beside those that are marked already, each until the text there is
+   * edited. `script` is the text they were made in. With null, no error is marked any more.
+   */
+  markErrors(tabId: string, made: { script: string; errors: PlacedError[] } | null): void
   /** A tab's text as it is now, and a mark for `markSaved` to say that this is what was saved. */
   snapshot(tabId: string): { text: string; version: number | null }
   /** Says the text `snapshot` returned is now what the tab's file holds. */
@@ -110,14 +119,22 @@ export interface EditorHandle {
  */
 export type Replacement = 'replaced' | 'unselected' | 'changed' | 'selected'
 
+/** How a format request went. */
+export interface FormatOutcome {
+  changed: boolean
+  problems: FormatProblem[]
+  /** The whole script as it was before it, which the places of the problems are in. */
+  script?: string
+}
+
 interface Props {
   ref: Ref<EditorHandle>
   tabIds: string[]
   activeId: string
   /** Reformats SQL, `pieces` being where in the script it is from. The editor applies the result as one undoable edit. */
   formatSql(sql: string, pieces?: PieceLine[]): Promise<FormatResult>
-  /** Called once a format request has been applied (or found to need no change). */
-  onFormatted(outcome: { changed: boolean; problems: string[] }): void
+  /** Called once a format request has been applied (or found to need no change). `script` is the text as it was, where a problem has a place in it. */
+  onFormatted(outcome: FormatOutcome): void
   /** What the editor suggests names from: the attached databases, the active tab's database, DuckDB's own words. */
   catalog: CatalogDatabase[]
   database: string
@@ -168,6 +185,7 @@ const PALETTE_COMMANDS: [AppCommand, string][] = [
   ['saveFileAs', 'Save As…'],
   ['saveResults', 'Save Results As…'],
   ['toggleResults', 'Results Pane'],
+  ['toggleWordWrap', 'Word Wrap'],
   ['openDatabase', 'Open Database…']
 ]
 
@@ -185,12 +203,12 @@ function modelUri(tabId: string): monaco.Uri {
 }
 
 /** What formatting reads of a query window's text. */
-type FormatModel = Pick<monaco.editor.ITextModel, 'getLineMaxColumn' | 'getValueInRange' | 'isDisposed'>
+type FormatModel = Pick<monaco.editor.ITextModel, 'getLineMaxColumn' | 'getValue' | 'getValueInRange' | 'isDisposed'>
 
 /** Formats SQL, and hears how a format request went. */
 interface Formatter {
   formatSql(sql: string, pieces?: PieceLine[]): Promise<FormatResult>
-  onFormatted(outcome: { changed: boolean; problems: string[] }): void
+  onFormatted(outcome: FormatOutcome): void
 }
 
 const LF = monaco.editor.EndOfLinePreference.LF
@@ -232,7 +250,7 @@ async function formatPieces(
   formatter: Formatter
 ): Promise<monaco.languages.TextEdit[]> {
   const edits: monaco.languages.TextEdit[] = []
-  const problems: string[] = []
+  const problems: FormatProblem[] = []
   for (const range of ranges) {
     // Of several pieces, each problem says which lines it is about.
     const where =
@@ -245,7 +263,7 @@ async function formatPieces(
     if (selection) {
       const before = model.getValueInRange({ startLineNumber: 1, startColumn: 1, endLineNumber: range.startLineNumber, endColumn: 1 }, LF)
       if (scanSql(before).open || scanSql(before + original).open) {
-        problems.push(`${where}The selection starts or ends inside a string or comment.`)
+        problems.push({ where, text: 'The selection starts or ends inside a string or comment.' })
         continue
       }
     }
@@ -253,10 +271,11 @@ async function formatPieces(
     const result = await formatter.formatSql(original, selection ? [{ line: 1, script: range.startLineNumber }] : undefined)
     // Monaco drops the edits if the text or cursor moved meanwhile; then nothing was formatted.
     if (token.isCancellationRequested || model.isDisposed()) return []
-    problems.push(...result.problems.map((problem) => `${where}${problem}`))
+    problems.push(...result.problems.map((problem) => ({ ...problem, where: where + (problem.where ?? '') })))
     if (result.sql !== original) edits.push({ range, text: result.sql })
   }
-  formatter.onFormatted({ changed: edits.length > 0, problems })
+  const placed = problems.some(({ place }) => place !== undefined)
+  formatter.onFormatted({ changed: edits.length > 0, problems, ...(placed ? { script: model.getValue() } : {}) })
   return edits
 }
 
@@ -524,6 +543,21 @@ export function Editor(props: Props) {
       editor.revealPositionInCenterIfOutsideViewport(position)
       editor.focus()
     },
+    markErrors(tabId, made) {
+      const model = monaco.editor.getModel(modelUri(tabId))
+      if (!made) {
+        if (model) clearErrorMarks(model)
+        return
+      }
+      if (!tabIds.includes(tabId)) return
+      // One that ran without ever being shown has its text now.
+      const text = model ?? modelOf(tabId)
+      const now = text.getValue()
+      addErrorMarks(
+        text,
+        made.errors.flatMap((error) => errorMark(error, made.script, now) ?? [])
+      )
+    },
     snapshot(tabId) {
       const model = monaco.editor.getModel(modelUri(tabId))
       // A tab that has not been shown since the app started has its text only where it is saved.
@@ -646,6 +680,9 @@ export function Editor(props: Props) {
       automaticLayout: true,
       minimap: { enabled: false },
       fontSize: 13,
+      // Ctrl and the wheel, or Cmd on macOS, as they do a plan.
+      mouseWheelZoom: true,
+      wordWrap: editorView().wordWrap ? 'on' : 'off',
       fontFamily: "Consolas, 'Cascadia Mono', Menlo, 'DejaVu Sans Mono', monospace",
       scrollBeyondLastLine: false,
       renderLineHighlight: 'line',
@@ -669,6 +706,17 @@ export function Editor(props: Props) {
       fixedOverflowWidgets: true
     })
     editorRef.current = editor
+    // Monaco has one size for all its editors, which the wheel and the commands of its own change too.
+    monaco.editor.EditorZoom.setZoomLevel(editorView().textZoom)
+    const viewing: monaco.IDisposable[] = [
+      monaco.editor.EditorZoom.onDidChangeZoomLevel((textZoom) => setEditorView({ textZoom })),
+      {
+        dispose: onEditorView(({ wordWrap, textZoom }) => {
+          editor.updateOptions({ wordWrap: wordWrap ? 'on' : 'off' })
+          monaco.editor.EditorZoom.setZoomLevel(textZoom)
+        })
+      }
+    ]
     // The user has seen where the cursor is once they move it, or anything else does but the text it is in.
     editor.onDidChangeCursorSelection(({ source }) => {
       const tabId = shownTab.current
@@ -853,7 +901,7 @@ export function Editor(props: Props) {
       flushSaves()
       clearTimeout(ran.current?.timer)
       suggestingRef.current = null
-      for (const formatter of formatters) formatter.dispose()
+      for (const formatter of [...formatters, ...viewing]) formatter.dispose()
       editor.dispose()
       editorRef.current = null
       shownTab.current = null

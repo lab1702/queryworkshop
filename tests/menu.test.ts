@@ -31,7 +31,7 @@ afterEach(() => {
   sentToFirst.mockClear()
 })
 
-const nothing: MenuState = { recent: [], actualPlan: false, dark: false, tabMovesFocus: false }
+const nothing: MenuState = { recent: [], actualPlan: false, dark: false, tabMovesFocus: false, wordWrap: false }
 
 /** The menu as it is built on a platform, what it sends, and how often the log folder was asked for. */
 async function menuOn(on: NodeJS.Platform, state: MenuState = nothing): Promise<{ menu: Item[]; sent: string[]; logs: () => number }> {
@@ -161,6 +161,26 @@ describe('the View menu', () => {
   })
 })
 
+describe('how the editor shows a script, in the View menu', () => {
+  it('has Word Wrap, ticked as the page says it is, and the size of the query text', async () => {
+    for (const wordWrap of [true, false]) {
+      const { menu, sent } = await menuOn('darwin', { ...nothing, wordWrap })
+      const view = named(menu, 'View')
+      expect(item(view, 'Word Wrap')).toMatchObject({ type: 'checkbox', checked: wordWrap, accelerator: 'Alt+Z', registerAccelerator: false })
+      item(view, 'Word Wrap').click!()
+      const sizes = item(view, 'Query Text Size').submenu!
+      for (const label of ['Larger', 'Smaller', 'Normal']) item(sizes, label).click!()
+      expect(sent).toEqual(['toggleWordWrap', 'largerText', 'smallerText', 'normalText'])
+    }
+  })
+
+  it('says of the zoom that it is that of the whole window', async () => {
+    const view = named((await menuOn('win32')).menu, 'View')
+    const zooms = view.filter((each) => /zoom/i.test(each.role ?? ''))
+    expect(zooms.map((each) => each.label!.replace('&', ''))).toEqual(['Zoom Window In', 'Zoom Window Out', 'Reset Window Zoom'])
+  })
+})
+
 describe('the Query menu', () => {
   it('runs the script, or the statement the cursor is in, by the keys it shows', async () => {
     const { menu, sent } = await menuOn('win32')
@@ -211,9 +231,6 @@ describe('the letters items are found by', () => {
     cut: 'Cut',
     copy: 'Copy',
     paste: 'Paste',
-    resetZoom: 'Actual Size',
-    zoomIn: 'Zoom In',
-    zoomOut: 'Zoom Out',
     togglefullscreen: 'Toggle Full Screen',
     toggleDevTools: 'Toggle Developer Tools'
   }

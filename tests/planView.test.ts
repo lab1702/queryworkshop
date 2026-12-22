@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+/// <reference path="../src/renderer/src/env.d.ts" />
 // Finding one's way in a large plan: to the slowest operator, closer and further away, and by dragging it; and a
 // plan of hundreds of operators, of which choosing one draws only two again. Also the keys that move through one.
 import { act, createElement } from 'react'
@@ -39,7 +40,10 @@ function joins(count: number): PlanNode {
 
 let root: Root
 let host: HTMLElement
-const show = (...plans: NumberedPlan[]): void => act(() => root.render(createElement(PlanView, { plans })))
+/** The query window, which each test has one of its own of. */
+let tabId = ''
+let windows = 0
+const show = (...plans: NumberedPlan[]): void => act(() => root.render(createElement(PlanView, { tabId, plans })))
 const one = (selector: string): HTMLElement => host.querySelector<HTMLElement>(selector)!
 const button = (name: string): HTMLElement => {
   const found = [...host.querySelectorAll('button')].find((each) => each.getAttribute('aria-label') === name || each.textContent === name)
@@ -55,6 +59,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
+  tabId = `tab${++windows}`
 })
 afterEach(() => {
   act(() => root.unmount())
@@ -189,9 +194,131 @@ describe('the size a plan is drawn at', () => {
     expect(size()).toBe('110%')
     expect(chosen()).toEqual(['Seq Scan'])
     expect(one('.plan-diagram').scrollLeft).toBe(70)
-    // Another plan starts anew.
-    show({ ...planOf(joined()), id: 2 })
+    // A plan of another shape is shown from its start, at the size chosen last.
+    show(planOf(operator('PROJECTION', 0.01, operator('SEQ_SCAN', 0.4))))
+    expect(size()).toBe('110%')
+    expect(chosen()).toEqual(['Projection'])
+    expect(one('.plan-diagram').scrollLeft).toBe(0)
+  })
+})
+
+describe('from one run to the next', () => {
+  /** Gives the pane a size, which nothing has here, for the plans that are drawn from now on. */
+  const sized = (width: number, height: number): void => {
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(width)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(height)
+  }
+  afterEach(() => void vi.restoreAllMocks())
+  const wide = (): PlanNode => operator('PROJECTION', 0.1, operator('ORDER_BY', 0.1, joined()))
+
+  it('opens plans fitted once Fit was pressed, but no smaller than can be read, until another size is chosen', () => {
+    sized(700, 300)
+    show(planOf(joined()))
     expect(size()).toBe('100%')
+    press(button('Fit'))
+    const fitted = size()
+    expect(fitted).toBe('80%')
+    show(planOf(wide()))
+    expect(size()).toBe('53%')
+    // This one would be far smaller, and is with the button.
+    show(planOf(joins(41)))
+    expect(size()).toBe('50%')
+    press(button('Fit'))
+    expect(parseInt(size(), 10)).toBeLessThan(25)
+    show(planOf(joined()))
+    expect(size()).toBe(fitted)
+    press(button('Zoom In'))
+    const byHand = size()
+    show(planOf(wide()))
+    expect(size()).toBe(byHand)
+  })
+
+  it('keeps each query window to its own', () => {
+    show(planOf(joined()))
+    press(button('Zoom Out'))
+    tabId += ' other'
+    show(planOf(joined()))
+    expect(size()).toBe('100%')
+  })
+
+  it('keeps the chosen operator and the place in a plan of the same shape, whatever its rows and times', () => {
+    show(planOf(joined()))
+    const scan = host.querySelectorAll<HTMLElement>('.plan-node')[2]
+    act(() => scan.focus())
+    press(scan)
+    const diagram = one('.plan-diagram')
+    diagram.scrollLeft = 70
+    act(() => void diagram.dispatchEvent(new Event('scroll')))
+    const again = joined()
+    again.children[0].seconds = 2
+    show(planOf(again))
+    expect(chosen()).toEqual(['Seq Scan'])
+    expect(one('.plan-node[aria-pressed="true"]')).toBe(host.querySelectorAll('.plan-node')[2])
+    expect(one('.plan-diagram').scrollLeft).toBe(70)
+    // The keyboard was on it, and is again.
+    expect(document.activeElement).toBe(host.querySelectorAll('.plan-node')[2])
+    show(planOf(wide()))
+    expect(chosen()).toEqual(['Projection'])
+  })
+})
+
+describe('copying a plan', () => {
+  const copyText = vi.fn()
+  beforeEach(() => {
+    copyText.mockClear()
+    window.queryWorkshop = { platform: 'win32', copyText } as unknown as typeof window.queryWorkshop
+  })
+  const labels = (): (string | null)[] => [...host.querySelectorAll('[role="menuitem"]')].map((each) => each.textContent)
+  const choose = (label: string): void => press([...host.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((each) => each.textContent === label)!)
+  const rightClick = (on: Element): Event => {
+    const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 })
+    act(() => void on.dispatchEvent(event))
+    return event
+  }
+  const key = (on: Element, init: KeyboardEventInit): KeyboardEvent => {
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+    act(() => void on.dispatchEvent(event))
+    return event
+  }
+
+  it('is on the right-click menu, for the operator under the pointer', () => {
+    show(planOf(joined()))
+    expect(rightClick(host.querySelectorAll('.plan-node-title')[2]).defaultPrevented).toBe(true)
+    expect(chosen()).toEqual(['Seq Scan'])
+    expect(labels()).toEqual(['Copy Operator Details', 'Copy Plan as Text'])
+    choose('Copy Operator Details')
+    expect(copyText.mock.calls).toEqual([['Seq Scan\r\nActual rows: 10\r\nEstimated rows: 10\r\nTime, all threads together: 400 ms (40% of the time in operators)']])
+    expect(labels()).toEqual([])
+    rightClick(one('.plan-canvas'))
+    choose('Copy Plan as Text')
+    expect(copyText.mock.lastCall![0]).toMatch(/^Query 1: actual plan\r\nselect 1\r\n[^]*\r\n-> Hash Join: 10 rows/)
+  })
+
+  it.each([{ key: 'F10', shiftKey: true }, { key: 'ContextMenu' }])('has the menu by the keyboard too: $key', (keys) => {
+    show(planOf(joined()))
+    const node = host.querySelectorAll('.plan-node')[1] as HTMLElement
+    act(() => node.focus())
+    expect(key(node, keys).defaultPrevented).toBe(true)
+    choose('Copy Operator Details')
+    expect(copyText.mock.lastCall![0]).toMatch(/^Hash Join\r\n/)
+    expect(document.activeElement).toBe(node)
+  })
+
+  it('copies the details of the operator the keyboard is on with Ctrl+C, unless text is selected', () => {
+    show(planOf(joined()))
+    const node = host.querySelectorAll('.plan-node')[1] as HTMLElement
+    act(() => node.focus())
+    expect(key(node, { key: 'c', ctrlKey: true }).defaultPrevented).toBe(true)
+    expect(copyText.mock.lastCall![0]).toMatch(/^Hash Join\r\n/)
+    copyText.mockClear()
+    window.getSelection()!.selectAllChildren(one('.plan-details-title'))
+    expect(key(node, { key: 'c', ctrlKey: true }).defaultPrevented).toBe(false)
+    expect(copyText).not.toHaveBeenCalled()
+    // The menu of the panel has the selected text.
+    rightClick(one('.plan-details-title'))
+    expect(labels()).toEqual(['Copy', 'Copy Operator Details', 'Copy Plan as Text'])
+    choose('Copy')
+    expect(copyText.mock.calls).toEqual([['Hash Join']])
   })
 })
 
@@ -270,7 +397,7 @@ describe('moving through a plan with the keyboard', () => {
 
   it('stops Tab once in a plan, at the chosen operator', () => {
     const html = renderToStaticMarkup(
-      createElement(PlanView, { plans: [{ id: 1, number: 1, actual: false, sql: 'select 1', seconds: null, root }] })
+      createElement(PlanView, { tabId, plans: [{ id: 1, number: 1, actual: false, sql: 'select 1', seconds: null, root }] })
     )
     const operators = tagsWith(html, 'plan-node').filter((tag) => tag.startsWith('<button'))
     expect(operators).toHaveLength(5)

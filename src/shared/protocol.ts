@@ -332,11 +332,20 @@ export interface AttachResult {
   alreadyAttached: boolean
 }
 
+/** Why a batch was left as it was. */
+export interface FormatProblem {
+  text: string
+  /** Where in the script it is, when DuckDB says. `text` then names that line, after a "LINE" of its own. */
+  place?: ScriptPlace
+  /** Which batch or lines it is of, where there are several: to go in front of the text. */
+  where?: string
+}
+
 export interface FormatResult {
   /** The script, with every batch that could be formatted reformatted. */
   sql: string
   /** Why a batch was left as it was, one entry per such batch. */
-  problems: string[]
+  problems: FormatProblem[]
 }
 
 export type EngineRequest =
@@ -475,6 +484,10 @@ export type AppCommand =
   | 'nextQuery'
   | 'previousQuery'
   | 'toggleResults'
+  | 'toggleWordWrap'
+  | 'largerText'
+  | 'smallerText'
+  | 'normalText'
   | 'format'
   | 'openDatabase'
   | 'openDatabaseReadOnly'
@@ -553,6 +566,8 @@ export interface QueryWorkshopApi {
   setActualPlan(on: boolean): void
   /** Tells the main process whether Tab moves out of the editor, for the tick in the View menu. */
   setTabMovesFocus(on: boolean): void
+  /** Tells the main process whether the editor wraps long lines, for the tick in the View menu. */
+  setWordWrap(on: boolean): void
   /** Switches the window to light or dark, and keeps it for the next start. */
   setTheme(theme: Theme): void
   /** Tells the main process what File > Open Recent should list, most recent first. */

@@ -155,7 +155,7 @@ class EngineClient {
     }
     if (event.type === 'fatal') {
       // The engine is gone or never opened its database: nothing will answer these.
-      for (const pending of this.formats.values()) pending.resolve({ sql: pending.sql, problems: [event.text] })
+      for (const pending of this.formats.values()) pending.resolve({ sql: pending.sql, problems: [{ text: event.text }] })
       this.formats.clear()
       for (const pending of this.replies.values()) pending.reject(new Error(event.text))
       this.replies.clear()

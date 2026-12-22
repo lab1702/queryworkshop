@@ -165,6 +165,13 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   unquoted name that is also a keyword (`first`, `key`, `index`, ...) is upper-cased along with the
   keywords, so `select a as first` becomes `SELECT a AS FIRST` and the column is then called
   `FIRST`. Quote the name to keep its spelling.
+- When something could not be formatted, the status bar names the line and the reason. Click it to
+  read all of it, with the place marked under the line; its `LINE` goes there
+- Alt+Z, or View > Word Wrap, wraps lines that are longer than the editor is wide, and shows them on
+  one line again. It is so for all query windows, and stays so for the next launch
+- Ctrl and the mouse wheel (Cmd or Ctrl on macOS) make the text of the queries larger or smaller, and
+  so does View > Query Text Size, which has Normal too. That size is kept for the next launch. Zoom
+  Window In and Out, in the same menu, are for everything in the window
 
 ## Running queries
 
@@ -185,6 +192,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   is accepted as a batch separator. The `LINE` of an error is the line of the script, whichever
   batch or statement it is in and also when only a selection is run. Click it, or double-click the
   error, to put the cursor at the place, which is still found when you have edited lines above it.
+  In the editor the place is underlined, and says what is wrong when you point at it, until you edit
+  it or start the next run or plan. An error without a place of its own is not underlined.
   An error DuckDB gives no line for, such as a duplicate key, names the line its statement starts
   at, in a script of several statements. A query that also changes data, in its `WITH`, shows its
   rows as any other does. A `COMMIT` of a transaction that has failed is reported as the rollback
@@ -343,6 +352,14 @@ differences met first:
   operator that took the most time. A large plan zooms with the buttons beside that, or with Ctrl
   and the mouse wheel (Cmd or Ctrl on macOS), Fit shows all of it, and dragging its background moves
   it.
+- For tuning a query, run after run: a run started while Execution Plan is showing shows its plan
+  there when it is done, and until then the plan from before. One that gives no plan, or fails, goes
+  to Results or Messages as usual. The next plans of a query window have the size you chose last. After
+  Fit they are fitted too, though no smaller than half size, at which they can still be read. A plan
+  of the same shape as the one before keeps the operator you chose.
+- The right-click menu of a plan, or Shift+F10 on an operator, has Copy Plan as Text: the query and
+  all operators, indented, with their rows, times and details, to send to someone or keep with a
+  ticket. Copy Operator Details, or Ctrl+C on an operator, copies what the panel says of that one.
 - Not every statement has an actual plan. DuckDB runs the simplest ones without one, such as a
   `SELECT count(*)` of a whole table, an `INSERT ... VALUES`, a `DESCRIBE` or a `SET`, and it writes
   none for a result that was cut off at the row limit. Messages says which statements had no plan and

@@ -33,6 +33,7 @@ const ACTIONS: { [command in AppCommand]?: string } = {
   toggleResults: 'Show or hide the results pane',
   nextPane: 'Next pane',
   previousPane: 'Previous pane',
+  toggleWordWrap: 'Wrap long lines, or not',
   toggleTabFocus: 'Let Tab leave the editor, or indent again'
 }
 

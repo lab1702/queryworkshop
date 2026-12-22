@@ -5,7 +5,7 @@ import { trimBlanks } from '../../shared/tokens'
 import { closedQueries } from './closedQueries'
 import { pageCommands } from './commands'
 import { Editor } from './components/Editor'
-import type { EditorHandle } from './components/Editor'
+import type { EditorHandle, FormatOutcome } from './components/Editor'
 import { ObjectExplorer } from './components/ObjectExplorer'
 import type { ObjectExplorerHandle } from './components/ObjectExplorer'
 import { ResultsPane } from './components/ResultsPane'
@@ -13,7 +13,9 @@ import { ShortcutsDialog } from './components/ShortcutsDialog'
 import { StatusBar } from './components/StatusBar'
 import { databaseActions } from './databaseActions'
 import { attachedDatabases } from './databases'
+import { editorView } from './editorView'
 import { engine } from './engineClient'
+import { useErrorMarks } from './errorMarks'
 import { resultExports } from './exports'
 import { fileOpening } from './fileOpening'
 import { pageOf } from './page'
@@ -228,11 +230,15 @@ export function App() {
   useEffect(() => window.queryWorkshop.setActualPlan(false), [])
   // Nor does a new page have Tab moving the keyboard: the menu's tick is told now, and whenever it changes.
   useEffect(() => window.queryWorkshop.setTabMovesFocus(state.tabMovesFocus), [state.tabMovesFocus])
+  // This it keeps from one launch to the next, and the menu has it from the page.
+  useEffect(() => window.queryWorkshop.setWordWrap(editorView().wordWrap), [])
   useEffect(() => window.queryWorkshop.onOpenRecent(files.openRecent), [files])
+
+  useErrorMarks(state.tabs, () => editorRef.current)
 
   const formatSql = useCallback((sql: string, pieces?: PieceLine[]) => engine.format(sql, pieces), [])
   const onFormatted = useCallback(
-    (outcome: { changed: boolean; problems: string[] }) => dispatch({ type: 'notice', notice: formattedNotice(outcome) }),
+    (outcome: FormatOutcome) => dispatch({ type: 'notice', notice: formattedNotice(outcome) }),
     []
   )
   // Kept in the state and not only said once: the status bar says it for as long as it is so.
@@ -399,6 +405,7 @@ export function App() {
             tabMovesFocus={state.tabMovesFocus}
             waitingFor={waitingTabs.has(activeTab.id) ? switching.get(activeTab.id) : undefined}
             onKeyboardLost={() => editorRef.current?.focus()}
+            onPlace={(place, script) => editorRef.current?.goTo(place, script)}
           />
         </div>
       </div>

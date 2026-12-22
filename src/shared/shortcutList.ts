@@ -69,6 +69,8 @@ export const SHORTCUTS: Shortcut[] = [
     ['Add the next occurrence to the selection', ['Ctrl+D'], ['Cmd+D']],
     ['Move lines up or down', ['Alt+Up', 'Alt+Down'], ['Option+Up', 'Option+Down']],
     ['Delete lines', ['Ctrl+Shift+K'], ['Cmd+Shift+K']],
+    ['Wrap long lines, or not', ['Alt+Z'], ['Option+Z']],
+    ['Larger or smaller query text', ['Ctrl+mouse wheel'], ['Cmd+mouse wheel']],
     ['All commands of the editor', ['F1']]
   ]),
   ...group('Query windows and files', [

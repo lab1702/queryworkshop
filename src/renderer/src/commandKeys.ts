@@ -19,6 +19,8 @@ export function commandForKey(event: KeyboardEvent, mac: boolean): AppCommand | 
     return event.shiftKey ? 'previousQuery' : 'nextQuery'
   }
   if (event.shiftKey && event.altKey && !event.ctrlKey && !event.metaKey && letterOf(event) === 'f') return 'format'
+  // As in VS Code, on every platform: SSMS has it on two keys one after the other.
+  if (event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey && letterOf(event) === 'z') return 'toggleWordWrap'
   // Ctrl+M as in SSMS; on macOS Cmd+M minimizes the window, so Shift is added there.
   if (mod && !event.altKey && event.shiftKey === mac && letterOf(event) === 'm') return 'toggleActualPlan'
   if (modOnly) {

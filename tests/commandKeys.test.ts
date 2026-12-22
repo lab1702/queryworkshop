@@ -44,6 +44,9 @@ describe('the shortcuts', () => {
       expect(pressed('F4', 'mod', mac)).toBe('closeQuery')
       expect(pressed('F', 'shift alt', mac)).toBe('format')
       expect(pressed('Pause', 'alt', mac)).toBe('cancel')
+      // With Option a Mac types another character by it.
+      expect(pressed(mac ? { key: 'Ω', code: 'KeyZ', keyCode: 90 } : 'z', 'alt', mac)).toBe('toggleWordWrap')
+      for (const held of ['', 'shift alt', 'ctrl alt', 'mod']) expect(pressed('z', held, mac)).not.toBe('toggleWordWrap')
       expect(pressed('F6', '', mac)).toBe('nextPane')
       expect(pressed('F6', 'shift', mac)).toBe('previousPane')
       // Ctrl+Tab is the same key everywhere.

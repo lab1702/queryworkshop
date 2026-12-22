@@ -1,6 +1,9 @@
 import { useEffect, useRef } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
+import type { ScriptPlace } from '../../../shared/protocol'
 import { SELECT_ALL_EVENT, letterOf } from '../keys'
+import { linkedText } from '../places'
+import { PlaceLink } from './PlaceLink'
 
 /** Whether the mouse is beside the dialog. Its backdrop is a part of it, so events there have it for their target. */
 function beside({ target, currentTarget, clientX, clientY }: ReactMouseEvent<HTMLDialogElement>): boolean {
@@ -12,6 +15,9 @@ function beside({ target, currentTarget, clientX, clientY }: ReactMouseEvent<HTM
 interface Props {
   text: string
   at: { left: number; bottom: number }
+  /** The places in the script that the text names after a "LINE", each of which `onPlace` goes to. */
+  places?: ScriptPlace[]
+  onPlace?(place: ScriptPlace): void
   onClose(): void
 }
 
@@ -20,7 +26,7 @@ interface Props {
  * for (`at`), and to be read, selected and copied. A modal dialog, so that Escape closes it, and the keyboard goes
  * back by itself to where it was.
  */
-export function NoticeDetail({ text, at, onClose }: Props) {
+export function NoticeDetail({ text, at, places = [], onPlace, onClose }: Props) {
   const ref = useRef<HTMLDialogElement>(null)
   const bodyRef = useRef<HTMLPreElement>(null)
   /** Whether the mouse went down beside the dialog: text selected out of it and let go of there does not close it. */
@@ -62,7 +68,21 @@ export function NoticeDetail({ text, at, onClose }: Props) {
           if (all) selectAll(event)
         }}
       >
-        {text}
+        {linkedText(text, places).map((piece, index) =>
+          piece.place && onPlace ? (
+            <PlaceLink
+              text={piece.text}
+              onGo={() => {
+                // First, as the keyboard goes back by itself to where it was, and only then to the place.
+                ref.current?.close()
+                onPlace(piece.place!)
+              }}
+              key={index}
+            />
+          ) : (
+            piece.text
+          )
+        )}
       </pre>
       <div className="notice-detail-foot">
         <button className="dialog-button" onClick={() => window.queryWorkshop.copyText(text)}>Copy</button>

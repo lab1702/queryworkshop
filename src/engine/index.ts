@@ -150,7 +150,7 @@ async function handle(request: EngineRequest): Promise<void> {
       post({ ...scope, type: 'message', severity: 'error', text: openFailure(error) })
       post({ ...scope, type: 'runEnd', status: 'error', elapsedMs: 0, database: request.database ?? 'memory' })
     } else if (request.type === 'format') {
-      post({ type: 'formatted', requestId: request.requestId, sql: request.sql, problems: [openFailure(error)] })
+      post({ type: 'formatted', requestId: request.requestId, sql: request.sql, problems: [{ text: openFailure(error) }] })
     } else if ('requestId' in request) {
       post({ type: 'reply', requestId: request.requestId, ok: false, error: openFailure(error) })
     }
@@ -190,7 +190,7 @@ async function handle(request: EngineRequest): Promise<void> {
       try {
         post({ ...unchanged, ...(await session.format(request.sql, request.pieces)) })
       } catch (error) {
-        post({ ...unchanged, problems: [errorText(error)] })
+        post({ ...unchanged, problems: [{ text: errorText(error) }] })
       }
       break
     }

@@ -2,6 +2,7 @@ import type { AppCommand } from '../../shared/protocol'
 import { commandForKey, editorKey, statementKeyInTextBox } from './commandKeys'
 import type { DatabaseActions } from './components/ObjectExplorer'
 import { dialogOpen } from './dialogs'
+import { editorView, setEditorView } from './editorView'
 import { EDIT_EVENT, FIND_EVENT, SELECT_ALL_EVENT, editTextBox } from './keys'
 import type { Page } from './page'
 import { nextPane } from './panes'
@@ -68,6 +69,17 @@ export function pageCommands(page: Page, parts: CommandParts) {
       const editor = page.editor()
       if (editor) editor.command(command)
       else api.setTabMovesFocus(state().tabMovesFocus)
+      return
+    }
+    // Nor are these, which leave the keyboard where it is.
+    if (command === 'toggleWordWrap') {
+      setEditorView({ wordWrap: !editorView().wordWrap })
+      api.setWordWrap(editorView().wordWrap)
+      return
+    }
+    if (command === 'largerText' || command === 'smallerText' || command === 'normalText') {
+      const steps = { largerText: 1, smallerText: -1, normalText: 0 }[command]
+      setEditorView({ textZoom: steps === 0 ? 0 : editorView().textZoom + steps })
       return
     }
     // Nor is this: it needs no query window, and main counts it done once it is sent.

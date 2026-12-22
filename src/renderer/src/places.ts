@@ -51,3 +51,17 @@ export function aroundLine(text: string, { line }: ScriptPlace): [string, string
   const at = text.lastIndexOf(`\n${name.toUpperCase()}: `) + 1
   return at === 0 ? [text, '', ''] : around(at, name.length)
 }
+
+/** A text cut at the "LINE 3" of each of `places`, which come in it in that order: the pieces that name one have it. */
+export function linkedText(text: string, places: readonly ScriptPlace[]): { text: string; place?: ScriptPlace }[] {
+  const pieces: { text: string; place?: ScriptPlace }[] = []
+  let from = 0
+  for (const place of places) {
+    const name = `LINE ${place.line}`
+    const at = text.indexOf(`\n${name}: `, from) + 1
+    if (at === 0) continue
+    pieces.push({ text: text.slice(from, at) }, { text: name, place })
+    from = at + name.length
+  }
+  return [...pieces, { text: text.slice(from) }]
+}

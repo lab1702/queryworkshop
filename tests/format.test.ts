@@ -47,7 +47,8 @@ describe('EngineSession.format', () => {
     const result = await session.format('select 1 as a\nGO\nselec 1 from\nGO\nselect 3 as c')
     expect(result.sql).toBe('SELECT 1 AS a\nGO\nselec 1 from\nGO\nSELECT 3 AS c')
     expect(result.problems).toHaveLength(1)
-    expect(result.problems[0]).toMatch(/^Batch starting at line 3: .*syntax error/s)
+    expect(result.problems[0]).toMatchObject({ where: 'Batch starting at line 3: ', place: { line: 3, column: 1 } })
+    expect(result.problems[0].text).toContain('Parser Error: syntax error')
   })
 
   it('returns an unparseable script unchanged', async () => {
@@ -77,7 +78,7 @@ describe('EngineSession.format', () => {
       'select customer_identifier, order_identifier, shipping_address_line, billing_address_line, total_amount_due, go from shipments'
     const result = await session.format(sql)
     expect(result.sql).toBe(sql)
-    expect(result.problems[0]).toContain('batch separator')
+    expect(result.problems[0].text).toContain('batch separator')
     // Quoted, as the message suggests, it formats.
     const quoted = await session.format(sql.replace(', go ', ', "go" '))
     expect(quoted.problems).toEqual([])
@@ -88,7 +89,7 @@ describe('EngineSession.format', () => {
     // `1.` aliased e3 is the value 1; `1.e3` is the value 1000.
     const result = await session.format('select 5 as a, 1.\n  e3')
     expect(result.sql).toBe('select 5 as a, 1.\n  e3')
-    expect(result.problems[0]).toContain('more than the layout')
+    expect(result.problems[0].text).toContain('more than the layout')
   })
 
   it('refuses a result in which a string continued on the next line would stop being one', async () => {
@@ -96,7 +97,7 @@ describe('EngineSession.format', () => {
     const sql = "select 'line one '\n  'line two' as s"
     const result = await session.format(sql)
     expect(result.sql).toBe(sql)
-    expect(result.problems[0]).toContain('more than the layout')
+    expect(result.problems[0].text).toContain('more than the layout')
     // With a comment between them the formatter keeps the line break, and the SQL its meaning.
     const kept = await session.format("select 'a' -- why\n  'b' as s")
     expect(kept.problems).toEqual([])

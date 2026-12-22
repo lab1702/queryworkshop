@@ -7,8 +7,15 @@ import type {
 } from 'react'
 import { formatSeconds, layoutPlan, operatorSeconds, operatorSubject, operatorTitle, slowestOperator } from '../../../shared/plans'
 import type { PlacedNode, PlanLayout } from '../../../shared/plans'
+import { operatorAsText, operatorFacts, planAsText } from '../../../shared/planText'
 import type { PlanNode } from '../../../shared/protocol'
+import { asksForMenu, keyHint, letterOf } from '../keys'
+import { habitsOf, viewOf } from '../planViews'
+import type { KeptView, PlanHabits } from '../planViews'
 import type { NumberedPlan } from '../state/model'
+import { ContextMenu } from './ContextMenu'
+import type { MenuItem, MenuState } from './ContextMenu'
+import { textIsSelected } from './ObjectExplorer'
 
 const NODE_WIDTH = 176
 const NODE_HEIGHT = 60
@@ -22,6 +29,8 @@ const MIN_ZOOM = ZOOM_STEPS[0]
 const MAX_ZOOM = ZOOM_STEPS[ZOOM_STEPS.length - 1]
 /** Fit goes below what can be read, down to this: the colours still say where the time went. */
 const MIN_FIT = 0.05
+/** A plan that is made to fit as it opens is no smaller than this, at which its text can still be made out: it is not asked for each time. */
+const MIN_OPENING_FIT = 0.5
 /** How far the wheel turns to double or halve the size. One notch of a mouse wheel is about 100. */
 const WHEEL_DOUBLES = 300
 /** How far the pointer moves with the button down before the plan goes with it. */
@@ -70,23 +79,6 @@ export function fittedZoom(plan: { width: number; height: number }, view: { widt
   return Math.max(MIN_FIT, Math.min(1, Math.floor(most * 1000) / 1000))
 }
 
-/** How a plan was left. Only the pane that is showing is in the DOM, and a plan comes back to it as it was. */
-interface KeptView {
-  zoom: number
-  left: number
-  top: number
-  selected: number
-}
-
-/** By the first operator of the plan, which stays the same object for as long as the plan is there. */
-const keptViews = new WeakMap<PlanNode, KeptView>()
-
-function viewOf(root: PlanNode): KeptView {
-  let view = keptViews.get(root)
-  if (!view) keptViews.set(root, (view = { zoom: 1, left: 0, top: 0, selected: 0 }))
-  return view
-}
-
 /**
  * The operator a key moves to from operator `index`, as an index into `nodes`, or -1 when the key
  * does not move. Left goes to the operator it feeds and right to its first input, as the lines
@@ -121,36 +113,14 @@ export function planTarget(nodes: PlacedNode[], index: number, key: string): num
 }
 
 function Details({ id, node, total, actual }: { id: string; node: PlanNode; total: number; actual: boolean }) {
-  const part = share(node, total)
   return (
     <div className="plan-details" data-testid="plan-details" id={id}>
       <div className="plan-details-title">{operatorTitle(node.name)}</div>
       <dl>
-        {actual && node.rows !== null && (
-          <>
-            <dt>Actual rows</dt>
-            <dd>{node.rows.toLocaleString('en-US')}</dd>
-          </>
-        )}
-        {node.estimatedRows !== null && (
-          <>
-            <dt>Estimated rows</dt>
-            <dd>{node.estimatedRows.toLocaleString('en-US')}</dd>
-          </>
-        )}
-        {node.seconds !== null && (
-          <>
-            <dt>Time, all threads together</dt>
-            <dd>
-              {formatSeconds(node.seconds)}
-              {part !== null ? ` (${percent(part)} of the time in operators)` : ''}
-            </dd>
-          </>
-        )}
-        {node.details.map((detail, index) => (
+        {operatorFacts(node, total, actual).map((fact, index) => (
           <div className="plan-detail" key={index}>
-            <dt>{detail.key}</dt>
-            <dd>{detail.value}</dd>
+            <dt>{fact.key}</dt>
+            <dd>{fact.value}</dd>
           </div>
         ))}
       </dl>
@@ -283,14 +253,20 @@ function onEmptyCanvas(event: ReactMouseEvent<HTMLDivElement>): boolean {
   return event.clientX - left < box.clientWidth && event.clientY - top < box.clientHeight
 }
 
+interface PlanProps {
+  plan: NumberedPlan
+  kept: KeptView
+  habits: PlanHabits
+  onMenu(menu: MenuState): void
+}
+
 /** One plan: the operators as boxes, the result on the left, and what is known about the chosen one beside them. */
-const Plan = memo(function Plan({ plan }: { plan: NumberedPlan }) {
+const Plan = memo(function Plan({ plan, kept, habits, onMenu }: PlanProps) {
   const { number } = plan
   const layout = useMemo(() => layoutPlan(plan.root), [plan.root])
   const total = useMemo(() => operatorSeconds(plan.root), [plan.root])
   const feeds = useMemo(() => feedsOf(layout), [layout])
   const slowest = useMemo(() => slowestOperator(layout.nodes), [layout])
-  const kept = viewOf(plan.root)
   const [selected, setSelected] = useState(kept.selected)
   const [zoom, setZoom] = useState(kept.zoom)
   const [panning, setPanning] = useState(false)
@@ -326,6 +302,28 @@ const Plan = memo(function Plan({ plan }: { plan: NumberedPlan }) {
     },
     [kept]
   )
+  /** The size at which all of the plan shows, or null while the pane has no size to go by. */
+  const fitted = (): number | null => {
+    const box = diagram.current!
+    // One of several plans is as high as it needs to be, up to a height of its own; a single plan fills the pane.
+    const most = parseFloat(getComputedStyle(box).maxHeight)
+    const view = { width: box.offsetWidth, height: Number.isNaN(most) ? box.offsetHeight : most }
+    return view.width > 0 && view.height > 0 ? fittedZoom({ width, height }, view) : null
+  }
+  // Before it is first seen, so that it is not seen at another size.
+  useLayoutEffect(() => {
+    if (!kept.fits) return
+    const size = fitted()
+    if (size === null) return
+    kept.fits = false
+    const next = Math.max(MIN_OPENING_FIT, size)
+    if (next === kept.zoom) return
+    hold.current = { x: kept.left / kept.zoom, y: kept.top / kept.zoom, atX: 0, atY: 0 }
+    kept.zoom = next
+    setZoom(next)
+    // Once, as the plan is first drawn.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [kept])
   // A plan that comes back is drawn at the size it was left at from the start, so it can be scrolled there at once.
   useLayoutEffect(() => {
     diagram.current!.scrollLeft = kept.left
@@ -340,6 +338,15 @@ const Plan = memo(function Plan({ plan }: { plan: NumberedPlan }) {
     diagram.current!.scrollTop = held.y * zoom - held.atY
   }, [zoom])
 
+  /** As `zoomTo`, for a size the user has chosen, which the next plans of the window have too. */
+  const zoomByHand = useCallback(
+    (next: number, at?: { x: number; y: number }): void => {
+      habits.zoom = next
+      zoomTo(next, at)
+    },
+    [habits, zoomTo]
+  )
+
   // Not by React, whose wheel listeners are passive: they cannot keep the wheel from scrolling as well.
   useEffect(() => {
     const box = diagram.current!
@@ -349,18 +356,16 @@ const Plan = memo(function Plan({ plan }: { plan: NumberedPlan }) {
       event.preventDefault()
       const { left, top } = box.getBoundingClientRect()
       const delta = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? event.deltaY : event.deltaY * 33
-      zoomTo(wheeledZoom(kept.zoom, delta), { x: event.clientX - left, y: event.clientY - top })
+      zoomByHand(wheeledZoom(kept.zoom, delta), { x: event.clientX - left, y: event.clientY - top })
     }
     box.addEventListener('wheel', onWheel, { passive: false })
     return () => box.removeEventListener('wheel', onWheel)
-  }, [kept, zoomTo])
+  }, [kept, zoomByHand])
 
   const fit = (): void => {
-    const box = diagram.current!
-    // One of several plans is as high as it needs to be, up to a height of its own; a single plan fills the pane.
-    const most = parseFloat(getComputedStyle(box).maxHeight)
-    const view = { width: box.offsetWidth, height: Number.isNaN(most) ? box.offsetHeight : most }
-    zoomTo(fittedZoom({ width, height }, view), { x: 0, y: 0 })
+    habits.zoom = 'fit'
+    const size = fitted()
+    if (size !== null) zoomTo(size, { x: 0, y: 0 })
   }
 
   const nodeAt = (id: number): HTMLElement | undefined => canvas.current?.querySelectorAll<HTMLElement>('.plan-node')[id]
@@ -374,9 +379,42 @@ const Plan = memo(function Plan({ plan }: { plan: NumberedPlan }) {
     node?.scrollIntoView?.({ block: where, inline: where })
     choose(id)
   }
+  const eol = window.queryWorkshop?.platform === 'win32' ? '\r\n' : '\n'
+  const copyOperator = (node: PlanNode): void =>
+    window.queryWorkshop.copyText(operatorAsText(node, plan.root, plan.actual, eol))
+  /** What the right-click menu has, for an operator and for the text selected in the panel beside the plan. */
+  const menuItems = (node: PlanNode, selected = ''): MenuItem[] => [
+    ...(selected === '' ? [] : [{ label: 'Copy', shortcut: keyHint('Mod+C'), run: () => window.queryWorkshop.copyText(selected) }]),
+    { label: 'Copy Operator Details', ...(selected === '' ? { shortcut: keyHint('Mod+C') } : {}), run: () => copyOperator(node) },
+    { label: 'Copy Plan as Text', run: () => window.queryWorkshop.copyText(planAsText(plan, eol)) }
+  ]
+  const onContextMenu = (event: ReactMouseEvent<HTMLElement>): void => {
+    event.preventDefault()
+    const on = event.target as Element
+    const box = on.closest<HTMLElement>('.plan-node')
+    const placed = box ? layout.nodes[[...canvas.current!.querySelectorAll('.plan-node')].indexOf(box)] : chosen
+    if (box) {
+      choose(placed.id)
+      box.focus({ preventScroll: true })
+    }
+    const text = on.closest('.plan-details') && textIsSelected() ? window.getSelection()!.toString() : ''
+    onMenu({ x: event.clientX, y: event.clientY, items: menuItems(placed.node, text) })
+  }
   // Tab stops once in a plan, at the chosen operator, and the arrow keys go between operators, so
   // a plan of many operators is not as many presses of Tab to get past.
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (asksForMenu(event)) {
+      event.preventDefault()
+      const box = (event.target as Element).getBoundingClientRect()
+      onMenu({ x: box.left, y: box.bottom, items: menuItems(chosen.node) })
+      return
+    }
+    const mod = event.ctrlKey || event.metaKey
+    if (mod && !event.altKey && !event.shiftKey && letterOf(event.nativeEvent) === 'c' && !textIsSelected()) {
+      event.preventDefault()
+      copyOperator(chosen.node)
+      return
+    }
     const target = planTarget(layout.nodes, chosen.id, event.key)
     if (target === -1) return
     event.preventDefault()
@@ -415,7 +453,11 @@ const Plan = memo(function Plan({ plan }: { plan: NumberedPlan }) {
   const smallest = steppedZoom(zoom, -1) === zoom
   const largest = steppedZoom(zoom, 1) === zoom
   return (
-    <section className="plan" aria-label={`Query ${number}, ${plan.actual ? 'actual' : 'estimated'} plan`}>
+    <section
+      className="plan"
+      aria-label={`Query ${number}, ${plan.actual ? 'actual' : 'estimated'} plan`}
+      onContextMenu={onContextMenu}
+    >
       <header className="plan-head">
         <span className="plan-head-title">
           Query {number}: {plan.actual ? 'actual plan' : 'estimated plan'}
@@ -435,7 +477,7 @@ const Plan = memo(function Plan({ plan }: { plan: NumberedPlan }) {
             title="Zoom Out"
             aria-label="Zoom Out"
             aria-disabled={smallest}
-            onClick={() => zoomTo(steppedZoom(kept.zoom, -1))}
+            onClick={() => zoomByHand(steppedZoom(kept.zoom, -1))}
           >
             −
           </button>
@@ -443,14 +485,14 @@ const Plan = memo(function Plan({ plan }: { plan: NumberedPlan }) {
             className="plan-zoom-level"
             title="Zoom to 100%"
             aria-label={`${percent(zoom)}, zoom to 100%`}
-            onClick={() => zoomTo(1)}
+            onClick={() => zoomByHand(1)}
           >
             {percent(zoom)}
           </button>
-          <button title="Zoom In" aria-label="Zoom In" aria-disabled={largest} onClick={() => zoomTo(steppedZoom(kept.zoom, 1))}>
+          <button title="Zoom In" aria-label="Zoom In" aria-disabled={largest} onClick={() => zoomByHand(steppedZoom(kept.zoom, 1))}>
             +
           </button>
-          <button title="Show the whole plan" onClick={fit}>
+          <button title="Show the whole plan, and the next ones of this query window" onClick={fit}>
             Fit
           </button>
         </span>
@@ -481,6 +523,12 @@ const Plan = memo(function Plan({ plan }: { plan: NumberedPlan }) {
               style={{ width, height, transform: zoom === 1 ? undefined : `scale(${zoom})`, ['--plan-zoom' as string]: zoom }}
               ref={canvas}
               onKeyDown={onKeyDown}
+              // Edit > Copy arrives here rather than as a key press.
+              onCopy={(event) => {
+                if (textIsSelected()) return
+                event.preventDefault()
+                copyOperator(chosen.node)
+              }}
             >
               <Lines layout={layout} width={width} height={height} id={plan.id} />
               {layout.nodes.map((placed) => (
@@ -511,13 +559,40 @@ interface PanelProps {
   onScroll(event: ReactUIEvent<HTMLDivElement>): void
 }
 
+interface Props {
+  /** The query window the plans are of. */
+  tabId: string
+  plans: NumberedPlan[]
+  /** Whether they are those of the run before, while another is under way that may bring new ones. */
+  earlier?: boolean
+  panel?: PanelProps
+}
+
 /** The Execution Plan tab: one diagram per statement that has a plan. */
-export function PlanView({ plans, panel }: { plans: NumberedPlan[]; panel?: PanelProps }) {
+export function PlanView({ tabId, plans, earlier = false, panel }: Props) {
+  const habits = habitsOf(tabId)
+  const [menu, setMenu] = useState<MenuState | null>(null)
+  const body = useRef<HTMLDivElement>(null)
+  // The keyboard goes from an operator to the one chosen in the plan that takes the place of its own, and not to
+  // nothing. Which plan it is in is asked as the render begins, before that has gone.
+  const heldIn = useRef(-1)
+  const held = document.activeElement?.closest('.plan-node') ? document.activeElement.closest('.plan') : null
+  heldIn.current = held && body.current ? [...body.current.children].indexOf(held) : -1
+  useLayoutEffect(() => {
+    if (heldIn.current === -1 || document.activeElement !== document.body) return
+    const now = body.current!.children[heldIn.current] ?? body.current!.children[0]
+    now?.querySelector<HTMLElement>('.plan-node[tabindex="0"]')?.focus({ preventScroll: true })
+  }, [plans])
   return (
-    <div className="plans-body" data-testid="plans" {...panel}>
-      {plans.map((plan) => (
-        <Plan key={plan.id} plan={plan} />
-      ))}
-    </div>
+    <>
+      <div className={'plans-body' + (earlier ? ' is-earlier' : '')} data-testid="plans" aria-busy={earlier} ref={body} {...panel}>
+        {plans.map((plan) => {
+          const kept = viewOf(plan, habits)
+          return <Plan key={kept.key} plan={plan} kept={kept} habits={habits} onMenu={setMenu} />
+        })}
+      </div>
+      {earlier && <div className="plans-earlier">Executing query… This is the plan from before.</div>}
+      {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
+    </>
   )
 }
