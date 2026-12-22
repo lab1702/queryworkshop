@@ -3,6 +3,7 @@ import type { DuckDBConnection } from '@duckdb/node-api'
 import type { Batch } from '../shared/batches'
 import type { StatementPiece } from '../shared/plans'
 import type { RunEvent, RunRequest } from '../shared/protocol'
+import type { MissingPlans } from './missingPlans'
 
 export interface ActiveRun {
   runId: string
@@ -49,6 +50,10 @@ export interface ScriptRun {
   at?: { piece?: StatementPiece; alone: boolean }
   nextResultId: number
   nextPlanId: number
+  /** Which statement of the script is under way, from 1: its plan is headed with it. Kept only where plans are asked for. */
+  position: number
+  /** The statements that gave no actual plan, of a run that asked for them. */
+  readonly missing: MissingPlans
   /**
    * Where the script's queries look for their tables, and its temporary objects and variables, which are the
    * connection's own: only another kind of statement than a query can change any of them. Undefined when to be found

@@ -196,6 +196,62 @@ describe('planFromProfile', () => {
     expect(operatorSeconds(plan.root)).toBeCloseTo(0.04)
   })
 
+  /** A profile as DuckDB writes it, of operators given as a name, a count and their inputs. */
+  type Counted = [name: string, rows: number, ...inputs: Counted[]]
+  const profileOf = (root: Counted): string => {
+    const raw = ([name, rows, ...inputs]: Counted): object => ({
+      name,
+      timing: name === 'UNION' ? 0 : 0.01,
+      intermediate_rows: rows,
+      extra_info: { 'Estimated Cardinality': '7' },
+      children: inputs.map(raw)
+    })
+    return JSON.stringify({ query: { sql: 'select 1', total_time: 1 }, operator: [{ name: 'RESULT_COLLECTOR', timing: 0, intermediate_rows: 0, children: [raw(root)] }] })
+  }
+  const rootRows = (root: Counted): number | null => planFromProfile(profileOf(root), '').root.rows
+  const rowsIn = (root: Counted): unknown => {
+    const counts = ({ name, rows, children }: PlanNode): unknown[] => [name, rows, ...children.map(counts)]
+    return counts(planFromProfile(profileOf(root), '').root)
+  }
+
+  it('counts for a UNION all that goes in, and for a CTE what its query gives, which DuckDB counts as 0', () => {
+    expect(rowsIn(['CTE', 0, ['SEQ_SCAN', 500], ['UNION', 0, ['CTE_SCAN', 100], ['FILTER', 30, ['CTE_SCAN', 500]], ['EMPTY_RESULT', 0]]])).toEqual(
+      ['CTE', 130, ['SEQ_SCAN', 500], ['UNION', 130, ['CTE_SCAN', 100], ['FILTER', 30, ['CTE_SCAN', 500]], ['EMPTY_RESULT', 0]]]
+    )
+    // One within the other, as the subqueries of a query are.
+    expect(rootRows(['CTE', 0, ['SEQ_SCAN', 5], ['CTE', 0, ['CTE_SCAN', 5], ['HASH_JOIN', 9, ['CTE_SCAN', 5], ['CTE_SCAN', 5]]]])).toBe(9)
+    // No time either, where there is nothing that ran.
+    expect(planFromProfile(profileOf(['UNION', 0, ['SEQ_SCAN', 1], ['SEQ_SCAN', 2]]), '').root.seconds).toBeNull()
+  })
+
+  it('leaves a count that DuckDB did take as it is, also a 0', () => {
+    const real: Counted[] = [
+      ['FILTER', 0, ['SEQ_SCAN', 100]],
+      ['HASH_JOIN', 0, ['SEQ_SCAN', 0], ['SEQ_SCAN', 94]],
+      ['UNION', 0, ['EMPTY_RESULT', 0], ['EMPTY_RESULT', 0]],
+      ['CTE', 0, ['SEQ_SCAN', 100], ['FILTER', 0, ['CTE_SCAN', 100]]],
+      ['REC_CTE', 50, ['PROJECTION', 1], ['PROJECTION', 49, ['REC_CTE_SCAN', 50]]],
+      // Should DuckDB count them one day.
+      ['UNION', 3, ['SEQ_SCAN', 1], ['SEQ_SCAN', 1]]
+    ]
+    for (const root of real) expect(rowsIn(root)).toEqual(root)
+  })
+
+  it('gives no count for the inputs of a positional join, which DuckDB does not run', () => {
+    const { root } = planFromProfile(profileOf(['POSITIONAL_SCAN', 100, ['SEQ_SCAN', 0], ['SEQ_SCAN', 0]]), '')
+    expect(root.rows).toBe(100)
+    for (const child of root.children) expect(child).toMatchObject({ rows: null, seconds: null, estimatedRows: null })
+  })
+
+  it('gives no count for what a MERGE does that says 0 of the rows it was given', () => {
+    const given = (rows: number): Counted => ['MERGE_ACTION_SOURCE', rows]
+    expect(rowsIn(['MERGE_INTO', 1, ['HASH_JOIN', 2], ['UPDATE', 0, given(2)], ['DELETE', 0, given(0)]])).toEqual(
+      ['MERGE_INTO', 1, ['HASH_JOIN', 2], ['UPDATE', null, given(2)], ['DELETE', 0, given(0)]]
+    )
+    // With a RETURNING its actions are counted, and it is not.
+    expect(rootRows(['MERGE_INTO', 0, ['HASH_JOIN', 3], ['PROJECTION', 2, ['UPDATE', 2, given(2)]], ['PROJECTION', 1, ['INSERT', 1, given(1)]]])).toBe(3)
+  })
+
   it('falls back on the statement text when the profile has none', () => {
     const bare = JSON.stringify({ operator: [{ name: 'DUMMY_SCAN', children: [] }] })
     expect(planFromProfile(bare, 'select 1')).toMatchObject({ sql: 'select 1', seconds: null })

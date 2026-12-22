@@ -29,7 +29,7 @@ export type Action =
   | { type: 'closeTab'; id: string; replacementId: string; database?: string; notice?: Notice }
   | { type: 'activate'; id: string }
   /** `script` is as in `QueryTab`, also when only a part of it is run. */
-  | { type: 'runStarted'; tabId: string; runId: string; now: number; planOnly?: boolean; script?: string }
+  | { type: 'runStarted'; tabId: string; runId: string; now: number; planOnly?: boolean; actualPlans?: boolean; script?: string }
   | { type: 'setPane'; tabId: string; pane: ResultPane }
   | { type: 'toggleResults' }
   | { type: 'notice'; notice: Notice | null }
@@ -196,7 +196,7 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
           messages: [...tab.messages, { severity: event.severity, text: event.text, ...(event.place ? { place: event.place } : {}) }]
         }
       case 'plan':
-        return { ...tab, plans: [...tab.plans, { ...event.plan, id: event.planId }] }
+        return { ...tab, plans: [...tab.plans, { ...event.plan, id: event.planId, number: event.number }] }
       case 'runEnd':
         return {
           ...inDatabase(tab, event.database, event.file),
@@ -326,6 +326,7 @@ export function reducer(state: AppState, action: Action): AppState {
           status: 'running',
           results: [],
           planOnly: action.planOnly === true,
+          actualPlans: action.actualPlans === true,
           plans: [],
           messages: [],
           script: action.script,

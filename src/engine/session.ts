@@ -7,7 +7,7 @@ import { checkReplaceable, finishFile } from '../main/finishFile'
 import type { Batch } from '../shared/batches'
 import { splitBatches } from '../shared/batches'
 import { foldName, quotedName as ident, sameName } from '../shared/names'
-import { firstWord } from '../shared/plans'
+import { firstWord, statementPieces } from '../shared/plans'
 import type {
   AttachResult,
   CatalogDatabase,
@@ -37,6 +37,7 @@ import { estimatePlans } from './estimates'
 import { formatScript } from './formatting'
 import { copyOfHome, HomeSaved } from './homeSaved'
 import { scriptMacro } from './macros'
+import { MissingPlans } from './missingPlans'
 import { RECAST_TYPES, WIDE_INTEGER_TYPES, parquetType, retypedColumns } from './parquetTypes'
 import type { RetypedColumn } from './parquetTypes'
 import { ConnectionProfiling } from './profiling'
@@ -228,7 +229,19 @@ export class EngineSession {
       }
 
       startedIn = this.databaseOf(tabId)
-      script = { request, run, connection, emit, info, batch: { sql: '', startLine: 1 }, nextResultId: 0, nextPlanId: 0, done: [] }
+      script = {
+        request,
+        run,
+        connection,
+        emit,
+        info,
+        batch: { sql: '', startLine: 1 },
+        nextResultId: 0,
+        nextPlanId: 0,
+        position: 0,
+        missing: new MissingPlans(),
+        done: []
+      }
       if (request.plan === 'estimated') status = await this.estimate(script, batches)
       else await this.runBatches(script, batches)
     } catch (error) {
@@ -266,6 +279,11 @@ export class EngineSession {
       emit({ ...scope, type: 'message', severity: 'info', text: 'Query was cancelled by user.' })
     } else if (status === 'ok' && messageCount === 0) {
       emit({ ...scope, type: 'message', severity: 'info', text: 'Commands completed successfully.' })
+    }
+    if (script) {
+      const alone = batches.length === 1 && statementPieces(sql).length === 1
+      // Not counted above: a script that only makes a view still says that it did.
+      for (const text of script.missing.lines(alone)) emit({ ...scope, type: 'message', severity: 'info', text })
     }
     emit({ ...scope, type: 'runEnd', status, elapsedMs: Math.round(performance.now() - started), ...place })
     const database = startedIn === undefined ? {} : { database: startedIn }
@@ -334,6 +352,8 @@ export class EngineSession {
     const { run, connection } = script
     const plans = new ActualPlans(script, this.profiling)
     await plans.begin()
+    // The statements written in the batches before this one.
+    let before = 0
     for (const batch of batches) {
       script.batch = batch
       script.at = undefined
@@ -345,6 +365,7 @@ export class EngineSession {
       for (let index = 0; index < statements.count; index++) {
         script.under = statements.textOf(index) ?? batch.sql
         script.at = { piece: statements.pieceOf(index), alone: statements.count === 1 }
+        if (script.request.plan === 'actual') script.position = before + (await statements.writtenAs(index)) + 1
         // A cancel counts only while a statement is still to be run: after the last one it stopped nothing.
         if (run.cancelled || (await this.runStatement(script, statements, index, plans)) === 'stop') {
           run.stopped = true
@@ -354,6 +375,7 @@ export class EngineSession {
         if (!run.cancelled) script.done.push(script.under)
         script.under = undefined
       }
+      before += statements.written
     }
   }
 

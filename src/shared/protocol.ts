@@ -146,7 +146,10 @@ export interface PlanNode {
   details: { key: string; value: string }[]
   /** Rows the optimizer expected. */
   estimatedRows: number | null
-  /** Rows it really produced, and the time it took; null in an estimated plan. */
+  /**
+   * Rows it really produced, and the time it took, added up over all threads: it can be more than the query took. Null in
+   * an estimated plan, and where DuckDB does not measure them.
+   */
   rows: number | null
   seconds: number | null
   children: PlanNode[]
@@ -296,7 +299,8 @@ export type RunEvent =
   | (RunScoped & { type: 'resultEnd'; resultId: number; rowCount: number; truncated: boolean; partial?: boolean })
   /** `place` is where in the script an error is. Its `text` then names that line, after a "LINE" of its own. */
   | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string; place?: ScriptPlace })
-  | (RunScoped & { type: 'plan'; planId: number; plan: QueryPlan })
+  /** `number` is which statement of the script the plan is of, from 1. Those without a plan are counted too. */
+  | (RunScoped & { type: 'plan'; planId: number; number: number; plan: QueryPlan })
   /**
    * `database` is the tab's current database once the run is over; a script may have changed it.
    * `file` is that database's file, or null for one without; absent where the engine could not say.

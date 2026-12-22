@@ -124,7 +124,7 @@ export function Toolbar({ ref, database, running, buttons, actualPlan, onCommand
         className={'tool-button' + (actualPlan ? ' is-on' : '')}
         aria-pressed={actualPlan}
         onClick={() => onCommand('toggleActualPlan')}
-        title={`Include Actual Execution Plan (${isMac() ? '⇧⌘' : 'Ctrl+'}M). Each query you execute also shows its plan.`}
+        title={`Include Actual Execution Plan (${isMac() ? '⇧⌘' : 'Ctrl+'}M). Each query you execute also shows its plan, if DuckDB makes one.`}
       >
         <span className="tool-glyph glyph-plan" aria-hidden="true" />
         Actual Plan

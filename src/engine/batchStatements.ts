@@ -8,6 +8,10 @@ import type { ActiveRun } from './runs'
 
 export class BatchStatements {
   readonly count: number
+  /** How many statements the batch has as it is written, which a PIVOT may make fewer than DuckDB runs. */
+  readonly written: number
+  /** Which of those each statement is of, counted from 0, once asked for. */
+  private placesWritten?: Promise<number[]>
   /** The text of each statement, when it is certain which text is which statement's. */
   private readonly sources: StatementPiece[] | null
 
@@ -20,6 +24,7 @@ export class BatchStatements {
     private readonly together: DuckDBExtractedStatements | null
   ) {
     this.count = alone?.length ?? together!.count
+    this.written = pieces.length
     this.sources = pieces.length === this.count ? pieces : null
   }
 
@@ -41,6 +46,25 @@ export class BatchStatements {
   /** Where a statement is in the batch; undefined when it is not certain which text is its. */
   pieceOf(index: number): StatementPiece | undefined {
     return this.sources?.[index]
+  }
+
+  /**
+   * Which statement of the batch as it is written a statement is of, counted from 0. DuckDB runs a PIVOT that does not
+   * list its values as several. Where it is not certain, it is the statement's own place among those DuckDB runs.
+   */
+  async writtenAs(index: number): Promise<number> {
+    if (this.sources) return index
+    this.placesWritten ??= this.readPlaces()
+    return (await this.placesWritten)[index] ?? index
+  }
+
+  private async readPlaces(): Promise<number[]> {
+    const places: number[] = []
+    for (const [place, { text }] of this.pieces.entries()) {
+      const { count } = await this.connection.extractStatements(text).catch(() => ({ count: 0 }))
+      for (let each = 0; each < count; each++) places.push(place)
+    }
+    return places.length === this.count ? places : []
   }
 
   prepare(index: number): Promise<DuckDBPreparedStatement> {

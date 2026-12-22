@@ -209,10 +209,20 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   statements. It plans nothing while the query window has a transaction open, because a statement
   that cannot be planned would make DuckDB abort the transaction and lose its changes; commit it or
   roll it back first. With Include Actual Execution Plan on (Ctrl+M), each query you execute also
-  shows its plan with the rows and time of every operator. "Slowest" above such a plan goes to the
-  operator that took the most time. A large plan zooms with the buttons beside that, or with Ctrl
-  and the mouse wheel (Cmd or Ctrl on macOS), Fit shows all of it, and dragging its background moves
-  it.
+  shows its plan with the rows and time of every operator. The time of an operator is added up over
+  all threads, so it can be more than the time above the plan, which is how long the query took.
+  "Slowest" above such a plan goes to the operator that took the most time. A large plan zooms with
+  the buttons beside that, or with Ctrl and the mouse wheel (Cmd or Ctrl on macOS), Fit shows all of
+  it, and dragging its background moves it.
+- Not every statement has an actual plan. DuckDB runs the simplest ones without one, such as a
+  `SELECT count(*)` of a whole table, an `INSERT ... VALUES`, a `DESCRIBE` or a `SET`, and it writes
+  none for a result that was cut off at the row limit. Messages says which statements had no plan and
+  why, and the status bar says so when none had. Each plan is headed with its statement's number in
+  the script, or in what was selected of it, with those that have no plan counted too.
+- DuckDB does not count the rows of every operator. For a `UNION` an actual plan shows the rows of
+  its inputs together, and for a CTE those of the query that uses it. Where the plan does not tell,
+  as for the inputs of a `POSITIONAL JOIN` and for what a `MERGE INTO` without a `RETURNING` does, it
+  shows no rows. A 0 means that no row came.
 - To plan a script, DuckDB still opens the files and contacts the addresses the script names, so an
   estimated plan is not a safe way to look at a script from someone else. A statement with a `PIVOT`
   that does not list its values with `IN` gets no estimated plan, because DuckDB has to run a query
