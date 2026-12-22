@@ -919,10 +919,11 @@ export class Suggestions {
 
   /**
    * Tables and views of one schema, by bare name, as after its name and a dot. After "main." the window's temporary ones
-   * come before those of its database, and hide those of the same name.
+   * come before those of its database, and hide those of the same name. Not where the name of the database is written
+   * in front of that of the schema (`inFull`), which leads to its own alone.
    */
-  objects(database: CatalogDatabase, schema: string, rank: number): void {
-    const hides = database === this.current && same(schema, DEFAULT_SCHEMA)
+  objects(database: CatalogDatabase, schema: string, rank: number, inFull = false): void {
+    const hides = !inFull && database === this.current && same(schema, DEFAULT_SCHEMA)
     if (hides) this.temporaryObjects(rank)
     this.listed(database, schema, rank, hides ? (name) => this.temporaryOf(name) !== undefined : undefined)
   }
@@ -2058,7 +2059,7 @@ export function complete(sql: string, offset: number, context: CompletionContext
     } else if (qualifiers.length === 2 && !wantsDatabase) {
       const database = suggestions.database(qualifiers[0])
       if (database) {
-        suggestions.objects(database, qualifiers[1], 1)
+        suggestions.objects(database, qualifiers[1], 1, true)
         if (callable) suggestions.macros(database, qualifiers[1], wantsTable, called, 3)
       }
     }

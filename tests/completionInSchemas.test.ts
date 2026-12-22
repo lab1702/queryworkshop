@@ -63,7 +63,7 @@ describe.each([
     return found
   }
 
-  it.each(['select place from ', 'select place from w.', 'select place from main.', 'select place from sales.'])(
+  it.each(['select place from ', 'select place from w.', 'select place from main.', 'select place from sales.', 'select place from w.main.'])(
     'are of the tables they are said to be, after "%s"',
     async (sql) => {
       const found = await read(sql)
