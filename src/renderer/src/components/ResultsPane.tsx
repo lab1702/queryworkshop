@@ -20,7 +20,7 @@ const STACKED_GRID_HEIGHT = 260
 /** What each of two or three has at the least, so that they all show in a pane of the usual height: the header and three rows. */
 const FEW_GRIDS = 3
 const LEAST_GRID_HEIGHT = 90
-/** The line that says a result was cut off, which takes its room from the grid above it. */
+/** The line that says a result was cut off, which takes its room from the grid above it. Among several grids it is never more than one line. */
 const CUT_OFF_HEIGHT = 25
 const NO_ROWS: never[] = []
 
@@ -445,7 +445,11 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
                 onSave={save}
                 onProblem={problem}
               />
-              {result.truncated && <div className="result-cut-off">{cutOffNote(result)}</div>}
+              {result.truncated && (
+                <div className="result-cut-off" title={cutOffNote(result)}>
+                  {cutOffNote(result)}
+                </div>
+              )}
             </div>
           ))}
         </div>

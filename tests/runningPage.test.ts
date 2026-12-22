@@ -176,6 +176,41 @@ describe('what is announced', () => {
     expect(app.host.querySelectorAll('.status-bar [role="status"]')).toHaveLength(1)
   })
 
+  it('is said of a run once, and not again as other news goes away', async () => {
+    const app = await startPage()
+    const fails = async (): Promise<void> => {
+      await app.command('execute')
+      const { tabId, runId } = app.runs().at(-1)!
+      await app.say({ type: 'message', tabId, runId, severity: 'error', text: 'Catalog Error: no such table' })
+      await app.end({ status: 'error' })
+    }
+    const formats = async (): Promise<void> => {
+      app.editor.props().onFormatted({ changed: true, problems: [] })
+      await settle()
+      expect(announced(app)).toBe('Formatted.')
+    }
+    const whole = 'Query completed with errors. Catalog Error: no such table'
+    await fails()
+    expect(announced(app)).toBe(whole)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await formats()
+    vi.advanceTimersByTime(4_100)
+    await settle()
+    expect(announced(app)).toBe('')
+    // To be seen it is there again.
+    expect(app.status()).toBe('Query completed with errors.')
+    // The next run is another, also when it ends the same way.
+    await fails()
+    expect(announced(app)).toBe(whole)
+    // One that ends while other news is there has yet to be said.
+    await app.command('execute')
+    await formats()
+    await app.end()
+    vi.advanceTimersByTime(4_100)
+    await settle()
+    expect(announced(app)).toBe('Query executed successfully.')
+  })
+
   it('names each grid of several', async () => {
     const app = await startPage()
     const names = (): (string | null)[] => [...app.host.querySelectorAll('[role="grid"]')].map((grid) => grid.getAttribute('aria-label'))

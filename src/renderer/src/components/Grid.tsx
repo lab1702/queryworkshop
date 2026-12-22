@@ -10,7 +10,7 @@ import { cellText, clipboardText } from '../../../shared/results'
 import type { CellRange } from '../../../shared/results'
 import { characterWidths, fittingWidth } from '../columnFit'
 import { GO_TO_CELL_EVENT, SELECT_ALL_EVENT, asksForMenu, keyHint, letterOf } from '../keys'
-import { activeGrid, gridViews } from '../state/rows'
+import { activeGrid, gridViews, keepSelection } from '../state/rows'
 import type { GridCell, GridSelection, GridView } from '../state/rows'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem, MenuState } from './ContextMenu'
@@ -269,6 +269,7 @@ const widthOfChars = (chars: number): number => Math.round(chars * 7.3 + 18)
  * The widths with each column that is too narrow for its value in one of the `sample` rows made wide enough, up to
  * the most a column starts with: the first rows of a growing key are shorter than the later ones. No column gets
  * narrower, and when none gets wider the same `widths` are given back. Looks at the columns from `first` up to `end`.
+ * `fittedWidth` gives the width for a text in a column that was fitted, which is exact, and undefined for any other.
  */
 export function grownWidths(
   widths: number[],
@@ -276,13 +277,15 @@ export function grownWidths(
   rows: CellValue[][],
   sample: number[],
   first = 0,
-  end = columns.length
+  end = columns.length,
+  fittedWidth: (text: string, column: number) => number | undefined = () => undefined
 ): number[] {
   let grown = widths
   for (const r of sample) {
     if (!rows[r]) continue
     for (let c = first; c < end; c++) {
-      const width = widthOfChars(Math.min(formatCell(rows[r][c], columns[c].numbers).length, MAX_AUTO_CHARS))
+      const text = formatCell(rows[r][c], columns[c].numbers)
+      const width = fittedWidth(text, c) ?? widthOfChars(Math.min(text.length, MAX_AUTO_CHARS))
       if (width <= grown[c]) continue
       if (grown === widths) grown = [...widths]
       grown[c] = width
@@ -449,10 +452,15 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
   const [viewHeight, setViewHeight] = useState(0)
   const [viewWidth, setViewWidth] = useState(0)
   const [resized, setResized] = useState<Record<number, number>>(() => viewOf(viewKey).resized)
-  /** The widths of the columns, but for those the user has sized. */
+  /** The widths of the columns, but for those sized by hand. One that was fitted starts from what it was fitted to. */
   const [autoWidths, setAutoWidths] = useState<number[]>(() => {
     const view = viewOf(viewKey)
-    view.auto ??= { widths: columns.map((column, c) => autoColumnWidth(column, c, rows)), measured: Math.min(rows.length, SAMPLE_ROWS) }
+    const fitted = view.fitted ?? {}
+    view.auto ??= {
+      widths: columns.map((column, c) => fitted[c] ?? autoColumnWidth(column, c, rows)),
+      // The rows there are already have not been looked at for a fitted column.
+      measured: Object.keys(fitted).length > 0 ? 0 : Math.min(rows.length, SAMPLE_ROWS)
+    }
     return view.auto.widths
   })
   /** Whether the edge of a column is being dragged. */
@@ -466,7 +474,7 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
   const drag = useRef<{ mode: 'cells' | 'rows'; x: number; y: number; timer: number; stop(): void } | null>(null)
 
   const select = (next: GridSelection | null): void => {
-    viewOf(viewKey).selection = next
+    keepSelection(viewOf(viewKey), next)
     setSelectionState(next)
   }
 
@@ -512,12 +520,14 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
   const active = selection ? activeCell(selection) : null
 
   /** Gives a column a width of its own, which it keeps when the grid is shown again. */
-  const resize = (column: number, width: number): void =>
-    setResized((prev) => {
-      const next = { ...prev, [column]: Math.max(MIN_COLUMN_WIDTH, width) }
-      viewOf(viewKey).resized = next
-      return next
-    })
+  const resize = (column: number, width: number): void => {
+    const view = viewOf(viewKey)
+    view.resized = { ...view.resized, [column]: Math.max(MIN_COLUMN_WIDTH, width) }
+    // From here on it is as the user made it, and no longer grows.
+    const { [column]: _, ...fitted } = view.fitted ?? {}
+    view.fitted = fitted
+    setResized(view.resized)
+  }
 
   const startResize = (event: ReactPointerEvent<HTMLSpanElement>, column: number): void => {
     event.preventDefault()
@@ -539,17 +549,34 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
     handle.addEventListener('pointercancel', stop)
   }
 
+  const measured = useRef<ReturnType<typeof characterWidths>>(undefined)
+  /** The width that shows all of each of the texts, in the font of the grid. */
+  const widthFor = (texts: Iterable<string>): number => {
+    if (!measured.current) {
+      // Not its `font`, which is empty where, as here, the figures are set to be of one width.
+      const { fontSize, fontFamily } = getComputedStyle(scrollerRef.current!)
+      measured.current = characterWidths(`${fontSize} ${fontFamily}`)
+    }
+    return Math.max(MIN_COLUMN_WIDTH, fittingWidth(texts, measured.current))
+  }
+
   /** Makes a column as wide as its name and its widest value, for a double click on its edge, Alt+Enter and Fit Column. */
   const fit = (column: number): void => {
-    // Not its `font`, which is empty where, as here, the figures are set to be of one width.
-    const { fontSize, fontFamily } = getComputedStyle(scrollerRef.current!)
-    const widthOf = characterWidths(`${fontSize} ${fontFamily}`)
     const { name, numbers } = columns[column]
     const texts = function* (): Generator<string> {
       yield name
       for (const row of rows) yield shownText(row[column], numbers)
     }
-    resize(column, fittingWidth(texts(), widthOf))
+    const width = widthFor(texts())
+    const view = viewOf(viewKey)
+    view.fitted = { ...view.fitted, [column]: width }
+    const { [column]: _, ...others } = view.resized
+    view.resized = others
+    setResized(others)
+    // Among the widths that grow: values may come, now or with the next run, that are longer than all there are.
+    const widths = view.auto!.widths.with(column, width)
+    view.auto = { ...view.auto!, widths }
+    setAutoWidths(widths)
   }
 
   /**
@@ -597,8 +624,9 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
     if (drag.current || resizing.current) return
     const view = viewOf(viewKey)
     const inView = Array.from({ length: Math.max(0, last - first) }, (_, at) => first + at)
-    let grown = grownWidths(autoWidths, columns, rows, rowsToMeasure(view.auto?.measured ?? 0, rowCount))
-    grown = grownWidths(grown, columns, rows, inView, firstColumn, endColumn)
+    const fittedWidth = (text: string, c: number): number | undefined => (view.fitted?.[c] === undefined ? undefined : widthFor([text]))
+    let grown = grownWidths(autoWidths, columns, rows, rowsToMeasure(view.auto?.measured ?? 0, rowCount), 0, columns.length, fittedWidth)
+    grown = grownWidths(grown, columns, rows, inView, firstColumn, endColumn, fittedWidth)
     view.auto = { widths: grown, measured: rowCount }
     if (grown === autoWidths) return
     const left = scroller.scrollLeft

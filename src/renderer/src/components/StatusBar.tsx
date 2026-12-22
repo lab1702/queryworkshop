@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { EngineInfo, Notice, QueryTab } from '../state/model'
 import { clock, runSummary, timeTaken } from '../runSummary'
 import { NoticeDetail } from './NoticeDetail'
@@ -72,7 +72,17 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
 
   // A run that has ended is told of all at once, with why it failed or how many rows it gave, which are elsewhere on
   // the page: a screen reader would otherwise say no more than that it ended.
-  const announced = shown || waitingFor !== undefined || running || tab.exporting ? text : runSummary(tab, text)
+  const summary = shown || waitingFor !== undefined || running || tab.exporting ? null : runSummary(tab, text)
+  // Only once: when other news has been said since and goes away, an old error read out again would sound like a new one.
+  const run = `${tab.id} ${tab.runId}`
+  const said = useRef<{ run: string; summary: string; replaced: boolean } | null>(null)
+  const again = said.current?.replaced && said.current.run === run && said.current.summary === summary
+  const announced = summary === null ? text : again ? '' : summary
+  useLayoutEffect(() => {
+    const last = said.current
+    if (summary === null) said.current = last?.run === run ? { ...last, replaced: true } : null
+    else if (!again) said.current = { run, summary, replaced: false }
+  })
 
   // Kept as it was when it was opened: a message that comes meanwhile must not take it from under the reader.
   const [read, setRead] = useState<{ text: string; at: { left: number; bottom: number } } | null>(null)

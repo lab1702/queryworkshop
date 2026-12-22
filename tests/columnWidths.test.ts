@@ -55,6 +55,13 @@ describe('the width a column is fitted to', () => {
     expect(fittingWidth(['a', 'x'.repeat(5000)], ten)).toBe(MAX_FIT_WIDTH)
   })
 
+  it('goes on from the next stop after a tab, or the one after that when it is right there', () => {
+    expect(fittingWidth(['a\tb'], ten)).toBe(90 + 15)
+    expect(fittingWidth(['\t\tb'], ten)).toBe(170 + 15)
+    expect(fittingWidth(['12345678\tb'], ten)).toBe(170 + 15)
+    expect(fittingWidth(['i\tb'], (character) => (character === 'i' ? 76 : 10))).toBe(170 + 15)
+  })
+
   it('is worked out where the font cannot be measured too', () => {
     expect(characterWidths('12px sans-serif')('a')).toBeGreaterThan(0)
   })
@@ -88,6 +95,19 @@ describe('the columns of a grid in the page', () => {
     await app.end()
   })
 
+  it('grow after they were fitted while rows are still coming', async () => {
+    const { app, width, say } = await start()
+    await app.command('execute')
+    const { tabId, runId } = app.runs().at(-1)!
+    await app.say({ type: 'resultStart', tabId, runId, resultId: 0, columns: [{ name: 'a', type: 'INTEGER', align: 'right' }] })
+    await app.say({ type: 'rows', tabId, runId, resultId: 0, rows: [[1]] })
+    await say('dblclick', {}, app.one('.grid-resizer'))
+    const fitted = width()
+    await app.say({ type: 'rows', tabId, runId, resultId: 0, rows: [[123_456_789]] })
+    expect(width()).toBeGreaterThan(fitted)
+    await app.end()
+  })
+
   it('do not grow under the pointer while it drags over the cells, but once it is let go', async () => {
     const { app, width, say } = await start()
     await app.command('execute')
@@ -104,7 +124,7 @@ describe('the columns of a grid in the page', () => {
     await app.end()
   })
 
-  it('are fitted by a double click on the edge, Alt+Enter and Fit Column, and keep that for the next run', async () => {
+  it('are fitted by a double click on the edge, Alt+Enter and Fit Column, and in the next run grow from there', async () => {
     const { app, header, width, say } = await start()
     const auto = width()
     const fits: (() => Promise<unknown>)[] = [
@@ -131,9 +151,18 @@ describe('the columns of a grid in the page', () => {
       expect(width()).toBeLessThan(auto)
     }
     const fitted = width()
-    await app.result([[123456], [2]])
+    await app.result([[3], [2]])
     expect(header().isConnected).toBe(true)
     expect(width()).toBe(fitted)
+    await app.result([[123456789012], [2]])
+    expect(width()).toBe(fittingWidth(['123456789012'], characterWidths('12px sans-serif')))
+    // One the user then sizes stays as it is.
+    app.one('.grid').focus()
+    await say('mousedown')
+    await app.press('ArrowLeft', { altKey: true })
+    const sized = width()
+    await app.result([[12345678901234567890n.toString()], [2]])
+    expect(width()).toBe(sized)
     // Only a header's menu has it.
     await say('contextmenu', {}, app.one('.grid-cell'))
     expect([...app.host.querySelectorAll('[role="menuitem"]')].map((each) => each.textContent)).not.toContain('Fit Column')

@@ -111,7 +111,7 @@ describe('the widths set by hand in a result', () => {
     let state = runs(initialState(), 'a', { 0: [column], 1: [column, other] })
     sized('a:1', { 1: 300 })
     state = runs(state, 'b', { 0: [column], 1: [column, other] })
-    expect(gridViews.get('b:1')).toEqual({ scrollTop: 0, scrollLeft: 0, resized: { 1: 300 }, selection: null })
+    expect(gridViews.get('b:1')).toEqual({ scrollTop: 0, scrollLeft: 0, resized: { 1: 300 }, fitted: {}, selection: null })
     expect(gridViews.has('b:0')).toBe(false)
     expect(gridViews.has('a:1')).toBe(false)
     // Also when that run was not looked at, and after one that failed before it gave any result.
@@ -119,6 +119,13 @@ describe('the widths set by hand in a result', () => {
     state = runs(state, 'failed', {})
     runs(state, 'd', { 0: [column], 1: [column, other] })
     expect(gridViews.get('d:1')?.resized).toEqual({ 1: 300 })
+  })
+
+  it('are told apart from those Fit Column gave, which still grow', () => {
+    const state = runs(initialState(), 'a', { 0: [column, other] })
+    gridViews.set('a:0', { scrollTop: 0, scrollLeft: 0, resized: { 1: 300 }, fitted: { 0: 61 }, selection: null })
+    runs(state, 'b', { 0: [column, other] })
+    expect(gridViews.get('b:0')).toMatchObject({ resized: { 1: 300 }, fitted: { 0: 61 } })
   })
 
   it('are not used for other columns, the same ones in another order, or once the window has closed', () => {

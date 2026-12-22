@@ -85,6 +85,48 @@ describe('Find in Results', () => {
     expect(app.one('.find-where').textContent).toBe(', column name, a')
   })
 
+  it('goes through the names of the columns also when there are no rows', async () => {
+    const { app, find, type, count } = await start()
+    await app.command('execute')
+    const { tabId, runId } = app.runs().at(-1)!
+    const columns = ['aa1', 'aa2', 'b', 'aa3'].map((name) => ({ name, type: 'INTEGER', align: 'right' as const }))
+    await app.say({ type: 'resultStart', tabId, runId, resultId: 0, columns })
+    await app.say({ type: 'resultEnd', tabId, runId, resultId: 0, rowCount: 0, truncated: false })
+    await app.end()
+    app.one('.grid').focus()
+    await find()
+    await type('aa')
+    const said = (): string => count() + app.one('.find-where').textContent
+    expect(said()).toBe('1 of 3, column name, aa1')
+    for (const [shiftKey, now] of [
+      [false, '2 of 3, column name, aa2'],
+      [false, '3 of 3, column name, aa3'],
+      [false, '1 of 3, column name, aa1'],
+      [true, '3 of 3, column name, aa3']
+    ] as const) {
+      await app.press('Enter', { shiftKey })
+      expect(said()).toBe(now)
+    }
+  })
+
+  it('says which match it is at only while the active cell is there', async () => {
+    const { app, find, type, active, count } = await start()
+    const click = async (row: number): Promise<void> => {
+      app.one(`.grid-row[data-row="${row}"] .grid-cell`).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, buttons: 1 }))
+      window.dispatchEvent(new MouseEvent('mouseup'))
+      await settle()
+    }
+    await find()
+    await type('1')
+    await app.press('Enter')
+    expect([active(), count()]).toEqual(['21', '2 of 3'])
+    await click(3)
+    expect([active(), count()]).toEqual(['14', '3 matches'])
+    expect(app.host.querySelector('.find-where')).toBeNull()
+    await app.press('F3', { shiftKey: true })
+    expect([active(), count()]).toEqual(['21', '2 of 3'])
+  })
+
   it('goes with the results it was opened on, and leaves the keyboard in the pane', async () => {
     const { app, find, box, grid } = await start()
     await find()
