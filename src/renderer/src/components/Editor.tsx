@@ -23,6 +23,8 @@ import { setCursorPlace } from '../cursorPlace'
 import { duckdbConfiguration, duckdbLanguage } from '../sqlLanguage'
 import { changeBetween } from '../textChange'
 import type { TextChange } from '../textChange'
+import { loadPlaces, savePlaces, viewIn, viewNow } from '../lastPlaces'
+import type { ScriptView } from '../lastPlaces'
 import { acceptTextDrops } from '../textDrops'
 import { typedBrackets } from '../typedBrackets'
 import { CONTRAST_COLOURS, EDITOR_COLOURS, currentTheme, editorTheme, onForcedColorsChange, onThemeChange } from '../theme'
@@ -482,6 +484,32 @@ export function Editor(props: Props) {
   const suggestingRef = useRef<ReturnType<typeof suggestionKeys> | null>(null)
   /** The mark on the statement that was just run by itself, and when it goes. */
   const ran = useRef<{ mark: monaco.editor.IEditorDecorationsCollection; timer: number } | null>(null)
+  /** Where the last session left the query windows that have not been shown since. */
+  const lastPlaces = useRef<Map<string, ScriptView> | null>(null)
+  lastPlaces.current ??= loadPlaces()
+  /** Where the cursor is in a query window as the editor keeps it, and what is at the top. */
+  const viewOf = (state: monaco.editor.ICodeEditorViewState | null | undefined): ScriptView | undefined => {
+    const at = state?.cursorState[0]?.position
+    return at && { line: at.lineNumber, column: at.column, top: state.viewState.firstPosition.lineNumber }
+  }
+  /** Keeps for the next launch where each query window is. */
+  const keepPlaces = (): void => {
+    const places = new Map(lastPlaces.current)
+    const shown = shownTab.current
+    for (const [tabId, state] of [...viewStates.current, ...(shown ? [[shown, editorRef.current?.saveViewState()] as const] : [])]) {
+      const view = viewOf(state)
+      if (view) places.set(tabId, view)
+    }
+    savePlaces(places)
+  }
+  /** Goes to where the shown query window was left, unless its script is now one that does not go as far. */
+  const goToView = (editor: monaco.editor.IStandaloneCodeEditor, view: ScriptView | undefined): void => {
+    const model = editor.getModel()!
+    const at = viewIn(view, model.getLineCount())
+    if (!at) return
+    editor.setPosition(model.validatePosition({ lineNumber: at.line, column: at.column }))
+    editor.setScrollTop(editor.getTopForLineNumber(at.top), monaco.editor.ScrollType.Immediate)
+  }
   const pendingSaves = useRef(new Map<string, number>())
   /** Text that did not fit when it was last to be kept may fit now, as once another window is closed. */
   const keepUnkept = (): void => keepUnkeptSql((tabId) => monaco.editor.getModel(modelUri(tabId))?.getValue())
@@ -494,6 +522,7 @@ export function Editor(props: Props) {
     }
     saves.clear()
     keepUnkept()
+    keepPlaces()
   }
   /** A tab's model, made from its kept text on first use. */
   const modelOf = (tabId: string): monaco.editor.ITextModel => {
@@ -510,7 +539,9 @@ export function Editor(props: Props) {
         tabId,
         window.setTimeout(() => {
           saves.delete(tabId)
-          if (!created.isDisposed()) saveSql(tabId, created.getValue())
+          if (created.isDisposed()) return
+          saveSql(tabId, created.getValue())
+          keepPlaces()
         }, SAVE_DELAY_MS)
       )
     })
@@ -625,11 +656,19 @@ export function Editor(props: Props) {
       const model = monaco.editor.getModel(modelUri(tabId))
       // A tab that has not been shown yet gets the text when it is.
       if (!model) {
+        const view = lastPlaces.current?.get(tabId)
+        if (view) lastPlaces.current?.set(tabId, viewNow(view, loadSql(tabId), text))
         stageSql(tabId, text)
         return true
       }
       if (model.getAlternativeVersionId() !== savedVersions.current.get(tabId)) return false
-      if (model.getValue() !== text) model.setValue(text)
+      const before = model.getValue()
+      if (before !== text) {
+        const editor = editorRef.current
+        const view = editor?.getModel() === model ? viewOf(editor.saveViewState()) : undefined
+        model.setValue(text)
+        if (view) goToView(editor!, viewNow(view, before, text))
+      }
       keepAsSaved(tabId, model)
       return true
     },
@@ -1018,7 +1057,10 @@ export function Editor(props: Props) {
     editor.setModel(modelOf(activeId))
     const viewState = viewStates.current.get(activeId)
     if (viewState) editor.restoreViewState(viewState)
+    else goToView(editor, lastPlaces.current?.get(activeId))
+    lastPlaces.current?.delete(activeId)
     shownTab.current = activeId
+    keepPlaces()
     editor.focus()
   }, [activeId])
 
@@ -1030,6 +1072,9 @@ export function Editor(props: Props) {
     }
     for (const tabId of [...viewStates.current.keys()]) {
       if (!tabIds.includes(tabId)) viewStates.current.delete(tabId)
+    }
+    for (const tabId of [...lastPlaces.current!.keys()]) {
+      if (!tabIds.includes(tabId)) lastPlaces.current!.delete(tabId)
     }
     for (const tabId of [...savedVersions.current.keys()]) {
       if (!tabIds.includes(tabId)) savedVersions.current.delete(tabId)

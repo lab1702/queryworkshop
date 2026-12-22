@@ -515,15 +515,15 @@ differences met first:
 - File > Open Recent lists the last ten scripts and database files you opened or saved, and the last
   five data files you opened or dropped on the window. A data file chosen there is shown in a new
   query window, as Open shows it; a database that was open read-only is opened read-only again
-- Query text is saved as you type and restored on the next launch, whether or not it is in a file; a
-  query that was never saved to a file closes without asking about its text. A save is a step for
-  Undo: after typing on, one Ctrl+Z goes back to what was saved. File > Reopen Closed
-  Query (Ctrl+Shift+T) brings back the one closed last, and then those before it, up to 20 of them,
-  and all that were closed together with Close Others or Close All, until Query Workshop closes: one
-  that was never saved with the text it had, and a script from its file, or with the text it had if
-  the file is gone or has been emptied, each in the database it was in. Closing a query window that
-  is running a query or saving results, or that has an open transaction, asks first, since the query
-  would be cancelled and the transaction rolled back
+- Query text is saved as you type and restored on the next launch, whether or not it is in a file,
+  with the cursor and the view where you left them; a query that was never saved to a file closes
+  without asking about its text. A save is a step for Undo: after typing on, one Ctrl+Z goes back to
+  what was saved. File > Reopen Closed Query (Ctrl+Shift+T) brings back the one closed last, and then
+  those before it, up to 20 of them, and all that were closed together with Close Others or Close
+  All, until Query Workshop closes: one that was never saved with the text it had, and a script from
+  its file, or with the text it had if the file is gone or has been emptied, each in the database it
+  was in. Closing a query window that is running a query or saving results, or that has an open
+  transaction, asks first, since the query would be cancelled and the transaction rolled back
 - When you close one query window with an open transaction, Commit and Close commits it first. Only
   the `COMMIT` is run, not what is in the window, and only once you have answered whether to save the
   window's text too. If the commit fails, the window stays open, and the status bar and Messages say

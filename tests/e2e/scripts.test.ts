@@ -430,6 +430,49 @@ describe('script files', () => {
     expect(readFileSync(file('kept.sql'), 'utf8')).toBe('select 41 as kept;')
   })
 
+  it('comes back after a restart where the cursor and the view were, in the window in front and in one not shown since', async () => {
+    const place = (): Promise<string> => page.locator('.status-item.is-place').innerText()
+    const tab = (name: string) => page.locator('.doc-tabs [role="tab"]', { hasText: name })
+    /** The lines in view, by their numbers in the margin. */
+    const topLine = async (): Promise<number> => Math.min(...(await page.locator('.margin-view-overlays .line-numbers').allInnerTexts()).map(Number))
+    const lines = (count: number): string => Array.from({ length: count }, (_each, at) => `select ${at + 1};`).join('\n')
+    writeFileSync(file('long.sql'), lines(300))
+    writeFileSync(file('other.sql'), lines(200))
+    const tops: Record<string, number> = {}
+    for (const [name, line] of [['long.sql', '250:3'], ['other.sql', '120:5']] as const) {
+      await pick(file(name))
+      await page.keyboard.press('ControlOrMeta+O')
+      await expect.poll(activeTitle).toBe(name)
+      await expect.poll(editorText).toContain('select 1;')
+      await page.keyboard.press('Control+G')
+      await page.locator('.quick-input-widget input').waitFor()
+      await expect.poll(() => page.evaluate(() => document.activeElement?.closest('.quick-input-widget') != null)).toBe(true)
+      await page.keyboard.type(line)
+      await page.keyboard.press('Enter')
+      await expect.poll(place).toBe(`Ln ${line.replace(':', ', Col ')}`)
+      await expect.poll(topLine).toBeGreaterThan(50)
+      tops[name] = await topLine()
+    }
+    await closeForRelaunch(app)
+    // With two lines more at its start, the place is where its text now is.
+    writeFileSync(file('long.sql'), `-- new\n-- new\n${lines(300)}`)
+    await launch()
+    await expect.poll(activeTitle).toBe('other.sql')
+    await expect.poll(place).toBe('Ln 120, Col 5')
+    await expect.poll(topLine).toBe(tops['other.sql'])
+    await tab('long.sql').click()
+    await expect.poll(place).toBe('Ln 252, Col 3')
+    await expect.poll(topLine).toBe(tops['long.sql'] + 2)
+    for (const name of ['long.sql', 'other.sql']) {
+      await tab(name).click()
+      await expect.poll(activeTitle).toBe(name)
+      await page.keyboard.press('ControlOrMeta+F4')
+      await expect.poll(tabTitles).not.toContain(name)
+    }
+    await tab('kept.sql').click()
+    await expect.poll(activeTitle).toBe('kept.sql')
+  })
+
   it('keeps its text when its file is found empty after a restart, says so, and asks when it is saved', async () => {
     await expect.poll(activeTitle).toBe('kept.sql')
     await closeForRelaunch(app)
