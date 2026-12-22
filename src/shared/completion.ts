@@ -2085,15 +2085,25 @@ export function filterText(item: CompletionItem, typed: string, giving?: Readonl
   return bySchema ? label : `${bare} ${label}`
 }
 
-/** What is in the scope of a query, which a function or a keyword gives way to. */
-const IN_SCOPE = new Set<CompletionKind>(['column', 'alias', 'table', 'view'])
+/** What a query can read by name. */
+const NAMED = new Set<CompletionKind>(['column', 'alias', 'table', 'view'])
+
+/**
+ * Whether a function or a keyword gives way to a name. To a column or an alias it does, as the query reads it. A table
+ * is offered whether the query reads it or not, and only what is written seldom gives way to that: with a table
+ * "counts" in the database, "select count" is still the function, and so is a macro of the user's own.
+ */
+function yields({ kind, rank }: CompletionItem, name: CompletionItem): boolean {
+  if (kind !== 'function' && kind !== 'keyword') return false
+  return name.kind === 'column' || name.kind === 'alias' || rank > RANK.common
+}
 
 /**
  * The suggestions that must not come first for being typed out whole. Monaco puts one that is spelled exactly as what
  * is typed above all others, whatever their rank: after WHERE x = 1, "ord" would be the function ord() and not ORDER,
  * and after WHERE it would come before order_id. These are the ones whose whole name another that fits the place
- * better starts with: a keyword that is expected there, or, for functions and keywords, a name of better rank in the
- * query's scope. Any other keeps its place at the top once it is typed out, as sum does in a select list.
+ * better starts with: a keyword that is expected there, or, for functions and keywords, a name of better rank that
+ * they give way to, see `yields`. Any other keeps its place at the top once it is typed out, as sum does in a select list.
  *
  * This goes by the list and not by what is typed, as Monaco narrows the same list while typing goes on.
  */
@@ -2106,11 +2116,11 @@ export function givingWay(items: readonly CompletionItem[]): ReadonlySet<Complet
   const giving = new Set<CompletionItem>()
   for (const better of items) {
     const expected = better.kind === 'keyword' && better.rank === RANK.expected
-    if (!expected && !IN_SCOPE.has(better.kind)) continue
+    if (!expected && !NAMED.has(better.kind)) continue
     const name = (better.bare ?? better.label).toLowerCase()
     for (let length = 1; length < name.length; length++) {
       for (const item of named.get(name.slice(0, length)) ?? []) {
-        if (item.rank > better.rank && (expected || item.kind === 'function' || item.kind === 'keyword')) giving.add(item)
+        if (item.rank > better.rank && (expected || yields(item, better))) giving.add(item)
       }
     }
   }

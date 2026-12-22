@@ -206,7 +206,7 @@ describe('completion', () => {
     ]
     for (const [typed, word, written] of cases) {
       await type(typed)
-      expect((await suggestions())[0], typed).toBe(word)
+      await expect.poll(async () => (await suggestions())[0], { message: typed }).toBe(word)
       await page.keyboard.press('Tab')
       await expect.poll(editorText).toBe(written)
     }

@@ -19,7 +19,11 @@ const { at, labels, opened } = completionOver(`
   create table payments(order_id integer, amount decimal(9,2), "count" integer);
   create schema sales;
   create table sales.regions(id integer);
-  create table sales.lentils(id integer);
+  create table sales.pills(id integer);
+  create table summary(id integer);
+  create table maxima(id integer);
+  create macro margin(x) as x;
+  create table margins(id integer);
   create table sales.stores(id integer);
   create schema hr;
   create table hr.employees(id integer);
@@ -261,8 +265,8 @@ describe('a word typed that is the whole name of something else', () => {
     ['select * from customers where first', 'first_name'],
     ['select * from customers order by first', 'first_name'],
     ['SELECT * FROM customers WHERE FIRST', 'first_name'],
-    // By its own name, as it is found: sales.lentils.
-    ['select * from orders where len', 'sales.lentils'],
+    // By its own name, as it is found: sales.pills.
+    ['select * from orders where pi', 'sales.pills'],
     ['create table x (id in', 'int'],
     ['select order_id::in', 'int'],
     ['insert in', 'into'],
@@ -276,6 +280,10 @@ describe('a word typed that is the whole name of something else', () => {
     ['select sum', 'sum'],
     ['select first', 'first'],
     ['select max', 'max'],
+    // A table the query does not read is not what is meant, though its name starts so.
+    ['select sum(1), max| from orders', 'max'],
+    ['select * from orders order by sum', 'sum'],
+    ['select margin| from orders', 'margin'],
     ['select sum| from orders', 'sum'],
     ['select first| from orders', 'first'],
     ['select * from customers where city', 'city'],
