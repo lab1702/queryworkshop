@@ -9,7 +9,7 @@ import type { CellValue, ColumnInfo, NumberShape } from '../../../shared/protoco
 import { cellText, clipboardText } from '../../../shared/results'
 import type { CellRange } from '../../../shared/results'
 import { MAX_AUTO_WIDTH, MAX_FIT_WIDTH, MIN_AUTO_WIDTH, fittingWidth, gridCharacterWidths } from '../columnFit'
-import { GO_TO_CELL_EVENT, SELECT_ALL_EVENT, asksForMenu, keyHint, letterOf } from '../keys'
+import { FIND_EVENT, GO_TO_CELL_EVENT, SELECT_ALL_EVENT, asksForMenu, keyHint, letterOf } from '../keys'
 import { mergedSpans, toggledLine } from '../lineSpans'
 import type { LineSpan } from '../lineSpans'
 import { isMac } from '../platform'
@@ -871,8 +871,11 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
     items.push({ label: 'Copy with Headers', shortcut: keyHint('Mod+Shift+C'), run: () => copy(true) })
     if (rowCount > 0) {
       items.push({ label: 'Select All', shortcut: keyHint('Mod+A'), run: selectAll })
-      if (cell) items.push('separator', { label: 'View Value', shortcut: 'Enter', run: () => onView(viewKey, cell) })
     }
+    // Also without rows, as the names of the columns are searched too. The pane around the grid has the search.
+    const find = (): void => void scrollerRef.current?.dispatchEvent(new CustomEvent(FIND_EVENT, { bubbles: true, cancelable: true }))
+    items.push({ label: 'Find in Results…', shortcut: keyHint('Mod+F'), run: find })
+    if (rowCount > 0 && cell) items.push('separator', { label: 'View Value', shortcut: 'Enter', run: () => onView(viewKey, cell) })
     if (header !== undefined) items.push('separator', { label: 'Fit Column', shortcut: keyHint('Alt+Enter'), run: () => fit(header) })
     items.push('separator', { label: 'Save Results As…', run: () => onSave(viewKey) })
     setMenu({ x, y, items })

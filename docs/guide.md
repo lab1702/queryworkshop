@@ -295,12 +295,15 @@ differences met first:
   its width, also when you run the query again and it gives the same columns in the same place. One
   that was fitted keeps its width too, but grows, up to the same 800 pixels, when longer values
   arrive or are scrolled into view
-- Ctrl+F in a grid opens Find in Results beside the pane's tabs. It searches the column names and
-  the cells for what you type, as the grid shows them and whatever the case, and takes the active
-  cell to the match: Enter or F3 goes to the next one, with Shift to the one before, and Escape
-  closes it. The count beside it is of the whole grid, with which match you are at until you go to
-  another cell; for a result that was cut off it says so by naming how many rows were searched. Of a
-  very long value only the first 1,000 characters are searched, which is what the grid has of it
+- Ctrl+F in a grid, or Find in Results on its right-click menu, opens Find in Results beside the
+  pane's tabs. With the keyboard on the Results tab Ctrl+F does so too, for the grid you used last.
+  It searches the column names and the cells for what you type, as the grid shows them and whatever
+  the case, and takes the active cell to the match: Enter or F3 goes to the next one, with Shift to
+  the one before, and Escape closes it. After that F3 and Shift+F3 in the grid still go to the next
+  match and the one before, and open it again; on macOS so do Cmd+G and Cmd+Shift+G. The count
+  beside it is of the whole grid, with which match you are at until you go to another cell; for a
+  result that was cut off it says so by naming how many rows were searched. Of a very long value
+  only the first 1,000 characters are searched, which is what the grid has of it
 - Double-click a cell (or press Enter) to see its whole value: lists, structs, maps and JSON as a
   tree you can open and close, with the text in them in quotes, long text in full. The items of a
   list are numbered as SQL counts them, from 1, so the one marked 2 is `l[2]`; those of a JSON array
@@ -318,10 +321,6 @@ differences met first:
   off is saved cut off, and the status bar says so until your next action (its tooltip has the whole
   text where the bar has no room for it); the same goes for the rows of a query that was cancelled
   while they were arriving.
-
-## Saving results
-
-- Save Results As (right-click a grid, or the File menu) writes the grid to CSV, tab-separated text
 - To save all the rows of such a result, use Save Results As with a name that ends in `.parquet`.
   For a CSV file of all of them, run `COPY (your query) TO 'folder/file.csv'`, with the query
   without its semicolon. Give the whole path: a relative one starts from your home folder, and a
@@ -329,6 +328,10 @@ differences met first:
   mark that tells Excel it is UTF-8, so Excel may show accented and other letters wrong when you
   double-click it: open it there with Data > From Text/CSV and choose UTF-8. An Excel sheet holds
   1,048,576 rows at most
+
+## Saving results
+
+- Save Results As (right-click a grid, or the File menu) writes the grid to CSV, tab-separated text
   or JSON, going by the file name you give: `.json` is one array of objects, `.jsonl` or `.ndjson`
   one object per line, `.tsv`, `.tab` or `.txt` tab-separated, and any other name CSV.
 - Of several results the one whose grid you used last is saved, or the first. The title of the dialog
@@ -504,15 +507,15 @@ differences met first:
   with the keyboard press Ctrl+Shift+M: Tab and Shift+Tab then move to the rest of the window, and
   the status bar says so, until Ctrl+Shift+M is pressed again. Ctrl+Shift+M, and the keys of Find,
   Replace, Go to Line and Toggle Line Comment, work from wherever the keyboard is, and take it to
-  the editor; but Ctrl+F in Object Explorer goes to its filter, and in a grid to Find in Results,
-  and F5 in Object Explorer refreshes it. On the query tabs themselves the arrow keys, Home and End
-  move to another tab, Alt+Left and Alt+Right move the tab itself, F2 renames a query without a
-  file, and Delete closes the one that has the keyboard. The splitters beside Object Explorer and
-  above the results take the keyboard too: the arrow keys move them, and Home and End make the pane
-  as small or as large as it goes. With the mouse, take hold of one on its line or a few pixels
-  beside it. The sizes you give the two panes are kept for the next launch;
-  until you size the results, they take a little less than half of the height, whatever the size of
-  the window. In a grid, Alt+Right and Alt+Left widen and narrow the column of the active cell, and
+  the editor; but Ctrl+F in Object Explorer goes to its filter, and in a grid or on the Results tab
+  to Find in Results, and F5 in Object Explorer refreshes it. On the query tabs themselves the arrow
+  keys, Home and End move to another tab, Alt+Left and Alt+Right move the tab itself, F2 renames a
+  query without a file, and Delete closes the one that has the keyboard. The splitters beside Object
+  Explorer and above the results take the keyboard too: the arrow keys move them, and Home and End
+  make the pane as small or as large as it goes. With the mouse, take hold of one on its line or a
+  few pixels beside it. The sizes you give the two panes are kept for the next launch; until you
+  size the results, they take a little less than half of the height, whatever the size of the
+  window. In a grid, Alt+Right and Alt+Left widen and narrow the column of the active cell, and
   Alt+Enter fits it to its values. Shift+F10 or the Menu key opens the right-click menu of the row
   the keyboard is on in Object Explorer, of the active cell in a grid, or of the query tab the
   keyboard is on, on macOS too. When that row goes, as after Detach, the keyboard moves to the row

@@ -412,7 +412,8 @@ describe('the keys the menus show for the editor', () => {
     await runToEnd(page)
     await page.locator('.grid').waitFor()
 
-    await page.locator('.pane-tab').first().focus()
+    // A click on a tab leaves the keyboard on it.
+    await page.locator('.pane-tab', { hasText: 'Messages' }).click()
     await page.keyboard.press(FIND)
     await page.locator('.find-widget.visible').waitFor()
     expect(await keyboardIn('.find-widget')).toBe(true)
@@ -422,7 +423,7 @@ describe('the keys the menus show for the editor', () => {
     await page.keyboard.press('Escape')
     await page.locator('.find-widget.visible').waitFor({ state: 'detached' })
 
-    await page.locator('.pane-tab').first().focus()
+    await page.locator('.pane-tab', { hasText: 'Results' }).click()
     await page.keyboard.press(REPLACE)
     await page.locator('.find-widget.visible.replaceToggled').waitFor()
     await page.keyboard.press('Escape')
@@ -441,13 +442,15 @@ describe('the keys the menus show for the editor', () => {
     await expect.poll(script).toBe('-- select 1 as a')
     expect(await keyboardIn('.monaco-editor')).toBe(true)
 
-    // In a grid the key to find is for the results, and in Object Explorer it goes to its filter.
-    await page.locator('.grid').focus()
-    await page.keyboard.press(FIND)
-    await page.locator('.find-bar').waitFor()
-    expect(await keyboardIn('.find-bar')).toBe(true)
-    await page.keyboard.press('Escape')
-    await page.locator('.find-bar').waitFor({ state: 'detached' })
+    // In a grid and on the Results tab the key to find is for the results, and in Object Explorer it goes to its filter.
+    for (const place of [page.locator('.grid'), page.locator('.pane-tab', { hasText: 'Results' })]) {
+      await place.focus()
+      await page.keyboard.press(FIND)
+      await page.locator('.find-bar').waitFor()
+      expect(await keyboardIn('.find-bar')).toBe(true)
+      await page.keyboard.press('Escape')
+      await page.locator('.find-bar').waitFor({ state: 'detached' })
+    }
     await page.locator('.tree-row').first().focus()
     await page.keyboard.press(FIND)
     expect(await keyboardIn('.explorer input')).toBe(true)

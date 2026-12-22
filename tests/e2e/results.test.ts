@@ -419,6 +419,7 @@ describe('copying from the grid', () => {
       'Copy',
       'Copy with Headers',
       'Select All',
+      'Find in Results…',
       'View Value',
       'Save Results As…'
     ])
