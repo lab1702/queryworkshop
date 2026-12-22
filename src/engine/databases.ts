@@ -2,7 +2,7 @@
 import { realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { DuckDBConnection, Json } from '@duckdb/node-api'
-import { sameName } from '../shared/names'
+import { quotedName as ident, sameName } from '../shared/names'
 
 export interface AttachedDatabase {
   name: string
@@ -126,12 +126,13 @@ export async function attachedDatabases(
  * `main,sales`, is a schema of the current database, whatever database has
  * that name too: DuckDB keeps one written so only where there is such a
  * schema, and writes one that names a database out in full, as `sales.main`.
- * Such an entry names no database.
+ * Such an entry names no database. `schema` is the text after the database's name.
  */
-export function searchPathEntries(path: string): { text: string; database?: string }[] {
-  const entries: { text: string; database?: string }[] = []
+export function searchPathEntries(path: string): { text: string; database?: string; schema?: string }[] {
+  const entries: { text: string; database?: string; schema?: string }[] = []
   let start = 0
   let database: string | undefined
+  let dot = 0
   let name = ''
   let quoted = false
   for (let index = 0; index <= path.length; index++) {
@@ -145,14 +146,24 @@ export function searchPathEntries(path: string): { text: string; database?: stri
     } else if (char === '"') quoted = true
     else if (char === '.' && database === undefined) {
       database = name
+      dot = index
       name = ''
     } else if (char === ',' || char === undefined) {
       const text = path.slice(start, index).trim()
-      if (text !== '') entries.push({ text, ...(database === undefined ? {} : { database: database.trim() }) })
+      const named = database === undefined ? {} : { database: database.trim(), schema: path.slice(dot + 1, index).trim() }
+      if (text !== '') entries.push({ text, ...named })
       start = index + 1
       database = undefined
       name = ''
     } else name += char
   }
   return entries
+}
+
+/** The search path `path` for when the database `from` has the name `to`, as its file can when it is opened again. */
+export function renameInSearchPath(path: string, from: string, to: string): string {
+  if (sameName(from, to)) return path
+  return searchPathEntries(path)
+    .map(({ text, database, schema }) => (database !== undefined && sameName(database, from) ? `${ident(to)}.${schema}` : text))
+    .join(',')
 }

@@ -69,7 +69,9 @@ export async function readKeys(connection: DuckDBConnection): Promise<KeyRows> {
 /**
  * Adds the keys and indexes of `rows` to the tables of `entries`, which are by DuckDB's number for each database.
  * `oids` has DuckDB's number for each table that keeps one: the rows can be of an earlier reading, and a table made
- * again since under the same name has none of what the one before it had. Any other table goes by its name.
+ * again since under the same name has none of what the one before it had. Any other table, as one of a SQLite file, goes
+ * by its name, and can so be shown with a key it no longer has: without that, every such table would lose its keys
+ * whenever another database is locked.
  */
 export function addKeys(
   { keys, indexes }: KeyRows,
