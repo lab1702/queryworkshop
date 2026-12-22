@@ -23,7 +23,7 @@ export interface Scan {
  * The Unicode spaces DuckDB reads as a space, as the inside of a character
  * class. Text pasted from a web page often holds a non-breaking space.
  */
-const UNICODE_SPACES = '\\u00a0\\u2000-\\u200b\\u202f\\u205f\\u2060\\u3000\\ufeff'
+export const UNICODE_SPACES = '\\u00a0\\u2000-\\u200b\\u202f\\u205f\\u2060\\u3000\\ufeff'
 /** The blanks that do not end a line, as the inside of a character class. */
 export const LINE_BLANKS = ` \\t\\v\\f${UNICODE_SPACES}`
 const BLANKS = `${LINE_BLANKS}\\r\\n`

@@ -138,9 +138,9 @@ export function resultName(index: number, count: number, running: boolean): stri
 }
 
 /**
- * One message. An error whose place is known goes there from its "LINE 3", or by a double click as in SSMS. So does the
- * count of a statement's rows, from the line of the statement that is put after it, where there is more than one count:
- * `counted` is then which it is. Of those only the first is a stop of the Tab key, and the arrows go between them, as a
+ * One message. An error whose place is known goes there from its "LINE 3", or by a double click as in SSMS. The
+ * count of a statement's rows goes to its statement from the line that is put after it, where there is more than one
+ * count, and not by a double click, which selects the number as it does in any text: `counted` is then which it is. Of those only the first is a stop of the Tab key, and the arrows go between them, as a
  * script may have hundreds.
  */
 const Message = memo(function Message({ message, counted, onPlace }: { message: LogMessage; counted?: 'first' | 'later'; onPlace?(place: ScriptPlace): void }) {
@@ -151,7 +151,7 @@ const Message = memo(function Message({ message, counted, onPlace }: { message: 
   if (!place || !onPlace) return <pre className={className}>{text}</pre>
   const [before, line, after] = isCount ? [`${text} `, `line ${place.line}`, ''] : aroundLine(text, place)
   return (
-    <pre className={className} onDoubleClick={() => onPlace(place)}>
+    <pre className={className} onDoubleClick={isCount ? undefined : () => onPlace(place)}>
       {before}
       {line !== '' && (
         <PlaceLink text={line} isStop={counted !== 'later'} onGo={() => onPlace(place)} onArrow={counted ? toNextCount : undefined} />
