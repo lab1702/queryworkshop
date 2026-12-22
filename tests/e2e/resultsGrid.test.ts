@@ -119,6 +119,34 @@ describe('the columns of a grid', () => {
     expect(await cell(0, 1).getAttribute('title')).toBeNull()
   })
 
+  it('show the beginning of a long text in Arabic or Hebrew, and leave JSON to be read from the left', async () => {
+    await run(`select 'البداية ' || repeat('نص طويل ', 20) || 'النهاية' as ar, 'שלום, עולם!' as he, '["שלום"]'::json as j, 'plain' as p`)
+    /** Where the first and the last character of a cell are, from its left edge, and whether the first is in view. */
+    const ends = (column: number): Promise<{ first: number; last: number; shown: boolean }> =>
+      cell(0, column).evaluate((element) => {
+        const text = element.firstChild as Text
+        const box = element.getBoundingClientRect()
+        const at = (index: number): DOMRect => {
+          const range = document.createRange()
+          range.setStart(text, index)
+          range.setEnd(text, index + 1)
+          return range.getBoundingClientRect()
+        }
+        const first = at(0)
+        return { first: first.left - box.left, last: at(text.length - 1).left - box.left, shown: first.left >= box.left && first.right <= box.right }
+      })
+    const arabic = await ends(0)
+    expect(arabic.shown).toBe(true)
+    expect(arabic.first).toBeGreaterThan(200)
+    // The exclamation mark ends the sentence, on the left, and the text is at the left of its column all the same.
+    const hebrew = await ends(1)
+    expect(hebrew.first).toBeGreaterThan(hebrew.last)
+    expect(hebrew.last).toBeLessThan(12)
+    const json = await ends(2)
+    expect(json.first).toBeLessThan(json.last)
+    expect((await ends(3)).first).toBeLessThan(12)
+  })
+
   it('are fitted by a double click on the edge and from the menu, and keep a width set by hand in the next run', async () => {
     const sql = `select repeat('WM', 24) as a, 'b' as b`
     await run(sql)
@@ -240,6 +268,23 @@ describe('Find in Results', () => {
     await bar().waitFor({ state: 'detached' })
     await page.keyboard.press('ArrowDown')
     await expect.poll(active).toBe('42')
+  })
+
+  it('shows and marks a match that is far into a long value', async () => {
+    await run(`select i, repeat('abc ', 400) || 'needle' || i as t, repeat('w', 50) as w from range(100) r(i)`)
+    await cell(0, 0).click()
+    await page.keyboard.press('ControlOrMeta+F')
+    await page.keyboard.type('needle5')
+    await expect.poll(count, { timeout: 30_000 }).toBe('1 of 11')
+    const mark = grid().locator('mark')
+    await expect.poll(() => mark.allTextContents()).toEqual(['needle5'])
+    const inCell = await mark.evaluate((element) => {
+      const [at, box] = [element.getBoundingClientRect(), element.closest('.grid-cell')!.getBoundingClientRect()]
+      return at.width > 0 && at.left > box.left && at.right < box.right
+    })
+    expect(inCell).toBe(true)
+    await page.keyboard.press('Escape')
+    await bar().waitFor({ state: 'detached' })
   })
 
   it('finds what is far down in a large result, and says which rows it has searched when that was cut off', async () => {

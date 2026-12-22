@@ -7,11 +7,19 @@ import { searchResult } from '../resultSearch'
 import type { FoundPlace, ResultSearch } from '../resultSearch'
 import type { ResultSet } from '../state/model'
 import { gridViews, rowStore, watchSelections } from '../state/rows'
-import { activeCell, shownText } from './Grid'
+import { matchIn, pieceAround } from '../foundText'
+import { activeCell, wholeText } from './Grid'
 
 const NO_ROWS: never[] = []
-/** How much of a value is read out as it is found. */
-const READ_CHARS = 100
+/** How much of a value is read out as it is found, before and after the match. */
+const READ_BEFORE = 30
+const READ_AFTER = 70
+
+/** The part of a value to read out: around the first match, which may be far into it. */
+function readOut(text: string, wanted: string): string {
+  const { before, match, after } = pieceAround(text, matchIn(text, wanted) ?? { start: 0, end: 0 }, READ_BEFORE, READ_AFTER)
+  return before + match + after
+}
 
 /** What the bar is asked for: to take the keyboard, or with `way` to go to the next match (1) or the previous one (-1). */
 export interface FindRequest {
@@ -165,7 +173,7 @@ export function FindBar({ result, text, asked, onText, onGo, onClose }: {
         {place > 0 && at.current && (
           <span className="find-where">
             {`, ${at.current.row < 0 ? 'column name' : `row ${at.current.row + 1}`}, ${columns[at.current.column].name}`}
-            {value === undefined ? '' : `: ${shownText(value, columns[at.current.column].numbers).slice(0, READ_CHARS)}`}
+            {value === undefined ? '' : `: ${readOut(wholeText(value, columns[at.current.column].numbers), text)}`}
           </span>
         )}
       </span>

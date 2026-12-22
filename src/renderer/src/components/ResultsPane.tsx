@@ -517,6 +517,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
                 columns={result.columns}
                 rows={rowStore.get(result.key) ?? NO_ROWS}
                 rowCount={result.rowCount}
+                wanted={result === found ? findText : ''}
                 onView={view}
                 onSave={save}
                 onProblem={problem}

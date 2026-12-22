@@ -43,6 +43,8 @@
   --plan-heat-color: light-dark(#ff9a3c, #b35400);
   /* Text in a tree, as the editor colours a string. */
   --value-string: light-dark(#a31515, #ce9178);
+  /* Behind the text that was looked for, in a selected cell too. */
+  --found: light-dark(#ffd75e, #7a5c00);
   /* Behind text in the editor's colours, and unlike its selection. */
   --ran-statement: light-dark(#fff0a6, #57501f);
   --close-hover: light-dark(rgb(0 0 0 / 0.12), rgb(255 255 255 / 0.14));
@@ -1683,7 +1685,14 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: pre;
+  /* Whichever way the text itself is read. */
+  text-align: left;
   border-right: 1px solid var(--grid-line);
+}
+
+.found {
+  background: var(--found);
+  color: var(--text);
 }
 
 .grid:focus {
@@ -2313,6 +2322,12 @@ button {
   .doc-tab.is-active .doc-tab-close:hover {
     background: transparent;
     outline: 1px solid HighlightText;
+  }
+
+  /* Also in a selected cell, which keeps the colours it is given. */
+  .found {
+    background: Mark;
+    color: MarkText;
   }
 
   /* Drawn with their borders, of which the theme would show the clear ones too. */

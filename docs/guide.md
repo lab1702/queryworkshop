@@ -347,8 +347,9 @@ differences met first:
   match and the one before, and open it again; on macOS so do Cmd+G and Cmd+Shift+G. Each query
   window keeps what you looked for in it last. The count beside it is of the whole grid, with which
   match you are at until you go to another cell; for a result that was cut off it says so by naming
-  how many rows were searched. Of a very long value only the first 1,000 characters are searched,
-  which is what the grid has of it
+  how many rows were searched. All of a long value is searched, and not only what the grid shows of
+  it. In the active cell the match is marked, and where it is further into the value than the cell is
+  wide, the cell shows that part of it, between dots, until you go on
 - Double-click a cell (or press Enter) to see its whole value: lists, structs, maps and JSON as a
   tree you can open and close, with the text in them in quotes, long text in full. The items of a
   list are numbered as SQL counts them, from 1, so the one marked 2 is `l[2]`; those of a JSON array
