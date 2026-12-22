@@ -70,6 +70,15 @@ describe('Commit and Close', () => {
     expect(app.notice()?.text).toMatch(/^SQLQuery1\.sql was not closed, as its transaction may not have been committed: The database engine stopped/)
   })
 
+  it('says so when a cancel that came just before the COMMIT has made DuckDB abort the transaction', async () => {
+    const { app } = await withTransaction('commit')
+    await app.command('closeQuery')
+    await app.end({ status: 'cancelled', transaction: true, transactionFailed: true })
+    expect(app.notice()?.text).toBe(
+      'SQLQuery1.sql was not closed: the commit was cancelled. DuckDB has aborted its transaction, and its changes are lost.'
+    )
+  })
+
   it('says that the changes were rolled back only where that is known', async () => {
     const { app, id } = await withTransaction('commit')
     await app.command('closeQuery')

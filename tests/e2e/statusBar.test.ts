@@ -250,8 +250,8 @@ describe('a status bar with little room', () => {
       // Its words are there wherever the bar has no room for them, and are then not shown.
       await expect.poll(() => own.textContent()).toBe('Result 2: 200,000+ rows, ')
       const shown: boolean[] = []
-      // The widest is of a smaller text, so that the bar has room for everything with whatever font.
-      for (const [width, zoom] of [[1280, 0.8], [1280, 1], [1200, 1], [1120, 1], [1040, 1], [960, 1], [880, 1], [800, 1], [720, 1]]) {
+      // The widest is of a much smaller text, so that the bar has room for everything with whatever font and screen.
+      for (const [width, zoom] of [[1280, 0.5], [1280, 1], [1200, 1], [1120, 1], [1040, 1], [960, 1], [880, 1], [800, 1], [720, 1]]) {
         await view(width, 800, zoom)
         const isShown = await own.isVisible()
         const { items } = await measured()

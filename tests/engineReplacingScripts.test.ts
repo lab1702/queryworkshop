@@ -138,6 +138,18 @@ describe('Script as CREATE OR REPLACE of a view', () => {
     }
   })
 
+  it('leaves each comment with its column where the table was made again with its columns in another order', async () => {
+    await connection.run(`
+      CREATE TABLE moved(a INTEGER, b INTEGER);
+      CREATE VIEW over_moved AS SELECT * FROM moved;
+      COMMENT ON COLUMN over_moved.a IS 'of a';
+      CREATE OR REPLACE TABLE moved(b INTEGER, a INTEGER)`)
+    const sql = await view('over_moved')
+    expect(sql.match(/COMMENT ON .*/g)).toEqual(["COMMENT ON COLUMN memory.main.over_moved.a IS 'of a';"])
+    await connection.run(sql)
+    await connection.run('DROP VIEW over_moved; DROP TABLE moved')
+  })
+
   it('keeps a temporary one temporary', async () => {
     const sql = await view('passing', 'main', 'temp')
     expect(sql).toMatch(/^CREATE OR REPLACE TEMP VIEW "?passing"? AS/)

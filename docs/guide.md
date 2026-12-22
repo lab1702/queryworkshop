@@ -535,11 +535,12 @@ differences met first:
 - On the way out every database is closed properly, so what you committed is in the database file
   itself and not left in a `.wal` file beside it. Writing a large database out of its `.wal` file
   can take a while; the window is hidden meanwhile, and Query Workshop waits for as long as the work
-  goes on, up to ten minutes. A query that does not stop when it is cancelled is waited for a few
-  seconds only. A script that is still being saved is finished first, for up to half a minute, and
-  no other save is started once you have chosen to quit, so the file is not left with only part of
-  its new text. A database that is still being opened when you quit is finished first, and the
-  databases that were already open are written out before that.
+  goes on, up to ten minutes, as it does for a `COMMIT` that is under way. A query that does not
+  stop when it is cancelled is waited for a few seconds only. A script that is still being saved is
+  finished first, for up to half a minute, and no other save is started once you have chosen to
+  quit, so the file is not left with only part of its new text. A database that is still being
+  opened when you quit is finished first, and the databases that were already open are written out
+  before that.
 - When Windows shuts down or signs you out, Query Workshop holds it back while it does this; if
   Windows ends it anyway, a `.wal` file can be left, and DuckDB takes it in the next time the
   database is opened.

@@ -16,8 +16,9 @@ export interface CommitEnd {
   runId: string
   status: RunStatus | 'stopped'
   why?: string
-  /** Whether the window still has its transaction. */
+  /** Whether the window still has its transaction, and then whether DuckDB has aborted that. */
   open: boolean
+  failed: boolean
 }
 
 /**
@@ -32,9 +33,9 @@ export function queryRuns(
 
   /**
    * What is to be told how a run ends, by the run: `stopped` when the engine stopped with it. `why` is the first error
-   * it had, and `open` whether it left the window inside a transaction.
+   * it had, `open` whether it left the window inside a transaction, and `failed` whether that has been aborted.
    */
-  const awaited = new Map<string, (status: RunStatus | 'stopped', why?: string, open?: boolean) => void>()
+  const awaited = new Map<string, (status: RunStatus | 'stopped', why?: string, open?: boolean, failed?: boolean) => void>()
   /** The first error of each run in `awaited` that has had one. */
   const errors = new Map<string, string>()
   /**
@@ -167,7 +168,7 @@ export function queryRuns(
     new Promise((resolve) => {
       const runId = crypto.randomUUID()
       const sql = 'COMMIT;'
-      awaited.set(runId, (status, why, open) => resolve({ runId, status, why, open: open === true }))
+      awaited.set(runId, (status, why, open, failed) => resolve({ runId, status, why, open: open === true, failed: failed === true }))
       dropRows(tab)
       dispatch({ type: 'runStarted', tabId: tab.id, runId, now: Date.now(), script: sql })
       // In whatever database the window is by now: the transaction is the connection's, and need not be of that one.
@@ -197,7 +198,7 @@ export function queryRuns(
         const why = errors.get(event.runId)
         awaited.delete(event.runId)
         errors.delete(event.runId)
-        ended?.(event.status, why, event.transaction)
+        ended?.(event.status, why, event.transaction, event.transactionFailed)
       }
     }
   }

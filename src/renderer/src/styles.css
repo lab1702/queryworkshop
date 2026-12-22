@@ -2110,7 +2110,7 @@ button {
  * The count of one result is said only where there is room for all the items with it, an open transaction too, and for
  * what is said of the run: no other item is to be cut off for it. The tooltip has it anyway.
  */
-@container status-bar (width < 130ch) {
+@container status-bar (width < 140ch) {
   .status-own {
     display: none;
   }

@@ -14,10 +14,19 @@ export function orReplace(create: string): string {
  * The columns of a view that can be given a comment, with the one each has. Where a view has a name more than once, as
  * of SELECT * over a join, DuckDB lists the later ones under names it makes up, such as id_1, with the comment of the
  * first, but COMMENT ON COLUMN knows only the first. `names` has what the view itself calls them, in the same order.
- * Where that cannot be told it is null, and a column is left out that looks as if DuckDB had named it.
+ * Where that cannot be told it is null, and a column is left out that looks as if DuckDB had named it. So it is where
+ * the table has other columns since, as when it was made again: DuckDB lists those of before until the view is changed,
+ * and what is at the same place now may be another column.
  */
 export function ownColumns<T extends { name: string; comment: unknown }>(listed: T[], names: string[] | null): T[] {
-  const known = names?.length === listed.length ? names : null
+  /** Whether a column is listed under the name the view has for it, or that with a number, as one before it has the name. */
+  const matches = ({ name }: T, index: number): boolean => {
+    const own = names?.[index]
+    if (own === undefined) return false
+    if (name === own) return true
+    return name.startsWith(own) && /^(_\d+)+$/.test(name.slice(own.length)) && listed.slice(0, index).some((before) => sameName(before.name, own))
+  }
+  const known = names?.length === listed.length && listed.every(matches) ? names : null
   const own: T[] = []
   for (const [index, column] of listed.entries()) {
     const name = known ? known[index] : column.name
