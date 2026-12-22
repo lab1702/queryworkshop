@@ -35,6 +35,7 @@ import { BatchStatements } from './batchStatements'
 import { CatalogReader } from './catalog'
 import type { Asking } from './catalog'
 import { columnTypes, typeHas } from './columnTypes'
+import { copiedDatabase, requireCopyable } from './databaseCopies'
 import {
   attachedDatabases,
   byName,
@@ -504,6 +505,8 @@ export class EngineSession {
       // landed on one of them was swallowed there; and a statement that changes data does its work in
       // stream() itself. So the cancel is honoured here, and not first when its result is read.
       if (run.cancelled) return 'stop'
+      const copied = copiedDatabase(text)
+      if (copied !== undefined) await this.aside((other) => requireCopyable(other, copied))
       // Forgotten before it runs: one that fails part way may still have made or dropped a macro.
       if (mayChangeTemporaryMacros(type, text)) this.temporaryMacros.delete(connection)
       if (mayChangeTemporaryTables(type, text)) this.temporaryTables.mayChange(connection)
@@ -1329,17 +1332,22 @@ export class EngineSession {
     return this.utility((connection) => scriptMacro(connection, request))
   }
 
+  /** Does something on a connection that is there for that alone. */
+  private async aside<T>(task: (connection: DuckDBConnection) => Promise<T>): Promise<T> {
+    const connection = await this.instance.connect()
+    try {
+      return await task(connection)
+    } finally {
+      connection.closeSync()
+    }
+  }
+
   /**
    * What DuckDB leaves out at the start of a CSV file: see `readSkippedRows`. On a connection of its own, so that nothing
    * of a query window is touched, and reading a file from a slow drive does not hold up the catalog.
    */
-  async skippedRows(path: string): Promise<SkippedRows> {
-    const connection = await this.instance.connect()
-    try {
-      return await readSkippedRows(connection, path)
-    } finally {
-      connection.closeSync()
-    }
+  skippedRows(path: string): Promise<SkippedRows> {
+    return this.aside((connection) => readSkippedRows(connection, path))
   }
 
   /** Reformats a script: see `formatScript`. */

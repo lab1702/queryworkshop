@@ -27,7 +27,9 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   `CREATE TABLE saved.t AS FROM memory.t`, with the name Object Explorer shows for the file and that
   of the table. What an open transaction has not committed is not copied. DuckDB cannot copy some
   databases, such as one with a table whose rows refer to others of the same table: then nothing is
-  saved, and Query Workshop says so
+  saved, and Query Workshop says so. A `COPY FROM DATABASE` that DuckDB would stop on, with all that
+  is in memory lost, is not run: that is where a type is made of another type that comes after it by
+  name, and Messages says what to do
 - Open Database, Open Database Read-Only and New Database, from the File menu or by right-clicking
   in Object Explorer; several files can be open side by side. Open Database Read-Only on a file that
   is open read-write already reopens it read-only, or says why it could not. New Database does not
