@@ -15,10 +15,12 @@ export async function estimatePlans(script: ScriptRun, batches: Batch[], profili
   const scope = { tabId: request.tabId, runId: request.runId }
   let status: 'ok' | 'error' = 'ok'
   let planned = 0
+  let before = 0
   planning: for (const batch of batches) {
     const pieces = statementPieces(batch.sql)
-    for (const piece of pieces) {
+    for (const [index, piece] of pieces.entries()) {
       const { text: statement, start } = piece
+      script.position = before + index + 1
       if (run.cancelled) {
         run.stopped = true
         break planning
@@ -46,7 +48,7 @@ export async function estimatePlans(script: ScriptRun, batches: Batch[], profili
           )
           continue
         }
-        emit({ ...scope, type: 'plan', planId: script.nextPlanId++, plan: planFromExplain(row, statement) })
+        emit({ ...scope, type: 'plan', planId: script.nextPlanId++, number: script.position, plan: planFromExplain(row, statement) })
         planned++
       } catch (error) {
         if (run.cancelled) {
@@ -64,6 +66,7 @@ export async function estimatePlans(script: ScriptRun, batches: Batch[], profili
         emit({ ...scope, type: 'message', severity: 'error', text: `No plan for: ${shown}\n${text}`, place })
       }
     }
+    before += pieces.length
   }
   // Not "nothing was run": to plan a statement DuckDB opens the files and addresses it names.
   info(`(${plural(planned, 'estimated plan')}; no statement was executed)`)

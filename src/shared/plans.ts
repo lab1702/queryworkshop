@@ -248,6 +248,37 @@ function readNode(raw: Json, actual: boolean): PlanNode {
   }
 }
 
+const sumOfRows = (nodes: PlanNode[]): number | null =>
+  nodes.reduce<number | null>((sum, { rows }) => (sum === null || rows === null ? null : sum + rows), 0)
+
+/**
+ * A plan with the counts that DuckDB gives as 0 because it does not take them, and not because no row came, put right
+ * where the plan tells what they are, and else left out. Any other 0 is what it says.
+ */
+function corrected(node: PlanNode): PlanNode {
+  const children = node.children.map(corrected)
+  const { rows } = node
+  if (node.name === 'POSITIONAL_SCAN') {
+    // It reads its inputs itself: DuckDB never runs them, and does not estimate them either.
+    return { ...node, children: children.map((child) => ({ ...child, estimatedRows: null, rows: null, seconds: null })) }
+  }
+  if (node.name === 'MERGE_INTO' && children.length > 1) {
+    const [input, ...actions] = children
+    // With a RETURNING it passes on the rows of its actions, and counts them there only. Without one it gives the
+    // number of rows it changed, as one row, and its actions say 0 however many rows they were given.
+    if (rows === 0) return { ...node, rows: sumOfRows(actions), children }
+    const silent = (action: PlanNode): boolean => action.rows === 0 && action.children.some((given) => given.rows !== 0)
+    return { ...node, children: [input, ...actions.map((action) => (silent(action) ? { ...action, rows: null } : action))] }
+  }
+  if (rows !== 0 || children.length === 0) return { ...node, children }
+  // What comes out of a UNION is all that goes in, as a HASH_GROUP_BY after it takes out what is there twice.
+  // DuckDB has no operator run for it, so there is no time either.
+  if (node.name === 'UNION') return { ...node, rows: sumOfRows(children), seconds: node.seconds === 0 ? null : node.seconds, children }
+  // The first input of a CTE is what it keeps, and the last the query that uses it, whose rows are what comes out.
+  if (node.name === 'CTE') return { ...node, rows: children[children.length - 1].rows, children }
+  return { ...node, children }
+}
+
 /** Steps past the operators that wrap every plan, to the first that belongs to the query. */
 function unwrap(node: PlanNode): PlanNode {
   let current = node
@@ -279,7 +310,7 @@ export function planFromProfile(json: string, fallbackSql: string): QueryPlan {
     actual: true,
     sql: sql !== '' ? sql : fallbackSql,
     seconds: typeof facts.total_time === 'number' ? facts.total_time : null,
-    root: single(profile.operator ?? profile.children, true)
+    root: corrected(single(profile.operator ?? profile.children, true))
   }
 }
 

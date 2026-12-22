@@ -7,7 +7,8 @@ import type {
 } from 'react'
 import { formatSeconds, layoutPlan, operatorSeconds, operatorSubject, operatorTitle, slowestOperator } from '../../../shared/plans'
 import type { PlacedNode, PlanLayout } from '../../../shared/plans'
-import type { PlanNode, QueryPlan } from '../../../shared/protocol'
+import type { PlanNode } from '../../../shared/protocol'
+import type { NumberedPlan } from '../state/model'
 
 const NODE_WIDTH = 176
 const NODE_HEIGHT = 60
@@ -139,7 +140,7 @@ function Details({ id, node, total, actual }: { id: string; node: PlanNode; tota
         )}
         {node.seconds !== null && (
           <>
-            <dt>Time</dt>
+            <dt>Time, all threads together</dt>
             <dd>
               {formatSeconds(node.seconds)}
               {part !== null ? ` (${percent(part)} of the time in operators)` : ''}
@@ -158,18 +159,19 @@ function Details({ id, node, total, actual }: { id: string; node: PlanNode; tota
 }
 
 /** The lines between the operators. Drawn once: nothing the user does changes them. */
-const Lines = memo(function Lines({ layout, width, height, number }: {
+const Lines = memo(function Lines({ layout, width, height, id }: {
   layout: PlanLayout
   width: number
   height: number
-  number: number
+  /** The plan's, which no other in the pane has. */
+  id: number
 }) {
   return (
     <svg className="plan-lines" width={width} height={height} aria-hidden="true">
       <defs>
         {/* The same size on every line, however thick. */}
         <marker
-          id={`plan-arrow-${number}`}
+          id={`plan-arrow-${id}`}
           viewBox="0 0 9 13"
           refX="0"
           refY="6.5"
@@ -195,7 +197,7 @@ const Lines = memo(function Lines({ layout, width, height, number }: {
             key={placed.id}
             d={`M${fromX},${fromY} H${bend} V${toY} H${toX}`}
             style={{ ['--plan-line-width' as string]: `${lineWidth(placed.node)}px` }}
-            markerEnd={`url(#plan-arrow-${number})`}
+            markerEnd={`url(#plan-arrow-${id})`}
           />
         )
       })}
@@ -223,7 +225,7 @@ const Operator = memo(function Operator({ placed, part, feeds, chosen, detailsId
     operatorTitle(node.name),
     subject,
     rows !== null ? `${node.rows === null ? 'about ' : ''}${rowsText(rows)}` : '',
-    node.seconds !== null ? formatSeconds(node.seconds) : '',
+    node.seconds !== null ? `${formatSeconds(node.seconds)} over all threads` : '',
     feeds
   ]
     .filter((piece) => piece !== '')
@@ -249,7 +251,7 @@ const Operator = memo(function Operator({ placed, part, feeds, chosen, detailsId
       <span className="plan-node-title">{operatorTitle(node.name)}</span>
       {part !== null && <span className="plan-node-share">{percent(part)}</span>}
       <span className="plan-node-subject">{subject}</span>
-      <span className="plan-node-rows">
+      <span className="plan-node-rows" title={node.seconds !== null ? 'The time is added up over all threads' : undefined}>
         {rows === null ? '' : node.rows === null ? `~${rowsText(rows)}` : rowsText(rows)}
         {node.seconds !== null ? ` · ${formatSeconds(node.seconds)}` : ''}
       </span>
@@ -282,7 +284,8 @@ function onEmptyCanvas(event: ReactMouseEvent<HTMLDivElement>): boolean {
 }
 
 /** One plan: the operators as boxes, the result on the left, and what is known about the chosen one beside them. */
-const Plan = memo(function Plan({ plan, number }: { plan: QueryPlan; number: number }) {
+const Plan = memo(function Plan({ plan }: { plan: NumberedPlan }) {
+  const { number } = plan
   const layout = useMemo(() => layoutPlan(plan.root), [plan.root])
   const total = useMemo(() => operatorSeconds(plan.root), [plan.root])
   const feeds = useMemo(() => feedsOf(layout), [layout])
@@ -416,13 +419,13 @@ const Plan = memo(function Plan({ plan, number }: { plan: QueryPlan; number: num
       <header className="plan-head">
         <span className="plan-head-title">
           Query {number}: {plan.actual ? 'actual plan' : 'estimated plan'}
-          {plan.seconds !== null ? `, ${formatSeconds(plan.seconds)}` : ''}
+          {plan.seconds !== null ? `, ${formatSeconds(plan.seconds)} elapsed` : ''}
         </span>
         <span className="plan-head-sql" title={plan.sql}>
           {plan.sql.replace(/\s+/g, ' ')}
         </span>
         {slowest && (
-          <button className="plan-slowest" title="Go to the operator that took the most time" onClick={() => goTo(slowest.id, 'center')}>
+          <button className="plan-slowest" title="Go to the operator that took the most time, added up over all threads" onClick={() => goTo(slowest.id, 'center')}>
             Slowest: {operatorTitle(slowest.node.name)} {percent(share(slowest.node, total) ?? 0)}
           </button>
         )}
@@ -479,7 +482,7 @@ const Plan = memo(function Plan({ plan, number }: { plan: QueryPlan; number: num
               ref={canvas}
               onKeyDown={onKeyDown}
             >
-              <Lines layout={layout} width={width} height={height} number={number} />
+              <Lines layout={layout} width={width} height={height} id={plan.id} />
               {layout.nodes.map((placed) => (
                 <Operator
                   key={placed.id}
@@ -509,11 +512,11 @@ interface PanelProps {
 }
 
 /** The Execution Plan tab: one diagram per statement that has a plan. */
-export function PlanView({ plans, panel }: { plans: (QueryPlan & { id: number })[]; panel?: PanelProps }) {
+export function PlanView({ plans, panel }: { plans: NumberedPlan[]; panel?: PanelProps }) {
   return (
     <div className="plans-body" data-testid="plans" {...panel}>
-      {plans.map((plan, index) => (
-        <Plan key={plan.id} plan={plan} number={index + 1} />
+      {plans.map((plan) => (
+        <Plan key={plan.id} plan={plan} />
       ))}
     </div>
   )

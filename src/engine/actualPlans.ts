@@ -98,7 +98,9 @@ export class ActualPlans {
 
   /** Once a statement has run: puts profiling right for the next one, and sends the plan of this one if there is one. */
   async finish(type: StatementType, cutOff: boolean): Promise<void> {
-    const { request, run, connection, info } = this.script
+    const { request, run, connection, info, missing, position } = this.script
+    // Where this statement's plan is, if it was run for one. Below there may be a new file, for the next statement.
+    const profile = this.profile
     // A ROLLBACK may have ended a failed transaction, in which the settings could not be changed:
     // profiling an earlier run left on is turned off now, and not only when this run is over.
     // The same goes for profiling this run could not start, whether or not an earlier run left it on.
@@ -123,20 +125,25 @@ export class ActualPlans {
         if (!run.cancelled) info(`Actual plans are not available for the rest of this run: ${errorText(error).split('\n')[0]}`)
       }
     }
-    // DuckDB writes no profile for the simplest statements; those have no plan to show.
-    if (this.profile && cutOff) {
-      // DuckDB stopped the query with the result; its profile has no rows or times in it.
-      info('(no actual plan: the result was cut off at the row limit)')
-    } else if (this.profile && !run.stopped && existsSync(this.profile)) this.send(this.profile)
+    // One stopped by a cancel has none for that, which is said.
+    if (request.plan !== 'actual' || run.stopped) return
+    if (this.aside !== null) missing.add(position, this.aside)
+    // Without a file no plans are being taken, and why not has been said.
+    else if (profile === null) return
+    else if (cutOff) missing.add(position, 'cutOff')
+    else if (!existsSync(profile)) missing.add(position, 'none')
+    else this.send(profile)
   }
 
   private send(profile: string): void {
-    const { request, emit } = this.script
+    const { request, emit, missing, position } = this.script
     try {
       const plan = planFromProfile(readFileSync(profile, 'utf8'), '')
-      emit({ tabId: request.tabId, runId: request.runId, type: 'plan', planId: this.script.nextPlanId++, plan })
+      emit({ tabId: request.tabId, runId: request.runId, type: 'plan', planId: this.script.nextPlanId++, number: position, plan })
+      missing.gave(position)
     } catch {
       // A profile that cannot be read is no reason to fail a query that ran.
+      missing.add(position, 'unreadable')
     }
   }
 

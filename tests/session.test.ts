@@ -946,7 +946,7 @@ describe('EngineSession plans', () => {
       ['pragma', "pragma enable_profiling = 'query_tree'"]
     ]) {
       const events = await planned(target, `${set}; select 42; reset enable_profiling; select 43`, 'actual', tabId)
-      expect(messages(events)).toEqual(['(1 row)', '(1 row)'])
+      expect(messages(events)).toEqual(['(1 row)', '(1 row)', '(no actual plan for queries 1 and 3: they may change the profiling settings)'])
       expect(end(events).status).toBe('ok')
       expect([rowsOf(events, 0), rowsOf(events, 1)]).toEqual([[[42]], [[43]]])
       // The plans go on being made, whatever the script does about profiling of its own.
@@ -1001,7 +1001,7 @@ describe('EngineSession plans', () => {
     expect(end(events).status).toBe('ok')
     const alone = await planned(await open(), 'use memory', 'actual')
     expect(ofType(alone, 'plan')).toEqual([])
-    expect(messages(alone)).toEqual(['Commands completed successfully.'])
+    expect(messages(alone)).toEqual(['Commands completed successfully.', '(no actual plan: DuckDB ran it without one)'])
   })
 
   it('says why the estimate stops at a SET of the schema or the search path', async () => {

@@ -108,14 +108,39 @@ describe('Execution plans', () => {
     expect(await selectedPane()).toBe('Results')
     await page.locator('.grid-cell', { hasText: /^400$/ }).first().waitFor()
     await page.getByRole('tab', { name: 'Execution Plan' }).click()
-    expect(await page.locator('.plan-head-title').innerText()).toMatch(/^Query 1: actual plan, [\d.]+ (µs|ms|s)$/)
+    expect(await page.locator('.plan-head-title').innerText()).toMatch(/^Query 1: actual plan, [\d.]+ (µs|ms|s) elapsed$/)
     const scan = page.locator('.plan-node', { hasText: 'Seq Scan' })
     expect(await scan.innerText()).toContain('4,000 rows')
     await scan.click()
     const text = await page.getByTestId('plan-details').innerText()
     expect(text).toMatch(/Actual rows\s+4,000/)
-    expect(text).toContain('Time')
+    expect(text).toContain('Time, all threads together')
     expect(await nodeTitles()).not.toContain('Result Collector')
+  })
+
+  it('says which statement a plan is of, and why another has none', async () => {
+    await execute('select count(*) as n from plan_t; select sum(id) as total from plan_t')
+    await page.getByRole('tab', { name: 'Execution Plan' }).click()
+    await page.locator('.plan-head-title', { hasText: 'Query 2: actual plan' }).waitFor()
+    expect(await page.locator('.plan').count()).toBe(1)
+    await page.getByRole('tab', { name: 'Messages' }).click()
+    await page.getByTestId('messages').getByText('(no actual plan for query 1: DuckDB ran it without one)').waitFor()
+  })
+
+  it('says in the status bar when a run gave no plan at all', async () => {
+    await execute('select count(*) as every_row from plan_t')
+    await status('Query executed successfully, without an actual plan: see Messages.')
+    expect(await paneTabs()).toEqual(['Results', 'Messages'])
+  })
+
+  it('counts the rows of a union and of a WITH that DuckDB does not', async () => {
+    await execute('with c as materialized (select id, g from plan_t) select id from c where id < 100 union all select g from c where id < 50')
+    await page.getByRole('tab', { name: 'Execution Plan' }).click()
+    await page.locator('.plan-node', { hasText: 'Union' }).waitFor()
+    for (const name of ['Cte', 'Union']) {
+      const box = page.locator('.plan-node').filter({ has: page.locator('.plan-node-title', { hasText: new RegExp(`^${name}$`) }) })
+      expect(await box.innerText(), name).toContain('150 rows')
+    }
   })
 
   it('stops adding plans when it is turned off again, from the menu', async () => {

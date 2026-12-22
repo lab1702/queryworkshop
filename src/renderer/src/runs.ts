@@ -39,7 +39,8 @@ export function queryRuns(
   const startRun = (tab: QueryTab, { sql, pieces, script }: RunText, plan: RunRequest['plan'], database: string): void => {
     const runId = crypto.randomUUID()
     dropRows(tab)
-    dispatch({ type: 'runStarted', tabId: tab.id, runId, now: Date.now(), planOnly: plan === 'estimated', script })
+    const asked = { planOnly: plan === 'estimated', actualPlans: plan === 'actual' }
+    dispatch({ type: 'runStarted', tabId: tab.id, runId, now: Date.now(), ...asked, script })
     // Not known where the window has just been switched: it has a connection then, which knows.
     const file = sameName(database, tab.database) ? tab.databaseFile : undefined
     engine.send({ type: 'run', tabId: tab.id, runId, sql, database, file, pieces, plan })

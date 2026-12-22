@@ -8,7 +8,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PlanView, fittedZoom, planTarget, steppedZoom, wheeledZoom } from '../src/renderer/src/components/PlanView'
 import { layoutPlan, operatorSubject, slowestOperator } from '../src/shared/plans'
-import type { PlanNode, QueryPlan } from '../src/shared/protocol'
+import type { NumberedPlan } from '../src/renderer/src/state/model'
+import type { PlanNode } from '../src/shared/protocol'
 import { tagsWith } from './helpers/markup'
 
 vi.mock('../src/shared/plans', async (original) => {
@@ -26,7 +27,7 @@ const operator = (name: string, seconds: number | null, ...children: PlanNode[])
   seconds,
   children
 })
-const planOf = (root: PlanNode): QueryPlan & { id: number } => ({ id: 1, actual: root.seconds !== null, sql: 'select 1', seconds: null, root })
+const planOf = (root: PlanNode): NumberedPlan => ({ id: 1, number: 1, actual: root.seconds !== null, sql: 'select 1', seconds: null, root })
 const joined = (): PlanNode =>
   operator('PROJECTION', 0.01, operator('HASH_JOIN', 0.47, operator('SEQ_SCAN', 0.4), operator('FILTER', 0.02, operator('SEQ_SCAN', 0.1))))
 /** A join of joins with `count` operators. */
@@ -38,7 +39,7 @@ function joins(count: number): PlanNode {
 
 let root: Root
 let host: HTMLElement
-const show = (...plans: (QueryPlan & { id: number })[]): void => act(() => root.render(createElement(PlanView, { plans })))
+const show = (...plans: NumberedPlan[]): void => act(() => root.render(createElement(PlanView, { plans })))
 const one = (selector: string): HTMLElement => host.querySelector<HTMLElement>(selector)!
 const button = (name: string): HTMLElement => {
   const found = [...host.querySelectorAll('button')].find((each) => each.getAttribute('aria-label') === name || each.textContent === name)
@@ -269,12 +270,43 @@ describe('moving through a plan with the keyboard', () => {
 
   it('stops Tab once in a plan, at the chosen operator', () => {
     const html = renderToStaticMarkup(
-      createElement(PlanView, { plans: [{ id: 1, actual: false, sql: 'select 1', seconds: null, root }] })
+      createElement(PlanView, { plans: [{ id: 1, number: 1, actual: false, sql: 'select 1', seconds: null, root }] })
     )
     const operators = tagsWith(html, 'plan-node').filter((tag) => tag.startsWith('<button'))
     expect(operators).toHaveLength(5)
     expect(operators.filter((tag) => tag.includes('tabindex="0"'))).toHaveLength(1)
     expect(operators[0]).toContain('tabindex="0"')
+  })
+})
+
+describe('what a plan says of itself', () => {
+  it('is headed with the number of its statement in the script, and not of the plan', () => {
+    show({ ...planOf(joined()), id: 0, number: 2 }, { ...planOf(joined()), id: 1, number: 5 })
+    expect([...host.querySelectorAll('.plan-head-title')].map((each) => each.textContent)).toEqual(['Query 2: actual plan', 'Query 5: actual plan'])
+    expect([...host.querySelectorAll('.plan')].map((each) => each.getAttribute('aria-label'))).toEqual(['Query 2, actual plan', 'Query 5, actual plan'])
+  })
+
+  it('tells the time the query took from the time of an operator, which is of all threads', () => {
+    show({ ...planOf(joined()), seconds: 0.196 })
+    expect(one('.plan-head-title').textContent).toBe('Query 1: actual plan, 196 ms elapsed')
+    const join = [...host.querySelectorAll<HTMLElement>('.plan-node')].find((each) => each.textContent!.startsWith('Hash Join'))!
+    expect(join.getAttribute('aria-label')).toBe('Hash Join, 10 rows, 470 ms over all threads, input to Projection')
+    expect(join.querySelector('.plan-node-rows')!.getAttribute('title')).toContain('all threads')
+    expect(one('.plan-slowest').title).toContain('all threads')
+    press(join)
+    expect(one('.plan-details').textContent).toContain('Time, all threads together470 ms (47% of the time in operators)')
+  })
+
+  it('says nothing of threads in an estimated plan', () => {
+    show(planOf(operator('SEQ_SCAN', null)))
+    expect(host.innerHTML).not.toMatch(/threads|elapsed/)
+  })
+
+  it('gives no count for an operator that DuckDB did not count, and says a real 0', () => {
+    const uncounted = { ...operator('UPDATE', 0.1), rows: null, estimatedRows: null }
+    show(planOf(operator('MERGE_INTO', 0.1, { ...operator('EMPTY_RESULT', 0.1), rows: 0 }, uncounted)))
+    const said = [...host.querySelectorAll('.plan-node-rows')].map((each) => each.textContent)
+    expect(said).toEqual(['10 rows · 100 ms', '0 rows · 100 ms', ' · 100 ms'])
   })
 })
 

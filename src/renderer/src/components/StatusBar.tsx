@@ -29,7 +29,11 @@ function statusText(engine: EngineInfo, tab: QueryTab): string {
     case 'running':
       return tab.planOnly ? 'Estimating plan…' : 'Executing query…'
     case 'ok':
-      return tab.planOnly ? 'Estimated plan displayed. No statement was executed.' : 'Query executed successfully.'
+      if (tab.planOnly) return 'Estimated plan displayed. No statement was executed.'
+      // Asked for and not there: Messages says why, which nobody would look for without a word here.
+      return tab.actualPlans && tab.plans.length === 0
+        ? 'Query executed successfully, without an actual plan: see Messages.'
+        : 'Query executed successfully.'
     case 'error':
       return tab.planOnly ? 'Estimated plan completed with errors. No statement was executed.' : 'Query completed with errors.'
     case 'cancelled':

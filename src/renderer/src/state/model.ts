@@ -97,6 +97,9 @@ export function openedFile(path: string, read: TextFile): { text: string; file: 
   return { text, file: { path, encoding: read.encoding, stamp: read.stamp, ...(cr ? { cr } : {}) } }
 }
 
+/** A plan, and which statement of the script it is of, from 1. */
+export type NumberedPlan = QueryPlan & { id: number; number: number }
+
 export interface QueryTab {
   id: string
   title: string
@@ -122,8 +125,10 @@ export interface QueryTab {
   transaction: boolean
   /** True when the last run only estimated plans and ran nothing. */
   planOnly: boolean
+  /** True when the last run was asked for actual plans, which not every statement gives. */
+  actualPlans?: boolean
   /** The plans of the last run, when it was asked for them. */
-  plans: (QueryPlan & { id: number })[]
+  plans: NumberedPlan[]
   messages: LogMessage[]
   /** The whole script as it was when the last run began, which the places in `messages` are in. */
   script?: string
