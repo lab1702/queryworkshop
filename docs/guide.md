@@ -337,10 +337,11 @@ differences met first:
   It searches the column names and the cells for what you type, as the grid shows them and whatever
   the case, and takes the active cell to the match: Enter or F3 goes to the next one, with Shift to
   the one before, and Escape closes it. After that F3 and Shift+F3 in the grid still go to the next
-  match and the one before, and open it again; on macOS so do Cmd+G and Cmd+Shift+G. The count
-  beside it is of the whole grid, with which match you are at until you go to another cell; for a
-  result that was cut off it says so by naming how many rows were searched. Of a very long value
-  only the first 1,000 characters are searched, which is what the grid has of it
+  match and the one before, and open it again; on macOS so do Cmd+G and Cmd+Shift+G. Each query
+  window keeps what you looked for in it last. The count beside it is of the whole grid, with which
+  match you are at until you go to another cell; for a result that was cut off it says so by naming
+  how many rows were searched. Of a very long value only the first 1,000 characters are searched,
+  which is what the grid has of it
 - Double-click a cell (or press Enter) to see its whole value: lists, structs, maps and JSON as a
   tree you can open and close, with the text in them in quotes, long text in full. The items of a
   list are numbered as SQL counts them, from 1, so the one marked 2 is `l[2]`; those of a JSON array
