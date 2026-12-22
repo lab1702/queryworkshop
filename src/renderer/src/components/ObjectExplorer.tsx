@@ -988,7 +988,18 @@ export function ObjectExplorer(props: Props) {
     count === undefined ? '' : count === 0 ? '(no matches)' : `${inWords(count)} ${count === 1 ? 'match' : 'matches'}`
 
   return (
-    <div className="explorer" ref={rootRef} onKeyDown={onKeyDown}>
+    <div
+      className="explorer"
+      ref={rootRef}
+      onKeyDown={onKeyDown}
+      // A click on its title or below its rows takes the keyboard to the row Tab stops at. It would otherwise be
+      // nowhere, and F5, which the user means for the tree, would run the script.
+      tabIndex={-1}
+      onFocus={(event) => {
+        if (event.target !== event.currentTarget) return
+        treeRef.current?.querySelector<HTMLElement>('.tree-row[tabindex="0"]')?.focus({ preventScroll: true })
+      }}
+    >
       <div className="explorer-title">
         <span>Object Explorer</span>
         <span>

@@ -50,6 +50,13 @@ describe('a statement without an actual plan', () => {
     expect(said(events)).toEqual(['(no actual plan for query 1: DuckDB ran it without one)'])
   })
 
+  it('is said of a script with no statement in it, where the status bar sends the user', async () => {
+    const events = await actual('-- just a comment')
+    expect(said(events)).toEqual(['(no actual plan: there was no statement to run)'])
+    expect(end(events).status).toBe('ok')
+    expect(said(await helpers.run('-- just a comment'))).toEqual([])
+  })
+
   it('is not spoken of in a run that did not ask for plans', async () => {
     expect(said(await helpers.run('select count(*) from t; explain select 1'))).toEqual([])
   })
@@ -72,6 +79,13 @@ describe('the line about the statements without a plan', () => {
     expect(lineFor(...Array.from({ length: 300 }, (_each, n) => n + 1))).toContain('queries 1 to 300:')
     expect(lineFor(...Array.from({ length: 300 }, (_each, n) => 2 * n + 1))).toContain('queries 1, 3, 5, 7, 9, 11 and 294 more:')
   })
+})
+
+it('takes no longer for each statement of a very long script, which would keep the engine from everything else', () => {
+  const missing = new MissingPlans()
+  // Copied anew for each, this many take minutes, and the test runs out of time.
+  for (let position = 1; position <= 200_000; position++) missing.add(position, 'none')
+  expect(missing.lines(false)).toEqual(['(no actual plan for queries 1 to 200000: DuckDB ran them without one)'])
 })
 
 describe('the rows in an actual plan', () => {

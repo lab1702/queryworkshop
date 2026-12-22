@@ -6,6 +6,8 @@ import { codeStart, statementPieces } from './plans'
 export interface StatementSpan {
   start: number
   end: number
+  /** Where the statement is over for a cursor: behind its semicolon, where it has one. */
+  stop: number
 }
 
 /** The statements of a script, split as the engine splits it: on `GO` lines, and then on semicolons. */
@@ -14,9 +16,9 @@ export function scriptStatements(script: string): StatementSpan[] {
   let batchStart = 0
   for (const part of splitScript(script)) {
     if (part.kind === 'batch') {
-      for (const { text, start } of statementPieces(part.sql)) {
+      for (const { text, start, stop } of statementPieces(part.sql)) {
         const from = batchStart + start
-        spans.push({ start: from + codeStart(text), end: from + text.length })
+        spans.push({ start: from + codeStart(text), end: from + text.length, stop: batchStart + stop })
       }
     }
     batchStart += (part.kind === 'batch' ? part.sql : part.text).length + part.end.length
@@ -25,16 +27,17 @@ export function scriptStatements(script: string): StatementSpan[] {
 }
 
 /**
- * The statement a cursor at character `cursor` is in. Between two statements it is the one that ends on the cursor's
+ * The statement a cursor at character `cursor` is in, up to its semicolon, also one on a line of its own: were that
+ * between two statements, the one after it would be run there, which may change data. Between two statements it is the one that ends on the cursor's
  * line, as when the cursor is still behind the semicolon just typed or in a comment there, or else the next, as from
  * the comment above it; after the last statement it is that one. Null for a script without any.
  */
 export function statementAt(script: string, cursor: number): StatementSpan | null {
   const spans = scriptStatements(script)
-  const within = spans.findLast(({ start, end }) => start <= cursor && cursor <= end)
+  const within = spans.findLast(({ start, stop }) => start <= cursor && cursor <= stop)
   if (within) return within
   const lineStart = Math.max(script.lastIndexOf('\n', cursor - 1), script.lastIndexOf('\r', cursor - 1)) + 1
-  const before = spans.findLast(({ end }) => end < cursor)
-  if (before && before.end >= (cursor === 0 ? 0 : lineStart)) return before
+  const before = spans.findLast(({ stop }) => stop < cursor)
+  if (before && before.stop >= (cursor === 0 ? 0 : lineStart)) return before
   return spans.find(({ start }) => start > cursor) ?? before ?? null
 }

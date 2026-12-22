@@ -62,7 +62,7 @@ export async function estimatePlans(script: ScriptRun, batches: Batch[], profili
         const problem = placed(error, `\n${estimate.sql}`, lineEnds(batch.sql.slice(0, from)) - 1, from)
         const only = { alone: pieces.length === 1, onlyBatch: batches.length === 1 }
         const where = whereabouts(batch, piece, request.pieces, only)
-        const { text, place } = errorInScript(problem, batch, request.pieces, where)
+        const { text, place } = errorInScript(problem, batch, request.pieces, where, piece)
         emit({ ...scope, type: 'message', severity: 'error', text: `No plan for: ${shown}\n${text}`, place })
       }
     }

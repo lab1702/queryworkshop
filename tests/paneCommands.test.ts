@@ -107,6 +107,16 @@ describe('the keyboard, when a run disables the toolbar control that has it', ()
 describe('F5', () => {
   const refreshes = (app: Awaited<ReturnType<typeof startPage>>): number => app.sent.filter(({ type }) => type === 'refreshCatalog').length
 
+  it('refreshes Object Explorer also after a click on a part of it that is no row, which the keyboard goes to a row from', async () => {
+    const app = await startPage()
+    app.editor.handle.focus()
+    // What the browser does for a click on the title or below the rows.
+    app.one<HTMLElement>('.explorer').focus()
+    expect(at('.tree-row[tabindex="0"]')).toBe(true)
+    await app.press('F5')
+    expect([refreshes(app), app.runs().length]).toEqual([1, 0])
+  })
+
   it.each(['.tree-row', '.explorer input', '.explorer [aria-label="Refresh Object Explorer"]'])('refreshes Object Explorer from %s, and runs nothing', async (place) => {
     const app = await startPage()
     app.one<HTMLElement>(place).focus()

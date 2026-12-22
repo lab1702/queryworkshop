@@ -13,6 +13,9 @@ const NUMBER = /^\d+$/
 /** A name as SQL Server has it in brackets: words, and not a list or an index. */
 const BRACKETED = /^[\p{L}_#@][\p{L}\p{N}_$#@.-]*(?: +[\p{L}\p{N}_$#@.-]+)*$/u
 
+/** What a list or a query in brackets has in it, and a name hardly ever. */
+const NO_NAME = /^(?:select|distinct|not) |^case when | (?:for|as|from|where|and|or|is|in|like) | (?:asc|desc)$/i
+
 /** An error at a character of the script, with the tokens on both sides of that place. */
 interface At {
   error: string
@@ -54,9 +57,11 @@ function brackets({ error, sql, at }: At): string | null {
   const open = at + 1 - line.length + found
   const name = /^[^\]\r\n]*(?=\])/.exec(sql.slice(open + 1))?.[0]
   if (name === undefined || !BRACKETED.test(name) || scanSql(sql.slice(0, open)).open) return null
-  // Inside the brackets DuckDB was reading a list, which only two words in a row, and no list comprehension, end.
-  if (open !== at && (!name.includes(' ') || / for /i.test(name))) return null
-  return `DuckDB has names in double quotes and not in brackets: "${name}".`
+  if (NO_NAME.test(name)) return null
+  if (open === at) return `DuckDB has names in double quotes and not in brackets: "${name}".`
+  // Inside the brackets DuckDB was reading a list, which two words in a row end: a name, or a comma was left out.
+  if (!name.includes(' ')) return null
+  return `DuckDB takes [${name}] for a list, which has commas. If it is a name, write it in double quotes: "${name}".`
 }
 
 function getDate({ error, after }: At): string | null {

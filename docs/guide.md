@@ -155,7 +155,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   the statement the cursor is in, marks it for a moment, and leaves the cursor where it is. With
   something selected it runs the selection, as F5 does. Between two statements it runs the one that
   ends on the cursor's line, or else the next one, so that it works from a comment above a
-  statement too; after the last statement it runs the last
+  statement too; after the last statement it runs the last. A statement goes up to its semicolon, also
+  when that is on a line of its own. In a text box, such as Find in Results, the key runs nothing
 - Multi-statement scripts with one grid per result set, which share the height of the pane: a small
   result has the height its rows need and a large one the rest. Two or three all show at least their
   header and a few rows; of more than three each has a height to work in, and the pane scrolls. `GO`
@@ -176,7 +177,7 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   `00:01:05`
 - Running, or asking for a plan, closes the list of suggestions
 - Under an error that a habit from SQL Server makes, such as `TOP 10`, `[name]` or `GETDATE()`, a line
-  that starts with "Hint:" says how DuckDB has it. The hint is Query Workshop's, the rest DuckDB's
+  that starts with "Hint:" says how DuckDB has it, or may have it. The hint is Query Workshop's, the rest DuckDB's
 - Query tabs, each with its own connection (temporary tables stay per tab). Long queries in several
   windows do not keep another window, or Object Explorer, waiting to begin. A `*` after a tab's name
   marks changes that are not saved in its file, and a green triangle before it a query that is

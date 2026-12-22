@@ -9,6 +9,8 @@ import { dollarTagAt, isBlank, isWordChar, lineCommentEnd, trimBlanks, trimBlank
 export interface StatementPiece {
   text: string
   start: number
+  /** Where in the batch it is over: behind its semicolon, which may be lines below its text, or else where its text ends. */
+  stop: number
 }
 
 /** The text of each statement of a batch: see `statementPieces`. */
@@ -31,7 +33,9 @@ export function statementPieces(sql: string): StatementPiece[] {
   const flush = (end: number): void => {
     if (hasToken) {
       const piece = sql.slice(start, end)
-      statements.push({ text: trimBlanks(piece), start: start + piece.length - trimBlanksStart(piece).length })
+      const text = trimBlanks(piece)
+      const from = start + piece.length - trimBlanksStart(piece).length
+      statements.push({ text, start: from, stop: end < length ? end + 1 : from + text.length })
     }
     start = end + 1
     hasToken = false

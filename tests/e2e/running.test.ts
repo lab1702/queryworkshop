@@ -77,6 +77,16 @@ describe('Execute Statement', () => {
     expect(await page.locator('.grid-cell', { hasText: 'picked' }).count()).toBe(0)
   })
 
+  it('runs the statement that a semicolon on a line of its own ends, and not the next', async () => {
+    await put("select 'kept' as a\n;\nselect 'next' as b\n;", 'next')
+    await page.keyboard.press(START_OF_SCRIPT)
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('End')
+    await runStatement()
+    await cell('kept')
+    expect(await page.locator('.grid-cell', { hasText: 'next' }).count()).toBe(0)
+  })
+
   it('is on the right-click menu under Execute, with its key', async () => {
     await put("select 'by the menu'", 'by the menu')
     await page.locator('.monaco-editor .view-lines').first().click({ button: 'right' })
@@ -103,6 +113,29 @@ describe('Execute Statement', () => {
     await put("select 'tables: ' || count(*) from duckdb_tables() where table_name = 'from_the_box'", 'duckdb_tables')
     await runToEnd(page)
     await cell('tables: 0')
+  })
+})
+
+describe('Ctrl+Enter in Find in Results', () => {
+  it('runs nothing, and leaves the result and the search as they are', async () => {
+    await put("select 'searched' as s", 'searched')
+    await runToEnd(page)
+    await put('create table from_the_find_bar(i integer)', 'from_the_find_bar')
+    await page.locator('.grid-cell', { hasText: 'searched' }).first().click()
+    await page.keyboard.press('ControlOrMeta+F')
+    const box = page.locator('.find-bar input')
+    await box.waitFor()
+    await box.fill('sea')
+    await box.press('ControlOrMeta+Enter')
+    await box.press('Enter')
+    await expect.poll(() => page.locator('.find-count').innerText()).toContain('1 of 1')
+    expect(await box.inputValue()).toBe('sea')
+    await cell('searched')
+    await box.press('Escape')
+    // Had it been run, the table would be there for the run after it, which waits for one still under way.
+    await put("select 'found: ' || count(*) from duckdb_tables() where table_name = 'from_the_find_bar'", 'duckdb_tables')
+    await runToEnd(page)
+    await cell('found: 0')
   })
 })
 
