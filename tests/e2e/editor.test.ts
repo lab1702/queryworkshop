@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import type { CDPSession, ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { EditorHandle } from '../../src/renderer/src/components/Editor'
-import { closeAndRemove, END_OF_SCRIPT, launchApp, runToEnd, START_OF_SCRIPT, succeeded } from './app'
+import { clickInScript, closeAndRemove, END_OF_SCRIPT, launchApp, runToEnd, START_OF_SCRIPT, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -45,8 +45,7 @@ const pageWaits = (ms: number): Promise<void> => page.evaluate((wait) => new Pro
 
 /** Puts a script in the editor at once, without the list of suggestions. */
 async function put(sql: string): Promise<void> {
-  await page.keyboard.press('Escape')
-  await page.locator('.monaco-editor .view-lines').first().click()
+  await clickInScript(page)
   await page.keyboard.press('ControlOrMeta+A')
   await page.keyboard.press('Delete')
   if (sql !== '') await page.keyboard.insertText(sql)

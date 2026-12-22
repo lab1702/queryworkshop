@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, END_OF_SCRIPT, launchApp, runToEnd, START_OF_SCRIPT } from './app'
+import { clickInScript, closeAndRemove, END_OF_SCRIPT, launchApp, runToEnd, START_OF_SCRIPT } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -21,7 +21,7 @@ const runStatement = (): Promise<void> => runToEnd(page, () => page.keyboard.pre
 
 /** Puts a script in the editor, with the cursor at its end, and waits until it is there: `last` is on its last line. */
 async function put(sql: string, last: string): Promise<void> {
-  await page.locator('.monaco-editor .view-lines').first().click()
+  await clickInScript(page)
   await page.keyboard.press('ControlOrMeta+A')
   await page.keyboard.insertText(sql)
   await expect.poll(editorText).toContain(last)

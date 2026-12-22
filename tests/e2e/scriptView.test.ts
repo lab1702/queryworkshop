@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, closeApp, launchApp, runToEnd, START_OF_SCRIPT } from './app'
+import { clickInScript, closeAndRemove, closeApp, launchApp, runToEnd, START_OF_SCRIPT } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -33,8 +33,7 @@ const marks = () => page.locator('.monaco-editor .squiggly-error')
 const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
 
 async function put(sql: string): Promise<void> {
-  await page.keyboard.press('Escape')
-  await page.locator('.monaco-editor .view-lines').first().click()
+  await clickInScript(page)
   await page.keyboard.press('ControlOrMeta+A')
   await page.keyboard.insertText(sql)
 }

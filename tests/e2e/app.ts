@@ -53,6 +53,22 @@ export async function expectMenuUnder(page: Page, target: Locator, inset: number
   expect(Math.abs(at.top - Math.min(under.bottom, at.mostTop))).toBeLessThanOrEqual(1.5)
 }
 
+/**
+ * Clicks in the script. What was typed last may open the list of suggestions over the middle of the editor, on a slow
+ * machine also after an Escape that was to close it. So Escape is pressed again for as long as the list is in the way.
+ */
+export async function clickInScript(page: Page): Promise<void> {
+  const lines = page.locator('.monaco-editor .view-lines').first()
+  // Not expect.poll, which cannot be used where a test file prepares its tests.
+  await vi.waitFor(
+    async () => {
+      await page.keyboard.press('Escape')
+      await lines.click({ timeout: 2000 })
+    },
+    { timeout: RUN_MS, interval: 50 }
+  )
+}
+
 /** How long a run, or whatever else the engine is asked, gets on a slow machine, in milliseconds. */
 const RUN_MS = 30_000
 
