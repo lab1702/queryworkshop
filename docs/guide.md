@@ -280,9 +280,10 @@ differences met first:
 - Ctrl+click (Cmd+click on macOS) on a row number or a column header adds that whole row or column to
   the selection, or takes it away; the last one stays selected. Rows are copied one after the other
   and columns side by side, in the order of the grid. Shift+click then goes on from the one clicked
-  last and keeps the others. A selection is of rows or of columns: Ctrl+click on a column header with
-  rows selected starts a new one. Cells are selected as one block, so Ctrl+click on a cell selects
-  only that cell
+  last and keeps the others. Everything, whole columns, and everything but the rows you took away
+  include the rows that are still to arrive. A selection is of rows or of columns: Ctrl+click on a
+  column header with rows selected starts a new one. Cells are selected as one block, so Ctrl+click
+  on a cell selects only that cell
 - A column starts as wide as its name and first values need, and grows, up to 456 pixels (about 60
   characters), when longer values arrive or are scrolled into view. The name of a column of numbers
   is on the right, over the numbers. Rest the pointer on a value that is cut short to

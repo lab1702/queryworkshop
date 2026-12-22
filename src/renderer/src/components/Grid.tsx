@@ -194,15 +194,19 @@ export function wholeSelection(lastRow: number, lastColumn: number): GridSelecti
   return { anchor: { row: 0, column: 0 }, focus: { row: lastRow, column: lastColumn }, active: { row: 0, column: 0 }, allRows: true }
 }
 
-/** The rows, or the columns, that are picked whole, or null when the selection is not made of those. All cells are both. */
+/**
+ * The rows, or the columns, that are picked whole, or null when the selection is not made of those. All cells are both.
+ * As rows, those have no end: more may still arrive, and they are selected too, also once a row is taken away.
+ */
 function wholeLines(selection: GridSelection | null, way: 'row' | 'column', last: GridCell): LineSpan[] | null {
-  // Whole rows are told by their keyboard, which is not where they end.
-  if (!selection || (!selection.allRows && (way === 'column' || !selection.active))) return null
+  // A block of cells has no keyboard of its own.
+  if (!selection?.active) return null
   const own: 'row' | 'column' = selection.allRows ? 'column' : 'row'
   const { anchor, focus, also = [] } = selection
   const spans = mergedSpans([{ first: Math.min(anchor[own], focus[own]), last: Math.max(anchor[own], focus[own]) }, ...also])
   if (way === own) return spans
-  return spans[0].first === 0 && spans[0].last === last.column ? [{ first: 0, last: last.row }] : null
+  const ends = { row: Infinity, column: last.column }
+  return spans[0].first === 0 && spans[0].last === ends[own] ? [{ first: 0, last: ends[way] }] : null
 }
 
 /**
@@ -215,7 +219,7 @@ export function toggledSelection(selection: GridSelection | null, way: 'row' | '
   const whole = (at: number): GridSelection => (way === 'row' ? rowSelection(at, at, last.column) : columnSelection(at, at, last.row))
   const lines = wholeLines(selection, way, last)
   if (!selection || !lines) return whole(line)
-  const toggled = toggledLine(lines, line)
+  const toggled = toggledLine(lines, line, last[way])
   return toggled ? { ...whole(toggled.at), also: toggled.also } : selection
 }
 
@@ -231,14 +235,6 @@ export function activeCell(selection: GridSelection): GridCell {
 }
 
 /**
- * The selection after a key that moves: `to` says where the key takes the
- * keyboard from the cell it is given. With Shift the selection is extended
- * from where it started, by moving the end it reaches to. Whole columns stay
- * whole columns when only the column moved, and whole rows stay whole rows when
- * only the row moved, with the keyboard still at their top or their left, and
- * those picked besides them with Ctrl+click stay selected.
- */
-/**
  * Whole columns as they are now: their rows reach to the last row there is,
  * which may be more than when they were picked, as rows were still arriving.
  */
@@ -246,13 +242,23 @@ export function upToDate(selection: GridSelection | null, lastRow: number): Grid
   return selection?.allRows ? { ...selection, focus: { ...selection.focus, row: lastRow } } : selection
 }
 
+/**
+ * The selection after a key that moves: `to` says where the key takes the
+ * keyboard from the cell it is given. With Shift the selection is extended
+ * from where it started, by moving the end it reaches to. Whole columns stay
+ * whole columns when only the column moved, and whole rows stay whole rows when
+ * only the row moved, with the keyboard still at their top or their left, and
+ * those picked besides them with Ctrl+click stay selected.
+ * `lastColumn` tells a result of one column, where a column that is cut short is whole rows as well.
+ */
 export function movedSelection(
   selection: GridSelection | null,
   extend: boolean,
-  to: (from: GridCell) => GridCell
+  to: (from: GridCell) => GridCell,
+  lastColumn?: number
 ): GridSelection {
   if (extend && selection) {
-    const { anchor, active, allRows, also } = selection
+    const { anchor, active, allRows } = selection
     const focus = to(selection.focus)
     const sameRow = focus.row === selection.focus.row
     const sameColumn = focus.column === selection.focus.column
@@ -261,8 +267,9 @@ export function movedSelection(
     if (sameRow && allRows) {
       return withOthers({ anchor, focus, active: { row: activeCell(selection).row, column: focus.column }, allRows: true }, selection)
     }
-    // The keyboard is left of where whole rows end; in a block it is where the block ends.
-    if (sameColumn && active && (active.column !== focus.column || (also && !allRows))) {
+    // Whole rows, and everything without its last rows, which is whole rows too. Of everything the keyboard is left
+    // of where it ends; whole columns that are cut short are a block of cells.
+    if (sameColumn && active && (!allRows || active.column !== focus.column || lastColumn === 0)) {
       return withOthers({ anchor, focus, active: { row: focus.row, column: active.column } }, selection)
     }
     return { anchor, focus }
@@ -389,7 +396,10 @@ export function rangesOf(selection: GridSelection, rowCount: number): CellRange[
   if (selection.allRows) {
     return mergedSpans([{ first: range.left, last: range.right }, ...selection.also]).map(({ first, last }) => ({ ...range, left: first, right: last }))
   }
-  return mergedSpans([{ first: range.top, last: range.bottom }, ...selection.also]).map(({ first, last }) => ({ ...range, top: first, bottom: last }))
+  // Rows taken away from everything leave rows without an end: those up to the last there is now.
+  return mergedSpans([{ first: range.top, last: range.bottom }, ...selection.also])
+    .filter(({ first }) => first < rowCount)
+    .map(({ first, last }) => ({ ...range, top: first, bottom: Math.min(last, rowCount - 1) }))
 }
 
 /** Whether a mouse button pressed asks for the menu. On a Mac, Ctrl+click is the other way to right-click. */
@@ -926,7 +936,7 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
           if (mod) row = lastRow
         }
         return { row: Math.max(0, Math.min(lastRow, row)), column: Math.max(0, Math.min(lastColumn, column)) }
-      })
+      }, lastColumn)
       select(next)
       // The cell the keyboard is on, which for whole columns and rows is not at their far end.
       const now = activeCell(next)

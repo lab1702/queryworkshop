@@ -38,7 +38,8 @@ export interface GridSelection {
   allRows?: boolean
   /**
    * The other rows, or with `allRows` the other columns, picked with Ctrl+click besides those from `anchor` to `focus`,
-   * which are then whole too.
+   * which are then whole too. Rows left of everything after one was taken away have Infinity as their last: like
+   * everything, they reach the last row, however many arrive.
    */
   also?: LineSpan[]
 }

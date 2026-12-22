@@ -74,6 +74,21 @@ describe('the columns of a grid', () => {
     expect(await width(0)).toBeLessThan(500)
   })
 
+  it('start and are fitted wide enough for emoji and half-width katakana made up of several characters', async () => {
+    const values = ['⚠\ufe0f Late', '❤\ufe0f❤\ufe0f❤\ufe0f', '1\ufe0f\u20e32\ufe0f\u20e33\ufe0f\u20e3', 'ﾄﾞﾌﾞｶﾞﾜ ﾋﾞﾙﾃﾞﾝｸﾞ', '👩🏽\u200d💻🇩🇪👍🏽 ok']
+    await run(`select ${values.map((value, at) => `'${value}' as e${at}`).join(', ')}`)
+    await expect.poll(() => header(0).textContent()).toBe('e0')
+    for (const [column, value] of values.entries()) {
+      expect(await cell(0, column).textContent()).toBe(value)
+      expect(await whole(cell(0, column)), value).toBe(true)
+      const start = await width(column)
+      await header(column).locator('.grid-resizer').dblclick()
+      // A column that started at the least there is may be fitted to less, and one that was too narrow would have grown.
+      expect(await width(column)).toBeLessThanOrEqual(start)
+      expect(await whole(cell(0, column)), value).toBe(true)
+    }
+  })
+
   it('have the name of a number column over its numbers, clear of the edge that sizes it', async () => {
     await run('select 1000000 as a_much_longer_numeric_column_name, 2 as n')
     await expect.poll(() => header(1).textContent()).toBe('n')
