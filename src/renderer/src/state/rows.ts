@@ -10,8 +10,10 @@ export const rowStore = new Map<string, CellValue[][]>()
 export interface GridView {
   scrollTop: number
   scrollLeft: number
-  /** Column widths the user set, by dragging, with a key or with Fit Column, by column index. */
+  /** Column widths the user set, by dragging or with a key, by column index. */
   resized: Record<number, number>
+  /** The widths Fit Column gave, by column index. Unlike one set by hand such a column still grows: it is to show every value. */
+  fitted?: Record<number, number>
   /** The widths the grid gave its columns itself, which only grow, and how many of the rows it has looked at for them. */
   auto?: { widths: number[]; measured: number }
   /** The selected block of cells: where the selection started and where it reaches. */
@@ -35,6 +37,20 @@ export interface GridSelection {
   allRows?: boolean
 }
 
+const selectionWatchers = new Set<() => void>()
+
+/** Keeps what is selected in a grid, and tells those who watch the selections. */
+export function keepSelection(view: GridView, selection: GridSelection | null): void {
+  view.selection = selection
+  for (const told of selectionWatchers) told()
+}
+
+/** Calls `told` whenever the selection of a grid changes, until what is given back is called. */
+export function watchSelections(told: () => void): () => void {
+  selectionWatchers.add(told)
+  return () => selectionWatchers.delete(told)
+}
+
 /** The result whose grid was used last, which is the one File > Save Results As saves. */
 export const activeGrid = { key: '' }
 
@@ -46,22 +62,23 @@ export function resultKey(runId: string, resultId: number): string {
 }
 
 /**
- * The widths the user set in the results of each query window, by the window and the place of the result in its run,
+ * The widths the user set, or had fitted, in the results of each query window, by the window and the place of the result in its run,
  * with the names of the columns they are for: a query that is edited and run again keeps them. A run that brings no
  * result to a place, as one with an error, leaves what is kept for it.
  */
-const handWidths = new Map<string, Map<number, { names: string; resized: Record<number, number> }>>()
+const handWidths = new Map<string, Map<number, { names: string } & Pick<GridView, 'resized' | 'fitted'>>>()
 
 /** The names of the columns, in their order, as one text to compare. */
 const namesOf = (columns: { name: string }[]): string => JSON.stringify(columns.map(({ name }) => name))
 
-/** Keeps the widths set by hand in the results of a window, as they are about to go. */
+/** Keeps the widths set by hand and by Fit Column in the results of a window, as they are about to go. */
 function keepWidths(tab: QueryTab): void {
   for (const { key, resultId, columns } of tab.results) {
-    const resized = gridViews.get(key)?.resized ?? {}
+    const { resized = {}, fitted = {} } = gridViews.get(key) ?? {}
     const places = handWidths.get(tab.id) ?? new Map()
-    if (Object.keys(resized).length > 0) handWidths.set(tab.id, places.set(resultId, { names: namesOf(columns), resized }))
-    else places.delete(resultId)
+    if (Object.keys(resized).length + Object.keys(fitted).length > 0) {
+      handWidths.set(tab.id, places.set(resultId, { names: namesOf(columns), resized, fitted }))
+    } else places.delete(resultId)
   }
 }
 
@@ -117,7 +134,7 @@ export function keepRows(tabs: QueryTab[], event: EngineEvent): void {
     // Before its grid is drawn: it starts with the widths set in the result that was in its place.
     const kept = handWidths.get(tab.id)?.get(event.resultId)
     if (kept && kept.names === namesOf(event.columns)) {
-      gridViews.set(key, { scrollTop: 0, scrollLeft: 0, resized: kept.resized, selection: null })
+      gridViews.set(key, { scrollTop: 0, scrollLeft: 0, resized: kept.resized, fitted: kept.fitted, selection: null })
     }
     return
   }

@@ -92,6 +92,64 @@ describe('the columns of a grid', () => {
     await page.getByRole('menuitem', { name: 'Fit Column', exact: true }).click()
     await expect.poll(() => width(0)).toBe(fitted)
   })
+
+  it('grow from what they were fitted to when the next run has longer values', async () => {
+    await run('select x * 1000003 as fitted_id from range(5) t(x)')
+    await header(0).locator('.grid-resizer').dblclick()
+    await expect.poll(() => whole(cell(4, 0))).toBe(true)
+    const fitted = await width(0)
+    await run('select x * 1000003000000 as fitted_id from range(5) t(x)')
+    await expect.poll(() => cell(4, 0).textContent()).toBe('4000012000000')
+    await expect.poll(() => whole(cell(4, 0))).toBe(true)
+    expect(await width(0)).toBeGreaterThan(fitted)
+  })
+
+  it('are fitted to values with tabs in them too, however near a tab is to its stop', async () => {
+    const columns = Array.from({ length: 24 }, (_, at) => `repeat('i', ${at}) || chr(9) || 'b' || chr(9) || 'c' as t${at}`)
+    await run(`select ${columns.join(', ')}`)
+    for (let column = 0; column < columns.length; column++) {
+      await cell(0, column).click()
+      await page.keyboard.press('Alt+Enter')
+    }
+    /** How much wider each column is than its value, which is drawn apart from it to be measured. */
+    const over = (): Promise<number[]> =>
+      grid().evaluate((element) =>
+        [...element.querySelectorAll<HTMLElement>('.grid-row[data-row="0"] .grid-cell')].map((each) => {
+          const range = document.createRange()
+          range.selectNodeContents(each)
+          return each.clientWidth - 12 - range.getBoundingClientRect().width
+        })
+      )
+    await expect.poll(async () => Math.min(...(await over()))).toBeGreaterThanOrEqual(0)
+    expect(Math.max(...(await over()))).toBeLessThan(5)
+  })
+})
+
+describe('results that were cut off', () => {
+  it('each have rows in view in a small window, with the note on one line', async () => {
+    const before = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize())
+    const resize = (size: number[]): Promise<void> =>
+      app.evaluate(({ BrowserWindow }, [width, height]) => BrowserWindow.getAllWindows()[0].setSize(width, height), size)
+    await resize([700, 480])
+    try {
+      await run('select * from range(200001); select * from range(200001); select 1')
+      const notes = page.locator('.result-cut-off')
+      await expect.poll(() => notes.count()).toBe(2)
+      // The header and two whole rows, with part of a third.
+      const least = (): Promise<number> =>
+        page.evaluate(() => Math.min(...[...document.querySelectorAll('.result-slot:has(.result-cut-off) .grid')].map((each) => each.clientHeight)))
+      await expect.poll(least).toBeGreaterThanOrEqual(24 + 2 * 22)
+      const note = await notes.first().evaluate((element) => ({
+        cut: element.scrollWidth > element.clientWidth,
+        height: element.getBoundingClientRect().height,
+        all: element.getAttribute('title') === element.textContent
+      }))
+      expect(note).toMatchObject({ cut: true, all: true })
+      expect(note.height).toBeLessThanOrEqual(25)
+    } finally {
+      await resize(before)
+    }
+  })
 })
 
 describe('Find in Results', () => {

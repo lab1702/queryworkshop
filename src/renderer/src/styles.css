@@ -1019,6 +1019,13 @@ button {
   user-select: text;
 }
 
+/* Wrapped, it would take the room of the few rows each of several grids has. The tooltip has all of it. */
+.results-body:not(.is-single) .result-cut-off {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .results-empty {
   padding: 10px 12px;
   color: var(--text-dim);

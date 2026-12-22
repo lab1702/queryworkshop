@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useReducer, useRef } from 'react'
+import { useEffect, useLayoutEffect, useReducer, useRef, useSyncExternalStore } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { CellValue } from '../../../shared/protocol'
 import { keyHint, letterOf } from '../keys'
@@ -6,7 +6,7 @@ import { isMac } from '../platform'
 import { searchResult } from '../resultSearch'
 import type { FoundPlace, ResultSearch } from '../resultSearch'
 import type { ResultSet } from '../state/model'
-import { gridViews, rowStore } from '../state/rows'
+import { gridViews, rowStore, watchSelections } from '../state/rows'
 import { activeCell, shownText } from './Grid'
 
 const NO_ROWS: never[] = []
@@ -20,7 +20,7 @@ export interface FindRequest {
 
 /**
  * How a search stands, for the bar: which match of how many, and of what, where that is not all of the result.
- * `place` is which match was gone to, or 0. The count is only said once it is whole: a screen reader reads each change.
+ * `place` is which match the active cell was taken to, or 0 when it is not at one. The count is only said once it is whole: a screen reader reads each change.
  */
 export function foundText(
   { done, total, place }: { done: boolean; total: number; place: number },
@@ -33,10 +33,13 @@ export function foundText(
   return result.done ? found : `${found} so far`
 }
 
-/** The place the search goes on from: the active cell, or the name of a column when all of one column is selected. */
-function placeNow(key: string): FoundPlace {
+/**
+ * The place the search goes on from: the active cell, or the name of a column when all of one column is selected. With
+ * nothing selected it is `last`, the match gone to last: in a grid without rows there is nothing to select.
+ */
+function placeNow(key: string, last: FoundPlace | null): FoundPlace {
   const selection = gridViews.get(key)?.selection
-  if (!selection) return { row: -1, column: -1 }
+  if (!selection) return last ?? { row: -1, column: -1 }
   if (selection.allRows && selection.anchor.column === selection.focus.column) return { row: -1, column: selection.focus.column }
   return activeCell(selection)
 }
@@ -64,9 +67,11 @@ export function FindBar({ result, text, asked, onText, onGo, onClose }: {
   const wanted = useRef<{ way: 1 | -1; here: boolean } | null>(null)
   const { key, columns } = result
   const rows: CellValue[][] = rowStore.get(key) ?? NO_ROWS
+  // Drawn again as the active cell is taken elsewhere, which is then no longer the match gone to.
+  useSyncExternalStore(watchSelections, () => gridViews.get(key)?.selection)
 
   const go = (way: 1 | -1, here = false): void => {
-    const found = search.current?.nextFrom(placeNow(key), way, here)
+    const found = search.current?.nextFrom(placeNow(key, at.current), way, here)
     wanted.current = found === undefined && search.current ? { way, here } : null
     if (found) {
       at.current = found
@@ -83,7 +88,7 @@ export function FindBar({ result, text, asked, onText, onGo, onClose }: {
     search.current = null
     searched.current = null
     if (text !== '') {
-      const begun = searchResult(columns, rows, text, placeNow(key).row, () => {
+      const begun = searchResult(columns, rows, text, placeNow(key, null).row, () => {
         if (wanted.current) latestGo.current(wanted.current.way, wanted.current.here)
         else draw()
       }, narrows ?? undefined)
@@ -121,7 +126,9 @@ export function FindBar({ result, text, asked, onText, onGo, onClose }: {
   }
 
   const now = search.current
-  const place = now?.done() && at.current ? now.placeOf(at.current) : 0
+  const here = placeNow(key, at.current)
+  const isAt = at.current !== null && at.current.row === here.row && at.current.column === here.column
+  const place = now?.done() && at.current && isAt ? now.placeOf(at.current) : 0
   const status = now ? foundText({ done: now.done(), total: now.total(), place }, result) : ''
   const more = result.truncated && status !== '' ? '. The result was cut off at the row limit, and the rest of its rows cannot be searched.' : ''
   const value = at.current && at.current.row >= 0 ? rows[at.current.row]?.[at.current.column] : undefined

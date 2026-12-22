@@ -237,14 +237,16 @@ differences met first:
   longer values arrive or are scrolled into view. Rest the pointer on a value that is cut short to
   see it. Drag the edge of a column header to size the column, or double-click the edge to fit it to
   its name and all the values in the grid, up to 800 pixels; Fit Column on the header's right-click menu, and Alt+Enter
-  for the column of the active cell, do the same. A column you have sized keeps its width, also when
-  you run the query again and it gives the same columns in the same place
+  for the column of the active cell, do the same. A column you have sized by hand keeps its width, also
+  when you run the query again and it gives the same columns in the same place. One that was fitted
+  keeps its width too, but grows, up to the same 800 pixels, when longer values arrive or are scrolled
+  into view
 - Ctrl+F in a grid opens Find in Results beside the pane's tabs. It searches the column names and the
   cells for what you type, as the grid shows them and whatever the case, and takes the active cell to
   the match: Enter or F3 goes to the next one, with Shift to the one before, and Escape closes it. The
-  count beside it is of the whole grid; for a result that was cut off it says so by naming how many
-  rows were searched. Of a very long value only the first 1,000 characters are searched, which is what
-  the grid has of it
+  count beside it is of the whole grid, with which match you are at until you go to another cell; for a
+  result that was cut off it says so by naming how many rows were searched. Of a very long value only
+  the first 1,000 characters are searched, which is what the grid has of it
 - Double-click a cell (or press Enter) to see its whole value: lists, structs, maps and JSON as a
   tree you can open and close, with the text in them in quotes, long text in full
 - Results are capped at 200,000 rows per result set for now; a line under the grid, the row count in
