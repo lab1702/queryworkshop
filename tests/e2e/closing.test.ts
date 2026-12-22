@@ -142,8 +142,8 @@ describe('closing the app with tables in memory', () => {
       await page.locator('.explorer-tree .tree-label', { hasText: /^kept$/ }).waitFor()
       await page.locator('.status-bar', { hasText: 'Query executed successfully' }).waitFor()
       await expect.poll(() => page.locator('.tree-row', { hasText: 'main.precious' }).count()).toBe(2)
-      await closeWindow().catch(() => undefined)
-      // Cancel is still the answer, so the app ends only if it does not ask.
+      // Cancel is still the answer, so the app ends only if it does not ask. Not by its window, which on macOS it outlives.
+      quit()
       await exited
     } finally {
       await closeApp(app)
