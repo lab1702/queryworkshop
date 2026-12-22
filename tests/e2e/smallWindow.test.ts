@@ -137,6 +137,18 @@ describe('an execution plan', () => {
     expect(sideways).toBe(0)
   })
 
+  it.each([1280, 720, 480])('has its zoom buttons at the right of its heading, on whichever line of it, %i pixels across', async (width) => {
+    await across(width)
+    await expect
+      .poll(() =>
+        page.locator('.plan-head').evaluate((head) => {
+          const padding = parseFloat(getComputedStyle(head).paddingRight)
+          return Math.abs(head.getBoundingClientRect().right - padding - head.querySelector('.plan-zoom')!.getBoundingClientRect().right)
+        })
+      )
+      .toBeLessThanOrEqual(ROUNDING)
+  })
+
   it('has the details under it where not even that fits, and an operator gone to with the keys all in view', async () => {
     await across(480)
     await expect.poll(async () => (await seen()).below).toBe(true)

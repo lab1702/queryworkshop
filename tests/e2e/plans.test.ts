@@ -129,6 +129,22 @@ describe('Execution plans', () => {
     await page.getByTestId('messages').getByText('(no actual plan for query 1: DuckDB ran it without one)').waitFor()
   })
 
+  it('keeps each of several plans at its height and place whichever operator is chosen', async () => {
+    const wide = 'select g, count(*) as n, sum(id) as s, max(id) as m from plan_t where id > 5 and g <> 2 group by g order by n, s'
+    await execute(`select 1 as a from plan_t where id = 3;\n${wide};\nselect id from plan_t where id > 4000 order by g`)
+    await page.getByRole('tab', { name: 'Execution Plan' }).click()
+    await expect.poll(() => page.locator('.plan').count()).toBe(3)
+    const heights = (): Promise<number[]> => page.locator('.plan').evaluateAll((plans) => plans.map((plan) => (plan as HTMLElement).offsetHeight))
+    const before = await heights()
+    const nodes = page.locator('.plan').nth(1).locator('.plan-node')
+    expect(await nodes.count()).toBeGreaterThan(3)
+    for (let index = 0; index < (await nodes.count()); index++) {
+      await nodes.nth(index).click()
+      expect(await nodes.nth(index).getAttribute('aria-pressed')).toBe('true')
+      expect(await heights()).toEqual(before)
+    }
+  })
+
   it('says in the status bar when a run gave no plan at all', async () => {
     await execute('select count(*) as every_row from plan_t')
     await status('Query executed successfully, without an actual plan: see Messages.')
