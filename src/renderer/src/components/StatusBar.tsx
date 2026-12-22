@@ -20,8 +20,10 @@ interface Props {
   waitingFor?: string
   /** Called when the panel with the whole of a message closes and what had the keyboard before has gone meanwhile. */
   onKeyboardLost?(): void
-  /** A line named in the whole of a message was chosen, to go to its place in `script`, which the script was then. */
-  onPlace?(place: ScriptPlace, script: string): void
+  /** A line named in the whole of a message was chosen, to go to its place in the query window `tabId`, whose script was `script` then. */
+  onPlace?(place: ScriptPlace, script: string, tabId: string): void
+  /** Whether a query window is still there: a line of one that is closed can no longer be gone to. */
+  isOpen?(tabId: string): boolean
 }
 
 function statusText(engine: EngineInfo, tab: QueryTab): string {
@@ -59,7 +61,7 @@ const figure = (count: number, cutOff: boolean): string => `${count.toLocaleStri
 const usedGrid = (): string => activeGrid.key
 
 /** The yellow SSMS-style bar under the query window. */
-export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKeyboardLost, onPlace }: Props) {
+export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKeyboardLost, onPlace, isOpen }: Props) {
   // A save as Parquet runs its query again, and has a time of its own; the last run's is there again after it.
   const running = isBusy(tab)
   const startedAt = tab.status === 'running' ? tab.startedAt : tab.exportStartedAt
@@ -150,8 +152,8 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
         <NoticeDetail
           text={read.text}
           at={read.at}
-          places={read.places?.at}
-          onPlace={onPlace && ((place) => onPlace(place, read.places!.script))}
+          places={read.places && isOpen?.(read.places.tabId) ? read.places.at : undefined}
+          onPlace={onPlace && ((place) => onPlace(place, read.places!.script, read.places!.tabId))}
           onClose={() => {
             setRead(null)
             // The browser gives the keyboard back to what had it, if that is still there.

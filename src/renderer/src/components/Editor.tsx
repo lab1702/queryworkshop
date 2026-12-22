@@ -11,7 +11,7 @@ import { statementAt } from '../../../shared/statementAt'
 import { scanSql } from '../../../shared/tokens'
 import { leftByComment, withCommentMarks } from '../commentSelections'
 import { editorView, onEditorView, setEditorView } from '../editorView'
-import { errorMark } from '../errorMarks'
+import { errorMarks } from '../errorMarks'
 import type { PlacedError } from '../errorMarks'
 import { EDIT_EVENT, SELECT_ALL_EVENT } from '../keys'
 import type { EditCommand, EditorCommand } from '../keys'
@@ -125,6 +125,8 @@ export interface FormatOutcome {
   problems: FormatProblem[]
   /** The whole script as it was before it, which the places of the problems are in. */
   script?: string
+  /** The query window it was of, which need not be in front any more. */
+  tabId?: string
 }
 
 interface Props {
@@ -200,6 +202,11 @@ const EDITOR_COMMANDS: Record<EditorCommand, string> = {
 
 function modelUri(tabId: string): monaco.Uri {
   return monaco.Uri.parse(`inmemory://query/${tabId}.sql`)
+}
+
+/** The query window a text is of. */
+function tabOf(model: monaco.editor.ITextModel): string {
+  return model.uri.path.slice(1, -'.sql'.length)
 }
 
 /** What formatting reads of a query window's text. */
@@ -553,10 +560,7 @@ export function Editor(props: Props) {
       // One that ran without ever being shown has its text now.
       const text = model ?? modelOf(tabId)
       const now = text.getValue()
-      addErrorMarks(
-        text,
-        made.errors.flatMap((error) => errorMark(error, made.script, now) ?? [])
-      )
+      addErrorMarks(text, errorMarks(made.errors, made.script, now))
     },
     snapshot(tabId) {
       const model = monaco.editor.getModel(modelUri(tabId))
@@ -738,10 +742,10 @@ export function Editor(props: Props) {
 
     // Formatting goes through Monaco's own commands, so Format Document and
     // Format Selection work from the context menu and undo in one step.
-    const formatter: Formatter = {
+    const formatterOf = (model: monaco.editor.ITextModel): Formatter => ({
       formatSql: (sql, pieces) => formatRef.current.formatSql(sql, pieces),
-      onFormatted: (outcome) => formatRef.current.onFormatted(outcome)
-    }
+      onFormatted: (outcome) => formatRef.current.onFormatted({ ...outcome, tabId: tabOf(model) })
+    })
     // What the list that is open was made of, and where the word it is for starts, for whether Enter takes from it.
     let offered: { completion: Completion; model: monaco.editor.ITextModel; from: number } | null = null
     const suggesting = suggestionKeys(editor, mac, () => {
@@ -796,14 +800,14 @@ export function Editor(props: Props) {
       monaco.languages.registerDocumentFormattingEditProvider('sql', {
         displayName: 'DuckDB',
         provideDocumentFormattingEdits: (model, _options, token) =>
-          formatPieces(model, [model.getFullModelRange()], false, token, formatter)
+          formatPieces(model, [model.getFullModelRange()], false, token, formatterOf(model))
       }),
       monaco.languages.registerDocumentRangeFormattingEditProvider('sql', {
         displayName: 'DuckDB',
-        provideDocumentRangeFormattingEdits: (model, range, _options, token) => formatSelections(model, [range], token, formatter),
+        provideDocumentRangeFormattingEdits: (model, range, _options, token) => formatSelections(model, [range], token, formatterOf(model)),
         // All the selections in one request, as a column block has one on each line. Given one at
         // a time, Monaco would have each line formatted as if it were a statement of its own.
-        provideDocumentRangesFormattingEdits: (model, ranges, _options, token) => formatSelections(model, ranges, token, formatter)
+        provideDocumentRangesFormattingEdits: (model, ranges, _options, token) => formatSelections(model, ranges, token, formatterOf(model))
       }),
       // Visual Studio's Format Document chord, next to Shift+Alt+F. Like that one it
       // formats the selection when there is one, which Monaco's Format Document would not.

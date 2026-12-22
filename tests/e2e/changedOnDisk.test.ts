@@ -211,6 +211,33 @@ describe('what Undo, F5 and Save do with a script reloaded because another progr
     await expect.poll(cells).toEqual(['22'])
   })
 
+  it('leaves the line of a failed format to go to, in its own query window', async () => {
+    writeFileSync(file('format.sql'), 'select 1;\n')
+    await open('format.sql')
+    await expect.poll(activeTitle).toBe('format.sql')
+    await expect.poll(editorText).toContain('select 1;')
+    await type('select city,, email')
+    await expect.poll(activeTitle).toBe('format.sql*')
+    await page.getByRole('button', { name: 'Format' }).click()
+    await status('Not formatted: line 2: syntax error at or near ","')
+    writeFileSync(file('format.sql'), 'select 3 as theirs;\n')
+    await comeBack()
+    await status('"format.sql" was changed outside Query Workshop.')
+    await page.keyboard.press('ControlOrMeta+N')
+    await expect.poll(activeTitle).toMatch(/^SQLQuery/)
+    await type('select 1 as mine;\nselect 2 as also_mine')
+    await expect.poll(editorText).toContain('also_mine')
+
+    await page.locator('.status-text button').click()
+    const detail = page.locator('.notice-detail-text')
+    await detail.getByRole('link', { name: 'LINE 2' }).click()
+    await detail.waitFor({ state: 'detached' })
+    await expect.poll(activeTitle).toBe('format.sql*')
+    await expect.poll(() => page.evaluate(() => document.activeElement?.closest('.monaco-editor') != null)).toBe(true)
+    await page.keyboard.insertText('HERE')
+    await expect.poll(editorText).toContain('select city,HERE, email')
+  })
+
   it('asks before saving over the other program once Undo has taken its text out', async () => {
     writeFileSync(file('undo.sql'), 'select 1;\n')
     await open('undo.sql')

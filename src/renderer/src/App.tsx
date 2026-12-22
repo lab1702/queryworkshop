@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { fileName } from '../../shared/files'
 import type { PieceLine } from '../../shared/protocol'
 import { trimBlanks } from '../../shared/tokens'
@@ -405,7 +406,12 @@ export function App() {
             tabMovesFocus={state.tabMovesFocus}
             waitingFor={waitingTabs.has(activeTab.id) ? switching.get(activeTab.id) : undefined}
             onKeyboardLost={() => editorRef.current?.focus()}
-            onPlace={(place, script) => editorRef.current?.goTo(place, script)}
+            isOpen={(id) => state.tabs.some((tab) => tab.id === id)}
+            onPlace={(place, script, id) => {
+              // At once, so that the editor has the text of that window when it goes there.
+              if (id !== activeTab.id) flushSync(() => dispatch({ type: 'activate', id }))
+              editorRef.current?.goTo(place, script)
+            }}
           />
         </div>
       </div>

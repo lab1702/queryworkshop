@@ -15,21 +15,60 @@ export interface ErrorMark {
   text: string
 }
 
-const NAME = String.raw`(?:"(?:[^"]|"")*"|[\p{L}\p{N}_$]+)`
-/** A name with what it is in, such as `o.city`, a number, or a string: what is underlined as a whole. */
-const WORD = new RegExp(String.raw`${NAME}(?:\.${NAME})*|'(?:[^']|'')*'`, 'uy')
+/** Characters of a name or a number, taken some at a time: one long run of them would overflow the stack of the regular expression. */
+const NAME_PART = /[\p{L}\p{N}_$]{1,1000}/uy
 
-/** The word or sign at an index into a line, or, where the line has ended by then, the last one before: [start, end). */
+/**
+ * Where a name, a number or a quoted text that starts at an index into a line ends; the index itself where none does.
+ * By hand for what is in quotes: a line can hold millions of characters, as of a dump that is missing a quote.
+ */
+function partEnd(line: string, start: number): number {
+  const quote = line[start]
+  if (quote === '"' || quote === "'") {
+    for (let at = line.indexOf(quote, start + 1); at !== -1; at = line.indexOf(quote, at + 2)) {
+      // Doubled, it is one in the text.
+      if (line[at + 1] !== quote) return at + 1
+    }
+    return start
+  }
+  NAME_PART.lastIndex = start
+  let end = start
+  while (NAME_PART.test(line)) end = NAME_PART.lastIndex
+  return end
+}
+
+/** The character that ends at an index into a line, both halves of it where it has two. */
+function characterBefore(line: string, end: number): string {
+  const last = line.slice(Math.max(0, end - 2), end)
+  return String.fromCodePoint(last.codePointAt(0)!) === last ? last : last.slice(-1)
+}
+
+/**
+ * The word or sign at an index into a line, or, where the line has ended by then, the last one before: [start, end).
+ * A name goes with what it is in, such as `o.city`, and a string is a whole.
+ */
 function wordAt(line: string, index: number): [number, number] | null {
   let start = index
   if (line.slice(index).trim() === '') {
-    const last = /[\p{L}\p{N}_$]+\s*$|\S\s*$/u.exec(line.slice(0, index))
-    if (!last) return null
-    start = last.index
+    const end = line.slice(0, index).trimEnd().length
+    if (end === 0) return null
+    start = end
+    while (start > 0) {
+      const before = characterBefore(line, start)
+      NAME_PART.lastIndex = 0
+      if (!NAME_PART.test(before)) break
+      start -= before.length
+    }
+    if (start === end) start -= characterBefore(line, end).length
   }
-  WORD.lastIndex = start
-  const word = WORD.exec(line)?.[0] ?? String.fromCodePoint(line.codePointAt(start)!)
-  return [start, start + word.length]
+  let end = partEnd(line, start)
+  if (end === start) return [start, start + String.fromCodePoint(line.codePointAt(start)!).length]
+  while (line[start] !== "'" && line[end] === '.' && line[end + 1] !== "'") {
+    const next = partEnd(line, end + 1)
+    if (next === end + 1) break
+    end = next
+  }
+  return [start, end]
 }
 
 /**
@@ -56,6 +95,21 @@ export function errorMark({ text, place }: PlacedError, before: string, now: str
   return { line: there, column: range[0] + 1, end: range[1] + 1, text: says.join('\n\n') }
 }
 
+/**
+ * What to underline for the errors of a run. One that cannot be worked out is left out: a mark is only a help, and an
+ * error here would take the whole page down.
+ */
+export function errorMarks(errors: readonly PlacedError[], before: string, now: string): ErrorMark[] {
+  return errors.flatMap((error) => {
+    try {
+      return errorMark(error, before, now) ?? []
+    } catch (problem) {
+      console.error('An error could not be marked in the script:', problem)
+      return []
+    }
+  })
+}
+
 /** A text as Markdown that shows it as it is. */
 export function asMarkdown(text: string): string {
   return text
@@ -70,13 +124,21 @@ export function useErrorMarks(tabs: QueryTab[], editor: () => EditorHandle | nul
   const seen = useRef(new Map<string, { runId: string | null; count: number }>())
   const editorNow = useRef(editor)
   useEffect(() => {
+    /** Marks errors, or takes the marks away. A failure of that must not take the page down, which React does with one in an effect. */
+    const mark = (...given: Parameters<EditorHandle['markErrors']>): void => {
+      try {
+        editorNow.current()?.markErrors(...given)
+      } catch (problem) {
+        console.error('The errors could not be marked in the script:', problem)
+      }
+    }
     const before = seen.current
     seen.current = new Map(tabs.map(({ id, runId, messages }) => [id, { runId, count: messages.length }]))
     for (const { id, runId, messages, script } of tabs) {
       const last = before.get(id)
-      if (last && last.runId !== runId) editorNow.current()?.markErrors(id, null)
+      if (last && last.runId !== runId) mark(id, null)
       const errors = messages.slice(last?.runId === runId ? last.count : 0).filter(({ severity, place }) => severity === 'error' && place)
-      if (errors.length > 0) editorNow.current()?.markErrors(id, { script: script ?? '', errors })
+      if (errors.length > 0) mark(id, { script: script ?? '', errors })
     }
   }, [tabs])
 }

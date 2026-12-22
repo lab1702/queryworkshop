@@ -30,7 +30,7 @@ export function noPlanNotice(failed = false): Notice {
  * What is said once a format request is done: how it went, or the first thing that was in its way, by its line where
  * that is known. The detail goes on from there, and has the other problems whole.
  */
-export function formattedNotice({ changed, problems, script }: FormatOutcome): Notice {
+export function formattedNotice({ changed, problems, script, tabId }: FormatOutcome): Notice {
   const [problem] = problems
   if (!problem) return { text: changed ? 'Formatted.' : 'Already formatted.', error: false }
   const { text, place, where = '' } = problem
@@ -43,7 +43,7 @@ export function formattedNotice({ changed, problems, script }: FormatOutcome): N
   return {
     text: `${changed ? 'Partly formatted' : 'Not formatted'}: ${said}`,
     ...(detail === '' ? {} : { detail }),
-    ...(script !== undefined && places.length > 0 ? { places: { script, at: places } } : {}),
+    ...(script !== undefined && tabId !== undefined && places.length > 0 ? { places: { tabId, script, at: places } } : {}),
     error: true
   }
 }
