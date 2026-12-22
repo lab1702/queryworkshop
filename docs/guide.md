@@ -599,6 +599,9 @@ differences met first:
   and Format, then the two plan buttons, and Execute last. Each still has its name in its tooltip.
   The plan button with the small triangle is Include Actual Execution Plan, which has a blue edge
   while it is on
+- A screen reader reads the script, with the name of its query, as the keyboard comes to the editor,
+  and says the name of each query you go to with Ctrl+Tab. The editor gets this ready when Windows or
+  macOS tells of a screen reader, also one that is started later
 - The title of the window, which the taskbar and Alt+Tab show, is the query tab in front and its
   database, as in `report.sql* - sales - Query Workshop`, with the `*` of unsaved changes
 - The status bar says where the cursor is in the script, as `Ln 4, Col 12`, and how many characters

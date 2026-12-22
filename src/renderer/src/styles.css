@@ -2043,8 +2043,9 @@ button {
   text-overflow: ellipsis;
 }
 
-/* What a screen reader is told, in place of what is said and with more of how a run went. */
-.status-announced {
+/* What a screen reader is told, in place of what is said and with more of how a run went, and of the query window gone to. */
+.status-announced,
+.editor-announced {
   position: absolute;
   width: 1px;
   height: 1px;

@@ -140,6 +140,9 @@ export interface FormatOutcome {
 interface Props {
   ref: Ref<EditorHandle>
   tabIds: string[]
+  /** The name of the active tab as its tab shows it, and whether that has the mark of unsaved changes: a screen reader says both. */
+  name: string
+  unsaved: boolean
   activeId: string
   /** Reformats SQL, `pieces` being where in the script it is from. The editor applies the result as one undoable edit. */
   formatSql(sql: string, pieces?: PieceLine[]): Promise<FormatResult>
@@ -478,6 +481,16 @@ export function Editor(props: Props) {
   const formatRef = useRef({ formatSql, onFormatted })
   formatRef.current = { formatSql, onFormatted }
   const hostRef = useRef<HTMLDivElement>(null)
+  const announcedRef = useRef<HTMLSpanElement>(null)
+  const nameRef = useRef('')
+  nameRef.current = props.name + (props.unsaved ? ', unsaved changes' : '')
+  /** Has a screen reader say which query window this is, and the ways out of the editor, as the keyboard comes here. */
+  const describe = (): void => {
+    const key = window.queryWorkshop.platform === 'darwin' ? 'Control' : 'Ctrl'
+    editorRef.current?.updateOptions({
+      ariaLabel: `${nameRef.current}. Query text. Press ${key}+Shift+M to make Tab move out of the editor, or F6 to go to the next pane.`
+    })
+  }
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
   const viewStates = useRef(new Map<string, monaco.editor.ICodeEditorViewState | null>())
   const shownTab = useRef<string | null>(null)
@@ -791,8 +804,6 @@ export function Editor(props: Props) {
       parameterHints: { enabled: true, cycle: false },
       // The app does this itself: see acceptTextDrops.
       dropIntoEditor: { enabled: false },
-      // Read out as the keyboard comes here. Tab is the editor's, so the ways out are told.
-      ariaLabel: `Query text. Press ${mac ? 'Control' : 'Ctrl'}+Shift+M to make Tab move out of the editor, or F6 to go to the next pane.`,
       // U+2028 and U+2029 are kept as the characters they are, as the file and the engine keep
       // them. Monaco would otherwise offer to remove them all, from string literals too, in a
       // dialog that names the editor's own model and not the file.
@@ -809,7 +820,14 @@ export function Editor(props: Props) {
           editor.updateOptions({ wordWrap: wordWrap ? 'on' : 'off' })
           monaco.editor.EditorZoom.setZoomLevel(textZoom)
         })
-      }
+      },
+      {
+        // By itself Monaco does not know of a screen reader, and has no text for one. 'auto' and not 'off' without one:
+        // that has it say that the editor cannot be used with a screen reader.
+        dispose: window.queryWorkshop.onScreenReader((on) => editor.updateOptions({ accessibilitySupport: on ? 'on' : 'auto' }))
+      },
+      // The mark of unsaved changes comes and goes as one types, and would be said in the middle of that.
+      editor.onDidBlurEditorText(describe)
     ]
     // Said in the status bar once the editor is drawn, and not for each key of several: typing must not wait for it.
     let saying = 0
@@ -1053,6 +1071,9 @@ export function Editor(props: Props) {
     const editor = editorRef.current
     if (!editor) return
     if (shownTab.current) viewStates.current.set(shownTab.current, editor.saveViewState())
+    // With the keyboard in the text before and after, as with Ctrl+Tab, nothing is read out by itself.
+    announcedRef.current!.textContent = shownTab.current && editor.hasTextFocus() ? nameRef.current : ''
+    describe()
 
     editor.setModel(modelOf(activeId))
     const viewState = viewStates.current.get(activeId)
@@ -1063,6 +1084,9 @@ export function Editor(props: Props) {
     keepPlaces()
     editor.focus()
   }, [activeId])
+
+  // Renamed, or saved under a name.
+  useEffect(describe, [props.name])
 
   // Dispose the models of closed tabs.
   useEffect(() => {
@@ -1091,5 +1115,10 @@ export function Editor(props: Props) {
 
   // Monaco gives its colours to elements of this class of its own. Its right-click menu is put here, beside
   // the editor and not in it (`fixedOverflowWidgets`), and without them has no background and black text.
-  return <div className="editor-host monaco-component" ref={hostRef} />
+  return (
+    <>
+      <div className="editor-host monaco-component" ref={hostRef} />
+      <span className="editor-announced" role="status" ref={announcedRef} />
+    </>
+  )
 }

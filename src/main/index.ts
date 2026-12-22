@@ -297,6 +297,12 @@ page.on('menu:wordWrap', (_window, on) => {
   showMenu()
 })
 
+// Chromium notices a screen reader by itself, but the page cannot ask it: the editor has to be told before it says its text.
+page.on('screenReader:ask', (window) => window.webContents.send('app:screenReader', app.accessibilitySupportEnabled))
+app.on('accessibility-support-changed', (_event, on) => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('app:screenReader', on)
+})
+
 page.on('clipboard:write', (_window, text) => {
   if (typeof text === 'string') void clipboard.writeText(text)
 })

@@ -709,10 +709,73 @@ describe('View > Tab Moves Focus', () => {
 })
 
 describe('to a screen reader', () => {
-  it('the editor says how the keyboard gets out of it', async () => {
+  const label = (): Promise<string | null> => page.evaluate(() => document.activeElement!.getAttribute('aria-label'))
+
+  it('the editor says which query it has and how the keyboard gets out of it', async () => {
     await page.locator('.monaco-editor .view-lines').first().click()
-    const label = await page.evaluate(() => document.activeElement!.getAttribute('aria-label'))
-    expect(label).toMatch(/^Query text\. Press (Ctrl|Control)\+Shift\+M to make Tab move out of the editor, or F6 to go to the next pane\./)
+    expect(await label()).toMatch(
+      /^SQLQuery\d+\.sql\. Query text\. Press (Ctrl|Control)\+Shift\+M to make Tab move out of the editor, or F6 to go to the next pane\./
+    )
+  })
+
+  it('it says the query gone to, also where the keyboard was in the editor already, and only then', async () => {
+    const said = page.locator('.editor-announced')
+    const active = page.locator('.doc-tab.is-active .doc-tab-name')
+    const first = await active.innerText()
+    await page.locator('.monaco-editor .view-lines').first().click()
+    await page.keyboard.press('ControlOrMeta+N')
+    await expect.poll(() => active.innerText()).not.toBe(first)
+    const second = await active.innerText()
+    await expect.poll(() => said.textContent()).toBe(second)
+    await expect.poll(label).toContain(`${second}. Query text.`)
+    await page.keyboard.press('Control+Tab')
+    await expect.poll(() => said.textContent()).toBe(first)
+    await expect.poll(label).toContain(`${first}. Query text.`)
+    // Here the tab says it.
+    await page.locator('.doc-tab.is-active [role="tab"]').focus()
+    await page.keyboard.press('End')
+    await expect.poll(() => active.innerText()).toBe(second)
+    await expect.poll(() => said.textContent()).toBe('')
+    await page.locator('.monaco-editor .view-lines').first().click()
+    await page.keyboard.press('ControlOrMeta+F4')
+    await expect.poll(() => active.innerText()).toBe(first)
+  })
+
+  it('the script can be read once there is one, and is wrapped, closed and suggested to as before', async () => {
+    /** Where Chromium does not tell the app of one, as on Linux, the page is told in its place. */
+    const screenReader = (on: boolean): Promise<void> =>
+      app.evaluate(({ app: electron, BrowserWindow }, use) => {
+        if (process.platform === 'linux') BrowserWindow.getAllWindows()[0].webContents.send('app:screenReader', use)
+        else electron.setAccessibilitySupportEnabled(use)
+      }, on)
+    const text = (): Promise<string | null> => page.evaluate(() => document.activeElement!.textContent)
+    await put('select 1 as a;\nselect 2 as b;')
+    expect(await text()).not.toContain('select')
+    try {
+      await screenReader(true)
+      await expect.poll(text).toContain('select 1 as a;\nselect 2 as b;')
+      expect(await label()).toContain('Query text.')
+      await put(`select ${'aaaa, '.repeat(200)}1`)
+      const lines = page.locator('.monaco-editor .view-line')
+      await expect.poll(() => lines.count()).toBe(1)
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('app:command', 'toggleWordWrap'))
+      await expect.poll(() => lines.count()).toBeGreaterThan(2)
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('app:command', 'toggleWordWrap'))
+      await expect.poll(() => lines.count()).toBe(1)
+      await type('select coun')
+      await expect.poll(highlighted).toBe('count')
+      await page.keyboard.press('Tab')
+      await page.keyboard.type('(*) from (')
+      await page.keyboard.press('Enter')
+      await page.keyboard.type('select 1')
+      await page.keyboard.press('Enter')
+      await page.keyboard.type(')')
+      await expect.poll(script).toBe('select count(*) from (\n    select 1\n)')
+      await expect.poll(text).toContain('select count(*) from (')
+    } finally {
+      await screenReader(false)
+    }
+    await expect.poll(text).not.toContain('select')
   })
 
   it("the grid's menu has its keys apart from the names of its items", async () => {

@@ -29,6 +29,7 @@ import type { AppState } from './state/model'
 import { STORAGE_FULL, formattedNotice } from './state/notices'
 import { reducer } from './state/reducer'
 import { keepRows } from './state/rows'
+import { shownNames } from './tabNames'
 import { forgetStraySql, initialState, loadSql, saveTabs, sqlStorage } from './state/storage'
 import { databaseSwitches } from './switches'
 import { QueryTabs, tabKeysDone } from './tabStrip'
@@ -364,6 +365,8 @@ export function App() {
               ref={editorRef}
               tabIds={stableTabIds.current}
               activeId={state.activeId}
+              name={shownNames(state.tabs).get(activeTab.id) ?? activeTab.title}
+              unsaved={activeTab.file !== null && activeTab.dirty}
               formatSql={formatSql}
               onFormatted={onFormatted}
               catalog={state.namedCatalog}
