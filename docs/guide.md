@@ -157,7 +157,7 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - A column starts as wide as its name and first values need, and grows, up to 60 characters, when
   longer values arrive or are scrolled into view. Rest the pointer on a value that is cut short to
   see it. Drag the edge of a column header to size the column, or double-click the edge to fit it to
-  its name and all the values in the grid; Fit Column on the header's right-click menu, and Alt+Enter
+  its name and all the values in the grid, up to 800 pixels; Fit Column on the header's right-click menu, and Alt+Enter
   for the column of the active cell, do the same. A column you have sized keeps its width, also when
   you run the query again and it gives the same columns in the same place
 - Ctrl+F in a grid opens Find in Results beside the pane's tabs. It searches the column names and the
