@@ -533,28 +533,32 @@ differences met first:
   `CREATE` to the end of the line and press F5 to keep the file as a table. With only comments
   selected, F5 says that nothing was run. A CSV file that Excel or another Windows program has
   not written in UTF-8 cannot be read until its encoding is given, as in `read_csv('people.csv',
-  encoding = 'latin-1')`; the error says which one to give. The window is named after the file but
-  is not on it: Save asks for the name of a `.sql` file. `.txt` and `.tab` files are read as CSV,
-  and DuckDB finds out what separates their columns. Where the rows of a CSV file do not all have
-  the same number of values, DuckDB may read all of it as one column: the status bar then says so,
-  and a click there has a query that splits it, with `null_padding = true`. For a file of another
-  kind, click what the status bar says for a query to try. Open in New Query puts it in a query
-  window, where you can read it before you run it. Old Excel workbooks (`.xls`) cannot be read: save
-  them as `.xlsx` or `.csv`. Line-delimited JSON (`.jsonl`, `.ndjson`) and `.parq` count too, and so
-  do CSV, TSV and JSON files compressed with gzip or zstd (`.csv.gz`, `.json.zst`)
+  encoding = 'latin-1')`; the error says which one to give. Where the file has characters that
+  latin-1 has not, such as € or curly quotes, that is `windows-1252`, for which DuckDB downloads an
+  extension the first time. The window is named after the file but is not on it: Save asks for the
+  name of a `.sql` file. `.txt` and `.tab` files are read as CSV, and DuckDB finds out what
+  separates their columns. Where the rows of a CSV file do not all have the same number of values,
+  DuckDB may read all of it as one column, or leave out the rows before the first long one, as if
+  they were a title: the status bar then says so, and a click there has a query that splits them, or
+  shows them all, with `null_padding = true`. For a file of another kind, click what the status bar
+  says for a query to try. Open in New Query puts it in a query window, where you can read it before
+  you run it. Old Excel workbooks (`.xls`) cannot be read: save them as `.xlsx` or `.csv`.
+  Line-delimited JSON (`.jsonl`, `.ndjson`) and `.parq` count too, and so do CSV, TSV and JSON files
+  compressed with gzip or zstd (`.csv.gz`, `.json.zst`)
 - `.sql`, data and database files given on the command line, or through "Open with", are opened,
   also when Query Workshop is already running; the rows of a data file are shown as when you drop it
-  on the window. A database opened this way, or with a double-click, is opened read-write, even if
-  it was open read-only last time. If it is open read-only already, as it is when it was still open
-  read-only when Query Workshop last closed, it is reopened read-write, and the status bar says so.
-  This does not happen if you opened it read-only, or made it so, since Query Workshop started,
-  other than with an ATTACH in a script. The installers register Query Workshop for `.duckdb` and
-  `.ddb` databases: on Windows the installer makes it the default app for them, and on macOS and
-  Linux it is offered under "Open with" for them and for `.sql` scripts too. On Windows it is not
-  registered for `.sql`, so that it does not take over the app those scripts open in. It is not
-  registered for `.db`, which many other programs use, nor for data files, but you can choose it for
-  those yourself. On Linux, `.duckdb` files are offered to it only where the tool that integrates
-  the AppImage installs the file type it carries
+  on the window, and of a file of a kind that is not opened the status bar says so. A database
+  opened this way, or with a double-click, is opened read-write, even if it was open read-only last
+  time. If it is open read-only already, as it is when it was still open read-only when Query
+  Workshop last closed, it is reopened read-write, and the status bar says so. This does not happen
+  if you opened it read-only, or made it so, since Query Workshop started, other than with an ATTACH
+  in a script. The installers register Query Workshop for `.duckdb` and `.ddb` databases: on Windows
+  the installer makes it the default app for them, and on macOS and Linux it is offered under "Open
+  with" for them and for `.sql` scripts too. On Windows it is not registered for `.sql`, so that it
+  does not take over the app those scripts open in. It is not registered for `.db`, which many other
+  programs use, nor for data files, but you can choose it for those yourself. On Linux, `.duckdb`
+  files are offered to it only where the tool that integrates the AppImage installs the file type it
+  carries
 
 ## The window and the keyboard
 

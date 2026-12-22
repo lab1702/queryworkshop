@@ -153,7 +153,7 @@ function keepAsTable(path: string, reserved: ReadonlySet<string> | null): string
  * a name that differs from the dropped one only there is unlikely. On Windows
  * a backslash separates the parts, which a path that does not start with / says.
  */
-function literalPattern(path: string): string {
+export function literalPattern(path: string): string {
   if (!/[[*?]/.test(path)) return path
   const bracketed = path.replace(/[[*?]/g, (character) => `[${character}]`)
   return path.startsWith('/') ? bracketed.replaceAll('\\', '?') : bracketed

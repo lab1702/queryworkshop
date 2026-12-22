@@ -24,6 +24,7 @@ import type {
   RunStatus,
   ScriptAction,
   ScriptPlace,
+  SkippedRows,
   Vocabulary,
   WindowPlace
 } from '../shared/protocol'
@@ -66,6 +67,7 @@ import { newRun } from './runs'
 import { cancelledText, leftUndone, noStatement } from './runEnds'
 import type { ActiveRun, Emit, ScriptRun } from './runs'
 import { scriptObject } from './scripting'
+import { readSkippedRows } from './skippedRows'
 import { StatementPlaces } from './statementPlaces'
 import {
   CHANGING,
@@ -1325,6 +1327,19 @@ export class EngineSession {
   /** Writes a script for a macro: see `scriptMacro` of macros.ts. */
   scriptMacro(request: { action: MacroScriptAction; database: string; schema: string; name: string; table: boolean }): Promise<string> {
     return this.utility((connection) => scriptMacro(connection, request))
+  }
+
+  /**
+   * What DuckDB leaves out at the start of a CSV file: see `readSkippedRows`. On a connection of its own, so that nothing
+   * of a query window is touched, and reading a file from a slow drive does not hold up the catalog.
+   */
+  async skippedRows(path: string): Promise<SkippedRows> {
+    const connection = await this.instance.connect()
+    try {
+      return await readSkippedRows(connection, path)
+    } finally {
+      connection.closeSync()
+    }
   }
 
   /** Reformats a script: see `formatScript`. */

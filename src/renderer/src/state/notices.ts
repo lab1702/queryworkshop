@@ -92,21 +92,56 @@ export function unknownFilesNotice(paths: string[]): Notice {
   }
 }
 
+/** A CSV file whose preview does not show it as it is, as its rows do not all have the same number of values. */
+export interface Misread {
+  path: string
+  /** How many rows at its start were left out, or 0 for one that has one column for all that is in a line. */
+  skipped: number
+}
+
+/** What was made of files that were misread, as the start of a sentence. */
+function howMisread(files: Misread[]): string {
+  const [{ path, skipped }] = files
+  const name = `"${fileName(path)}"`
+  if (files.length === 1) {
+    if (skipped === 0) return `${name} was read as one column`
+    return skipped === 1 ? `The first row of ${name} was left out` : `The first ${skipped.toLocaleString('en-US')} rows of ${name} were left out`
+  }
+  const some = `${files.length} of the files`
+  if (files.every((file) => file.skipped === 0)) return `${some} were read as one column each`
+  if (files.every((file) => file.skipped > 0)) return `The first rows of ${some} were left out`
+  return `${some} were read as one column or without their first rows`
+}
+
 /**
- * What is said of the CSV files whose preview has one column for all that is in a line, as `oneColumnOnly` tells. No
- * problem, as the rows are there, but it stays: nobody would look for why in what a run that succeeded says.
+ * What is said of the CSV files whose preview has one column for all that is in a line, as `oneColumnOnly` tells, or has
+ * not the rows at their start. No problem, as DuckDB did read them, but it stays: nobody would look for why in what a run
+ * that succeeded says. Rows left out can be a title after all, so it is not said that they should be there.
  */
-export function oneColumnNotice(paths: string[]): Notice {
-  const [what, whose] =
-    paths.length === 1 ? [`"${fileName(paths[0])}" was read as one column`, 'its'] : [`${paths.length} of the files were read as one column each`, 'their']
-  const query = paths.map(paddedStatement).join('\n\n')
+export function misreadNotice(files: Misread[]): Notice {
+  const unsplit = files.filter(({ skipped }) => skipped === 0)
+  const cut = files.filter(({ skipped }) => skipped > 0)
+  const listed = (some: Misread[]): string => some.map(({ path }) => path).join('\n')
+  const query = files.map(({ path }) => paddedStatement(path)).join('\n\n')
+  const why = [
+    ...(unsplit.length === 0
+      ? []
+      : [
+          `${listed(unsplit)}\n\nSome rows have more values than others, so DuckDB did not split them. ` +
+            'With null_padding = true in read_csv, it does, and fills the short ones with NULL. ' +
+            'With ignore_errors = true instead, it leaves out those that do not fit.'
+        ]),
+    ...(cut.length === 0
+      ? []
+      : [
+          `${listed(cut)}\n\nDuckDB begins at the row from which on all have the same number of values, and leaves out those ` +
+            'before it, which is right where they are a title. With null_padding = true in read_csv, it reads them too, ' +
+            'and fills the short ones with NULL.'
+        ])
+  ]
   return {
-    text: `${what}: ${whose} rows differ in length.`,
-    detail:
-      `${paths.join('\n')}\n\nSome rows have more values than others, so DuckDB did not split them. ` +
-      'With null_padding = true in read_csv, it does, and fills the short ones with NULL. ' +
-      'With ignore_errors = true instead, it leaves out those that do not fit.\n\n' +
-      `Try in a query window:\n${query}`,
+    text: `${howMisread(files)}: ${files.length === 1 ? 'its' : 'their'} rows differ in length.`,
+    detail: `${why.join('\n\n')}\n\nTry in a query window:\n${query}`,
     query,
     error: false,
     stays: true

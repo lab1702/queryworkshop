@@ -319,6 +319,17 @@ describe('a CSV file that is not in UTF-8', () => {
     expect(rowsOf(await run(`select name from read_csv(${path}, encoding = 'latin-1')`))).toEqual([['Jos\u00e9'], ['Bo']])
   })
 
+  it('is said to need the encoding of Windows where latin-1, which the hint before says to try, does not do', async () => {
+    // A euro sign, as Windows writes it.
+    writeFileSync(join(dir, 'prices.csv'), Buffer.concat([Buffer.from('id,price\n1,'), Buffer.from([0x80]), Buffer.from('5\n')]))
+    const path = quoted(join(dir, 'prices.csv'))
+    expect((await failure(`select * from ${path}`)).text).toContain("encoding = 'latin-1'")
+    // Not run with windows-1252 here, which would have DuckDB download an extension.
+    expect((await failure(`select * from read_csv(${path}, encoding = 'latin-1')`)).text).toMatch(
+      /^Invalid Input Error: File is not latin-1 encoded\n[^]*Hint: the file has characters that latin-1 has not, such as \u20ac or curly quotes: read_csv\('\.\.\.', encoding = 'windows-1252'\)\. DuckDB downloads an extension for that encoding the first time\.$/
+    )
+  })
+
   it('is told from one in UTF-16, which latin-1 would make nonsense of', async () => {
     const wide = Buffer.from('id,name\n1,Jos\u00e9\n2,Bo\n', 'utf16le')
     const files = { marked: Buffer.concat([Buffer.from([0xff, 0xfe]), wide]), unmarked: wide }
