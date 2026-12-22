@@ -164,6 +164,11 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - The options of `COPY`, and those of `read_csv`, `read_parquet` and the like after the file, are
   listed in the brackets, less those already given: `he` and Tab gives `header = `. After `USE` come
   the databases and the schemas of the one the window is in
+- The columns of a file, as in `SELECT * FROM 'orders.csv'`, are known once a run of the query window
+  has read it, until the window is closed. They are listed wherever the file is written the same way
+  in that window, with the same options, and are looked up again at each run that reads it. Nothing is
+  opened just to suggest something: the columns of a file that no run has read are not known, nor are
+  those of a file at a web address or on a network path, which would have to be fetched again
 - After `USE sales`, where DuckDB looks in the schema `sales` first, completion writes the tables,
   views and macros of `main` with their schema as well, as `main.orders`, and lists those of
   `sales` before them. The temporary tables and views of a query window, with their columns, are

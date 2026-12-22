@@ -117,3 +117,31 @@ describe('the temporary tables of a query window', () => {
     expect(await copied(app, 'main.orders')).toBe('orders')
   })
 })
+
+describe('the columns of the files a query window has read', () => {
+  const id = { name: 'id', type: 'BIGINT', nullable: true }
+  const files = (names: string[]) => Object.fromEntries(names.map((name) => [`'${name}'`, [id]]))
+
+  it('are for the editor to suggest in that window alone, those of earlier runs too', async () => {
+    const app = await pageAfter({ database: 'shop' })
+    const tabId = app.active()
+    expect(app.editor.props().files).toBeUndefined()
+    await app.say({ type: 'fileColumns', tabId, files: files(['a.csv']) })
+    await app.say({ type: 'fileColumns', tabId, files: files(['b.csv']) })
+    expect(app.editor.props().files).toEqual(files(['a.csv', 'b.csv']))
+    await app.command('newQuery')
+    expect(app.editor.props().files).toBeUndefined()
+  })
+
+  it('are kept of the files read last, once there are very many', async () => {
+    const app = await pageAfter({ database: 'shop' })
+    const tabId = app.active()
+    const many = Array.from({ length: 200 }, (_, i) => `${i}.csv`)
+    await app.say({ type: 'fileColumns', tabId, files: files(many) })
+    await app.say({ type: 'fileColumns', tabId, files: files(['new.csv']) })
+    const kept = Object.keys(app.editor.props().files ?? {})
+    expect(kept).toHaveLength(200)
+    expect(kept).toContain("'new.csv'")
+    expect(kept).not.toContain("'0.csv'")
+  })
+})

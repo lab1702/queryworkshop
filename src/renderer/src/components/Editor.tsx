@@ -5,6 +5,7 @@ import 'monaco-editor/features/register.all.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
 import { complete, describeItem, enterTakes, filterText, givingWay, offeredUnasked, sortText } from '../../../shared/completion'
 import type { Completion, CompletionContext, CompletionItem, CompletionKind } from '../../../shared/completion'
+import type { FileColumns } from '../../../shared/fileSources'
 import type { AppCommand, CatalogDatabase, CatalogObject, FormatProblem, FormatResult, PieceLine, ScriptPlace, Vocabulary } from '../../../shared/protocol'
 import { statementAt } from '../../../shared/statementAt'
 import { scanSql } from '../../../shared/tokens'
@@ -144,6 +145,8 @@ interface Props {
   /** The active tab's current schema where that is not main, and its own temporary tables and views. */
   schema?: string
   temporary?: CatalogObject[]
+  /** The columns of the files the active tab has read. */
+  files?: FileColumns
   vocabulary: Vocabulary
   /** Whether a tab had unsaved changes when the app was last closed. Asked once, when its text is first shown. */
   startsDirty(tabId: string): boolean
@@ -445,7 +448,7 @@ function across(change: TextChange | null, place: monaco.IPosition): monaco.Posi
 
 /** One Monaco editor showing the active tab; each tab keeps its own model and scroll position. */
 export function Editor(props: Props) {
-  const { ref, tabIds, activeId, formatSql, onFormatted, catalog, database, schema, temporary, vocabulary } = props
+  const { ref, tabIds, activeId, formatSql, onFormatted, catalog, database, schema, temporary, files, vocabulary } = props
   const dirtyRef = useRef({ startsDirty: props.startsDirty, onDirty: props.onDirty })
   dirtyRef.current = { startsDirty: props.startsDirty, onDirty: props.onDirty }
   const tabFocusRef = useRef(props.onTabMovesFocus)
@@ -463,8 +466,8 @@ export function Editor(props: Props) {
   const commented = useRef(new WeakSet<monaco.editor.ITextModel>())
   const reportDirty = (tabId: string, model: monaco.editor.ITextModel): void =>
     dirtyRef.current.onDirty(tabId, model.getAlternativeVersionId() !== savedVersions.current.get(tabId))
-  const completionRef = useRef<CompletionContext>({ catalog, database, schema, temporary, vocabulary })
-  completionRef.current = { catalog, database, schema, temporary, vocabulary }
+  const completionRef = useRef<CompletionContext>({ catalog, database, schema, temporary, files, vocabulary })
+  completionRef.current = { catalog, database, schema, temporary, files, vocabulary }
   const formatRef = useRef({ formatSql, onFormatted })
   formatRef.current = { formatSql, onFormatted }
   const hostRef = useRef<HTMLDivElement>(null)

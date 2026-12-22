@@ -1,4 +1,5 @@
 /** What the page's state is made of. The reducer changes it, and the files beside this one keep, close and fill it. */
+import type { FileColumns } from '../../../shared/fileSources'
 import { editorText } from '../../../shared/files'
 import type {
   CatalogDatabase,
@@ -139,6 +140,8 @@ export interface QueryTab {
   schema?: string
   /** The temporary tables and views of the window, which no other window sees; undefined when it has none. */
   temporary?: CatalogObject[]
+  /** The columns of the files its runs have read, by how each is written; undefined while none are known. */
+  files?: FileColumns
   runId: string | null
   status: TabStatus
   /**

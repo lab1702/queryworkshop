@@ -368,6 +368,7 @@ export function App() {
               database={activeTab.database}
               schema={activeTab.schema}
               temporary={activeTab.temporary}
+              files={activeTab.files}
               vocabulary={state.vocabulary}
               startsDirty={startsDirty}
               onDirty={onDirty}
