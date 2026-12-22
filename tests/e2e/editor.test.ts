@@ -277,6 +277,74 @@ describe('Down and Enter in a list that opened by itself', () => {
   })
 })
 
+describe('brackets and quotes', () => {
+  it.each([
+    "select * from customers where name like '%(%';",
+    "select split_part(name, '(', 1), replace(name, '[', '') from customers;",
+    "select 'it''s (', '', '''' || name;",
+    "select 'say \"', \"size (cm\" from customers;",
+    "select $$ it's (a $$, e'\\'(' from customers;",
+    'select sum(a), [1, 2], {b: (1)} from customers;'
+  ])('are what was typed, and nothing more: %s', async (sql) => {
+    await type(sql)
+    await expect.poll(script).toBe(sql)
+  })
+
+  it('are left alone in a comment, whose line the next one starts after', async () => {
+    const sql = '-- a list (of [some\nselect 1;'
+    await type(sql)
+    await expect.poll(script).toBe(sql)
+  })
+
+  it('are closed as they are typed in the code', async () => {
+    await type('select sum(')
+    await expect.poll(script).toBe('select sum()')
+  })
+})
+
+describe('the mouse in the script', () => {
+  it('selects the word it double-clicks, also beside a bracket or a quote', async () => {
+    const sql = "select coalesce(name, 'New York') from orgs where (id, total)"
+    for (const [word, end, written] of [
+      ['name', false, "select coalesce(Z, 'New York') from orgs where (id, total)"],
+      ['New', false, "select coalesce(name, 'Z York') from orgs where (id, total)"],
+      ['total', true, "select coalesce(name, 'New York') from orgs where (id, Z)"]
+    ] as const) {
+      await put(sql)
+      const { x, y } = await pointAt(word, end)
+      // Just inside the word, where the bracket is nearer than its next letter.
+      await page.mouse.dblclick(end ? x - 1 : x + 1, y)
+      await page.keyboard.type('Z')
+      await expect.poll(script).toBe(written)
+    }
+  })
+
+  it('selects a column block with Alt held, and adds a cursor with Ctrl or Cmd held', async () => {
+    await put('aaa\nbbb\nccc\nddd')
+    const from = await pointAt('aaa')
+    const to = await pointAt('cc')
+    const letter = ((await pointAt('ccc', true)).x - to.x) / 3
+    await page.mouse.move(from.x + 1, from.y)
+    await page.keyboard.down('Alt')
+    await page.mouse.down()
+    await page.mouse.move(to.x + letter, to.y, { steps: 5 })
+    await page.mouse.move(to.x + 2 * letter, to.y, { steps: 5 })
+    await page.mouse.up()
+    await page.keyboard.up('Alt')
+    await page.keyboard.type('Z')
+    await expect.poll(script).toBe('Za\nZb\nZc\nddd')
+
+    await put('aaa\nbbb')
+    const [first, second] = [await pointAt('aaa'), await pointAt('bbb')]
+    await page.mouse.click(first.x + 1, first.y)
+    await page.keyboard.down('ControlOrMeta')
+    await page.mouse.click(second.x + 1, second.y)
+    await page.keyboard.up('ControlOrMeta')
+    await page.keyboard.type('Z')
+    await expect.poll(script).toBe('Zaaa\nZbbb')
+  })
+})
+
 describe('text dropped in the editor', () => {
   it('goes in as it is where it is dropped, and Undo takes it out in one step', async () => {
     await put('select * from ;\nselect 2')

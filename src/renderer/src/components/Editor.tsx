@@ -2,7 +2,6 @@ import { useEffect, useImperativeHandle, useRef } from 'react'
 import type { Ref } from 'react'
 import * as monaco from 'monaco-editor/editor/editor.api.js'
 import 'monaco-editor/features/register.all.js'
-import 'monaco-editor/languages/definitions/sql/register.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
 import { complete, describeItem, enterTakes, filterText, givingWay, offeredUnasked } from '../../../shared/completion'
 import type { Completion, CompletionItem, CompletionKind } from '../../../shared/completion'
@@ -20,7 +19,7 @@ import { placeNow } from '../places'
 import { keepUnkeptSql, loadSql, saveSql, stageSql, unstageSql } from '../state/storage'
 import { registerSqlHelp } from '../sqlHelp'
 import { suggestionKeys } from '../suggestionKeys'
-import { duckdbLanguage } from '../sqlLanguage'
+import { duckdbConfiguration, duckdbLanguage } from '../sqlLanguage'
 import { changeBetween } from '../textChange'
 import type { TextChange } from '../textChange'
 import { acceptTextDrops } from '../textDrops'
@@ -677,6 +676,9 @@ export function Editor(props: Props) {
     for (const theme of ['light', 'dark'] as const) {
       monaco.editor.defineTheme(editorTheme(theme, false), { ...EDITOR_COLOURS[theme], inherit: true })
     }
+    // Not by Monaco's own module for SQL, which gives the language its brackets and quotes only once it has loaded them,
+    // and so over those said below.
+    monaco.languages.register({ id: 'sql', extensions: ['.sql'], aliases: ['SQL'] })
     const editor = monaco.editor.create(hostRef.current!, {
       model: null,
       language: 'sql',
@@ -798,6 +800,7 @@ export function Editor(props: Props) {
       ...registerSqlHelp(editor, () => completionRef.current),
       // In place of the SQL Monaco comes with, which knows the words of SQL Server.
       monaco.languages.setMonarchTokensProvider('sql', duckdbLanguage),
+      monaco.languages.setLanguageConfiguration('sql', duckdbConfiguration),
       monaco.languages.registerDocumentFormattingEditProvider('sql', {
         displayName: 'DuckDB',
         provideDocumentFormattingEdits: (model, _options, token) =>

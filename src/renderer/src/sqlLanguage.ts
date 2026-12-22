@@ -10,7 +10,7 @@
  * beside the word it goes with. Where that cannot be told, it is left plain.
  */
 import type { languages } from 'monaco-editor/editor/editor.api.js'
-import { language as base } from 'monaco-editor/languages/definitions/sql/sql.js'
+import { conf, language as base } from 'monaco-editor/languages/definitions/sql/sql.js'
 
 const words = (list: string): string[] => list.split(' ')
 
@@ -102,6 +102,19 @@ const phraseRule = (phrase: string): languages.IMonarchLanguageRule => {
 /** Monaco's `list`, which is in capitals, without the words of `not`. */
 const without = (list: string[], not: string[]): string[] => list.map((word) => word.toLowerCase()).filter((word) => !not.includes(word))
 
+/**
+ * What the editor closes by itself: Monaco's brackets and quotes, but not in a string, a comment or a name in quotes,
+ * where they are characters like any other. A bracket closed there would push the closing quote typed next out of its
+ * place, and leave characters nobody typed behind the statement.
+ */
+export const duckdbConfiguration: languages.LanguageConfiguration = {
+  ...conf,
+  autoClosingPairs: conf.autoClosingPairs!.map(({ open, close }) => ({ open, close, notIn: ['string', 'comment'] }))
+}
+
+/** The tag of a string between dollars: $$ or $tag$. */
+const DOLLARS = '\\$(?:[A-Za-z_]\\w*)?\\$'
+
 export const duckdbLanguage: languages.IMonarchLanguage = {
   ...base,
   keywords: [...KEYWORDS, ...TYPES],
@@ -159,6 +172,10 @@ export const duckdbLanguage: languages.IMonarchLanguage = {
       // What comes after a dot is a name, whatever it reads, and what comes after :: a type.
       [new RegExp(`(\\.)(\\s*)(${NAME})`), ['delimiter', 'white', 'identifier']],
       [new RegExp(`(::)(\\s*)(${NAME})`), ['operator', 'white', 'keyword']],
+      // In e'it\'s' a backslash has the quote after it be a part of the string, and in $$it's$$ any quote is. Before what
+      // follows, which takes $tag for the name of a parameter.
+      [/e'/, { token: 'string', next: '@escapeString' }],
+      [new RegExp(`(${DOLLARS})`), { token: 'string', next: '@dollarString.$1' }],
       { include: '@pseudoColumns' },
       // The size of a window: 3 PRECEDING, and ROWS BETWEEN.
       [new RegExp(`(\\d+)(\\s+)(preceding|following)${END}`), ['number', 'white', 'keyword']],
@@ -166,7 +183,7 @@ export const duckdbLanguage: languages.IMonarchLanguage = {
       { include: '@numbers' },
       { include: '@strings' },
       // Only quotes make a name: what SQL Server has in [ ] is a list in DuckDB.
-      [/"/, { token: 'identifier.quote', next: '@quotedIdentifier' }],
+      [/"/, { token: 'identifier.quote.string', next: '@quotedIdentifier' }],
       ...PHRASES.map(phraseRule),
       [
         new RegExp(`${NAME}(?=\\s*[({])`),
@@ -184,6 +201,23 @@ export const duckdbLanguage: languages.IMonarchLanguage = {
       [/,|\./, 'delimiter'],
       [/[()[\]{}]/, '@brackets'],
       [/[<>=!%&+\-*/|~^]/, 'operator']
-    ]
+    ],
+    // Coloured as a name, for its first word, and by the last one a string to Monaco, which then closes no brackets in it.
+    quotedIdentifier: [
+      [/[^"]+/, 'identifier.string'],
+      [/""/, 'identifier.string'],
+      [/"/, { token: 'identifier.quote.string', next: '@pop' }]
+    ],
+    escapeString: [
+      [/[^'\\]+|\\.|\\$|''/, 'string'],
+      [/'/, { token: 'string', next: '@pop' }]
+    ],
+    dollarString: [
+      [/[^$]+/, 'string'],
+      [new RegExp(DOLLARS), { cases: { '$0==$S2': { token: 'string', next: '@pop' }, '@default': { token: '@rematch', next: '@dollarText' } } }],
+      [/\$/, 'string']
+    ],
+    /** One dollar that does not start the end of the string, though the next may: $a$$ in $$ ... $a$$. */
+    dollarText: [[/\$/, { token: 'string', next: '@pop' }]]
   }
 }
