@@ -66,7 +66,7 @@ describe('Execution plans', () => {
     expect(await page.locator('.status-bar').innerText()).not.toMatch(/\brows?\b/)
     expect(await selectedPane()).toBe('Execution Plan')
     await expect.poll(() => page.locator('.plan').count()).toBe(2)
-    expect(await page.locator('.plan-head-title').allInnerTexts()).toEqual(['Query 1: estimated plan', 'Query 2: estimated plan'])
+    expect(await page.locator('.plan-head-title').allInnerTexts()).toEqual(['Query 1 (line 1): estimated plan', 'Query 2 (line 1): estimated plan'])
     const second = page.locator('.plan').nth(1)
     expect(await second.locator('.plan-node-title').allInnerTexts()).toContain('Seq Scan')
     expect(await second.locator('.plan-node', { hasText: 'Seq Scan' }).innerText()).toContain('memory.main.plan_t')
@@ -123,10 +123,24 @@ describe('Execution plans', () => {
   it('says which statement a plan is of, and why another has none', async () => {
     await execute('select count(*) as n from plan_t; select sum(id) as total from plan_t')
     await page.getByRole('tab', { name: 'Execution Plan' }).click()
-    await page.locator('.plan-head-title', { hasText: 'Query 2: actual plan' }).waitFor()
+    await page.locator('.plan-head-title', { hasText: 'Query 2 (line 1): actual plan' }).waitFor()
     expect(await page.locator('.plan').count()).toBe(1)
     await page.getByRole('tab', { name: 'Messages' }).click()
-    await page.getByTestId('messages').getByText('(no actual plan for query 1: DuckDB ran it without one)').waitFor()
+    await page.getByTestId('messages').getByText('(no actual plan for query 1 (line 1): DuckDB ran it without one)').waitFor()
+  })
+
+  it('goes to the statement of a plan, or of one without a plan, by its line', async () => {
+    const cursor = (): Promise<string> => page.locator('.monaco-editor .line-numbers.active-line-number').innerText()
+    await execute('select count(*) as n from plan_t;\n\nselect sum(id) as total from plan_t;\nselect max(id) as most from plan_t where g = 3')
+    await page.getByRole('tab', { name: 'Execution Plan' }).click()
+    const link = page.locator('.plan-head').getByRole('link', { name: 'line 3', exact: true })
+    await link.focus()
+    await page.keyboard.press('Enter')
+    await expect.poll(cursor).toBe('3')
+    await expect.poll(() => page.evaluate(() => document.activeElement?.closest('.monaco-editor') !== null)).toBe(true)
+    await page.getByRole('tab', { name: 'Messages' }).click()
+    await page.getByTestId('messages').locator('.message', { hasText: 'no actual plan for query 1' }).getByRole('link').click()
+    await expect.poll(cursor).toBe('1')
   })
 
   it('keeps each of several plans at its height and place whichever operator is chosen', async () => {

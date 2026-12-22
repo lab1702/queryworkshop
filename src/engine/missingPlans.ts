@@ -1,4 +1,5 @@
 /** The statements of a run with actual plans that gave none, to say so once the run is over. */
+import type { ScriptPlace } from '../shared/protocol'
 import { ESTIMATE_KEY } from './text'
 
 /** Why a statement gave no plan. */
@@ -19,39 +20,52 @@ const REASONS: Record<WithoutPlan, { one: string; many: string }> = {
 /** How many numbers, or runs of them, are named before the rest are only counted. */
 const MOST_NAMED = 6
 
-/** Numbers in rising order as "1", "1 and 2", "1, 3 to 9 and 12", or with "and 240 more" where they are many. */
-function listed(numbers: number[]): string {
+/**
+ * Numbers in rising order as "1", "1 and 2", "1, 3 to 9 and 12", or with "and 240 more" where they are many. Each has
+ * its line after it, where `places` has it: "3 (line 7)", and for a run of them that of the first.
+ */
+function listed(numbers: number[], places: ReadonlyMap<number, ScriptPlace>): { text: string; places: ScriptPlace[] } {
   const spans: { from: number; to: number }[] = []
   for (const number of numbers) {
     const last = spans.at(-1)
     if (last && number === last.to + 1) last.to = number
     else spans.push({ from: number, to: number })
   }
-  const named = spans.slice(0, MOST_NAMED)
   const more = spans.slice(MOST_NAMED).reduce((sum, { from, to }) => sum + to - from + 1, 0)
   // Two in a row are named as two.
-  const words = named.flatMap(({ from, to }) => (to - from > 1 ? [`${from} to ${to}`] : from === to ? [`${from}`] : [`${from}`, `${to}`]))
+  const named = spans.slice(0, MOST_NAMED).flatMap(({ from, to }) => (to - from === 1 ? [{ from, to: from }, { from: to, to }] : [{ from, to }]))
+  const words = named.map(({ from, to }) => {
+    const line = places.get(from)?.line
+    const at = line === undefined ? '' : ` (${from === to ? '' : 'from '}line ${line})`
+    return (from === to ? `${from}` : `${from} to ${to}`) + at
+  })
   if (more > 0) words.push(`${more} more`)
-  return words.length === 1 ? words[0] : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`
+  const text = words.length === 1 ? words[0] : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`
+  return { text, places: named.flatMap(({ from }) => places.get(from) ?? []) }
 }
 
 /** Kept until the run is over: a script may have hundreds of such statements, which get one line for each reason. */
 export class MissingPlans {
   private readonly reasons = new Map<number, WithoutPlan>()
   private readonly given = new Set<number>()
+  private readonly places = new Map<number, ScriptPlace>()
 
   /** The statement at `position` in the script gave a plan. */
   gave(position: number): void {
     this.given.add(position)
   }
 
-  /** The statement at `position` in the script gave none. */
-  add(position: number, reason: WithoutPlan): void {
+  /** The statement at `position` in the script gave none. `place` is where it is, in a script of several. */
+  add(position: number, reason: WithoutPlan, place?: ScriptPlace): void {
+    if (place) this.places.set(position, place)
     if (!this.reasons.has(position)) this.reasons.set(position, reason)
   }
 
-  /** What to say of them, a line for each reason. `alone`: the script has one statement, which needs no number. */
-  lines(alone: boolean): string[] {
+  /**
+   * What to say of them, a line for each reason, and the places of the statements it names by their lines, in that
+   * order. `alone`: the script has one statement, which needs no number.
+   */
+  lines(alone: boolean): { text: string; places: ScriptPlace[] }[] {
     const byReason = new Map<WithoutPlan, number[]>()
     for (const [position, reason] of [...this.reasons].sort(([a], [b]) => a - b)) {
       // DuckDB runs some statements as several, a PIVOT for one: that has its plan if any of them has.
@@ -63,9 +77,11 @@ export class MissingPlans {
     }
     return [...byReason].map(([reason, numbers]) => {
       const { one, many } = REASONS[reason]
-      // "Query 3", as its plan would be headed.
-      const which = alone ? '' : ` for ${numbers.length === 1 ? 'query' : 'queries'} ${listed(numbers)}`
-      return `(no actual plan${which}: ${numbers.length === 1 ? one : many})`
+      if (alone) return { text: `(no actual plan: ${numbers.length === 1 ? one : many})`, places: [] }
+      // "Query 3 (line 7)", as its plan would be headed.
+      const { text, places } = listed(numbers, this.places)
+      const which = `${numbers.length === 1 ? 'query' : 'queries'} ${text}`
+      return { text: `(no actual plan for ${which}: ${numbers.length === 1 ? one : many})`, places }
     })
   }
 }

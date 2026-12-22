@@ -38,6 +38,8 @@ export interface LogMessage {
    * it names too, or that a count is of, which it does not.
    */
   place?: ScriptPlace
+  /** Where the statements are that the text names by a "line 3" each, in the order it names them. */
+  places?: ScriptPlace[]
 }
 
 /** Which of the tabs under the editor is showing. */
@@ -112,7 +114,7 @@ export function openedFile(path: string, read: TextFile): { text: string; file: 
 }
 
 /** A plan, and which statement of the script it is of, from 1. */
-export type NumberedPlan = QueryPlan & { id: number; number: number }
+export type NumberedPlan = QueryPlan & { id: number; number: number; place?: ScriptPlace }
 
 export interface QueryTab {
   id: string

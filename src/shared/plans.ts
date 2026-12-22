@@ -259,16 +259,56 @@ function readNode(raw: Json, actual: boolean): PlanNode {
   }
 }
 
+/** Every operator of a plan. */
+const operatorsOf = (node: PlanNode): PlanNode[] => [node, ...node.children.flatMap(operatorsOf)]
+
+const detailOf = (node: PlanNode, key: string): string | undefined => node.details.find((detail) => detail.key === key)?.value
+
+/** Gives each scan of a CTE the name of that CTE, of which DuckDB says there only the number it has in the plan. */
+function nameScans(root: PlanNode): PlanNode {
+  const operators = operatorsOf(root)
+  const names = new Map<string, string>()
+  for (const node of operators) {
+    const [index, name] = [detailOf(node, 'Table Index'), detailOf(node, 'CTE Name')]
+    if (index !== undefined && name !== undefined) names.set(index, name)
+  }
+  for (const node of operators) {
+    const name = names.get(detailOf(node, 'CTE Index') ?? '')
+    if (name !== undefined && detailOf(node, 'CTE Name') === undefined) node.details.unshift({ key: 'CTE Name', value: name })
+  }
+  return root
+}
+
+/** The operators that write every row they are given. */
+const WRITES = new Set(['INSERT', 'BATCH_INSERT', 'CREATE_TABLE_AS', 'BATCH_CREATE_TABLE_AS', 'COPY_TO_FILE', 'BATCH_COPY_TO_FILE'])
+/** Those that may be given a row more than once, or one they leave as it is. */
+const CHANGES = new Set(['UPDATE', 'DELETE', 'MERGE_INTO'])
+
+/**
+ * The rows of an operator that changes data or writes it, which without a RETURNING passes on its count alone, as one
+ * row: those it was given, where that is how many it changed, and else none. `changed` is how many rows DuckDB says
+ * the statement changed, for the operator that did it.
+ */
+function changedRows({ name, rows }: PlanNode, given: number | null, changed: number | undefined): number | null {
+  if (rows !== 1 || !(WRITES.has(name) || CHANGES.has(name))) return rows
+  if (changed !== undefined) return given === changed ? given : null
+  // One row it was given is one it passes on or counts, and either way it is 1.
+  return WRITES.has(name) || given === 1 ? given : null
+}
+
 const sumOfRows = (nodes: PlanNode[]): number | null =>
   nodes.reduce<number | null>((sum, { rows }) => (sum === null || rows === null ? null : sum + rows), 0)
 
 /**
  * A plan with the counts that DuckDB gives as 0 because it does not take them, and not because no row came, put right
- * where the plan tells what they are, and else left out. Any other 0 is what it says.
+ * where the plan tells what they are, and else left out. Any other 0 is what it says. So are those of what changes data:
+ * see `changedRows`, which `changed` is for.
  */
-function corrected(node: PlanNode): PlanNode {
-  const children = node.children.map(corrected)
-  const { rows } = node
+function corrected(node: PlanNode, changed?: number): PlanNode {
+  // Around a statement that changes data there is no more than its WITH, whose last input it is.
+  const within = node.name === 'CTE' ? node.children.length - 1 : -1
+  const children = node.children.map((child, index) => corrected(child, index === within ? changed : undefined))
+  const rows = changedRows(node, children[0]?.rows ?? null, changed)
   if (node.name === 'POSITIONAL_SCAN') {
     // It reads its inputs itself: DuckDB never runs them, and does not estimate them either.
     return { ...node, children: children.map((child) => ({ ...child, estimatedRows: null, rows: null, seconds: null })) }
@@ -279,15 +319,17 @@ function corrected(node: PlanNode): PlanNode {
     // number of rows it changed, as one row, and its actions say 0 however many rows they were given.
     if (rows === 0) return { ...node, rows: sumOfRows(actions), children }
     const silent = (action: PlanNode): boolean => action.rows === 0 && action.children.some((given) => given.rows !== 0)
-    return { ...node, children: [input, ...actions.map((action) => (silent(action) ? { ...action, rows: null } : action))] }
+    return { ...node, rows, children: [input, ...actions.map((action) => (silent(action) ? { ...action, rows: null } : action))] }
   }
-  if (rows !== 0 || children.length === 0) return { ...node, children }
+  if (rows !== 0 || children.length === 0) return { ...node, rows, children }
+  // These give no rows and count none, however many they were given.
+  if (node.name === 'CREATE_INDEX' || node.name === 'EXPORT') return { ...node, rows: null, children }
   // What comes out of a UNION is all that goes in, as a HASH_GROUP_BY after it takes out what is there twice.
   // DuckDB has no operator run for it, so there is no time either.
   if (node.name === 'UNION') return { ...node, rows: sumOfRows(children), seconds: node.seconds === 0 ? null : node.seconds, children }
   // The first input of a CTE is what it keeps, and the last the query that uses it, whose rows are what comes out.
   if (node.name === 'CTE') return { ...node, rows: children[children.length - 1].rows, children }
-  return { ...node, children }
+  return { ...node, rows, children }
 }
 
 /** Steps past the operators that wrap every plan, to the first that belongs to the query. */
@@ -307,21 +349,25 @@ function single(roots: Json | undefined, actual: boolean): PlanNode {
 
 /** The plan in the answer to `EXPLAIN (FORMAT JSON)`. */
 export function planFromExplain(json: string, sql: string): QueryPlan {
-  return { actual: false, sql, seconds: null, root: single(JSON.parse(json) as Json, false) }
+  return { actual: false, sql, seconds: null, root: nameScans(single(JSON.parse(json) as Json, false)) }
 }
 
-/** The plan in a profile DuckDB wrote after running a query, with what each operator really did. */
-export function planFromProfile(json: string, fallbackSql: string): QueryPlan {
+/**
+ * The plan in a profile DuckDB wrote after running a query, with what each operator really did. `written` is the
+ * statement as the script has it, where that is known: DuckDB's own text of a PIVOT is one that nobody wrote. `changed`
+ * is how many rows it changed, of a statement that gives no more than that.
+ */
+export function planFromProfile(json: string, written: string | undefined, changed?: number): QueryPlan {
   const profile = JSON.parse(json) as { [key: string]: Json }
   const query = profile.query
   const facts = query !== null && typeof query === 'object' && !Array.isArray(query) ? query : {}
   // DuckDB gives the statement with the semicolon that ended it.
-  const sql = typeof facts.sql === 'string' ? trimBlanks(trimBlanks(facts.sql).replace(/;$/, '')) : ''
+  const given = typeof facts.sql === 'string' ? trimBlanks(trimBlanks(facts.sql).replace(/;$/, '')) : ''
   return {
     actual: true,
-    sql: sql !== '' ? sql : fallbackSql,
+    sql: written ?? given,
     seconds: typeof facts.total_time === 'number' ? facts.total_time : null,
-    root: corrected(single(profile.operator ?? profile.children, true))
+    root: corrected(nameScans(single(profile.operator ?? profile.children, true)), changed)
   }
 }
 
@@ -366,8 +412,13 @@ export function layoutPlan(root: PlanNode): PlanLayout {
   return { nodes, columns, rows: nextRow }
 }
 
-/** `HASH_JOIN` as "Hash Join". */
-export function operatorTitle(name: string): string {
+/** `HASH_JOIN` as "Hash Join". A scan that went by an index is told from one of all rows, which DuckDB calls `SEQ_SCAN` alike. */
+export function operatorTitle(node: Pick<PlanNode, 'name' | 'details'>): string {
+  const byIndex = node.name === 'SEQ_SCAN' && node.details.some(({ key, value }) => key === 'Type' && value === 'Index Scan')
+  return inWords(byIndex ? 'INDEX_SCAN' : node.name)
+}
+
+function inWords(name: string): string {
   return name
     .split(/[_\s]+/)
     .filter((word) => word !== '')
@@ -375,13 +426,112 @@ export function operatorTitle(name: string): string {
     .join(' ')
 }
 
-/** What an operator works on, when the plan says: a table, a function, a kind of join. */
-export function operatorSubject(node: PlanNode): string {
-  for (const key of ['Table', 'Function', 'CTE Name', 'Join Type', 'Text']) {
-    const found = node.details.find((detail) => detail.key === key)
-    if (found && found.value.trim() !== '') return found.value.split('\n')[0]
+/**
+ * The quote that is still open at the end of a text which begins inside `open`, or outside quotes. Doubled ones close
+ * and open again. One right after a letter or a digit opens nothing: DuckDB gives the names of columns without quotes,
+ * and it is a sign in one, such as `don't`.
+ */
+function openQuote(text: string, open: string): string {
+  let quote = open
+  let before = ''
+  for (const sign of text) {
+    if (quote === '') quote = (sign === "'" || sign === '"') && !/[\p{L}\p{N}_]/u.test(before) ? sign : ''
+    else if (sign === quote) quote = ''
+    before = sign
   }
-  return ''
+  return quote
+}
+
+/**
+ * The entries of a value. DuckDB breaks it at every line break, those between the entries of a list and those inside
+ * a quoted text alike: a quote that is open where a line ends and closed on a later one tells the two apart.
+ */
+export function entriesOf(value: string): string[][] {
+  const lines = value.split(/\r?\n/)
+  const entries: string[][] = []
+  for (let at = 0; at < lines.length; at++) {
+    let last = at
+    let quote = openQuote(lines[at], '')
+    while (quote !== '' && last < lines.length - 1) quote = openQuote(lines[++last], quote)
+    // One that is never closed is no quote, but a sign in a name.
+    if (quote !== '') last = at
+    entries.push(lines.slice(at, last + 1))
+    at = last
+  }
+  return entries
+}
+
+/** What DuckDB puts for a column of an operator's input, as in `#0`, but not in a quoted text. A `#[1.0]` is a column of something else. */
+const COLUMN_NUMBER = /'(?:[^']|'')*'|"(?:[^"]|"")*"|(?<![\p{L}\p{N}_$])#(\d+|\[)/gu
+/** A column as it is passed on, or made smaller or large again on its way, which is DuckDB's own doing. */
+const PASSED_ON = /^(?:#(\d+)|(?:__internal_(?:de)?compress_\w+|CAST)\(#(\d+)(?:, -?\d+| AS [\w ]+)?\))$/
+
+/** The column that `index` stands for in an operator fed by `input`, by name, or null where the plan does not tell. */
+function columnOf(input: PlanNode | undefined, index: number): string | null {
+  if (input?.name !== 'PROJECTION') return null
+  const entry = detailEntries(input, 'Projections')[index]
+  if (entry === undefined) return null
+  const passed = PASSED_ON.exec(entry)
+  return passed ? columnOf(input.children[0], Number(passed[1] ?? passed[2])) : withNames(entry, input.children[0])
+}
+
+/** An expression with the names of the columns that it has by number, or '' where one of them is not known. */
+function withNames(expression: string, input: PlanNode | undefined): string {
+  let known = true
+  const said = expression.replace(COLUMN_NUMBER, (found: string, number: string | undefined) => {
+    if (number === undefined) return found
+    const name = number === '[' ? null : columnOf(input, Number(number))
+    known &&= name !== null && name !== ''
+    return name ?? found
+  })
+  return known ? said : ''
+}
+
+const detailEntries = (node: PlanNode, key: string): string[] => {
+  const value = detailOf(node, key) ?? ''
+  return value.trim() === '' ? [] : entriesOf(value).map((lines) => lines.join('\n').trim())
+}
+
+/** The last part of the path or address of a file, without what an address may have after a `?`. */
+const fileName = (path: string): string => {
+  const plain = /^https?:/i.test(path) ? path.replace(/\?.*$/s, '') : path
+  return plain.split(/[\\/]/).findLast((part) => part !== '') ?? path
+}
+
+/**
+ * What an operator works on, when the plan says: a table, the files read, a CTE, a kind of join and its conditions, or
+ * what it filters, groups, sorts or adds up. One entry each; '' for one that cannot be put in words.
+ */
+export function subjectEntries(node: PlanNode): string[] {
+  const table = detailOf(node, 'Table')
+  if (table !== undefined && table.trim() !== '') return [table]
+  const files = detailOf(node, 'Filename(s)')
+  // Of one file a comma is in its name.
+  if (files !== undefined && files.trim() !== '') return (detailOf(node, 'Total Files Read') === '1' ? [files] : files.split(', ')).map(fileName)
+  const called = detailOf(node, 'Function')
+  // That of `read_csv` is what the operator itself is called.
+  if (called !== undefined && called.trim() !== '' && called !== node.name) return [called]
+  const cte = detailOf(node, 'CTE Name')
+  if (cte !== undefined) return [cte]
+  const join = detailOf(node, 'Join Type')
+  if (join !== undefined && join.trim() !== '') {
+    // A join that looks at every pair has all of it as one condition.
+    const [first, ...others] = [...detailEntries(node, 'Conditions'), ...detailEntries(node, 'Condition')]
+    return first === undefined ? [join] : [`${join} on ${first}`, ...others]
+  }
+  for (const key of ['Expression', 'Groups', 'Order By', 'Aggregates', 'Action', 'Text', ...(node.name.endsWith('WINDOW') ? ['Projections'] : [])]) {
+    const entries = detailEntries(node, key)
+    // In the filter of an aggregate the numbers are of other columns.
+    if (entries.length > 0) return entries.map((entry) => (entry.includes(' FILTER (WHERE #') ? '' : withNames(entry, node.children[0])))
+  }
+  return []
+}
+
+/** What an operator works on, as its box has it: the first of several, with a sign that there are more. */
+export function operatorSubject(node: PlanNode): string {
+  const entries = subjectEntries(node)
+  const first = entries.find((entry) => entry !== '')
+  return first === undefined ? '' : first + (entries.length > 1 ? ', …' : '')
 }
 
 /** A time in seconds, in the unit that suits its size. */

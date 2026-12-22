@@ -946,7 +946,7 @@ describe('EngineSession plans', () => {
       ['pragma', "pragma enable_profiling = 'query_tree'"]
     ]) {
       const events = await planned(target, `${set}; select 42; reset enable_profiling; select 43`, 'actual', tabId)
-      expect(messages(events)).toEqual(['(1 row)', '(1 row)', '(no actual plan for queries 1 and 3: they may change the profiling settings)'])
+      expect(messages(events)).toEqual(['(1 row)', '(1 row)', '(no actual plan for queries 1 (line 1) and 3 (line 1): they may change the profiling settings)'])
       expect(end(events).status).toBe('ok')
       expect([rowsOf(events, 0), rowsOf(events, 1)]).toEqual([[[42]], [[43]]])
       // The plans go on being made, whatever the script does about profiling of its own.

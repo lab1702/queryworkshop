@@ -64,6 +64,11 @@ export interface ScriptRun {
   nextPlanId: number
   /** Which statement of the script is under way, from 1: its plan is headed with it. Kept only where plans are asked for. */
   position: number
+  /**
+   * That statement as it is written, which a PIVOT that DuckDB runs as several has too, and where it is, in a script of
+   * others. Kept as `position` is, and each left out where it is not certain which it is.
+   */
+  written?: { text: string; place?: ScriptPlace }
   /** The statements that gave no actual plan, of a run that asked for them. */
   readonly missing: MissingPlans
   /**

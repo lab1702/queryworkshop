@@ -7,6 +7,7 @@ import type { CellValue } from '../shared/protocol'
 import { errorInScript, lineEnds, placed, whereabouts } from './errorPlaces'
 import type { ConnectionProfiling } from './profiling'
 import type { ScriptRun } from './runs'
+import { StatementPlaces } from './statementPlaces'
 import { ESTIMATE_KEY, STATEMENT_KEY, plural } from './text'
 
 /** Plans each statement. One that cannot be planned is reported, and the rest still are. Resolves to how that ended. */
@@ -18,8 +19,11 @@ export async function estimatePlans(script: ScriptRun, batches: Batch[], profili
   let before = 0
   planning: for (const [batchIndex, batch] of batches.entries()) {
     const pieces = statementPieces(batch.sql)
+    const places = new StatementPlaces(batch, request.pieces)
+    const only = { alone: pieces.length === 1, onlyBatch: batches.length === 1 }
     for (const [index, piece] of pieces.entries()) {
       const { text: statement, start } = piece
+      const place = only.alone && only.onlyBatch ? undefined : places.of(piece)
       script.position = before + index + 1
       if (run.cancelled) {
         run.stopped = true
@@ -53,7 +57,7 @@ export async function estimatePlans(script: ScriptRun, batches: Batch[], profili
           script.unplanned = true
           continue
         }
-        emit({ ...scope, type: 'plan', planId: script.nextPlanId++, number: script.position, plan: planFromExplain(row, statement) })
+        emit({ ...scope, type: 'plan', planId: script.nextPlanId++, number: script.position, ...(place ? { place } : {}), plan: planFromExplain(row, statement) })
         planned++
       } catch (error) {
         if (run.cancelled) {
@@ -65,10 +69,9 @@ export async function estimatePlans(script: ScriptRun, batches: Batch[], profili
         // statement does, and is planned with a line of its own in front of it: see `explain`.
         const from = start + statement.length - estimate.sql.length
         const problem = placed(error, `\n${estimate.sql}`, lineEnds(batch.sql.slice(0, from)) - 1, from)
-        const only = { alone: pieces.length === 1, onlyBatch: batches.length === 1 }
         const where = whereabouts(batch, piece, request.pieces, only)
-        const { text, place } = await errorInScript(problem, batch, request.pieces, where, { statement: piece, connection })
-        emit({ ...scope, type: 'message', severity: 'error', text: `No plan for: ${shown}\n${text}`, place })
+        const { text, place: errorPlace } = await errorInScript(problem, batch, request.pieces, where, { statement: piece, connection })
+        emit({ ...scope, type: 'message', severity: 'error', text: `No plan for: ${shown}\n${text}`, place: errorPlace })
       }
     }
     before += pieces.length
