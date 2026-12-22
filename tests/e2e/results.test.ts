@@ -193,6 +193,32 @@ describe('copying from the grid', () => {
     await expectCopied(`1\tann\tNULL${eol}2\tbob\tx${eol}3\tcy\ty`)
   })
 
+  it('adds rows and columns with Ctrl+click, takes them away again, and copies them in the order of the grid', async () => {
+    const number = (row: number): Locator => page.locator(`.grid-row[data-row="${row}"] .grid-rownum`)
+    const header = (column: number): Locator => page.locator(`.grid-hcell[data-column="${column}"]`)
+    const more = { modifiers: ['ControlOrMeta' as const] }
+    await number(2).click()
+    await number(0).click(more)
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied(`1\tann\tNULL${eol}3\tcy\ty`)
+    // A right-click on one of them keeps them all.
+    await menu(cell(2, 1), 'Copy with Headers')
+    await expectCopied(`id\tname\tnote${eol}1\tann\tNULL${eol}3\tcy\ty`)
+    await number(0).click(more)
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied('3\tcy\ty')
+
+    await header(2).click()
+    await header(0).click(more)
+    await page.keyboard.press('ControlOrMeta+Shift+C')
+    await expectCopied(`id\tnote${eol}1\tNULL${eol}2\tx${eol}3\ty`)
+    expect(await page.locator('.grid-hcell.is-selected').allInnerTexts()).toEqual(['id', 'note'])
+    // The arrow keys go on from the one clicked last.
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied('2')
+  })
+
   it('extends a column, and everything, from the top with Shift+click', async () => {
     await page.locator('.grid-hcell', { hasText: 'id' }).click()
     await cell(1, 1).click({ modifiers: ['Shift'] })
@@ -452,12 +478,10 @@ describe('the Messages pane', () => {
 })
 
 describe('the value viewer', () => {
-  beforeAll(async () => {
-    await run(
-      "select {'name': 'ann', 'tags': ['a', 'b', 'c'], 'home': {'city': 'Oslo'}} as person, " +
-        "repeat('x', 3000) as long_text, null as nothing, '{\"k\": [1, 2]}'::json as doc, range(450) as many"
-    )
-  })
+  const sql =
+    "select {'name': 'ann', 'tags': ['a', 'b', 'c'], 'home': {'city': 'Oslo'}} as person, " +
+    "repeat('x', 3000) as long_text, null as nothing, '{\"k\": [1, 2]}'::json as doc, range(450) as many"
+  beforeAll(() => run(sql))
 
   const dialog = (): Locator => page.locator('dialog.value-viewer')
 
@@ -506,6 +530,43 @@ describe('the value viewer', () => {
     expect(await dialog().locator('.value-key').allInnerTexts()).toEqual(['doc', 'k', '0', '1'])
     await page.keyboard.press('Escape')
     await dialog().waitFor({ state: 'detached' })
+  })
+
+  it('has only the value selected by Ctrl+A and by Edit > Select All, wherever the keyboard is', async () => {
+    const selected = (): Promise<string> => page.evaluate(() => window.getSelection()?.toString() ?? '')
+    const clear = (): Promise<void> => page.evaluate(() => window.getSelection()?.removeAllRanges())
+    await cell(0, 1).dblclick()
+    await dialog().waitFor()
+    for (const selectAll of [() => page.keyboard.press('ControlOrMeta+A'), () => appMenu('Edit', 'Select All')]) {
+      for (const part of [dialog().locator('.value-viewer-body'), dialog().getByRole('button', { name: 'Close' })]) {
+        await clear()
+        await part.focus()
+        await selectAll()
+        await expect.poll(selected).toBe('x'.repeat(3000))
+      }
+    }
+    await page.keyboard.press('Escape')
+    await dialog().waitFor({ state: 'detached' })
+  })
+
+  it('says that a text is empty, and how long one is', async () => {
+    await run("select '' as nothing_in_it, '   ' as spaces")
+    await cell(0, 0).dblclick()
+    await dialog().waitFor()
+    expect(await dialog().locator('.value-viewer-body').innerText()).toBe('(empty text)')
+    expect(await dialog().locator('.value-viewer-type').innerText()).toBe('VARCHAR, 0 characters')
+    // It is not the value: a copy of what is selected has none of it.
+    await page.keyboard.press('ControlOrMeta+A')
+    await drawn()
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('')
+    await page.keyboard.press('Escape')
+    await dialog().waitFor({ state: 'detached' })
+    await cell(0, 1).dblclick()
+    await dialog().waitFor()
+    expect(await dialog().locator('.value-viewer-type').innerText()).toBe('VARCHAR, 3 characters')
+    await page.keyboard.press('Escape')
+    await dialog().waitFor({ state: 'detached' })
+    await run(sql)
   })
 
   it('views the cell that was right-clicked, not the one the selection ends on', async () => {

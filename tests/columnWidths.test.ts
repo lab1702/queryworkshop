@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // How wide the columns of a grid are: they grow for the rows that come, and are fitted, or sized by hand, on request.
 import { afterEach, describe, expect, it } from 'vitest'
-import { MAX_FIT_WIDTH, characterWidths, fittingWidth } from '../src/renderer/src/columnFit'
+import { MAX_AUTO_WIDTH, MAX_FIT_WIDTH, characterWidths, fittingWidth } from '../src/renderer/src/columnFit'
 import { autoColumnWidth, grownWidths, rowsToMeasure } from '../src/renderer/src/components/Grid'
 import type { CellValue, ColumnInfo } from '../src/shared/protocol'
 import { settle, startPage, stopPage } from './helpers/page'
@@ -26,6 +26,12 @@ describe('columns that grow', () => {
     const grown = grownWidths(widths, columns, rows, [1])
     expect(grownWidths(grown, columns, rows, [0])).toBe(grown)
     expect(grownWidths(widths, columns, rows, [7])).toBe(widths)
+  })
+
+  it('grow further when they were fitted', () => {
+    const long = grownWidths(widths, columns, rows, [2], 0, 2, (column) => (column === 1 ? MAX_FIT_WIDTH : MAX_AUTO_WIDTH))
+    expect(long[1]).toBe(MAX_FIT_WIDTH)
+    expect(grownWidths(widths, columns, rows, [2])[1]).toBe(MAX_AUTO_WIDTH)
   })
 
   it('are only looked at where asked', () => {
@@ -60,6 +66,20 @@ describe('the width a column is fitted to', () => {
     expect(fittingWidth(['\t\tb'], ten)).toBe(170 + 15)
     expect(fittingWidth(['12345678\tb'], ten)).toBe(170 + 15)
     expect(fittingWidth(['i\tb'], (character) => (character === 'i' ? 76 : 10))).toBe(170 + 15)
+  })
+
+  it('goes up to another most when told so', () => {
+    expect(fittingWidth(['x'.repeat(50)], ten, 300)).toBe(300)
+    expect(fittingWidth(['x'.repeat(20)], ten, 300)).toBe(215)
+  })
+
+  it('counts an accent, the skin tone of an emoji and a character that is not drawn as nothing, and an emoji once', () => {
+    const widthOf = characterWidths('12px sans-serif')
+    const width = (text: string): number => fittingWidth([text], widthOf)
+    expect(width('e\u0301te\u0301')).toBe(width('ete'))
+    expect(width('👍🏽')).toBe(width('👍'))
+    expect(width('👍')).toBe(width('x'))
+    expect(width('a\u200bb\ufe0f')).toBe(width('ab'))
   })
 
   it('is worked out where the font cannot be measured too', () => {

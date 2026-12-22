@@ -254,9 +254,17 @@ differences met first:
   both are on the right-click menu too. Right-clicking a column header selects that column, unless
   it is in the selection already. With nothing selected nothing is copied, and the status bar says
   so. A NUL character is copied as `␀`, since on Windows a paste would stop at it. Edit > Select All
-  selects all of what has the keyboard: the cells of a grid, the script in the editor, the messages
-- A column starts as wide as its name and first values need, and grows, up to 60 characters, when
-  longer values arrive or are scrolled into view. Rest the pointer on a value that is cut short to
+  selects all of what has the keyboard: the cells of a grid, the script in the editor, the messages,
+  the value in the value viewer
+- Ctrl+click (Cmd+click on macOS) on a row number or a column header adds that whole row or column to
+  the selection, or takes it away; the last one stays selected. Rows are copied one after the other
+  and columns side by side, in the order of the grid. Shift+click then goes on from the one clicked
+  last and keeps the others. A selection is of rows or of columns: Ctrl+click on a column header with
+  rows selected starts a new one. Cells are selected as one block, so Ctrl+click on a cell selects
+  only that cell
+- A column starts as wide as its name and first values need, and grows, up to 456 pixels (about 60
+  characters), when longer values arrive or are scrolled into view. The name of a column of numbers
+  is on the right, over the numbers. Rest the pointer on a value that is cut short to
   see it. Drag the edge of a column header to size the column, or double-click the edge to fit it to
   its name and all the values in the grid, up to 800 pixels; Fit Column on the header's right-click
   menu, and Alt+Enter for the column of the active cell, do the same. A column you have sized by
@@ -270,7 +278,9 @@ differences met first:
   another cell; for a result that was cut off it says so by naming how many rows were searched. Of a
   very long value only the first 1,000 characters are searched, which is what the grid has of it
 - Double-click a cell (or press Enter) to see its whole value: lists, structs, maps and JSON as a
-  tree you can open and close, with the text in them in quotes, long text in full
+  tree you can open and close, with the text in them in quotes, long text in full. Beside the type is
+  how long a text is, in characters as `length()` counts them, and how many bytes a BLOB has; a text
+  with nothing in it shows as `(empty text)`. Ctrl+A there selects the value and nothing else
 - Results are capped at 200,000 rows per result set for now; a line under the grid, the row count in
   the status bar (a + after the number, which is all the bar shows where it is narrowest) and the
   Messages tab say so when a result is cut off. The rest of a query is then

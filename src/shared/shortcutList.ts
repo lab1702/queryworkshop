@@ -95,6 +95,7 @@ export const SHORTCUTS: Shortcut[] = [
     ['Go to the first or last column', ['Home', 'End']],
     ['Go to the first or last cell', ['Ctrl+Home', 'Ctrl+End'], ['Cmd+Home', 'Cmd+End']],
     ['Select more cells', ['Shift+arrow keys']],
+    ['On a row number or a column header: select it too, or no longer', ['Ctrl+click'], ['Cmd+click']],
     ['Make a column narrower or wider', ['Alt+Left', 'Alt+Right'], ['Option+Left', 'Option+Right']],
     ['Fit a column to its values', ['Alt+Enter'], ['Option+Enter']],
     ['Find in the results, when the keyboard is in a grid', ['Ctrl+F'], ['Cmd+F']],

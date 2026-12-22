@@ -8,8 +8,11 @@ import type {
 import type { CellValue, ColumnInfo, NumberShape } from '../../../shared/protocol'
 import { cellText, clipboardText } from '../../../shared/results'
 import type { CellRange } from '../../../shared/results'
-import { characterWidths, fittingWidth } from '../columnFit'
+import { MAX_AUTO_WIDTH, MAX_FIT_WIDTH, MIN_AUTO_WIDTH, fittingWidth, gridCharacterWidths } from '../columnFit'
 import { GO_TO_CELL_EVENT, SELECT_ALL_EVENT, asksForMenu, keyHint, letterOf } from '../keys'
+import { mergedSpans, toggledLine } from '../lineSpans'
+import type { LineSpan } from '../lineSpans'
+import { isMac } from '../platform'
 import { activeGrid, gridViews, keepSelection } from '../state/rows'
 import type { GridCell, GridSelection, GridView } from '../state/rows'
 import { ContextMenu } from './ContextMenu'
@@ -22,7 +25,6 @@ const OVERSCAN_ROWS = 10
 const MIN_COLUMN_WIDTH = 36
 /** How much wider or narrower Alt with an arrow key makes a column. */
 const COLUMN_WIDTH_STEP = 16
-const MAX_AUTO_CHARS = 60
 const SAMPLE_ROWS = 200
 /** Of the rows that arrive later, how many of each lot are looked at for the widths of the columns. */
 const SAMPLE_OF_LATER_ROWS = 20
@@ -192,6 +194,37 @@ export function wholeSelection(lastRow: number, lastColumn: number): GridSelecti
   return { anchor: { row: 0, column: 0 }, focus: { row: lastRow, column: lastColumn }, active: { row: 0, column: 0 }, allRows: true }
 }
 
+/** The rows, or the columns, that are picked whole, or null when the selection is not made of those. All cells are both. */
+function wholeLines(selection: GridSelection | null, way: 'row' | 'column', last: GridCell): LineSpan[] | null {
+  // Whole rows are told by their keyboard, which is not where they end.
+  if (!selection || (!selection.allRows && (way === 'column' || !selection.active))) return null
+  const own: 'row' | 'column' = selection.allRows ? 'column' : 'row'
+  const { anchor, focus, also = [] } = selection
+  const spans = mergedSpans([{ first: Math.min(anchor[own], focus[own]), last: Math.max(anchor[own], focus[own]) }, ...also])
+  if (way === own) return spans
+  return spans[0].first === 0 && spans[0].last === last.column ? [{ first: 0, last: last.row }] : null
+}
+
+/**
+ * The selection after Ctrl+click on the number of a row, or on the header of a column: the whole row or column is added
+ * to those that are selected, or taken away from them. `last` is the last cell there is. A selection is of rows or of
+ * columns, as what is copied has to fit together, so any other kind gives way to what was clicked. So does a block of
+ * cells, and one cell.
+ */
+export function toggledSelection(selection: GridSelection | null, way: 'row' | 'column', line: number, last: GridCell): GridSelection {
+  const whole = (at: number): GridSelection => (way === 'row' ? rowSelection(at, at, last.column) : columnSelection(at, at, last.row))
+  const lines = wholeLines(selection, way, last)
+  if (!selection || !lines) return whole(line)
+  const toggled = toggledLine(lines, line)
+  return toggled ? { ...whole(toggled.at), also: toggled.also } : selection
+}
+
+/** `next`, whole rows or columns that go on from the last ones picked in `selection`, with the others that were picked. */
+export function withOthers(next: GridSelection, selection: GridSelection | null): GridSelection {
+  // The others are columns when all rows are selected, and rows when not.
+  return selection?.also && next.active && Boolean(next.allRows) === Boolean(selection.allRows) ? { ...next, also: selection.also } : next
+}
+
 /** The cell the keyboard is on: the one Enter opens and the arrow keys move from. */
 export function activeCell(selection: GridSelection): GridCell {
   return selection.active ?? selection.focus
@@ -202,7 +235,8 @@ export function activeCell(selection: GridSelection): GridCell {
  * keyboard from the cell it is given. With Shift the selection is extended
  * from where it started, by moving the end it reaches to. Whole columns stay
  * whole columns when only the column moved, and whole rows stay whole rows when
- * only the row moved, with the keyboard still at their top or their left.
+ * only the row moved, with the keyboard still at their top or their left, and
+ * those picked besides them with Ctrl+click stay selected.
  */
 /**
  * Whole columns as they are now: their rows reach to the last row there is,
@@ -218,18 +252,18 @@ export function movedSelection(
   to: (from: GridCell) => GridCell
 ): GridSelection {
   if (extend && selection) {
-    const { anchor, active, allRows } = selection
+    const { anchor, active, allRows, also } = selection
     const focus = to(selection.focus)
     const sameRow = focus.row === selection.focus.row
     const sameColumn = focus.column === selection.focus.column
     // A key that could not move, as at an edge, changes nothing.
     if (sameRow && sameColumn) return selection
     if (sameRow && allRows) {
-      return { anchor, focus, active: { row: activeCell(selection).row, column: focus.column }, allRows: true }
+      return withOthers({ anchor, focus, active: { row: activeCell(selection).row, column: focus.column }, allRows: true }, selection)
     }
     // The keyboard is left of where whole rows end; in a block it is where the block ends.
-    if (sameColumn && active && active.column !== focus.column) {
-      return { anchor, focus, active: { row: focus.row, column: active.column } }
+    if (sameColumn && active && (active.column !== focus.column || (also && !allRows))) {
+      return withOthers({ anchor, focus, active: { row: focus.row, column: active.column } }, selection)
     }
     return { anchor, focus }
   }
@@ -251,25 +285,22 @@ export function keyedColumnWidth(width: number, key: string): number | null {
 
 /**
  * The width a column starts with: enough for its name and for the values in
- * the first rows, but no more than MAX_AUTO_CHARS characters. A name can be as
- * long as the expression it stands for, and the header cuts a long one short.
+ * the first rows, but no more than MAX_AUTO_WIDTH. A name can be as long as
+ * the expression it stands for, and the header cuts a long one short.
  */
 export function autoColumnWidth(column: ColumnInfo, index: number, rows: CellValue[][]): number {
-  let chars = Math.max(Math.min(column.name.length, MAX_AUTO_CHARS), 4)
-  const sample = Math.min(rows.length, SAMPLE_ROWS)
-  for (let r = 0; r < sample; r++) {
-    chars = Math.max(chars, Math.min(formatCell(rows[r][index], column.numbers).length, MAX_AUTO_CHARS))
+  const texts = function* (): Generator<string> {
+    yield column.name
+    for (let r = 0; r < Math.min(rows.length, SAMPLE_ROWS); r++) yield formatCell(rows[r][index], column.numbers)
   }
-  return widthOfChars(chars)
+  return Math.max(MIN_AUTO_WIDTH, fittingWidth(texts(), gridCharacterWidths(), MAX_AUTO_WIDTH))
 }
-
-const widthOfChars = (chars: number): number => Math.round(chars * 7.3 + 18)
 
 /**
  * The widths with each column that is too narrow for its value in one of the `sample` rows made wide enough, up to
  * the most a column starts with: the first rows of a growing key are shorter than the later ones. No column gets
  * narrower, and when none gets wider the same `widths` are given back. Looks at the columns from `first` up to `end`.
- * `fittedWidth` gives the width for a text in a column that was fitted, which is exact, and undefined for any other.
+ * `most` gives the width a column may grow to, which is more for one that was fitted.
  */
 export function grownWidths(
   widths: number[],
@@ -278,14 +309,16 @@ export function grownWidths(
   sample: number[],
   first = 0,
   end = columns.length,
-  fittedWidth: (text: string, column: number) => number | undefined = () => undefined
+  most: (column: number) => number = () => MAX_AUTO_WIDTH
 ): number[] {
+  const widthOf = gridCharacterWidths()
   let grown = widths
   for (const r of sample) {
     if (!rows[r]) continue
     for (let c = first; c < end; c++) {
-      const text = formatCell(rows[r][c], columns[c].numbers)
-      const width = fittedWidth(text, c) ?? widthOfChars(Math.min(text.length, MAX_AUTO_CHARS))
+      // The rows in view are looked at again with each step scrolled, for which a column that is done has nothing to add.
+      if (grown[c] >= most(c)) continue
+      const width = fittingWidth([formatCell(rows[r][c], columns[c].numbers)], widthOf, most(c))
       if (width <= grown[c]) continue
       if (grown === widths) grown = [...widths]
       grown[c] = width
@@ -308,14 +341,14 @@ export function rowsToMeasure(before: number, count: number): number[] {
 }
 
 /**
- * Hands the cells of `range` to `write` as clipboard text. Returns null, or
+ * Hands the cells of `range`, which can be several of whole rows or whole columns, to `write` as clipboard text. Returns null, or
  * what to tell the user when it could not be done: nothing may be selected, and a
  * very large selection may not fit in one string.
  */
 export function copyCells(
   columns: ColumnInfo[],
   rows: CellValue[][],
-  range: CellRange | null,
+  range: CellRange | CellRange[] | null,
   headers: boolean,
   eol: string,
   write: (text: string) => void
@@ -349,9 +382,24 @@ function rangeOf(selection: GridSelection, rowCount: number): CellRange {
   }
 }
 
+/** What is selected, in the order of the grid: one block of cells, or as many as there are of rows or columns picked with Ctrl+click. */
+export function rangesOf(selection: GridSelection, rowCount: number): CellRange[] {
+  const range = rangeOf(selection, rowCount)
+  if (!selection.also) return [range]
+  if (selection.allRows) {
+    return mergedSpans([{ first: range.left, last: range.right }, ...selection.also]).map(({ first, last }) => ({ ...range, left: first, right: last }))
+  }
+  return mergedSpans([{ first: range.top, last: range.bottom }, ...selection.also]).map(({ first, last }) => ({ ...range, top: first, bottom: last }))
+}
+
 /** Whether a mouse button pressed asks for the menu. On a Mac, Ctrl+click is the other way to right-click. */
 function isSecondary(event: ReactMouseEvent): boolean {
   return event.button === 2 || (event.ctrlKey && window.queryWorkshop.platform === 'darwin')
+}
+
+/** Whether a click adds to the selection or takes from it. */
+function isToggling(event: ReactMouseEvent): boolean {
+  return isMac() ? event.metaKey : event.ctrlKey
 }
 
 /** What a mouse event landed on, read from the data attributes the grid writes. */
@@ -373,9 +421,11 @@ interface RowProps {
   endColumn: number
   before: number
   width: number
-  /** The selected columns of this row, or -1 when none of it is selected. */
+  /** The first and the last selected column of this row, or -1 when none of it is selected. */
   selectedFrom: number
   selectedTo: number
+  /** The selected columns, when not all of those between the first and the last are. */
+  picked: ReadonlySet<number> | null
   /** The column of the cell the keyboard is on, when that is in this row; -1 otherwise. */
   focusColumn: number
   /** The id of the cell the keyboard is on, which is how the grid names it to a screen reader. */
@@ -391,14 +441,15 @@ interface RowProps {
 /** One row. Memoised, so scrolling and selecting only render the rows they change. */
 const GridRow = memo(function GridRow(props: RowProps) {
   const { index, row, columns, widths, firstColumn, endColumn, before, width } = props
-  const { selectedFrom, selectedTo, focusColumn, focusId } = props
+  const { selectedFrom, selectedTo, picked, focusColumn, focusId } = props
   const cells = []
   for (let c = firstColumn; c < endColumn; c++) {
     const value = row[c]
+    const selected = c >= selectedFrom && c <= selectedTo && (!picked || picked.has(c))
     let className = 'grid-cell'
     if (value === null) className += ' is-null'
     if (columns[c].align === 'right') className += ' is-right'
-    if (c >= selectedFrom && c <= selectedTo) className += ' is-selected'
+    if (selected) className += ' is-selected'
     if (c === focusColumn) className += ' is-focus'
     cells.push(
       <div
@@ -407,7 +458,7 @@ const GridRow = memo(function GridRow(props: RowProps) {
         role="gridcell"
         id={c === focusColumn ? focusId : undefined}
         aria-colindex={c + 2}
-        aria-selected={c >= selectedFrom && c <= selectedTo}
+        aria-selected={selected}
         data-column={c}
         style={{ width: widths[c] }}
       >
@@ -441,7 +492,7 @@ const GridRow = memo(function GridRow(props: RowProps) {
  * Read-only result grid. Only the rows in view are in the DOM, and of a very
  * wide result only the columns in and near the view. Cells are selected as in
  * a spreadsheet: click, drag, Shift+click, the arrow keys, a column header or
- * a row number.
+ * a row number, and Ctrl+click for more of those two.
  */
 export const Grid = memo(function Grid({ viewKey, label = 'Query result', columns, rows, rowCount, onView, onSave, onProblem }: Props) {
   const scrollerRef = useRef<HTMLDivElement>(null)
@@ -515,7 +566,13 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
 
   const lastRow = rowCount - 1
   const lastColumn = columns.length - 1
-  const range = selection && rowCount > 0 ? rangeOf(selection, rowCount) : null
+  const ranges = selection && rowCount > 0 ? rangesOf(selection, rowCount) : []
+  const hasSelection = ranges.length > 0
+  /** The columns picked with Ctrl+click. Kept the same until the selection changes, for the rows to be. */
+  const picked = useMemo(() => {
+    if (!selection?.allRows || !selection.also) return null
+    return new Set(rangesOf(selection, 1).flatMap(({ left, right }) => Array.from({ length: right - left + 1 }, (_, at) => left + at)))
+  }, [selection])
   /** The cell the keyboard is on, which is the one marked and named to a screen reader. */
   const active = selection ? activeCell(selection) : null
 
@@ -549,17 +606,6 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
     handle.addEventListener('pointercancel', stop)
   }
 
-  const measured = useRef<ReturnType<typeof characterWidths>>(undefined)
-  /** The width that shows all of each of the texts, in the font of the grid. */
-  const widthFor = (texts: Iterable<string>): number => {
-    if (!measured.current) {
-      // Not its `font`, which is empty where, as here, the figures are set to be of one width.
-      const { fontSize, fontFamily } = getComputedStyle(scrollerRef.current!)
-      measured.current = characterWidths(`${fontSize} ${fontFamily}`)
-    }
-    return Math.max(MIN_COLUMN_WIDTH, fittingWidth(texts, measured.current))
-  }
-
   /** Makes a column as wide as its name and its widest value, for a double click on its edge, Alt+Enter and Fit Column. */
   const fit = (column: number): void => {
     const { name, numbers } = columns[column]
@@ -567,7 +613,7 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
       yield name
       for (const row of rows) yield shownText(row[column], numbers)
     }
-    const width = widthFor(texts())
+    const width = Math.max(MIN_COLUMN_WIDTH, fittingWidth(texts(), gridCharacterWidths()))
     const view = viewOf(viewKey)
     view.fitted = { ...view.fitted, [column]: width }
     const { [column]: _, ...others } = view.resized
@@ -624,9 +670,9 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
     if (drag.current || resizing.current) return
     const view = viewOf(viewKey)
     const inView = Array.from({ length: Math.max(0, last - first) }, (_, at) => first + at)
-    const fittedWidth = (text: string, c: number): number | undefined => (view.fitted?.[c] === undefined ? undefined : widthFor([text]))
-    let grown = grownWidths(autoWidths, columns, rows, rowsToMeasure(view.auto?.measured ?? 0, rowCount), 0, columns.length, fittedWidth)
-    grown = grownWidths(grown, columns, rows, inView, firstColumn, endColumn, fittedWidth)
+    const most = (c: number): number => (view.fitted?.[c] === undefined ? MAX_AUTO_WIDTH : MAX_FIT_WIDTH)
+    let grown = grownWidths(autoWidths, columns, rows, rowsToMeasure(view.auto?.measured ?? 0, rowCount), 0, columns.length, most)
+    grown = grownWidths(grown, columns, rows, inView, firstColumn, endColumn, most)
     view.auto = { widths: grown, measured: rowCount }
     if (grown === autoWidths) return
     const left = scroller.scrollLeft
@@ -662,7 +708,7 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
   const copy = (headers: boolean): void => {
     // Read from the stored selection: a menu item may run before the next render.
     const current = viewOf(viewKey).selection
-    const range = current && rows.length > 0 ? rangeOf(current, rows.length) : null
+    const range = current && rows.length > 0 ? rangesOf(current, rows.length) : null
     const eol = window.queryWorkshop.platform === 'win32' ? '\r\n' : '\n'
     const problem = copyCells(columns, rows, range, headers, eol, window.queryWorkshop.copyText)
     if (problem !== null) {
@@ -714,7 +760,7 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
     const y = Math.max(band.top, Math.min(band.bottom - 1, state.y)) - rowsTop + scroller.scrollTop
     const row = Math.max(0, Math.min(lastRow, Math.floor(y / ROW_HEIGHT)))
     if (state.mode === 'rows') {
-      if (row !== current.focus.row) select(rowSelection(current.anchor.row, row, lastColumn))
+      if (row !== current.focus.row) select(withOthers(rowSelection(current.anchor.row, row, lastColumn), current))
       return
     }
     const x = Math.max(left, Math.min(right - 1, state.x)) - left + scroller.scrollLeft
@@ -761,15 +807,24 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
     const secondary = isSecondary(event)
     if (secondary) {
       // A right-click inside the selection keeps it; elsewhere it selects what was clicked.
-      const inside =
-        range && cell.row >= range.top && cell.row <= range.bottom && cell.column >= range.left && cell.column <= range.right
+      const inside = ranges.find(
+        (range) => cell.row >= range.top && cell.row <= range.bottom && cell.column >= range.left && cell.column <= range.right
+      )
       if (inside && target.column !== null) return
-      if (inside && range && range.left === 0 && range.right === lastColumn) return
+      if (inside && inside.left === 0 && inside.right === lastColumn) return
     }
     const rowWise = target.column === null
+    if (rowWise && !secondary && !event.shiftKey && isToggling(event)) {
+      const next = toggledSelection(selection, 'row', cell.row, { row: lastRow, column: lastColumn })
+      // A drag goes on from a row that was added. From one that was taken away there is nothing to go on with.
+      if (next.anchor.row === cell.row) startDrag('rows', event.clientX, event.clientY)
+      else drag.current?.stop()
+      select(next)
+      return
+    }
     if (!secondary) startDrag(rowWise ? 'rows' : 'cells', event.clientX, event.clientY)
     const extend = event.shiftKey && selection !== null && !secondary
-    if (rowWise) select(rowSelection(extend ? selection.anchor.row : cell.row, cell.row, lastColumn))
+    if (rowWise) select(withOthers(rowSelection(extend ? selection.anchor.row : cell.row, cell.row, lastColumn), extend ? selection : null))
     else select({ anchor: extend ? selection.anchor : cell, focus: cell })
   }
 
@@ -778,10 +833,14 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
     if ((event.target as HTMLElement).classList.contains('grid-resizer')) return
     const secondary = isSecondary(event)
     // As on the cells: a right-click on a header the selection reaches keeps the selection.
-    if (secondary && range && column >= range.left && column <= range.right) return
-    const anchorColumn = event.shiftKey && selection && !secondary ? selection.anchor.column : column
+    if (secondary && ranges.some((range) => column >= range.left && column <= range.right)) return
     drag.current?.stop()
-    select(columnSelection(anchorColumn, column, lastRow))
+    if (!secondary && !event.shiftKey && isToggling(event)) {
+      select(toggledSelection(selection, 'column', column, { row: lastRow, column: lastColumn }))
+      return
+    }
+    const extended = event.shiftKey && !secondary ? selection : null
+    select(withOthers(columnSelection(extended ? extended.anchor.column : column, column, lastRow), extended))
   }
 
   /** Opens the menu at a place on the page. `cell` is the one View Value is for, and `header` the column Fit Column is for, where there is one. */
@@ -809,7 +868,7 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
 
   /** Opens the menu for the cell the keyboard is on, which is the one View Value is for. */
   const openMenuFromKeyboard = (scroller: HTMLElement): void => {
-    const cell = selection && range ? activeCell(selection) : null
+    const cell = selection && hasSelection ? activeCell(selection) : null
     const box = viewOfScroller(scroller)
     const left = scroller.getBoundingClientRect().left
     const rowsTop = box.top + HEADER_HEIGHT
@@ -834,14 +893,14 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
     if (asksForMenu(event)) openMenuFromKeyboard(event.currentTarget)
     else if (letter === 'c') copy(event.shiftKey)
     else if (letter === 'a' && !event.shiftKey) selectAll()
-    else if (key === 'Enter' && !mod && !event.altKey && selection && range) {
+    else if (key === 'Enter' && !mod && !event.altKey && selection && hasSelection) {
       // A key held down opens the viewer once.
       if (!event.repeat) onView(viewKey, activeCell(selection))
     }
-    else if (event.altKey && !mod && !event.shiftKey && key === 'Enter' && selection && range) {
+    else if (event.altKey && !mod && !event.shiftKey && key === 'Enter' && selection && hasSelection) {
       if (!event.repeat) fit(activeCell(selection).column)
     }
-    else if (event.altKey && !mod && !event.shiftKey && (key === 'ArrowLeft' || key === 'ArrowRight') && selection && range) {
+    else if (event.altKey && !mod && !event.shiftKey && (key === 'ArrowLeft' || key === 'ArrowRight') && selection && hasSelection) {
       // The handle on the edge of a header is for the mouse; this is the keyboard's way to it.
       const column = activeCell(selection).column
       const width = widths[column] === undefined ? null : keyedColumnWidth(widths[column], key)
@@ -925,7 +984,7 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
   for (let r = first; r < last; r++) {
     const row = rows[r]
     if (!row) break
-    const inRows = range !== null && r >= range.top && r <= range.bottom
+    const inRows = ranges.some((range) => r >= range.top && r <= range.bottom)
     visible.push(
       <GridRow
         key={r}
@@ -937,8 +996,9 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
         endColumn={endColumn}
         before={before}
         width={totalWidth}
-        selectedFrom={inRows ? range.left : -1}
-        selectedTo={inRows ? range.right : -1}
+        selectedFrom={inRows ? ranges[0].left : -1}
+        selectedTo={inRows ? ranges[ranges.length - 1].right : -1}
+        picked={inRows ? picked : null}
         focusColumn={active && active.row === r ? active.column : -1}
         focusId={focusId}
       />
@@ -946,7 +1006,7 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
   }
   // The cell the keyboard is on is only named while it is in the DOM: scrolled far away, it is not.
   const focusShown =
-    range !== null &&
+    hasSelection &&
     active !== null &&
     active.row >= first &&
     active.row < first + visible.length &&
@@ -954,9 +1014,12 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
     active.column < endColumn
   const headerCells = []
   for (let c = firstColumn; c < endColumn; c++) {
+    let className = 'grid-hcell'
+    if (columns[c].align === 'right') className += ' is-right'
+    if (ranges.some((range) => c >= range.left && c <= range.right)) className += ' is-selected'
     headerCells.push(
       <div
-        className={'grid-hcell' + (range && c >= range.left && c <= range.right ? ' is-selected' : '')}
+        className={className}
         key={c}
         role="columnheader"
         aria-colindex={c + 2}
@@ -1006,7 +1069,7 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
             title="Select all"
             onMouseDown={(e) => {
               // A right-click for the menu selects everything only when nothing is selected yet.
-              if (isSecondary(e) ? !range : e.button === 0) selectAll()
+              if (isSecondary(e) ? !hasSelection : e.button === 0) selectAll()
             }}
           />
           {before > 0 && <div className="grid-gap" role="presentation" style={{ width: before }} />}

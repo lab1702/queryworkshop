@@ -1,4 +1,5 @@
 import type { CellValue, EngineEvent } from '../../../shared/protocol'
+import type { LineSpan } from '../lineSpans'
 import type { QueryTab } from './model'
 
 /**
@@ -35,6 +36,11 @@ export interface GridSelection {
   active?: GridCell
   /** Set for whole columns and Select All: the selection reaches the last row, however many arrive. */
   allRows?: boolean
+  /**
+   * The other rows, or with `allRows` the other columns, picked with Ctrl+click besides those from `anchor` to `focus`,
+   * which are then whole too.
+   */
+  also?: LineSpan[]
 }
 
 const selectionWatchers = new Set<() => void>()
