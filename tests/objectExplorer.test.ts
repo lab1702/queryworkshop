@@ -415,6 +415,38 @@ describe('the current row of Object Explorer', () => {
     act(() => row('main.Orders').focus())
     clear()
     expect(current()).toEqual(['main.Orders'])
+    // Also one that was gone to among the things found, and then left out in its turn.
+    filter('pets')
+    act(() => row('main.pets').focus())
+    act(() => box().focus())
+    filter('zz')
+    clear()
+    expect(current()).toEqual(['main.pets'])
+  })
+
+  it('is not lost to a press on the title or the scrollbar, which leaves a keyboard in here where it was', () => {
+    draw()
+    const editor = document.body.appendChild(document.createElement('input'))
+    // As the browser does for a press on what cannot have the keyboard itself.
+    const pressTitle = (): void => act(() => host.querySelector<HTMLElement>('.explorer')!.focus())
+    act(() => row('main.pets').focus())
+    act(() => box().focus())
+    pressTitle()
+    expect(document.activeElement).toBe(box())
+    filter('order')
+    pressTitle()
+    expect(document.activeElement).toBe(box())
+    // From elsewhere it comes to the box while the row is left out, and to the row again after that.
+    act(() => editor.focus())
+    pressTitle()
+    expect(document.activeElement).toBe(box())
+    expect(current()).toEqual([])
+    click(host.querySelector('[aria-label="Clear Filter"]')!)
+    expect(current()).toEqual(['main.pets'])
+    act(() => editor.focus())
+    pressTitle()
+    expect(focused()).toBe('main.pets')
+    editor.remove()
   })
 })
 

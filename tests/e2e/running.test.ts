@@ -87,6 +87,14 @@ describe('Execute Statement', () => {
     expect(await page.locator('.grid-cell', { hasText: 'next' }).count()).toBe(0)
   })
 
+  it('runs the statement a semicolon stands in front of from the start of that line, and not the one above', async () => {
+    await put("select 'above' as a\n\n;with x as (select 'below' as b) select * from x", 'below')
+    await page.keyboard.press('Home')
+    await runStatement()
+    await cell('below')
+    expect(await page.locator('.grid-cell', { hasText: 'above' }).count()).toBe(0)
+  })
+
   it('is on the right-click menu under Execute, with its key', async () => {
     await put("select 'by the menu'", 'by the menu')
     await page.locator('.monaco-editor .view-lines').first().click({ button: 'right' })

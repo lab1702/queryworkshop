@@ -11,6 +11,8 @@ export interface StatementPiece {
   start: number
   /** Where in the batch it is over: behind its semicolon, which may be lines below its text, or else where its text ends. */
   stop: number
+  /** Where in the batch its last word or sign ends, before the comments that follow it in its text. */
+  codeEnd: number
 }
 
 /** The text of each statement of a batch: see `statementPieces`. */
@@ -29,13 +31,14 @@ export function statementPieces(sql: string): StatementPiece[] {
   const length = sql.length
   let start = 0
   let hasToken = false
+  let codeEnd = 0
   let i = 0
   const flush = (end: number): void => {
     if (hasToken) {
       const piece = sql.slice(start, end)
       const text = trimBlanks(piece)
       const from = start + piece.length - trimBlanksStart(piece).length
-      statements.push({ text, start: from, stop: end < length ? end + 1 : from + text.length })
+      statements.push({ text, start: from, stop: end < length ? end + 1 : from + text.length, codeEnd })
     }
     start = end + 1
     hasToken = false
@@ -75,7 +78,7 @@ export function statementPieces(sql: string): StatementPiece[] {
         else if (sql[i] === ch) break
         else i++
       }
-      i++
+      i = codeEnd = Math.min(i + 1, length)
     } else if (ch === '$') {
       const tag = dollarTagAt(sql, i)
       if (tag !== null) {
@@ -83,9 +86,13 @@ export function statementPieces(sql: string): StatementPiece[] {
         i = end === -1 ? length : end + tag.length
       } else i++
       hasToken = true
+      codeEnd = i
     } else {
-      if (!isBlank(ch)) hasToken = true
       i++
+      if (!isBlank(ch)) {
+        hasToken = true
+        codeEnd = i
+      }
     }
   }
   flush(length)

@@ -48,6 +48,32 @@ describe('the statement the cursor is in', () => {
     expect(at('select 1\n;\n|\nselect 2')).toBe('select 2')
   })
 
+  it('is the next one where the semicolon begins the line of that, as in ;WITH, and on the lines above it', () => {
+    const next = 'with x as (select 1) select * from x'
+    for (const marked of [
+      `delete from t\n|;${next}`,
+      `delete from t\n;|${next}`,
+      `delete from t\n  | ; ${next}`,
+      `delete from t\n|\n;${next}`,
+      `delete from t\r\n|\r\n;${next};\r\nselect 2`,
+      `delete from t -- all\n|\n;${next}`,
+      `delete from t\n\n-- the re|port; now\n;${next}`,
+      `delete from t\n|/* a */ ; /* b */ ${next}`,
+      `select 0\nGO\ndelete from t\n|;${next}`
+    ]) {
+      expect(at(marked), marked).toBe(next)
+    }
+    for (const marked of [`delete from t|\n;${next}`, `delete from t  |\n\n;${next}`, `delete| from t\n;${next}`]) {
+      expect(at(marked), marked).toBe('delete from t')
+    }
+    expect(at(`delete from t -- a|ll\n;${next}`)).toBe('delete from t -- all')
+    expect(at(`delete from t where a = 'x\n|;' ;${next}`)).toBe("delete from t where a = 'x\n;'")
+    // Not where it only has a comment after it, or ends a line of the one above.
+    expect(at(`delete from t\n|; -- done\n${next}`)).toBe('delete from t')
+    expect(at(`delete from t\n|; /* done\n*/ ${next}`)).toBe('delete from t')
+    expect(at(`delete from t\nwhere a = $$x$$|;${next}`)).toBe('delete from t\nwhere a = $$x$$')
+  })
+
   it('is the last one after all of them, and none in a script without any', () => {
     expect(at('select 1;\nselect 2;\n\n\n|')).toBe('select 2')
     expect(at('-- only; this\n|')).toBeNull()

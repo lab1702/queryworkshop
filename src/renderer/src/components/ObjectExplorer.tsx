@@ -455,7 +455,7 @@ export function ObjectExplorer(props: Props) {
   const treeRef = useRef<HTMLDivElement>(null)
   const treeId = useId()
   const filterRef = useRef<HTMLInputElement>(null)
-  /** The row Tab stopped at before anything was typed in the box, to go back to. */
+  /** The row Tab stopped at last that the text in the box has left out, or may yet leave out, to go back to. */
   const beforeFilter = useRef<string | null>(null)
   /** Set while the keyboard is on its way from the box to the tree: to the first thing `found`, or to the row `id`. */
   const goingToTree = useRef<{ found: boolean; id: string | null } | null>(null)
@@ -914,15 +914,19 @@ export function ObjectExplorer(props: Props) {
   /** Whether `keyboardRow` is such a stand-in, which has not had the keyboard yet. */
   const standsIn = useRef(false)
   // What is found is shown from the top, and not from as far down as the tree was scrolled before. Once the box is
-  // cleared, the row Tab stops at is brought into sight, which the keyboard may go back to. That is the one from before
-  // anything was typed, unless a row that is still there was gone to meanwhile.
+  // cleared, the row Tab stops at is brought into sight, which the keyboard may go back to. That is the one gone to last,
+  // which may have been left out by what was typed since.
   useLayoutEffect(() => {
     const scroller = treeRef.current
     if (!scroller) return
     scroller.scrollTop = 0
-    if (drawnFor !== '') return
     const rows = Array.from(scroller.querySelectorAll<HTMLElement>('.tree-row'))
     const row = (id: string | null): HTMLElement | undefined => rows.find((each) => each.dataset.id === id)
+    if (drawnFor !== '') {
+      // The stop leaves a row that is not among those found, right after this.
+      if (tabStop.current() !== null && !row(tabStop.current())) beforeFilter.current = tabStop.current()
+      return
+    }
     const before = row(tabStop.current()) ? undefined : row(beforeFilter.current)
     if (before) tabStop.move(beforeFilter.current)
     ;(before ?? row(tabStop.current()) ?? rows[0])?.scrollIntoView({ block: 'nearest' })
@@ -998,12 +1002,23 @@ export function ObjectExplorer(props: Props) {
       className="explorer"
       ref={rootRef}
       onKeyDown={onKeyDown}
-      // A click on its title or below its rows takes the keyboard to the row Tab stops at. It would otherwise be
-      // nowhere, and F5, which the user means for the tree, would run the script.
+      // A press on its title, its scrollbar or below its rows takes the keyboard to the row Tab stops at. It would
+      // otherwise be nowhere, and F5, which the user means for the tree, would run the script. A keyboard that is in
+      // here already stays where it was, as in the box while what it found is scrolled. While the box leaves out the
+      // row Tab stops at, the keyboard goes to the box: the first row, which the stop then falls back to, would be
+      // taken for the one gone to last.
       tabIndex={-1}
       onFocus={(event) => {
         if (event.target !== event.currentTarget) return
-        treeRef.current?.querySelector<HTMLElement>('.tree-row[tabindex="0"]')?.focus({ preventScroll: true })
+        const from = event.relatedTarget
+        const leftOut = tabStop.current() === null && (filtering || text.trim() !== '')
+        const to =
+          from instanceof HTMLElement && event.currentTarget.contains(from)
+            ? from
+            : leftOut
+              ? filterRef.current
+              : treeRef.current?.querySelector<HTMLElement>('.tree-row[tabindex="0"]')
+        to?.focus({ preventScroll: true })
       }}
     >
       <div className="explorer-title">

@@ -267,6 +267,52 @@ describe('the current row', () => {
   })
 })
 
+describe('a press beside the rows', () => {
+  const inBox = (): Promise<boolean> => box().evaluate((element) => element === document.activeElement)
+
+  it('leaves the keyboard in the box, also on the scrollbar, and the row left out is marked again after it', async () => {
+    const many = Array.from({ length: 60 }, (_, at) => `create table many_${at}(id integer)`)
+    await run(many.join('; '))
+    await row('main.many_59').waitFor()
+    await row('main.pets').click()
+    await box().click()
+    await page.keyboard.type('many')
+    await row('main.pets').waitFor({ state: 'detached' })
+    const tree = page.locator('.explorer-tree')
+    const edge = (await tree.boundingBox())!
+    const bar = await tree.evaluate((element) => (element as HTMLElement).offsetWidth - element.clientWidth)
+    // On a Mac the scrollbar may lie over the rows, and only show while they are scrolled.
+    if (bar > 0) {
+      await page.mouse.move(edge.x + edge.width - bar / 2, edge.y + 25)
+      await page.mouse.down()
+      await page.mouse.move(edge.x + edge.width - bar / 2, edge.y + edge.height - 10, { steps: 5 })
+      await page.mouse.up()
+      await expect.poll(() => tree.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+    }
+    expect(await inBox()).toBe(true)
+    await page.keyboard.type('_59')
+    expect(await box().inputValue()).toBe('many_59')
+    await row('main.many_58').waitFor({ state: 'detached' })
+    await page.locator('.explorer-title span').first().click()
+    expect(await inBox()).toBe(true)
+    // From the editor it goes to the box too, as the row Tab stopped at is not there.
+    await page.locator('.monaco-editor').first().click()
+    await expect.poll(inBox).toBe(false)
+    await page.locator('.explorer-found').click()
+    await expect.poll(inBox).toBe(true)
+    await page.getByRole('button', { name: 'Clear Filter' }).click()
+    await page.locator('.tree-row[aria-selected="true"]', { has: page.getByText('main.pets', { exact: true }) }).waitFor()
+    // A menu that the press closes leaves the keyboard on its row.
+    await row('main.pets').click({ button: 'right' })
+    await page.getByRole('menu').waitFor()
+    await page.locator('.explorer-title span').first().click()
+    await page.getByRole('menu').waitFor({ state: 'detached' })
+    await expect.poll(focused).toBe('main.pets')
+    await run(many.map((sql) => sql.replace('create', 'drop').replace('(id integer)', '')).join('; '))
+    await row('main.many_59').waitFor({ state: 'detached' })
+  })
+})
+
 describe('keys, indexes, comments, schemas and sequences', () => {
   it('are shown as they are made', async () => {
     const detail = (label: string): Promise<string> => row(label).locator('.tree-detail').innerText()
