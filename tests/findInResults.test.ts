@@ -231,6 +231,30 @@ describe('Find in Results', () => {
     expect(box()).toBeNull()
   })
 
+  it('goes on with the text of its own query window after another one was gone to', async () => {
+    const { app, find, box, type, active } = await start()
+    const first = app.active()
+    await find()
+    await type('1')
+    await app.press('Escape')
+    await app.command('newQuery')
+    const second = app.active()
+    await app.result([[14], [5]])
+    app.one('.grid').focus()
+    // Nothing was looked for in this one yet.
+    expect(await app.press('F3')).toBe(true)
+    await find()
+    await type('5')
+    await app.goTo(first)
+    app.one('.grid').focus()
+    expect(await app.press('F3')).toBe(false)
+    expect([box()!.value, active()]).toEqual(['1', '21'])
+    await app.goTo(second)
+    app.one('.grid').focus()
+    await app.press('F3')
+    expect(box()!.value).toBe('5')
+  })
+
   it('is not what Edit > Find opens from anywhere else', async () => {
     const { app, box } = await start()
     await app.click([...app.host.querySelectorAll('.pane-tab')].find((each) => each.textContent === 'Messages')!)

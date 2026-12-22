@@ -8,6 +8,7 @@ import type { LogMessage, QueryTab, ResultPane, ResultSet } from '../state/model
 import type { GridCell } from '../state/rows'
 import { activeGrid, gridViews, rowStore } from '../state/rows'
 import { aroundLine } from '../places'
+import { findTextOf, keepFindText } from '../findTexts'
 import { FindBar, goesToMatch } from './FindBar'
 import type { FindRequest } from './FindBar'
 import { resultNumber } from '../resultNames'
@@ -344,7 +345,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
 
   /** Find in Results, while it is open: the result it is for, and what it was last asked for. */
   const [finding, setFinding] = useState<{ key: string; asked: FindRequest } | null>(null)
-  const [findText, setFindText] = useState('')
+  const [findText, setFindText] = useState(() => findTextOf(tab.id))
   const found = pane === 'results' && finding ? tab.results.find((result) => result.key === finding.key) : undefined
   /** The grid that shows a result. */
   const gridOf = (key: string): HTMLElement | null => {
@@ -456,7 +457,10 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
             result={found}
             text={findText}
             asked={finding.asked}
-            onText={setFindText}
+            onText={(text) => {
+              keepFindText(tab.id, text)
+              setFindText(text)
+            }}
             onGo={(detail) => gridOf(found.key)?.dispatchEvent(new CustomEvent(GO_TO_CELL_EVENT, { detail }))}
             onClose={closeFind}
           />

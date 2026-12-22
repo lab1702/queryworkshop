@@ -2,6 +2,7 @@ import type { CloseAnswer } from '../../shared/protocol'
 import { trimBlanks } from '../../shared/tokens'
 import type { ClosedQueries } from './closedQueries'
 import type { Databases } from './databases'
+import { forgetFindText } from './findTexts'
 import type { Page } from './page'
 import { forgetPlanViews } from './planViews'
 import type { QueryRuns } from './runs'
@@ -279,6 +280,7 @@ export function windowClosing(
     dropRows(current)
     forgetWidths(tabId)
     forgetPlanViews(tabId)
+    forgetFindText(tabId)
     forgetSql(tabId)
     scripts.forget(tabId)
     onClosed?.()
