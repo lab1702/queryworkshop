@@ -109,6 +109,20 @@ const NEXT_WORDS = new Map<string, ReadonlySet<string>>([
 ])
 
 /**
+ * Words that come after the first word of a statement, where they fit best. Unlike those above, these first words are
+ * names anywhere else, as the column "force" is.
+ */
+const OPENING_WORDS = new Map<string, ReadonlySet<string>>([
+  ['show', words('tables all')],
+  ['export', words('database')],
+  ['import', words('database')],
+  ['force', words('checkpoint install')]
+])
+
+/** What COMMENT ON is about. */
+const COMMENTED_WORDS = words('table view column schema macro function type index sequence database')
+
+/**
  * Words that can follow one that is finished without them: DOUBLE PRECISION and the ZONE of TIME ZONE. Unlike
  * those above, the first word may end what it is part of, as in CAST(x AS DOUBLE) or a column of type TIME.
  */
@@ -194,6 +208,10 @@ export function finishes(word: string): boolean {
 export function keywordRank(word: string, { place, previous, first, inCase }: Position): number {
   if (NEXT_WORDS.get(previous)?.has(word) || COMPLETING_WORDS.get(previous)?.has(word)) return RANK.expected
   if (word === 'transaction' && previous === first && TRANSACTION_WORDS.has(first)) return RANK.expected
+  if (previous === first && OPENING_WORDS.get(first)?.has(word)) return RANK.expected
+  // SHOW ALL TABLES.
+  if (first === 'show' && previous === 'all' && word === 'tables') return RANK.expected
+  if (first === 'comment' && (previous === 'comment' ? word === 'on' : previous === 'on' && COMMENTED_WORDS.has(word))) return RANK.expected
   if (place === 'statement' && STATEMENT_WORDS.has(word)) return RANK.expected
   if (place === 'query' && QUERY_WORDS.has(word)) return RANK.expected
   if (place === 'definition' && DEFINITION_WORDS.has(word)) return RANK.expected

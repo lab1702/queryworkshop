@@ -125,7 +125,9 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   `CHECK`, `PRIMARY KEY` and the like, and the types after `::` and `AS` of `CAST`, `date` and
   `uuid` among them, before any other word. In `USING (` of a join it lists columns only, those both
   tables have first, and after `SET`, `RESET` and `PRAGMA` DuckDB's settings, with what each is for.
-  What fits where the cursor is comes first: `fr` and Tab after `SELECT *` gives `FROM`. A table
+  What fits where the cursor is comes first: `fr` and Tab after `SELECT *` gives `FROM`. That is so
+  too where the letters typed are the whole name of a function: `ord` gives `ORDER` after a
+  condition, and `order_date` after `WHERE` if the table has that column. A table
   outside the main schema is found by its own name as well as by its schema: `reg` and Tab after
   `JOIN` gives `sales.regions`. In a select list whose `FROM` is not written yet, the columns are
   not known: only what starts with the letters typed is listed there, and nothing by itself once the

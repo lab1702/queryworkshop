@@ -4,7 +4,7 @@ import * as monaco from 'monaco-editor/editor/editor.api.js'
 import 'monaco-editor/features/register.all.js'
 import 'monaco-editor/languages/definitions/sql/register.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
-import { complete, describeItem, enterTakes, filterText, offeredUnasked } from '../../../shared/completion'
+import { complete, describeItem, enterTakes, filterText, givingWay, offeredUnasked } from '../../../shared/completion'
 import type { Completion, CompletionItem, CompletionKind } from '../../../shared/completion'
 import type { AppCommand, CatalogDatabase, FormatProblem, FormatResult, PieceLine, ScriptPlace, Vocabulary } from '../../../shared/protocol'
 import { statementAt } from '../../../shared/statementAt'
@@ -771,6 +771,7 @@ export function Editor(props: Props) {
         const lower = typed === typed.toLowerCase()
         const items = suggesting.asked() ? result.items : offeredUnasked(result, typed)
         offered = { completion: { ...result, items }, model, from: result.from }
+        const giving = givingWay(items)
         const range = monaco.Range.fromPositions(model.getPositionAt(result.from), model.getPositionAt(result.to))
         return {
           incomplete: result.startsOnly,
@@ -783,7 +784,7 @@ export function Editor(props: Props) {
             documentation: documented(item),
             // The brackets come with the name, and nobody types them: what goes in them is shown as if they had.
             command: item.snippet ? { id: 'editor.action.triggerParameterHints', title: '' } : undefined,
-            filterText: lower ? filterText(item, typed).toLowerCase() : filterText(item, typed).toUpperCase(),
+            filterText: lower ? filterText(item, typed, giving).toLowerCase() : filterText(item, typed, giving).toUpperCase(),
             // What fits the place best first: see `RANK`.
             sortText: `${item.rank}${item.label.toLowerCase()}`,
             range
