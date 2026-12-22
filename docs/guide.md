@@ -22,8 +22,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   says "not saved" beside it. To keep it, right-click `memory` and choose Save to Database File, which copies it to a new
   database file and says so in the status bar: the query window it opens for that is in the file, and
   your other windows are still in `memory`. It always makes a new file. To add a table to one you
-  saved before, open that file and run `CREATE TABLE saved.t AS FROM memory.t`, with the names of the
-  file and the table. What an open transaction has not committed is not copied. DuckDB cannot copy some
+  saved before, open that file and run `CREATE TABLE saved.t AS FROM memory.t`, with the name Object
+  Explorer shows for the file and that of the table. What an open transaction has not committed is not copied. DuckDB cannot copy some
   databases, such as one with a table whose rows refer to others of the same table: then nothing is
   saved, and Query Workshop says so
 - Open Database, Open Database Read-Only and New Database, from the File menu or by right-clicking
@@ -37,8 +37,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   window, and one for a script you open, starts in the database of the window you were in
 - Right-click a database to reopen it read-only or read-write, or to detach it, which releases the
   file so other programs can open it. Query windows that are in a database you detach stay in it, and
-  the status bar says how many there are: they run nothing until you open the file again or pick
-  another database for them. It is not opened again at the next launch. A database that a script
+  the status bar says how many there are: they run nothing until you open the file again, in
+  the schema they were in, or pick another database for them. It is not opened again at the next launch. A database that a script
   attached with an encryption key or
   other `ATTACH` options is not reopened this way, since the app cannot repeat them: it is left as
   it is, and you are told to `DETACH` and `ATTACH` it again in a query window. If the file cannot be
@@ -65,7 +65,7 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   changed; Ctrl+E runs the script from there too. A database that cannot be read, as when another
   program has it locked, says so in its place
   and does not keep the others from being shown; until it can be read, new keys and indexes of the
-  others are not shown
+  others are not shown, and an index you drop there stays listed
 - A column says whether it is in the primary key (PK), which table a foreign key of it is to
   (`FK -> sales.customer`), and whether it is generated, and then its type. A table's indexes are in a
   folder after its columns. A database that has sequences, or schemas besides `main`, has a folder for

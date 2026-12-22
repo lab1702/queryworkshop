@@ -58,7 +58,7 @@ export function databaseActions(
           unavailable: databases.reserved()
         }))
         // Without a copy the file is an empty database, in the way of trying again under the same name.
-        const ended = async (status: RunStatus | 'stopped'): Promise<void> => {
+        const ended = async (status: RunStatus | 'stopped', copied: string): Promise<void> => {
           const problem = (text: string, why?: string): void =>
             dispatch({ type: 'notice', notice: { text, detail: why === undefined ? path : `${path}\n${why}`, error: true } })
           if (status === 'ok' || status === 'stopped') noteDatabase(path, result.path, result.readOnly)
@@ -66,7 +66,8 @@ export function databaseActions(
             const { tabs, activeId } = state()
             const left = tabs.filter((tab) => sameName(tab.database, name)).length
             const front = tabs.find(({ id }) => id === activeId)
-            const busy = front?.status === 'running' || (front?.exporting ?? null) !== null
+            // The window of the copy is done, though the state still has it running until the page is next drawn.
+            const busy = front?.id !== copied && (front?.status === 'running' || (front?.exporting ?? null) !== null)
             dispatch({ type: 'notice', notice: savedMemoryNotice({ name, path, left, open }, !busy) })
             return
           }
@@ -90,7 +91,7 @@ export function databaseActions(
           '-- Copies the in-memory database to the new database file. What you change in memory after this is not in the file.\n' +
           (open.length > 0 ? `-- Not copied: what is not committed yet in the open transaction of ${open.join(', ')}.\n` : '') +
           `COPY FROM DATABASE ${quotedName(name)} TO ${quotedName(result.name)};\n`
-        const kept = openQueryWindow(sql, result.name, true, (status) => void ended(status))
+        const kept = openQueryWindow(sql, result.name, true, (status, tabId) => void ended(status, tabId))
         if (!kept) dispatch({ type: 'notice', notice: STORAGE_FULL })
         else if (open.length > 0) {
           const text = 'What an open transaction has not committed is not copied. Commit it and save again to have it in a file.'

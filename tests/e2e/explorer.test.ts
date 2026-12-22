@@ -257,6 +257,14 @@ describe('the current row', () => {
     expect(faint).not.toBe(marked)
     expect(await row('main.pets').getAttribute('aria-selected')).toBe('true')
   })
+
+  it('is marked again once a filter that left it out is cleared with its button', async () => {
+    await row('main.pets').click()
+    await box().fill('zz')
+    await row('main.pets').waitFor({ state: 'detached' })
+    await page.getByRole('button', { name: 'Clear Filter' }).click()
+    await page.locator('.tree-row[aria-selected="true"]', { has: page.getByText('main.pets', { exact: true }) }).waitFor()
+  })
 })
 
 describe('keys, indexes, comments, schemas and sequences', () => {

@@ -52,6 +52,7 @@ export class CatalogReader {
     const together = databases.filter((database) => database.type.toLowerCase() === 'duckdb' && !this.unreadable.has(database.oid))
     const alone = databases.filter((database) => !together.includes(database))
     const read = new Map<string, CatalogDatabase>()
+    const oids = new Map<CatalogObject, string>()
     const failed = (database: AttachedDatabase, error: unknown, started: number): void => {
       const now = performance.now()
       read.delete(database.oid)
@@ -62,7 +63,7 @@ export class CatalogReader {
     const readAlone = async (database: AttachedDatabase): Promise<void> => {
       const started = performance.now()
       try {
-        const [found] = await readContents(connection, [database], `= ${literal(database.name)}`)
+        const [found] = await readContents(connection, [database], oids, `= ${literal(database.name)}`)
         read.set(database.oid, found)
         this.unreadable.delete(database.oid)
       } catch (error) {
@@ -79,7 +80,7 @@ export class CatalogReader {
       try {
         // Without a condition when there is nothing to leave out, as is nearly always so.
         const names = alone.map((database) => literal(database.name)).join(', ')
-        const found = await readContents(connection, together, names === '' ? undefined : `NOT IN (${names})`)
+        const found = await readContents(connection, together, oids, names === '' ? undefined : `NOT IN (${names})`)
         for (const [index, database] of together.entries()) read.set(database.oid, found[index])
       } catch {
         // Which of them it was is not said, so each is asked.
@@ -108,7 +109,7 @@ export class CatalogReader {
       if (read.size === 0) throw new Error(this.unreadable.get(databases[0].oid)?.problem)
     }
     // DuckDB has no list of the keys and indexes of some databases only: while one cannot be read, those of the
-    // others are as they were, and a table made meanwhile has its keys shown once all can be read again.
+    // others are as they were: a table made meanwhile has its keys shown, and an index dropped goes, once all can be read again.
     if (databases.every((database) => read.has(database.oid))) {
       try {
         this.keys = await readKeys(connection)
@@ -116,7 +117,7 @@ export class CatalogReader {
         logFailure('Could not read the keys and indexes', error)
       }
     }
-    addKeys(this.keys, read)
+    addKeys(this.keys, read, oids)
     return databases.map(
       (database) => read.get(database.oid) ?? { ...emptyEntry(database), problem: this.unreadable.get(database.oid)!.problem }
     )
@@ -141,9 +142,15 @@ function emptyEntry(database: AttachedDatabase): CatalogDatabase {
 /**
  * The databases of `databases` with their tables, views and columns, in their order: their macros are read by
  * `readMacros`. `named` is a condition on the database's name for when these are not all there are: DuckDB does
- * not open a database that it leaves out.
+ * not open a database that it leaves out. Notes in `oids` DuckDB's number for each table of its own databases. One
+ * of another kind, as SQLite, has its tables numbered anew each time they are listed.
  */
-async function readContents(connection: DuckDBConnection, databases: AttachedDatabase[], named?: string): Promise<CatalogDatabase[]> {
+async function readContents(
+  connection: DuckDBConnection,
+  databases: AttachedDatabase[],
+  oids: Map<CatalogObject, string>,
+  named?: string
+): Promise<CatalogDatabase[]> {
   const where = condition(named)
   // DuckDB's own functions, named in full: a table macro of the same name in the home database would
   // otherwise answer in their place. The columns first: each of DuckDB's lists waits for a locked SQLite
@@ -157,15 +164,16 @@ async function readContents(connection: DuckDBConnection, databases: AttachedDat
   )
   const objects = await query(
     connection,
-    `SELECT database_name, schema_name, table_name, 'table', comment FROM system.main.duckdb_tables() WHERE ${where}
+    `SELECT database_name, schema_name, table_name, 'table', comment, table_oid FROM system.main.duckdb_tables() WHERE ${where}
      UNION ALL
-     SELECT database_name, schema_name, view_name, 'view', comment FROM system.main.duckdb_views() WHERE ${where}
+     SELECT database_name, schema_name, view_name, 'view', comment, NULL FROM system.main.duckdb_views() WHERE ${where}
      ORDER BY 1 ASC, 2 ASC, 3 ASC`
   )
 
   const byDatabase = new Map(databases.map((database) => [database.name, emptyEntry(database)]))
+  const numbered = new Set(databases.filter(({ type }) => type.toLowerCase() === 'duckdb').map(({ name }) => name))
   const byObject = new Map<string, CatalogObject>()
-  for (const [database, schema, name, kind, comment] of objects) {
+  for (const [database, schema, name, kind, comment, oid] of objects) {
     const object: CatalogObject = {
       kind: kind === 'view' ? 'view' : 'table',
       schema: String(schema),
@@ -175,6 +183,7 @@ async function readContents(connection: DuckDBConnection, databases: AttachedDat
     }
     byDatabase.get(String(database))?.objects.push(object)
     byObject.set(key(database, schema, name), object)
+    if (object.kind === 'table' && numbered.has(String(database))) oids.set(object, String(oid))
   }
   for (const [database, schema, table, column, type, nullable, generated, comment] of columns) {
     byObject.get(key(database, schema, table))?.columns.push({

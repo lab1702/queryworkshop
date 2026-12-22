@@ -1,5 +1,6 @@
 /** What Object Explorer shows of a database beyond its tables, views, columns and macros: keys, indexes, sequences and schemas. */
 import type { DuckDBConnection } from '@duckdb/node-api'
+import { foldName, sameName } from '../shared/names'
 import type { CatalogColumn, CatalogDatabase, CatalogIndex, CatalogObject, CellValue } from '../shared/protocol'
 
 // DuckDB's own functions, named in full, and no other, for the reason `readContents` gives.
@@ -37,7 +38,7 @@ export async function readSchemas(
   }
 }
 
-/** DuckDB's lists of the keys and of the indexes of every database, each row with DuckDB's number for its database. */
+/** DuckDB's lists of the keys and of the indexes of every database, each row with DuckDB's numbers for its database and its table. */
 export interface KeyRows {
   keys: CellValue[][]
   indexes: CellValue[][]
@@ -52,39 +53,56 @@ export async function readKeys(connection: DuckDBConnection): Promise<KeyRows> {
   return {
     keys: await rowsOf(
       connection,
-      `SELECT database_oid, schema_name, table_name, constraint_type, constraint_column_names, referenced_table
+      `SELECT database_oid, table_oid, schema_name, table_name, constraint_type, constraint_column_names, referenced_table
        FROM system.main.duckdb_constraints() WHERE constraint_type IN ('PRIMARY KEY', 'FOREIGN KEY')
        ORDER BY database_oid ASC, constraint_index ASC`
     ),
     // The expressions are one text. As a list, each is a column's name as SQL has it, or an expression in brackets of its own.
     indexes: await rowsOf(
       connection,
-      `SELECT database_oid, schema_name, table_name, index_name, is_unique, TRY_CAST(expressions AS VARCHAR[]), comment
+      `SELECT database_oid, table_oid, schema_name, table_name, index_name, is_unique, TRY_CAST(expressions AS VARCHAR[]), comment
        FROM system.main.duckdb_indexes() ORDER BY database_oid ASC, schema_name ASC, index_name ASC`
     )
   }
 }
 
-/** Adds the keys and indexes of `rows` to the tables of `entries`, which are by DuckDB's number for each database. */
-export function addKeys({ keys, indexes }: KeyRows, entries: ReadonlyMap<string, CatalogDatabase>): void {
+/**
+ * Adds the keys and indexes of `rows` to the tables of `entries`, which are by DuckDB's number for each database.
+ * `oids` has DuckDB's number for each table that keeps one: the rows can be of an earlier reading, and a table made
+ * again since under the same name has none of what the one before it had. Any other table goes by its name.
+ */
+export function addKeys(
+  { keys, indexes }: KeyRows,
+  entries: ReadonlyMap<string, CatalogDatabase>,
+  oids: ReadonlyMap<CatalogObject, string>
+): void {
   if (keys.length === 0 && indexes.length === 0) return
   const id = (...parts: CellValue[]): string => JSON.stringify(parts)
   const tables = new Map<string, CatalogObject>()
-  for (const [oid, { objects }] of entries) {
-    for (const object of objects) if (object.kind === 'table') tables.set(id(oid, object.schema, object.name), object)
+  const spelled = new Map<string, string>()
+  for (const [database, { objects }] of entries) {
+    for (const object of objects) {
+      if (object.kind !== 'table') continue
+      const oid = oids.get(object)
+      tables.set(oid === undefined ? id(database, object.schema, object.name) : id(database, oid), object)
+      spelled.set(id(database, object.schema, foldName(object.name)), object.name)
+    }
   }
-  for (const [oid, schema, table, type, names, referenced] of keys) {
-    const columns = tables.get(id(oid, schema, table))?.columns ?? []
+  const tableOf = (database: CellValue, oid: CellValue, schema: CellValue, name: CellValue): CatalogObject | undefined =>
+    tables.get(id(database, oid)) ?? tables.get(id(database, schema, name))
+  for (const [database, oid, schema, table, type, names, referenced] of keys) {
+    const columns = tableOf(database, oid, schema, table)?.columns ?? []
+    // DuckDB has the names in a constraint as they were written there, which can be in another case than the column's or table's own.
     for (const name of texts(names)) {
-      const column = columns.find((each) => each.name === name)
+      const column = columns.find((each) => sameName(each.name, name))
       if (!column) continue
       if (type === 'PRIMARY KEY') column.primaryKey = true
       // DuckDB has no foreign keys from one schema to another.
-      else noteReference(column, String(schema), String(referenced))
+      else noteReference(column, String(schema), spelled.get(id(database, schema, foldName(String(referenced)))) ?? String(referenced))
     }
   }
-  for (const [oid, schema, table, name, unique, expressions, comment] of indexes) {
-    const object = tables.get(id(oid, schema, table))
+  for (const [database, oid, schema, table, name, unique, expressions, comment] of indexes) {
+    const object = tableOf(database, oid, schema, table)
     if (!object) continue
     const index: CatalogIndex = {
       name: String(name),

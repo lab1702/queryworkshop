@@ -122,8 +122,14 @@ describe('the dialog of Save to Database File', () => {
     const [{ message, detail }] = dialogs.boxes
     expect(message).toBe('my shop.duckdb already exists.')
     expect(detail).toContain('Save to Database File always makes a new file')
-    expect(detail).toContain('CREATE TABLE "my shop".t AS FROM memory.t')
+    expect(detail).toContain('CREATE TABLE "my shop".t AS FROM "memory".t')
     expect(readFileSync(path, 'utf8')).toBe('x')
+    // A name that is a reserved word, and one that DuckDB gives the file only with a number after it.
+    dialogs.picked = [join(real, 'order.duckdb')]
+    writeFileSync(dialogs.picked[0], 'x')
+    expect(await ask('dialog:memoryFile', 'memory')).toBeNull()
+    expect(dialogs.boxes[1].detail).toContain('CREATE TABLE "order".t AS FROM "memory".t')
+    expect(dialogs.boxes[1].detail).toContain('If Object Explorer shows the file under another name than that of the file, use the one it shows.')
     dialogs.picked = []
     expect(await ask('dialog:memoryFile', 'memory')).toBeNull()
   })
