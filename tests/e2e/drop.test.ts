@@ -137,7 +137,7 @@ describe('dropping files', () => {
     await succeeded(page)
     await toLastLine()
     // What the rows behind the preview need is written once they have been gone through.
-    await expect.poll(editorText, { timeout: 30_000 }).toMatch(/CREATE TABLE bare [^\n]*header = false\);/)
+    await expect.poll(editorText, { timeout: 30_000 }).toMatch(/CREATE TABLE "?bare"? [^\n]*header = false\);/)
     await toLastLine()
     await runCreate()
     await page.locator('.message', { hasText: '(30,001 rows affected)' }).waitFor()
