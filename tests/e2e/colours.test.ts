@@ -5,12 +5,11 @@
  */
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp, runToEnd, succeeded } from './app'
+import { closeAndRemove, inPage, openApp, replaceScript, runScript } from './app'
 
-const root = resolve(__dirname, '../..')
 const THEMES = ['light', 'dark'] as const
 type Theme = (typeof THEMES)[number]
 /** Red, green, blue and how opaque, each from 0 to 1. */
@@ -20,7 +19,7 @@ let app: ElectronApplication
 let page: Page
 let userData: string
 
-const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const { status } = inPage(() => page)
 
 /** A colour as the browser writes it: rgb() with whole numbers, or color(srgb …) for one that is mixed. */
 function colour(text: string): Colour {
@@ -90,28 +89,13 @@ async function inBothThemes(check: (theme: Theme) => Promise<void>): Promise<voi
   await wear('light')
 }
 
-async function type(sql: string): Promise<void> {
-  await page.locator('.monaco-editor').first().click()
-  await page.keyboard.press('ControlOrMeta+A')
-  await page.keyboard.insertText(sql)
-}
-async function run(sql: string): Promise<void> {
-  await type(sql)
-  await runToEnd(page)
-  await succeeded(page)
-}
+const type = (sql: string): Promise<void> => replaceScript(page, sql)
+const run = (sql: string): Promise<void> => runScript(page, sql)
 const cell = (row: number, column: number): Locator => page.locator('.grid-row').nth(row).locator('.grid-cell').nth(column)
 
 beforeAll(async () => {
   userData = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-colours-')))
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await status('DuckDB v')
+  ;({ app, page } = await openApp(userData))
   await page.keyboard.press('ControlOrMeta+N')
   await page.keyboard.press('ControlOrMeta+N')
   await run('select null as a, 1 as b union all select null, 2 union all select null, 3')

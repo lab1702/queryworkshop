@@ -1,3 +1,5 @@
+import { errorText } from '../../shared/text'
+
 /**
  * How a switch of a query window's database ended: the database it is in now, or why it did not
  * move, or that it was never sent because the window was closed first.
@@ -99,7 +101,7 @@ export function databaseSwitches(onChange: (tabId: string, chosen: string | null
       onChange(tabId, database)
       const turn = own.last
         .then((): Promise<SwitchResult> | SwitchResult => (own.closed ? { closed: true } : send()))
-        .catch((error: unknown): SwitchResult => ({ error: error instanceof Error ? error.message : String(error) }))
+        .catch((error: unknown): SwitchResult => ({ error: errorText(error) }))
       own.last = turn
       return turn.then((result) => {
         // They end in the order they were made, so this says how the last one to end went.

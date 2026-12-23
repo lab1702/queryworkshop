@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
+import { inSession, SLOW, untilReading } from './helpers/engineSession'
 
 let session: EngineSession
+const { start } = inSession(() => session)
 
 beforeAll(async () => {
   session = await EngineSession.open(':memory:')
@@ -107,15 +109,10 @@ describe('EngineSession.format', () => {
   it('can run while a query is executing in a tab', async () => {
     // A query that runs for longer than a test may: were formatting to wait for it, this would time out.
     let finished = false
-    const running = session
-      .run(
-        { type: 'run', tabId: 'busy', runId: 'r', sql: 'select count(*) from range(10000000000) t(i) where i % 7 = 3' },
-        () => undefined
-      )
-      .then(() => (finished = true))
+    const { events, done } = start('busy', SLOW, 'r')
+    const running = done.then(() => (finished = true))
     try {
-      // Long enough for the query to have reached DuckDB.
-      await new Promise((resolve) => setTimeout(resolve, 150))
+      await untilReading(events)
       expect((await session.format('select 1')).sql).toBe('SELECT 1')
       expect(finished).toBe(false)
     } finally {

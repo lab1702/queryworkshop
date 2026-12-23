@@ -18,9 +18,10 @@ export function quotedName(name: string): string {
   return `"${name.replaceAll('"', '""')}"`
 }
 
-/** The name a token of SQL is: in double quotes as it stands in them, else the token itself. */
+/** The name a token of SQL is: in double quotes or backticks as it stands in them, else the token itself. */
 export function unquotedName(token: string): string {
-  return token.startsWith('"') ? token.slice(1, -1).replaceAll('""', '"') : token
+  const quote = token[0]
+  return quote === '"' || quote === '`' ? token.slice(1, -1).replaceAll(quote + quote, quote) : token
 }
 
 /**

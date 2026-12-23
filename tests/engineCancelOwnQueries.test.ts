@@ -21,9 +21,9 @@ describe('a cancel that lands on a query of Query Workshop’s own', () => {
     await run('create table log(t timestamptz)', 'setup')
     // The time zone is asked just before a statement whose result has a TIMESTAMPTZ. A cancel that arrives
     // meanwhile interrupts that question, which swallows the interrupt, and not the INSERT.
-    const internals = session as unknown as { timeZone: (connection: unknown) => Promise<string | null> }
-    const timeZone = internals.timeZone.bind(session)
-    internals.timeZone = async (connection) => {
+    const { conditions } = session as unknown as { conditions: { timeZone: (connection: unknown) => Promise<string | null> } }
+    const timeZone = conditions.timeZone.bind(conditions)
+    conditions.timeZone = async (connection) => {
       session.cancel('tab', 'A')
       return timeZone(connection)
     }
@@ -49,7 +49,7 @@ describe('a cancel while actual plans are being set up', () => {
 
   it('is not reported as plans that are not available, as the run starts', async () => {
     cancelProfiling(1, 'A')
-    const { events, done } = start('tab', 'select 1', 'A', 'actual')
+    const { events, done } = start('tab', 'select 1', 'A', { plan: 'actual' })
     await done
     expect(end(events).status).toBe('cancelled')
     expect(texts(events).join('\n')).not.toMatch(/Actual plans are not available/)
@@ -57,7 +57,7 @@ describe('a cancel while actual plans are being set up', () => {
 
   it('is not reported as plans that are not available, after an EXPLAIN ANALYZE', async () => {
     cancelProfiling(2, 'A')
-    const { events, done } = start('tab', 'explain analyze select 1; select 2', 'A', 'actual')
+    const { events, done } = start('tab', 'explain analyze select 1; select 2', 'A', { plan: 'actual' })
     await done
     expect(end(events).status).toBe('cancelled')
     expect(texts(events).join('\n')).not.toMatch(/Actual plans are not available/)

@@ -1,7 +1,7 @@
 /** Scripts another program changes while they are open here: what their query windows do, and what is said of it. */
 import { fileName } from '../../shared/files'
 import { sameStamp } from '../../shared/protocol'
-import type { FileStamp, TextFile } from '../../shared/protocol'
+import type { FileStamp, LostFile, TextFile } from '../../shared/protocol'
 import type { ClosedQuery } from './closedQueries'
 import { dialogOpen, dialogsClosed } from './dialogs'
 import type { Page } from './page'
@@ -42,41 +42,50 @@ export function diskNotice(news: DiskNews[], reloadsTold = true): Notice | null 
   const converted = news.filter((each) => each.converted).map(({ path }) => path)
   const text: string[] = []
   const detail: string[] = []
-  if (gone.length > 0) {
-    const [were, windows] =
-      gone.length === 1
-        ? ['was', 'Its query window keeps the text as unsaved changes, and Save writes the file again']
-        : ['were', 'Their query windows keep the texts as unsaved changes, and Save writes each file again']
-    text.push(`${named(gone, 'scripts')} ${were} deleted, moved or renamed outside Query Workshop. ${windows}.`)
-    detail.push(`No longer there:\n${gone.join('\n')}`)
+  /** Says what `happened` to the files at `paths`, and what the query window or windows of them did. */
+  const say = (
+    paths: string[],
+    happened: string,
+    [one, many]: [string, string],
+    heading: string,
+    after = ' Saving asks which text to keep.'
+  ): void => {
+    if (paths.length === 0) return
+    const [were, windows] = paths.length === 1 ? ['was', one] : ['were', many]
+    text.push(`${named(paths, 'scripts')} ${were} ${happened} outside Query Workshop. ${windows}.${after}`)
+    detail.push(`${heading}:\n${paths.join('\n')}`)
   }
-  if (kept.length > 0) {
-    const [were, windows] =
-      kept.length === 1
-        ? ['was', 'Its query window has unsaved changes and keeps them']
-        : ['were', 'Their query windows have unsaved changes and keep them']
-    const changed = `${named(kept, 'scripts')} ${were} changed outside Query Workshop.`
-    text.push(`${changed} ${windows}. Saving asks which text to keep.`)
-    detail.push(`Kept as in the query window:\n${kept.join('\n')}`)
-  }
-  if (selected.length > 0) {
-    const [were, windows] =
-      selected.length === 1
-        ? ['was', 'Its query window was not reloaded, as that would change the text selected in it']
-        : ['were', 'Their query windows were not reloaded, as that would change the text selected in them']
-    const changed = `${named(selected, 'scripts')} ${were} changed outside Query Workshop.`
-    text.push(`${changed} ${windows}. Saving asks which text to keep.`)
-    detail.push(`Not reloaded, as the text selected would change:\n${selected.join('\n')}`)
-  }
-  if (emptied.length > 0) {
-    const [were, windows] =
-      emptied.length === 1
-        ? ['was', 'Its query window keeps the text as unsaved changes']
-        : ['were', 'Their query windows keep the texts as unsaved changes']
-    const changed = `${named(emptied, 'scripts')} ${were} emptied outside Query Workshop.`
-    text.push(`${changed} ${windows}. Saving asks which text to keep.`)
-    detail.push(`Kept as in the query window, as the file was found empty:\n${emptied.join('\n')}`)
-  }
+  say(
+    gone,
+    'deleted, moved or renamed',
+    [
+      'Its query window keeps the text as unsaved changes, and Save writes the file again',
+      'Their query windows keep the texts as unsaved changes, and Save writes each file again'
+    ],
+    'No longer there',
+    ''
+  )
+  say(
+    kept,
+    'changed',
+    ['Its query window has unsaved changes and keeps them', 'Their query windows have unsaved changes and keep them'],
+    'Kept as in the query window'
+  )
+  say(
+    selected,
+    'changed',
+    [
+      'Its query window was not reloaded, as that would change the text selected in it',
+      'Their query windows were not reloaded, as that would change the text selected in them'
+    ],
+    'Not reloaded, as the text selected would change'
+  )
+  say(
+    emptied,
+    'emptied',
+    ['Its query window keeps the text as unsaved changes', 'Their query windows keep the texts as unsaved changes'],
+    'Kept as in the query window, as the file was found empty'
+  )
   if (reloaded.length > 0) {
     const which = reloaded.length === 1 ? ', which was' : ' that were'
     text.push(`Reloaded ${named(reloaded, 'scripts')}${which} changed outside Query Workshop.`)
@@ -164,14 +173,14 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
    * only copy of the text then, and counts as changed from now on, so that closing it asks. Gives 'new' the first time,
    * 'known' where it was noted before, and null where the window has been closed or saved meanwhile.
    */
-  const noteLost = (tabId: string, known: TabFile, why: 'gone' | 'emptied'): 'new' | 'known' | null => {
+  const noteLost = (tabId: string, known: TabFile, why: LostFile): 'new' | 'known' | null => {
     const now = fileOf(tabId)
     const editor = page.editor()
     if (!now || !editor || now.path !== known.path || !sameFile(now, known)) return null
-    if (now[why]) return 'known'
-    const { gone, emptied, ...file } = now
+    if (now.lost === why) return 'known'
+    const { lost } = now
     // Where it was lost in the other way before, what it held before that is known already.
-    if (!gone && !emptied) {
+    if (!lost) {
       const { text, version } = editor.snapshot(tabId)
       const unshown = version === null && !isChanged(tabId)
       const held = editor.markUnsaved(tabId)
@@ -179,7 +188,7 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
       else if (held !== null) heldBefore.set(tabId, held)
       else heldBefore.delete(tabId)
     }
-    took(tabId, { ...file, [why]: true })
+    took(tabId, { ...now, lost: why })
     if (why === 'emptied') void untilRefilled(tabId)
     return 'new'
   }
@@ -193,7 +202,7 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
   const noteGone = async (tabId: string, settling: boolean): Promise<'new' | 'known' | null> => {
     const known = fileOf(tabId)
     if (!known || !(await api.fileIsGone(known.path))) return null
-    if (settling && !known.gone) {
+    if (settling && known.lost !== 'gone') {
       await pause(SETTLING_MS)
       if (!(await api.fileIsGone(known.path))) return null
     }
@@ -222,7 +231,7 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
   const noteEmptied = async (tabId: string, onDisk: FileStamp): Promise<'new' | 'known' | null> => {
     const known = fileOf(tabId)
     if (!known?.stamp || known.unfinished || known.stamp.size === 0 || sameStamp(known.stamp, onDisk)) return null
-    if (!known.emptied && page.editor()?.snapshot(tabId).text === '') return null
+    if (known.lost !== 'emptied' && page.editor()?.snapshot(tabId).text === '') return null
     return (await staysEmpty(known.path, onDisk)) ? noteLost(tabId, known, 'emptied') : null
   }
 
@@ -234,7 +243,7 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
     const held = heldBefore.get(tabId)
     const editor = page.editor()
     if (!editor) return null
-    const { gone: _gone, emptied: _emptied, ...file } = known
+    const { lost: _lost, ...file } = known
     const shown = editor.snapshot(tabId)
     if (typeof held === 'number' || held?.text === shown.text) {
       const version = typeof held === 'number' ? held : shown.version
@@ -246,7 +255,7 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
     // Lost since an earlier session, which text the file held is not known: it is only seen whether it has this one.
     const read = await api.readTextFile(known.path)
     const now = fileOf(tabId)
-    if (!(now?.gone || now?.emptied) || now.path !== known.path) return null
+    if (!now?.lost || now.path !== known.path) return null
     heldBefore.delete(tabId)
     const opened = openedFile(read.path ?? known.path, read)
     const { text, version } = editor.snapshot(tabId)
@@ -261,7 +270,7 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
 
   /** Waits until the page has been drawn with a query window whose file is no longer gone or emptied. */
   const drawnBack = async (tabId: string): Promise<void> => {
-    const drawn = (): boolean => !state().tabs.some(({ id, file }) => id === tabId && (file?.gone || file?.emptied))
+    const drawn = (): boolean => !state().tabs.some(({ id, file }) => id === tabId && file?.lost)
     for (let tries = 0; tries < 100 && !drawn(); tries++) await pause(10)
   }
 
@@ -292,7 +301,7 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
     if (await noteEmptied(tabId, onDisk)) return tellOnce('emptied')
     let changed = isChanged(tabId)
     known = found()
-    if (known?.gone || known?.emptied) {
+    if (known?.lost) {
       const still = await noteBack(tabId, known)
       if (still === null) return null
       changed = still
@@ -333,7 +342,7 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
         const [from, to] = back ? [opened.file, had] : [had, opened.file]
         const now = fileNow(tabId)
         if (!now?.stamp || now.path !== from.path || !sameFile(now, from)) return
-        took(tabId, { ...to, ...(now.gone ? { gone: true } : {}), ...(now.emptied ? { emptied: true } : {}) })
+        took(tabId, { ...to, ...(now.lost ? { lost: now.lost } : {}) })
       }
       const replaced = editor.replaceText(tabId, opened.text, false, undone)
       // Not forced, no selection is let go: a window with one over what changed is left as it is, as below.
@@ -368,7 +377,7 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
     if (!toldLost || !shown || shown.text !== [...(shown.besides ? [shown.besides.text] : []), toldLost.text].join(' ')) return
     const { news, reloadsTold } = toldLost
     const files = state().tabs.map(({ id }) => fileNow(id))
-    const left = news.filter(({ path, what }) => (what !== 'gone' && what !== 'emptied') || files.some((file) => file?.path === path && file[what]))
+    const left = news.filter(({ path, what }) => (what !== 'gone' && what !== 'emptied') || files.some((file) => file?.path === path && file.lost === what))
     if (left.length === news.length) return
     const notice = noticeOf(left, reloadsTold)
     // What is left goes beside the problem again, which stays also where nothing is.
@@ -378,11 +387,11 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
   const untilRefilled = async (tabId: string): Promise<void> => {
     for (const ms of REFILL_LOOKS_MS) {
       await pause(ms)
-      if (!fileNow(tabId)?.emptied) return
+      if (fileNow(tabId)?.lost !== 'emptied') return
       const news = await lookInTurn(tabId, false)
       const notice = news && noticeOf([news])
       if (notice) dispatch({ type: 'notice', notice })
-      if (fileNow(tabId)?.emptied) continue
+      if (fileNow(tabId)?.lost === 'emptied') continue
       if (!notice) takeBackLost()
       return
     }
@@ -474,7 +483,7 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
      * Notes that the file of a query window that is to be closed is gone or emptied, if it is, and says which. Where it
      * was and has a text again, that is taken back first, so that closing does not ask for what is no longer so.
      */
-    noteLost: async (tabId: string): Promise<'gone' | 'emptied' | null> => {
+    noteLost: async (tabId: string): Promise<LostFile | null> => {
       try {
         if (await noteGone(tabId, false)) return 'gone'
         const known = fileOf(tabId)
@@ -482,7 +491,7 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
         if (!onDisk) return null
         if (await noteEmptied(tabId, onDisk)) return 'emptied'
         const now = fileOf(tabId)
-        if (now && (now.gone || now.emptied) && (await noteBack(tabId, now)) !== null) await drawnBack(tabId)
+        if (now?.lost && (await noteBack(tabId, now)) !== null) await drawnBack(tabId)
       } catch {
         // A file that cannot be looked at now is not known to be lost.
       }
@@ -496,8 +505,7 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
       if (!was.dirty) heldBefore.set(tabId, { text: was.sql })
       if (now.stamp) told.set(tabId, now.stamp)
       void untilRefilled(tabId)
-      const { gone: _gone, ...file } = was.file ?? now
-      return { ...file, path, emptied: true }
+      return { ...(was.file ?? now), path, lost: 'emptied' }
     },
     /** Notes that the user has been asked about the file as it is now, so that this change is not told of again. */
     askedAbout: async (tabId: string, path: string): Promise<void> => {

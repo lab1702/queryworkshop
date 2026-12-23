@@ -4,6 +4,7 @@
  * what the grid shows.
  */
 import type { CellValue, ColumnInfo, ExportResult, NumberShape, ResultNumber } from './protocol'
+import { plural } from './text'
 
 /** The formats written as text, from the rows in the grid. `ndjson` is JSON with one row to a line and nothing around them. */
 export type TextFormat = 'csv' | 'tsv' | 'json' | 'ndjson'
@@ -420,7 +421,7 @@ export function exportEnd(format: TextFormat): string {
  */
 export function savedNotice(rowCount: number, path: string, short?: 'truncated' | 'partial', which?: string): string {
   const of = which ? ` of ${which}` : ''
-  const count = `${rowCount.toLocaleString('en-US')} ${rowCount === 1 ? 'row' : 'rows'}`
+  const count = plural(rowCount, 'row')
   if (short === 'truncated') {
     return `Saved the first ${count}${of} to ${path}. The result was cut off there, so the file is not all of it.`
   }
@@ -441,7 +442,7 @@ export const resultText = ({ number, count }: ResultNumber): string => `result $
  */
 export function parquetNotice(saved: ExportResult, path: string, which?: string): string {
   if (saved.cancelled) return `Saving ${which ?? 'the results'} was cancelled.`
-  const count = `${saved.rows.toLocaleString('en-US')} ${saved.rows === 1 ? 'row' : 'rows'}`
+  const count = plural(saved.rows, 'row')
   const text = `Ran the query again and saved ${which ? `${which} (${count})` : count} to ${path}.`
   if (!saved.retyped || saved.retyped.length === 0) return text
   const retyped = saved.retyped.map(({ column, from, to }) => `${column} ${from} as ${to}`).join(', ')

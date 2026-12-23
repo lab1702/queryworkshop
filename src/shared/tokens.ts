@@ -5,9 +5,12 @@
  * split, or anything being lost.
  */
 
+import { foldName } from './names'
+
 export interface Scan {
   /**
-   * Tokens in order, without whitespace and comments. Words and numbers are lower-cased.
+   * Tokens in order, without whitespace and comments. Words and numbers are in lower case, as `foldName` has it, so that
+   * each is as long as it is in the text.
    * Between two strings in single quotes there is a `CONTINUED` wherever a line ends.
    */
   tokens: string[]
@@ -83,6 +86,11 @@ export function wordAt(sql: string, index: number): string | null {
   return matchAt(WORD, sql, index)
 }
 
+/** The number that starts at `index`, if one does. */
+export function numberAt(sql: string, index: number): string | null {
+  return matchAt(NUMBER, sql, index)
+}
+
 /** Where the line comment that starts at `index` ends: at either kind of line break, or where the text does. */
 export function lineCommentEnd(sql: string, index: number): number {
   LINE_END.lastIndex = index
@@ -97,6 +105,46 @@ export function lineCommentEnd(sql: string, index: number): number {
 export function dollarTagAt(sql: string, index: number): string | null {
   if (sql[index] !== '$' || isWordChar(sql[index - 1] ?? '')) return null
   return matchAt(DOLLAR_TAG, sql, index)
+}
+
+/** Where the block comment that starts at `index` ends, those inside it with it, or -1 when it is not closed. */
+export function blockCommentEnd(sql: string, index: number): number {
+  let depth = 1
+  for (let i = index + 2; i < sql.length; ) {
+    if (sql.startsWith('/*', i)) {
+      depth++
+      i += 2
+    } else if (sql.startsWith('*/', i)) {
+      depth--
+      i += 2
+      if (depth === 0) return i
+    } else {
+      i++
+    }
+  }
+  return -1
+}
+
+/** Whether a character begins a string, or a name in quotes: DuckDB takes a name in backticks too. */
+export function isQuote(ch: string): boolean {
+  return ch === "'" || ch === '"' || ch === '`'
+}
+
+/**
+ * Where the string or the name in quotes that starts at `index` ends, behind its last quote, or -1 when it is not closed.
+ * In E'...' a backslash takes the next character with it. Only when the E is a word of its own: after `äe` the quote
+ * starts a plain string, as it does for DuckDB, which takes a letter outside ASCII for a letter of the name.
+ */
+export function quotedEnd(sql: string, index: number): number {
+  const quote = sql[index]
+  const escapes = quote === "'" && /[eE]/.test(sql[index - 1] ?? '') && !isWordChar(sql[index - 2] ?? '')
+  for (let i = index + 1; i < sql.length; ) {
+    if (escapes && sql[i] === '\\') i += 2
+    else if (sql[i] !== quote) i++
+    else if (sql[i + 1] === quote) i += 2
+    else return i + 1
+  }
+  return -1
 }
 
 /**
@@ -144,46 +192,18 @@ export function scanSql(sql: string, starts?: number[]): Scan {
     } else if (ch === '-' && next === '-') {
       i = lineCommentEnd(sql, i)
     } else if (ch === '/' && next === '*') {
-      let depth = 1
-      i += 2
-      while (i < length && depth > 0) {
-        if (sql.startsWith('/*', i)) {
-          depth++
-          i += 2
-        } else if (sql.startsWith('*/', i)) {
-          depth--
-          i += 2
-        } else {
-          i++
-        }
-      }
-      if (depth > 0) return { tokens, open: true }
-    } else if (ch === "'" || ch === '"') {
-      // E'...' strings escape with a backslash; the E was scanned as the previous word.
-      const escapes = ch === "'" && /[eE]/.test(sql[i - 1] ?? '') && tokens.at(-1) === 'e'
-      let j = i + 1
-      let closed = false
-      while (j < length) {
-        if (escapes && sql[j] === '\\') {
-          j += 2
-        } else if (sql[j] !== ch) {
-          j++
-        } else if (sql[j + 1] === ch) {
-          j += 2
-        } else {
-          j++
-          closed = true
-          break
-        }
-      }
-      if (!closed) return { tokens, open: true }
-      tokens.push(sql.slice(i, j))
+      i = blockCommentEnd(sql, i)
+      if (i === -1) return { tokens, open: true }
+    } else if (isQuote(ch)) {
+      const end = quotedEnd(sql, i)
+      if (end === -1) return { tokens, open: true }
+      tokens.push(sql.slice(i, end))
       starts?.push(i)
-      if (ch === "'" && continuedAt(sql, j)) {
+      if (ch === "'" && continuedAt(sql, end)) {
         tokens.push(CONTINUED)
-        starts?.push(j)
+        starts?.push(end)
       }
-      i = j
+      i = end
     } else if (dollarTagAt(sql, i) !== null) {
       const tag = dollarTagAt(sql, i)!
       const end = sql.indexOf(tag, i + tag.length)
@@ -193,9 +213,9 @@ export function scanSql(sql: string, starts?: number[]): Scan {
       i = end + tag.length
     } else {
       starts?.push(i)
-      const token = wordAt(sql, i) ?? matchAt(NUMBER, sql, i)
+      const token = wordAt(sql, i) ?? numberAt(sql, i)
       if (token) {
-        tokens.push(token.toLowerCase())
+        tokens.push(foldName(token))
         i += token.length
       } else {
         tokens.push(ch)

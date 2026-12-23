@@ -25,6 +25,7 @@ import type {
   QueryWorkshopApi,
   ResultSource
 } from '../../src/shared/protocol'
+import { storageOver } from './storage'
 
 type EditorProps = ComponentProps<typeof RealEditor>
 
@@ -114,23 +115,14 @@ export function stopPage(): void {
   vi.restoreAllMocks()
 }
 
-/** Storage with room for so many characters, which the browser's own cannot be told. */
-function storage(kept: Map<string, string>, room = Infinity): Pick<Storage, 'length' | 'key' | 'getItem' | 'setItem' | 'removeItem'> {
-  return {
-    get length() {
-      return kept.size
-    },
-    key: (index) => [...kept.keys()][index] ?? null,
-    getItem: (key) => kept.get(key) ?? null,
-    setItem: (key, value) => {
-      let used = value.length
-      for (const [other, text] of kept) if (other !== key) used += text.length
-      if (used > room) throw new Error('QuotaExceededError')
-      kept.set(key, value)
-    },
-    removeItem: (key) => void kept.delete(key)
+/** Whether `kept` has room for a value, when all that is in it may have so many characters. */
+const within =
+  (kept: Map<string, string>, room: number) =>
+  (key: string, value: string): boolean => {
+    let used = value.length
+    for (const [other, text] of kept) if (other !== key) used += text.length
+    return used <= room
   }
-}
 
 /**
  * The editor as far as the page knows it: a text for each query window that has been shown, which counts its
@@ -254,12 +246,12 @@ function fakeEditor(state: { loadSql(tabId: string): string; keepUnkeptSql(textO
 }
 
 /** Starts the page on an engine whose answers the test gives. */
-export async function startPage({ stored = {}, session = {}, room, main = {}, transactions = [], silent = false }: Options = {}) {
+export async function startPage({ stored = {}, session = {}, room = Infinity, main = {}, transactions = [], silent = false }: Options = {}) {
   // Each page has modules of its own, and with them an engine client, row store and storage of its own.
   vi.resetModules()
   const kept = new Map(Object.entries(stored))
-  vi.stubGlobal('localStorage', storage(kept, room))
-  vi.stubGlobal('sessionStorage', storage(new Map(Object.entries(session))))
+  vi.stubGlobal('localStorage', storageOver(kept, within(kept, room)))
+  vi.stubGlobal('sessionStorage', storageOver(new Map(Object.entries(session))))
   vi.stubGlobal(
     'ResizeObserver',
     class {

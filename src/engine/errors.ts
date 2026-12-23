@@ -1,6 +1,7 @@
 /** The errors the engine gives in words of its own, and how any error is told to the page and to the log. */
 
 import { ENGINE_LOG_MARK_VARIABLE } from '../shared/protocol'
+import { errorText } from '../shared/text'
 
 /** What this process puts before a line for the log: see ENGINE_LOG_MARK_VARIABLE. Without one, nothing it writes is logged. */
 let logMark = ''
@@ -12,10 +13,6 @@ let logMark = ''
 export function takeLogMark(env: NodeJS.ProcessEnv = process.env): void {
   logMark = env[ENGINE_LOG_MARK_VARIABLE] ?? ''
   delete env[ENGINE_LOG_MARK_VARIABLE]
-}
-
-export function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }
 
 /**

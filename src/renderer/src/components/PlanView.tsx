@@ -9,7 +9,9 @@ import { formatSeconds, layoutPlan, operatorSeconds, operatorSubject, operatorTi
 import type { PlacedNode, PlanLayout } from '../../../shared/plans'
 import { operatorAsText, operatorFacts, operatorTip, planAsText } from '../../../shared/planText'
 import type { PlanNode, ScriptPlace } from '../../../shared/protocol'
+import { plural } from '../../../shared/text'
 import { asksForMenu, keyHint, letterOf } from '../keys'
+import { clipboardEol } from '../platform'
 import { habitsOf, viewOf } from '../planViews'
 import type { KeptView, PlanHabits } from '../planViews'
 import type { NumberedPlan } from '../state/model'
@@ -37,7 +39,7 @@ const WHEEL_DOUBLES = 300
 /** How far the pointer moves with the button down before the plan goes with it. */
 const PAN_THRESHOLD = 4
 
-const rowsText = (rows: number): string => `${rows.toLocaleString('en-US')} ${rows === 1 ? 'row' : 'rows'}`
+const rowsText = (rows: number): string => plural(rows, 'row')
 
 /** The rows an operator passes on: what it really produced, or failing that what was expected. */
 const flow = (node: PlanNode): number | null => node.rows ?? node.estimatedRows
@@ -397,14 +399,13 @@ const Plan = memo(function Plan({ plan, kept, habits, onMenu, onPlace }: PlanPro
     node?.scrollIntoView?.({ block: where, inline: where })
     choose(id)
   }
-  const eol = window.queryWorkshop?.platform === 'win32' ? '\r\n' : '\n'
   const copyOperator = (node: PlanNode): void =>
-    window.queryWorkshop.copyText(operatorAsText(node, plan.root, plan.actual, eol))
+    window.queryWorkshop.copyText(operatorAsText(node, plan.root, plan.actual, clipboardEol()))
   /** What the right-click menu has, for an operator and for the text selected in the panel beside the plan. */
   const menuItems = (node: PlanNode, selected = ''): MenuItem[] => [
     ...(selected === '' ? [] : [{ label: 'Copy', shortcut: keyHint('Mod+C'), run: () => window.queryWorkshop.copyText(selected) }]),
     { label: 'Copy Operator Details', ...(selected === '' ? { shortcut: keyHint('Mod+C') } : {}), run: () => copyOperator(node) },
-    { label: 'Copy Plan as Text', run: () => window.queryWorkshop.copyText(planAsText(plan, eol)) }
+    { label: 'Copy Plan as Text', run: () => window.queryWorkshop.copyText(planAsText(plan, clipboardEol())) }
   ]
   const onContextMenu = (event: ReactMouseEvent<HTMLElement>): void => {
     event.preventDefault()

@@ -3,44 +3,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
-import type { RunEvent } from '../src/shared/protocol'
+import { end, inSession, SLOW, texts, untilReading } from './helpers/engineSession'
+import { settle } from './helpers/switches'
 
 let dir: string
 let session: EngineSession
-let runCounter = 0
-const started: Promise<unknown>[] = []
-
-type RunEnd = Extract<RunEvent, { type: 'runEnd' }>
-
-/**
- * Runs for half a minute or so, longer than a test may take. It does end, so that a cancel that is lost
- * fails its test instead of holding up every test after it.
- */
-const SLOW = 'select count(*) from range(10000000000) t(i) where i % 7 = 3'
-
-/** Starts a run without waiting for it. What it emits is in `events` once `done` resolves. */
-function start(tabId: string, runId: string, sql: string, emit?: (event: RunEvent) => void): { events: RunEvent[]; done: Promise<unknown> } {
-  const events: RunEvent[] = []
-  const done = session.run({ type: 'run', tabId, runId, sql }, (event) => {
-    events.push(event)
-    emit?.(event)
-  })
-  started.push(done)
-  return { events, done }
-}
-
-async function run(sql: string, tabId = 'tab'): Promise<RunEvent[]> {
-  const { events, done } = start(tabId, `run-${++runCounter}`, sql)
-  await done
-  return events
-}
-
-const texts = (events: RunEvent[]): string[] =>
-  events.flatMap((event) => (event.type === 'message' ? [event.text] : []))
-const end = (events: RunEvent[]): RunEnd => events.at(-1) as RunEnd
-const count = async (table: string): Promise<number> =>
-  Number((await run(`select count(*) from ${table}`, 'counter')).flatMap((event) => (event.type === 'rows' ? event.rows : []))[0][0])
-const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+const { run, start, count, settled } = inSession(() => session)
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'queryworkshop-races-'))
@@ -50,7 +18,7 @@ beforeEach(async () => {
 afterEach(async () => {
   // Closing a session blocks until its queries end, so a test that failed midway must not leave one running.
   session.cancelAll()
-  await Promise.all(started.splice(0))
+  await settled()
   session.close()
   rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
 })
@@ -61,10 +29,10 @@ describe('a run that waits for a cancelled one to unwind', () => {
   })
 
   it('can be cancelled before it starts, and then runs nothing', async () => {
-    const first = start('x', 'A', SLOW)
-    await pause(150)
+    const first = start('x', SLOW, 'A')
+    await untilReading(first.events)
     session.cancel('x', 'A')
-    const second = start('x', 'B', 'insert into log values (1)')
+    const second = start('x', 'insert into log values (1)', 'B')
     session.cancel('x', 'B')
     await Promise.all([first.done, second.done])
     expect(end(first.events).status).toBe('cancelled')
@@ -77,10 +45,10 @@ describe('a run that waits for a cancelled one to unwind', () => {
 
   it('runs nothing when its tab is closed meanwhile', async () => {
     await run('create temp table mine(i int)', 'x')
-    const first = start('x', 'A', SLOW)
-    await pause(150)
+    const first = start('x', SLOW, 'A')
+    await untilReading(first.events)
     session.cancel('x', 'A')
-    const second = start('x', 'B', 'insert into log values (1)')
+    const second = start('x', 'insert into log values (1)', 'B')
     session.closeTab('x')
     await Promise.all([first.done, second.done])
     expect(end(second.events).status).toBe('cancelled')
@@ -90,12 +58,12 @@ describe('a run that waits for a cancelled one to unwind', () => {
   })
 
   it('is stopped by cancelAll too, and one sent after it still runs', async () => {
-    const first = start('x', 'A', SLOW)
-    await pause(150)
+    const first = start('x', SLOW, 'A')
+    await untilReading(first.events)
     session.cancel('x', 'A')
-    const second = start('x', 'B', 'insert into log values (1)')
+    const second = start('x', 'insert into log values (1)', 'B')
     session.cancelAll()
-    const third = start('x', 'C', 'insert into log values (3)')
+    const third = start('x', 'insert into log values (3)', 'C')
     await Promise.all([first.done, second.done, third.done])
     expect(end(second.events).status).toBe('cancelled')
     expect(end(third.events).status).toBe('ok')
@@ -109,7 +77,7 @@ describe('a cancel that comes too late to stop anything', () => {
   })
 
   it('does not report a script as cancelled when all of it ran', async () => {
-    const running = start('tab', 'late', 'insert into log values (1)', (event) => {
+    const running = start('tab', 'insert into log values (1)', 'late', {}, (event) => {
       if (event.type === 'message') session.cancel('tab', 'late')
     })
     await running.done
@@ -119,7 +87,7 @@ describe('a cancel that comes too late to stop anything', () => {
   })
 
   it('still reports a script as cancelled when a statement was left unrun', async () => {
-    const running = start('tab', 'between', 'insert into log values (1); insert into log values (2)', (event) => {
+    const running = start('tab', 'insert into log values (1); insert into log values (2)', 'between', {}, (event) => {
       if (event.type === 'message') session.cancel('tab', 'between')
     })
     await running.done
@@ -130,7 +98,7 @@ describe('a cancel that comes too late to stop anything', () => {
 
   it('leaves the tab in the database the script moved it to', async () => {
     await session.attach({ path: join(dir, 'other.duckdb'), readOnly: false, create: true })
-    const running = start('tab', 'late', 'use other; create table t(i int); insert into t values (1)', (event) => {
+    const running = start('tab', 'use other; create table t(i int); insert into t values (1)', 'late', {}, (event) => {
       if (event.type === 'message') session.cancel('tab', 'late')
     })
     await running.done
@@ -144,7 +112,7 @@ describe('closing a query window while a database is being detached', () => {
     const tabs = Array.from({ length: 30 }, (_, index) => `tab-${index}`)
     for (const tabId of tabs) await run('select 1', tabId)
     const detaching = session.detach('y')
-    await pause(0)
+    await settle()
     for (const tabId of tabs) session.closeTab(tabId)
     await detaching
     expect((await session.catalog()).map((database) => database.name)).toEqual(['memory'])

@@ -1,26 +1,17 @@
 /** The sizes of Object Explorer and the results pane: how the real page starts, and what is kept for the next launch. */
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, expect, it } from 'vitest'
-import { closeAndRemove, closeForRelaunch, launchApp } from './app'
-
-const root = resolve(__dirname, '../..')
+import { closeAndRemove, closeForRelaunch, openApp } from './app'
 
 let app: ElectronApplication
 let page: Page
 let userData: string
 
 async function launch(): Promise<void> {
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await page.locator('.status-bar', { hasText: 'DuckDB v' }).waitFor()
+  ({ app, page } = await openApp(userData))
 }
 
 type Pane = 'Object Explorer width' | 'Results height'

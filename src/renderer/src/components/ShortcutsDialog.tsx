@@ -1,48 +1,25 @@
-import { Fragment, useEffect, useId, useRef } from 'react'
-import type { MouseEvent as ReactMouseEvent } from 'react'
+import { Fragment, useId, useRef } from 'react'
 import { SHORTCUTS, SHORTCUT_GROUPS } from '../../../shared/shortcutList'
-import { keyboardBack } from '../dialogs'
-
-/** Whether the mouse is beside the dialog. Its backdrop is a part of it, so events there have the dialog for their target. */
-function onBackdrop({ target, currentTarget, clientX, clientY }: ReactMouseEvent<HTMLDialogElement>): boolean {
-  if (target !== currentTarget) return false
-  const { left, right, top, bottom } = currentTarget.getBoundingClientRect()
-  return clientX < left || clientX >= right || clientY < top || clientY >= bottom
-}
+import { useCloseBeside, useModalDialog } from '../modalDialog'
+import { isMac } from '../platform'
 
 /**
  * Help > Keyboard Shortcuts: what each key does, for the system the app runs on. `onKeyboardLost` is called when it
  * closes and what had the keyboard before has gone meanwhile, as the box a query is renamed in does.
  */
 export function ShortcutsDialog({ onClose, onKeyboardLost }: { onClose(): void; onKeyboardLost?(): void }) {
-  const ref = useRef<HTMLDialogElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
-  /** Whether the mouse went down beside the dialog: text selected out of it and let go of there does not close it. */
-  const pressedBeside = useRef(false)
+  const { close, props } = useModalDialog(bodyRef, onClose, onKeyboardLost)
+  const closeBeside = useCloseBeside(close)
   const titleId = useId()
-  const isMac = window.queryWorkshop.platform === 'darwin'
-
-  useEffect(() => {
-    // A modal dialog gives the keyboard back to what had it when it is closed.
-    const dialog = ref.current!
-    if (!dialog.open) dialog.showModal()
-    // The keyboard goes to the list, so that the arrow keys and Page Down scroll it at once.
-    bodyRef.current?.focus()
-  }, [])
+  const mac = isMac()
 
   return (
     <dialog
       className="shortcuts"
-      ref={ref}
       aria-labelledby={titleId}
-      onClose={() => {
-        onClose()
-        keyboardBack(onKeyboardLost)
-      }}
-      onMouseDown={(event) => (pressedBeside.current = onBackdrop(event))}
-      onClick={(event) => {
-        if (pressedBeside.current && onBackdrop(event)) ref.current?.close()
-      }}
+      {...props}
+      {...closeBeside}
     >
       <h2 className="shortcuts-title" id={titleId}>
         Keyboard Shortcuts
@@ -54,7 +31,7 @@ export function ShortcutsDialog({ onClose, onKeyboardLost }: { onClose(): void; 
               <caption>{group}</caption>
               <tbody>
                 {SHORTCUTS.filter((shortcut) => shortcut.group === group).map(({ action, keys, macKeys }) => {
-                  const shown = isMac ? macKeys : keys
+                  const shown = mac ? macKeys : keys
                   if (shown.length === 0) return null
                   return (
                     <tr key={action}>
@@ -76,7 +53,7 @@ export function ShortcutsDialog({ onClose, onKeyboardLost }: { onClose(): void; 
         </div>
       </div>
       <div className="shortcuts-foot">
-        <button className="dialog-button" onClick={() => ref.current?.close()}>Close</button>
+        <button className="dialog-button" onClick={close}>Close</button>
       </div>
     </dialog>
   )

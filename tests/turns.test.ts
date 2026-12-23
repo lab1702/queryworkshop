@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { inTurns } from '../src/renderer/src/turns'
+import { settle } from './helpers/switches'
 
 /** A task that ends when it is told to, and a log of what started and ended. */
 function tasks(): { log: string[]; task(name: string): () => Promise<string>; end(name: string): void } {
@@ -16,8 +17,6 @@ function tasks(): { log: string[]; task(name: string): () => Promise<string>; en
     end: (name) => ends.get(name)?.()
   }
 }
-
-const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('inTurns', () => {
   it('starts a task only when the one before it under the same key has ended', async () => {

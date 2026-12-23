@@ -3,7 +3,7 @@ import { afterAll, beforeAll, expect } from 'vitest'
 import { EngineSession } from '../../src/engine/session'
 import { complete } from '../../src/shared/completion'
 import type { CompletionContext, CompletionItem } from '../../src/shared/completion'
-import { end, runIn } from './runEvents'
+import { end, inSession } from './engineSession'
 
 interface Opened {
   session: EngineSession
@@ -24,10 +24,11 @@ export function completionOver(setup: string): {
 } {
   let session: EngineSession
   let context: CompletionContext
+  const { run } = inSession(() => session)
 
   beforeAll(async () => {
     session = await EngineSession.open(':memory:')
-    expect(end(await runIn(session, setup, 'setup')).status).toBe('ok')
+    expect(end(await run(setup, 'setup')).status).toBe('ok')
     context = { catalog: await session.catalog(), database: 'memory', vocabulary: await session.vocabulary() }
   })
 

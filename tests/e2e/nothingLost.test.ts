@@ -1,54 +1,23 @@
 /** What is easily lost without a word, in the real app: a query closed by mistake, and tables made in memory. */
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, closeForRelaunch, END_OF_SCRIPT, launchApp, runToEnd, START_OF_SCRIPT, succeeded } from './app'
-
-const root = resolve(__dirname, '../..')
+import { clickMenu, closeAndRemove, closeForRelaunch, END_OF_SCRIPT, inPage, openApp, pick, replaceScript, runScript, START_OF_SCRIPT, succeeded } from './app'
 
 let app: ElectronApplication
 let page: Page
 let userData: string
 let dir: string
 
-const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
-const tabTitles = (): Promise<string[]> => page.locator('.doc-tabs [role="tab"]').allInnerTexts()
-const editorText = async (): Promise<string> =>
-  (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
-const cells = (): Promise<string[]> => page.locator('.grid-row .grid-cell').allInnerTexts()
+const { status, editorText, tabTitles, cells } = inPage(() => page)
 
-async function type(sql: string): Promise<void> {
-  await page.locator('.monaco-editor').first().click()
-  await page.keyboard.press('ControlOrMeta+A')
-  await page.keyboard.press('Delete')
-  await page.keyboard.insertText(sql)
-}
-
-async function run(sql: string): Promise<void> {
-  await type(sql)
-  await runToEnd(page)
-  await succeeded(page)
-}
-
-/** Picks an item of the File menu, as the user's click does. */
-async function fileMenu(label: string): Promise<void> {
-  await app.evaluate(({ Menu, BrowserWindow }, wanted) => {
-    const file = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === 'File')!
-    file.submenu!.items.find((item) => item.label.replace('&', '') === wanted)!.click(undefined, BrowserWindow.getAllWindows()[0], undefined)
-  }, label)
-}
+const type = (sql: string): Promise<void> => replaceScript(page, sql)
+const run = (sql: string): Promise<void> => runScript(page, sql)
 
 async function launch(): Promise<void> {
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await status('DuckDB v')
+  ({ app, page } = await openApp(userData))
 }
 
 beforeAll(async () => {
@@ -82,7 +51,7 @@ describe('Reopen Closed Query', () => {
     await expect.poll(tabTitles).toEqual(['SQLQuery1.sql'])
     // A menu command right after the same one from the keyboard is taken for the same key press.
     await page.waitForTimeout(200)
-    await fileMenu('Reopen Closed Query')
+    await clickMenu(app, 'File', 'Reopen Closed Query')
     await expect.poll(editorText).toBe('select 1 as precious')
     // It is a query window like any other: it runs, and its text is kept for the next launch.
     await page.keyboard.press('F5')
@@ -93,9 +62,7 @@ describe('Reopen Closed Query', () => {
   it('opens a script again from its file, and passes over a window with nothing in it', async () => {
     const path = join(dir, 'report.sql')
     writeFileSync(path, 'select 2 as two')
-    await app.evaluate(({ dialog }, filePath) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] })
-    }, path)
+    await pick(app, path)
     await page.keyboard.press('ControlOrMeta+O')
     await page.getByTitle('Close report.sql').click()
     await expect.poll(tabTitles).not.toContain('report.sql')
@@ -142,9 +109,7 @@ describe('Reopen Closed Query', () => {
   it('keeps the text of a script whose file is being opened in another way, and proves to be gone', async () => {
     const path = join(dir, 'slow.sql')
     writeFileSync(path, 'select 3 as only_copy')
-    await app.evaluate(({ dialog }, filePath) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] })
-    }, path)
+    await pick(app, path)
     await page.keyboard.press('ControlOrMeta+O')
     await expect.poll(editorText).toBe('select 3 as only_copy')
     await page.getByTitle('Close slow.sql').click()
@@ -180,9 +145,7 @@ it('a query that was closed before it was shown in this launch comes back with t
   const place = (): Promise<string> => page.locator('.status-item.is-place').innerText()
   const names = ['first.sql', 'second.sql']
   for (const name of names) writeFileSync(join(dir, name), Array.from({ length: 60 }, (_, line) => `select ${line + 1};`).join('\n'))
-  await app.evaluate(({ dialog }, filePaths) => {
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths })
-  }, names.map((name) => join(dir, name)))
+  await pick(app, ...names.map((name) => join(dir, name)))
   await page.keyboard.press('ControlOrMeta+O')
   await expect.poll(tabTitles).toEqual(expect.arrayContaining(names))
   const tab = (name: string) => page.locator('.doc-tab', { hasText: name })
@@ -219,9 +182,7 @@ describe('the in-memory database', () => {
     const path = join(dir, 'kept.duckdb')
     await run("create table people as select 7 as id, 'Ada' as name; create view names as select name from people; " +
       'create table log(what varchar); create trigger noted after insert on people for each statement insert into log select \'added\'')
-    await app.evaluate(({ dialog }, filePath) => {
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
-    }, path)
+    await pick(app, path)
     await row().click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Save to Database File…' }).click()
     await expect.poll(editorText).toContain('COPY FROM DATABASE "memory" TO "kept"')
@@ -245,9 +206,7 @@ describe('the in-memory database', () => {
     // DuckDB copies no table whose rows refer to others of the same table.
     await page.getByLabel('Current database').selectOption('memory')
     await run('create table staff(id int primary key, boss int references staff(id)); insert into staff values (1, null); insert into staff values (2, 1)')
-    await app.evaluate(({ dialog }, filePath) => {
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
-    }, path)
+    await pick(app, path)
     await row().click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Save to Database File…' }).click()
     await status('Nothing was saved to "staff.duckdb": the copy failed, as Messages says. The new file was deleted.')
@@ -262,9 +221,7 @@ describe('the in-memory database', () => {
     const path = join(dir, 'moods.duckdb')
     await page.getByLabel('Current database').selectOption('memory')
     await run("drop table if exists staff; create type mood as enum('ok'); create type all_moods as mood[]; create table felt(x all_moods); insert into felt values (['ok'])")
-    await app.evaluate(({ dialog }, filePath) => {
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
-    }, path)
+    await pick(app, path)
     await row().click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Save to Database File…' }).click()
     await status('Nothing was saved to "moods.duckdb": the copy failed, as Messages says. The new file was deleted.')
@@ -281,9 +238,7 @@ describe('the in-memory database', () => {
     await page.getByLabel('Current database').selectOption('memory')
     // Enough to be busy with for as long as it takes to stop the engine.
     await run('drop table if exists staff; create table much as select range as i, random()::varchar as s from range(20000000)')
-    await app.evaluate(({ dialog }, filePath) => {
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
-    }, path)
+    await pick(app, path)
     await row().click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Save to Database File…' }).click()
     await status('Executing query…')

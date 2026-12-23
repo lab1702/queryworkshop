@@ -1,30 +1,24 @@
 /** What becomes of the text in the real editor: what it leaves in a script, what counts as saved, and what is kept. */
 import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { END_OF_SCRIPT, closeAndRemove, launchApp } from './app'
-
-const root = resolve(__dirname, '../..')
+import { closeAndRemove, END_OF_SCRIPT, inPage, openApp, pick } from './app'
 
 let app: ElectronApplication
 let page: Page
 let userData: string
 let dir: string
 
-const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const { status, editorText } = inPage(() => page)
 const tab = (title: string) => page.locator('.doc-tab', { hasText: title })
-const editorText = async (): Promise<string> =>
-  (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
 const changed = (title: string): Promise<boolean> => tab(title).locator('.doc-tab-changed').isVisible()
 
 async function open(name: string, text: string): Promise<string> {
   const path = join(dir, name)
   writeFileSync(path, text)
-  await app.evaluate(({ dialog }, filePath) => {
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] })
-  }, path)
+  await pick(app, path)
   await page.keyboard.press('ControlOrMeta+O')
   await tab(name).waitFor()
   // The tab is there before the editor shows its text. Only the start of it: the editor may draw some characters as others.
@@ -36,14 +30,7 @@ async function open(name: string, text: string): Promise<string> {
 beforeAll(async () => {
   userData = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-')))
   dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-text-')))
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await status('DuckDB v')
+  ;({ app, page } = await openApp(userData))
 })
 
 afterAll(() => closeAndRemove(app, userData, dir))

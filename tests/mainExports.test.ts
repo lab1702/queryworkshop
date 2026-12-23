@@ -1,7 +1,6 @@
 // The files results are saved to: under a name of their own until they are whole, and removed when they are not kept.
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { open } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -24,6 +23,7 @@ import {
 import { wholeName } from '../src/main/finishFile'
 import { freshExports } from './helpers/exportFiles'
 import type { ExportFiles } from './helpers/exportFiles'
+import { handlePrototype } from './helpers/fileHandles'
 
 const dir = mkdtempSync(join(tmpdir(), 'queryworkshop-exports-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
@@ -41,10 +41,7 @@ const folder = (): string => {
  * disk that is filling up does. Gives what puts it back as it was.
  */
 async function shortWrites(atMost: number): Promise<() => void> {
-  // The class of an open file is not exported, so it is taken from a file that is open.
-  const probe = await open(join(folder(), 'probe'), 'w')
-  const handles = Object.getPrototypeOf(probe) as FileHandle
-  await probe.close()
+  const handles = (await handlePrototype()) as unknown as FileHandle
   const real = handles.write as (this: FileHandle, ...args: unknown[]) => Promise<{ bytesWritten: number }>
   const spy = vi.spyOn(handles, 'write').mockImplementation(async function (this: FileHandle, ...args: unknown[]) {
     const [data, offset, length, position] = args as [string | Uint8Array, number?, number?, number?]

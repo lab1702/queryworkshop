@@ -1,19 +1,17 @@
 /** The columns of a grid, which grow and are fitted, Find in Results, and names results are not saved under, in the real app. */
 import { existsSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp, runToEnd, succeeded } from './app'
-
-const root = resolve(__dirname, '../..')
+import { chooseFrom, closeAndRemove, inPage, openApp, pick, runScript } from './app'
 
 let app: ElectronApplication
 let page: Page
 let userData: string
 let outDir: string
 
-const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const { status } = inPage(() => page)
 const grid = (): Locator => page.locator('.grid').first()
 const cell = (row: number, column: number): Locator => grid().locator(`.grid-row[data-row="${row}"] .grid-cell[data-column="${column}"]`)
 const header = (column: number): Locator => grid().locator(`.grid-hcell[data-column="${column}"]`)
@@ -22,26 +20,12 @@ const width = (column: number): Promise<number> => header(column).evaluate((elem
 const whole = (what: Locator): Promise<boolean> => what.evaluate((element) => element.scrollWidth <= element.clientWidth)
 const active = (): Promise<string | null> => grid().locator('.grid-cell.is-focus').textContent()
 
-async function run(sql: string): Promise<void> {
-  await page.locator('.monaco-editor').first().click()
-  await page.keyboard.press('ControlOrMeta+A')
-  await page.keyboard.press('Delete')
-  await page.keyboard.insertText(sql)
-  await runToEnd(page)
-  await succeeded(page)
-}
+const run = (sql: string): Promise<void> => runScript(page, sql)
 
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
   outDir = mkdtempSync(join(tmpdir(), 'queryworkshop-out-'))
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await status('DuckDB v')
+  ;({ app, page } = await openApp(userData))
 })
 
 afterAll(() => closeAndRemove(app, userData, outDir))
@@ -165,8 +149,7 @@ describe('the columns of a grid', () => {
     const narrow = await width(0)
     await run(`${sql} --again`)
     expect(await width(0)).toBe(narrow)
-    await header(0).click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'Fit Column', exact: true }).click()
+    await chooseFrom(page, header(0), 'Fit Column')
     await expect.poll(() => width(0)).toBe(fitted)
   })
 
@@ -331,11 +314,8 @@ describe('Save Results As with the name of an Excel workbook', () => {
   it('is refused, saying what Excel opens, and writes nothing', async () => {
     await run('select 1 as a')
     const path = join(outDir, 'results.xlsx')
-    await app.evaluate(({ dialog }, filePath) => {
-      dialog.showSaveDialog = (async () => ({ canceled: false, filePath })) as unknown as typeof dialog.showSaveDialog
-    }, path)
-    await cell(0, 0).click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'Save Results As…', exact: true }).click()
+    await pick(app, path)
+    await chooseFrom(page, cell(0, 0), 'Save Results As…')
     await status('does not write Excel workbooks. Save the results under a name that ends in .csv, which Excel opens.')
     expect(existsSync(path)).toBe(false)
   })

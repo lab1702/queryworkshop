@@ -8,6 +8,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { duckdbLanguage } from '../src/renderer/src/sqlLanguage'
 import { EDITOR_COLOURS } from '../src/renderer/src/theme'
 import type { Theme } from '../src/shared/protocol'
+import { contrast } from './helpers/contrast'
 
 interface Lexed {
   tokens: { offset: number; type: string }[]
@@ -153,18 +154,6 @@ describe('a string', () => {
     expect(of('string', 'select "size (cm" from t')).toEqual([])
   })
 })
-
-/** How light a colour is to the eye, by WCAG 2. */
-function luminance(hex: string): number {
-  const [r, g, b] = [0, 2, 4]
-    .map((at) => parseInt(hex.replace('#', '').slice(at, at + 2), 16) / 255)
-    .map((part) => (part <= 0.03928 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4))
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b
-}
-const contrast = (a: string, b: string): number => {
-  const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x)
-  return (light + 0.05) / (dark + 0.05)
-}
 
 describe("the editor's colours", () => {
   /** Monaco's own, which the themes keep: the background, the frame of the current line, and the selection. */

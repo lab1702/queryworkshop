@@ -1,12 +1,12 @@
-/** What Object Explorer shows of a database beyond its tables, views, columns and macros: keys, constraints, indexes, triggers, sequences, types and schemas. */
+/**
+ * What Object Explorer shows of a database beyond its tables, views, columns and macros: keys, constraints, indexes, triggers, sequences, types and schemas.
+ * It is all asked of DuckDB's own functions, named in full, and of no other, for the reason `readContents` gives.
+ */
 import type { DuckDBConnection } from '@duckdb/node-api'
 import { foldName, quotedName, sameName } from '../shared/names'
 import type { CatalogColumn, CatalogDatabase, CatalogIndex, CatalogObject, CellValue } from '../shared/protocol'
 import { scanSql } from '../shared/tokens'
-
-// DuckDB's own functions, named in full, and no other, for the reason `readContents` gives.
-const rowsOf = async (connection: DuckDBConnection, sql: string): Promise<CellValue[][]> =>
-  (await connection.runAndReadAll(sql)).getRowsJson() as CellValue[][]
+import { rowsOf } from './rows'
 
 /**
  * Adds to `entries`, by their names, their sequences, types and schemas. `named` is a condition on the

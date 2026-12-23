@@ -1,11 +1,10 @@
 /** Saving as Parquet runs the query again: it is refused once something the query depended on has changed. */
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { EngineSession } from '../src/engine/session'
 import type { CellValue, ResultSource, RunEvent } from '../src/shared/protocol'
-import { end, errors, inSession, profiled, rowsOf, sourcesOf, pathInSql as sql, texts } from './helpers/engineSession'
+import { eachInMemory, end, errors, inSession, profiled, rowsOf, sourcesOf, pathInSql as sql, texts } from './helpers/engineSession'
 
 let dir: string
 let session: EngineSession
@@ -23,15 +22,7 @@ const save = (source: ResultSource, name: string, tabId = 'tab'): ReturnType<Eng
   })
 const parquets = (): string[] => readdirSync(dir).filter((name) => name.includes('parquet'))
 
-beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-parquet-after-changes-'))
-  session = await EngineSession.open(':memory:')
-})
-
-afterEach(() => {
-  session.close()
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
-})
+eachInMemory('parquet-after-changes', (opened, folder) => ([session, dir] = [opened, folder]), () => session)
 
 describe('saving a result as Parquet after the time zone has changed', () => {
   const query =
@@ -328,8 +319,8 @@ describe('the time zone a result is recorded with', () => {
     expect(end(await run("set global timezone = 'America/New_York'", 'b')).status).toBe('ok')
     // From a table, so that DuckDB works the date out as the query runs, and not as it is prepared.
     expect(end(await run("create table z as select timestamptz '2024-07-01 02:00:00+00' as t", 'b')).status).toBe('ok')
-    const spied = session as unknown as { sharedState: (connection: unknown) => Promise<unknown> }
-    const original = spied.sharedState.bind(session)
+    const { conditions: spied } = session as unknown as { conditions: { sharedState: (connection: unknown) => Promise<unknown> } }
+    const original = spied.sharedState.bind(spied)
     let calls = 0
     vi.spyOn(spied, 'sharedState').mockImplementation(async (connection) => {
       // Between the two queries of the script, another window changes the zone of every connection.

@@ -1,11 +1,9 @@
 /** The temporary tables and views of a query window as the engine tells the page of them, for completion there. */
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
 import type { RunEvent } from '../src/shared/protocol'
-import { end, inSession, pathInSql, profiled, rowsOf } from './helpers/engineSession'
+import { eachInMemory, end, inSession, pathInSql, profiled, rowsOf } from './helpers/engineSession'
 
 let dir: string
 let session: EngineSession
@@ -16,15 +14,7 @@ const told = (events: RunEvent[]): string[] | undefined =>
   end(events).temporary?.map(({ kind, name, columns }) => `${kind} ${name}(${columns.map((each) => `${each.name} ${each.type}`).join(', ')})`)
 const after = async (sql: string, tabId = 'tab'): Promise<string[] | undefined> => told(await run(sql, tabId))
 
-beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-temporary-tables-'))
-  session = await EngineSession.open(':memory:')
-})
-
-afterEach(() => {
-  session.close()
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
-})
+eachInMemory('temporary-tables', (opened, folder) => ([session, dir] = [opened, folder]), () => session)
 
 describe('the temporary tables of a query window', () => {
   it('are told with their columns as they are made, changed and dropped, and to no other window', async () => {

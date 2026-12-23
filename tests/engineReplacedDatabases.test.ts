@@ -1,26 +1,17 @@
 /** A query window whose database is no longer the one attached under its name: nothing is run or saved in the other. */
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { EngineSession } from '../src/engine/session'
 import type { RunEvent } from '../src/shared/protocol'
-import { end, errors, inSession, messages, quoted, rowsOf, sourceOf, sourcesOf } from './helpers/engineSession'
+import { eachInMemory, end, errors, inSession, messages, quoted, rowsOf, sourceOf, sourcesOf } from './helpers/engineSession'
 
 let dir: string
 let session: EngineSession
 const helpers = inSession(() => session)
 const { run } = helpers
 
-beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-replaced-databases-'))
-  session = await EngineSession.open(':memory:')
-})
-
-afterEach(() => {
-  session.close()
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
-})
+eachInMemory('replaced-databases', (opened, folder) => ([session, dir] = [opened, folder]), () => session)
 
 describe('a query window whose database is detached and another attached under its name', () => {
   /** Runs a script in a window that says it is in `database`. */
@@ -167,10 +158,10 @@ describe('a query window whose database is detached and another attached under i
    * as the first query of the script is about to run: in the middle of the script, between its statements.
    */
   const swappedDuring = async (sql: string): Promise<RunEvent[]> => {
-    const internals = session as unknown as { sharedState: (connection: unknown) => Promise<unknown> }
-    const sharedState = internals.sharedState.bind(session)
+    const { conditions } = session as unknown as { conditions: { sharedState: (connection: unknown) => Promise<unknown> } }
+    const sharedState = conditions.sharedState.bind(conditions)
     let swapped = false
-    const spied = vi.spyOn(internals, 'sharedState').mockImplementation(async (connection) => {
+    const spied = vi.spyOn(conditions, 'sharedState').mockImplementation(async (connection) => {
       if (!swapped) {
         swapped = true
         expect(end(await run(`detach x; attach ${quoted(b)} as x`, 'other')).status).toBe('ok')

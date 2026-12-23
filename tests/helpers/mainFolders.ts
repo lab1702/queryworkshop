@@ -7,7 +7,7 @@ import { afterAll } from 'vitest'
 /** A temporary folder, and what makes a new one in it: one for each test, so what is left in it is that test's doing. */
 export function temporaryFolders(name: string): { dir: string; folder: () => string } {
   const dir = mkdtempSync(join(tmpdir(), `queryworkshop-${name}-`))
-  afterAll(() => rmSync(dir, { recursive: true, force: true }))
+  afterAll(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
   let folders = 0
   const folder = (): string => {
     const path = join(dir, String(++folders))

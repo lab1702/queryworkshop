@@ -1,5 +1,6 @@
 /** How a failure is told in the status bar: why comes first, as the bar has room for little of a long text. */
 import { fileName } from '../../shared/files'
+import { errorText } from '../../shared/text'
 import { databaseReason } from './databaseProblems'
 import type { Notice } from './state/model'
 
@@ -212,8 +213,6 @@ export function reasonOf(text: string, ...files: string[]): string {
   if (!holder || reason.includes('PID')) return reason
   return `${reason.replace(/\.$/, '')} (${fileName(holder[1])}, PID ${holder[2]}).`
 }
-
-export const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 /**
  * What the status bar says when something failed: `what`, which names the file if there is one, and why. The whole

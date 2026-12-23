@@ -4,6 +4,7 @@ import type { ExportResult } from '../../shared/protocol'
 import { exportEnd, exportRows, exportStart, formatOf, parquetNotice, resultText, savedNotice } from '../../shared/results'
 import type { Page } from './page'
 import { resultNumber } from './resultNames'
+import { isBusy } from './state/model'
 import type { Notice, QueryTab, ResultSet } from './state/model'
 import { rowStore } from './state/rows'
 
@@ -38,7 +39,7 @@ export function resultExports(page: Page) {
       tab = found()
       if (!tab) return problem('These results are no longer there. Run the query again.')
     }
-    if (tab.status === 'running' || tab.exporting) {
+    if (isBusy(tab)) {
       return problem('This query window is busy. Save the results as Parquet when it has finished.')
     }
     const runId = crypto.randomUUID()

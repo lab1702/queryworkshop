@@ -1,8 +1,8 @@
 /** Whether two names of a statement that ran are of the same table, as DuckDB finds it from the window the statement ran in. */
 import type { DuckDBConnection } from '@duckdb/node-api'
 import { sameName } from '../shared/names'
-import type { CellValue } from '../shared/protocol'
 import type { ConnectionProfiling } from './profiling'
+import { rowsOf } from './rows'
 
 /**
  * Both names end alike. Only the temporary tables and those of the window's own database are looked through, and by functions of
@@ -11,8 +11,8 @@ import type { ConnectionProfiling } from './profiling'
  */
 export async function sameTable(connection: DuckDBConnection, profiling: ConnectionProfiling, one: string[], other: string[]): Promise<boolean> {
   const name = one.at(-1)!
-  const rows = async (sql: string, values: string[] = []): Promise<string[][]> =>
-    ((await connection.runAndReadAll(sql, values)).getRowsJson() as CellValue[][]).map((row) => row.map(String))
+  const rows = async (sql: string, values?: string[]): Promise<string[][]> =>
+    (await rowsOf(connection, sql, values)).map((row) => row.map(String))
   try {
     return await profiling.unprofiled(connection, async () => {
       const [[database, schema, searched]] = await rows(

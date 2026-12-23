@@ -1,12 +1,11 @@
 /** Selecting and copying cells, the value viewer and Save Results As, in the real app. */
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, expectMenuUnder, launchApp, MENU_KEYS, runToEnd, succeeded } from './app'
+import { chooseFrom, clickMenu, closeAndRemove, copied, expectCopied, expectMenuUnder, inPage, MENU_KEYS, openApp, runScript, succeeded } from './app'
 
-const root = resolve(__dirname, '../..')
 const eol = process.platform === 'win32' ? '\r\n' : '\n'
 
 let app: ElectronApplication
@@ -14,27 +13,11 @@ let page: Page
 let userData: string
 let outDir: string
 
-const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const { status } = inPage(() => page)
 const cell = (row: number, column: number, grid = 0): Locator =>
   page.locator('.grid').nth(grid).locator(`.grid-row[data-row="${row}"] .grid-cell[data-column="${column}"]`)
 
-async function run(sql: string): Promise<void> {
-  await page.locator('.monaco-editor').first().click()
-  await page.keyboard.press('ControlOrMeta+A')
-  await page.keyboard.press('Delete')
-  await page.keyboard.insertText(sql)
-  await runToEnd(page)
-  await succeeded(page)
-}
-
-/** What the app last put on the clipboard. The real clipboard is left alone. */
-const copied = (): Promise<string | null> =>
-  app.evaluate(() => (globalThis as { copiedText?: string }).copiedText ?? null)
-
-async function expectCopied(text: string): Promise<void> {
-  await expect.poll(copied).toBe(text)
-  await app.evaluate(() => delete (globalThis as { copiedText?: string }).copiedText)
-}
+const run = (sql: string): Promise<void> => runScript(page, sql)
 
 /** How many times the app has put something on the clipboard. */
 const copyCount = (): Promise<number> => app.evaluate(() => (globalThis as { copies?: number }).copies ?? 0)
@@ -42,20 +25,6 @@ const copyCount = (): Promise<number> => app.evaluate(() => (globalThis as { cop
 /** Resolves once the page has drawn what the events sent so far led to. */
 const drawn = (): Promise<void> =>
   page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
-
-/** Picks an item of the application menu, as the user's click does. `path` is the labels on the way to it. */
-async function appMenu(...path: string[]): Promise<void> {
-  await app.evaluate(({ Menu, BrowserWindow }, labels) => {
-    let items = Menu.getApplicationMenu()!.items
-    let item: (typeof items)[number] | undefined
-    for (const label of labels) {
-      item = items.find((entry) => entry.label.replace('&', '') === label)
-      if (!item) throw new Error(`No menu item ${labels.join(' > ')}`)
-      items = item.submenu?.items ?? []
-    }
-    item!.click(undefined, BrowserWindow.getAllWindows()[0], undefined)
-  }, path)
-}
 
 /** The next Save dialog "picks" this file. The formats it offered are kept for `offered`. */
 async function saveTo(path: string): Promise<void> {
@@ -70,41 +39,33 @@ async function saveTo(path: string): Promise<void> {
 
 const offered = (): Promise<string[]> => app.evaluate(() => (globalThis as { savedFilters?: string[] }).savedFilters ?? [])
 
-async function menu(target: Locator, item: string): Promise<void> {
-  await target.click({ button: 'right' })
-  await page.getByRole('menuitem', { name: item, exact: true }).click()
-}
+const menu = (target: Locator, item: string): Promise<void> => chooseFrom(page, target, item)
 
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
   outDir = mkdtempSync(join(tmpdir(), 'queryworkshop-out-'))
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  await app.evaluate(({ clipboard }) => {
-    const state = globalThis as {
-      copiedText?: string
-      copies?: number
-      realWriteText?: (text: string) => void
-      realReadText?: () => Promise<string>
-    }
-    // Kept for the one test that touches the real clipboard, to put back what was on it.
-    const { writeText, readText } = clipboard
-    state.realWriteText = (text) => void writeText.call(clipboard, text)
-    state.realReadText = () => readText.call(clipboard)
-    // Read back by the app on Windows, to see that it got there. Kept apart, as a test takes the other away once it has seen it.
-    let last = ''
-    clipboard.readText = async () => last
-    clipboard.writeText = ((text: string) => {
-      state.copiedText = last = text
-      state.copies = (state.copies ?? 0) + 1
-    }) as typeof clipboard.writeText
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await status('DuckDB v')
+  ;({ app, page } = await openApp(userData, {
+    stub: (opened) =>
+      opened.evaluate(({ clipboard }) => {
+        const state = globalThis as {
+          copiedText?: string
+          copies?: number
+          realWriteText?: (text: string) => void
+          realReadText?: () => Promise<string>
+        }
+        // Kept for the one test that touches the real clipboard, to put back what was on it.
+        const { writeText, readText } = clipboard
+        state.realWriteText = (text) => void writeText.call(clipboard, text)
+        state.realReadText = () => readText.call(clipboard)
+        // Read back by the app on Windows, to see that it got there. Kept apart, as a test takes the other away once it has seen it.
+        let last = ''
+        clipboard.readText = async () => last
+        clipboard.writeText = ((text: string) => {
+          state.copiedText = last = text
+          state.copies = (state.copies ?? 0) + 1
+        }) as typeof clipboard.writeText
+      })
+  }))
 })
 
 afterAll(() => closeAndRemove(app, userData, outDir))
@@ -119,7 +80,7 @@ describe('copying from the grid', () => {
   it('copies the clicked cell with Ctrl+C', async () => {
     await cell(0, 1).click()
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied('ann')
+    await expectCopied(app, 'ann')
   })
 
   it('extends the selection with Shift+click and copies the block', async () => {
@@ -127,12 +88,12 @@ describe('copying from the grid', () => {
     await cell(1, 1).click({ modifiers: ['Shift'] })
     expect(await page.locator('.grid-cell.is-selected').count()).toBe(4)
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied(`1\tann${eol}2\tbob`)
+    await expectCopied(app, `1\tann${eol}2\tbob`)
   })
 
   it('copies with the column names on Ctrl+Shift+C', async () => {
     await page.keyboard.press('ControlOrMeta+Shift+C')
-    await expectCopied(`id\tname${eol}1\tann${eol}2\tbob`)
+    await expectCopied(app, `id\tname${eol}1\tann${eol}2\tbob`)
   })
 
   it('selects by dragging', async () => {
@@ -141,7 +102,7 @@ describe('copying from the grid', () => {
     await cell(2, 2).hover()
     await page.mouse.up()
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied(`bob\tx${eol}cy\ty`)
+    await expectCopied(app, `bob\tx${eol}cy\ty`)
   })
 
   it('selects columns by dragging along their headers, and adds them with Ctrl', async () => {
@@ -154,18 +115,18 @@ describe('copying from the grid', () => {
     }
     await drag(0, 1)
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied(`1\tann${eol}2\tbob${eol}3\tcy`)
+    await expectCopied(app, `1\tann${eol}2\tbob${eol}3\tcy`)
     // Backwards as well.
     await drag(2, 1)
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied(`ann\tNULL${eol}bob\tx${eol}cy\ty`)
+    await expectCopied(app, `ann\tNULL${eol}bob\tx${eol}cy\ty`)
     // With Shift it goes on from where the selection starts.
     await header(0).click()
     await page.keyboard.down('Shift')
     await drag(1, 2)
     await page.keyboard.up('Shift')
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied(`1\tann\tNULL${eol}2\tbob\tx${eol}3\tcy\ty`)
+    await expectCopied(app, `1\tann\tNULL${eol}2\tbob\tx${eol}3\tcy\ty`)
 
     // With Ctrl held the columns dragged over are added to those there are.
     await run('select 1 as a, 2 as b, 3 as c, 4 as d')
@@ -174,7 +135,7 @@ describe('copying from the grid', () => {
     await drag(2, 3)
     await page.keyboard.up('ControlOrMeta')
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied('1\t3\t4')
+    await expectCopied(app, '1\t3\t4')
     await run(people)
   })
 
@@ -211,7 +172,7 @@ describe('copying from the grid', () => {
     await page.mouse.up()
     await expect.poll(width).toBeCloseTo(before + 60, 0)
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied('bob')
+    await expectCopied(app, 'bob')
     await run(people)
   })
 
@@ -254,8 +215,8 @@ describe('copying from the grid', () => {
       .toBe(0)
     await page.mouse.up()
     await page.keyboard.press('ControlOrMeta+C')
-    await expect.poll(copied).not.toBeNull()
-    const lines = (await copied())!.split(eol)
+    await expect.poll(() => copied(app)).not.toBeNull()
+    const lines = (await copied(app))!.split(eol)
     const last = lines.length
     expect(last).toBeGreaterThan(60)
     // What is copied is what is marked, which the page may draw a moment after the drag.
@@ -283,15 +244,15 @@ describe('copying from the grid', () => {
   it('selects a column from its header, a row from its number, and everything from the corner', async () => {
     await page.locator('.grid-hcell', { hasText: 'name' }).click()
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied(['ann', 'bob', 'cy'].join(eol))
+    await expectCopied(app, ['ann', 'bob', 'cy'].join(eol))
 
     await page.locator('.grid-rownum', { hasText: /^2$/ }).click()
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied('2\tbob\tx')
+    await expectCopied(app, '2\tbob\tx')
 
     await page.locator('.grid-corner').click()
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied(`1\tann\tNULL${eol}2\tbob\tx${eol}3\tcy\ty`)
+    await expectCopied(app, `1\tann\tNULL${eol}2\tbob\tx${eol}3\tcy\ty`)
   })
 
   it('adds rows and columns with Ctrl+click, takes them away again, and copies them in the order of the grid', async () => {
@@ -301,48 +262,48 @@ describe('copying from the grid', () => {
     await number(2).click()
     await number(0).click(more)
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied(`1\tann\tNULL${eol}3\tcy\ty`)
+    await expectCopied(app, `1\tann\tNULL${eol}3\tcy\ty`)
     // A right-click on one of them keeps them all.
     await menu(cell(2, 1), 'Copy with Headers')
-    await expectCopied(`id\tname\tnote${eol}1\tann\tNULL${eol}3\tcy\ty`)
+    await expectCopied(app, `id\tname\tnote${eol}1\tann\tNULL${eol}3\tcy\ty`)
     await number(0).click(more)
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied('3\tcy\ty')
+    await expectCopied(app, '3\tcy\ty')
 
     await header(2).click()
     await header(0).click(more)
     await page.keyboard.press('ControlOrMeta+Shift+C')
-    await expectCopied(`id\tnote${eol}1\tNULL${eol}2\tx${eol}3\ty`)
+    await expectCopied(app, `id\tnote${eol}1\tNULL${eol}2\tx${eol}3\ty`)
     expect(await page.locator('.grid-hcell.is-selected').allInnerTexts()).toEqual(['id', 'note'])
     // The arrow keys go on from the one clicked last.
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied('2')
+    await expectCopied(app, '2')
   })
 
   it('extends a column, and everything, from the top with Shift+click', async () => {
     await page.locator('.grid-hcell', { hasText: 'id' }).click()
     await cell(1, 1).click({ modifiers: ['Shift'] })
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied(`1\tann${eol}2\tbob`)
+    await expectCopied(app, `1\tann${eol}2\tbob`)
 
     await page.locator('.grid-corner').click()
     await cell(1, 1).click({ modifiers: ['Shift'] })
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied(`1\tann${eol}2\tbob`)
+    await expectCopied(app, `1\tann${eol}2\tbob`)
 
     // The arrow keys carry on from the top of a column, not from its end.
     await page.locator('.grid-hcell', { hasText: 'name' }).click()
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied('bob')
+    await expectCopied(app, 'bob')
   })
 
   it('adds the next column with Shift and an arrow key, and stays at the top', async () => {
     await page.locator('.grid-hcell', { hasText: 'id' }).click()
     await page.keyboard.press('Shift+ArrowRight')
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied(`1\tann${eol}2\tbob${eol}3\tcy`)
+    await expectCopied(app, `1\tann${eol}2\tbob${eol}3\tcy`)
     // The keyboard is on the first row of the column added, not on the last.
     const focus = page.locator('.grid-cell.is-focus')
     expect(await focus.evaluate((element) => element.parentElement!.dataset.row)).toBe('0')
@@ -350,7 +311,7 @@ describe('copying from the grid', () => {
     // From there the arrow keys carry on as they do after a click on the header.
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied('bob')
+    await expectCopied(app, 'bob')
   })
 
   it('copies all of a column picked while rows were still arriving', async () => {
@@ -386,7 +347,7 @@ describe('copying from the grid', () => {
     expect(atClick.rows).toBeLessThan(150001)
     await succeeded(page)
     await page.keyboard.press('ControlOrMeta+C')
-    await expect.poll(async () => (await copied())?.split(eol).length).toBe(150000)
+    await expect.poll(async () => (await copied(app))?.split(eol).length).toBe(150000)
     await app.evaluate(() => delete (globalThis as { copiedText?: string }).copiedText)
     await run(
       'reset streaming_buffer_size; ' +
@@ -399,11 +360,11 @@ describe('copying from the grid', () => {
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('ArrowRight')
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied('bob')
+    await expectCopied(app, 'bob')
     await page.keyboard.press('Shift+ArrowDown')
     await page.keyboard.press('Shift+ArrowRight')
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied(`bob\tx${eol}cy\ty`)
+    await expectCopied(app, `bob\tx${eol}cy\ty`)
     await page.keyboard.press('ControlOrMeta+A')
     expect(await page.locator('.grid-cell.is-selected').count()).toBe(9)
   })
@@ -412,21 +373,21 @@ describe('copying from the grid', () => {
     await cell(1, 1).click()
     await page.keyboard.press('Shift+Space')
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied(`2\tbob\tx`)
+    await expectCopied(app, `2\tbob\tx`)
     await cell(1, 1).click()
     await page.keyboard.press('Control+Space')
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied(`ann${eol}bob${eol}cy`)
+    await expectCopied(app, `ann${eol}bob${eol}cy`)
   })
 
   it('copies from the right-click menu, keeping a selection that was clicked inside', async () => {
     await cell(0, 0).click()
     await cell(1, 1).click({ modifiers: ['Shift'] })
     await menu(cell(1, 0), 'Copy with Headers')
-    await expectCopied(`id\tname${eol}1\tann${eol}2\tbob`)
+    await expectCopied(app, `id\tname${eol}1\tann${eol}2\tbob`)
     // A right-click outside the selection moves it to that cell.
     await menu(cell(2, 2), 'Copy')
-    await expectCopied('y')
+    await expectCopied(app, 'y')
   })
 
   it.each(MENU_KEYS)('opens the menu at the active cell with %s, for the selection there is', async (key) => {
@@ -444,29 +405,29 @@ describe('copying from the grid', () => {
       'Save Results As…'
     ])
     await page.keyboard.press('Enter')
-    await expectCopied(`1\tann${eol}2\tbob`)
+    await expectCopied(app, `1\tann${eol}2\tbob`)
     // The grid has the keyboard again.
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied('cy')
+    await expectCopied(app, 'cy')
   })
 
   it('copies through Edit > Copy as well', async () => {
     await cell(2, 1).click()
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.copy())
-    await expectCopied('cy')
+    await expectCopied(app, 'cy')
   })
 
   it('selects every cell with Edit > Select All, which Edit > Copy then copies', async () => {
     await cell(1, 1).click()
-    await appMenu('Edit', 'Select All')
+    await clickMenu(app, 'Edit', 'Select All')
     await expect.poll(() => page.locator('.grid-cell.is-selected').count()).toBe(9)
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.copy())
-    await expectCopied(`1\tann\tNULL${eol}2\tbob\tx${eol}3\tcy\ty`)
+    await expectCopied(app, `1\tann\tNULL${eol}2\tbob\tx${eol}3\tcy\ty`)
     // The grid still has the keyboard, at the first cell.
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied('2')
+    await expectCopied(app, '2')
   })
 
   it('still copies text from the editor the usual way', async () => {
@@ -488,7 +449,7 @@ describe('copying from the grid', () => {
       // the only one counted, which shows that the editor's went another way.
       await cell(2, 1).click()
       await page.keyboard.press('ControlOrMeta+C')
-      await expectCopied('cy')
+      await expectCopied(app, 'cy')
       expect(await copyCount()).toBe(copies + 1)
     } finally {
       // Only text can be put back; a clipboard that held none is left as the editor made it.
@@ -523,13 +484,13 @@ describe('a grid with nothing selected', () => {
   it('has a column selected by a right-click on its header, unless the selection reaches it', async () => {
     const header = page.locator('.grid-hcell', { hasText: 'name' })
     await menu(header, 'Copy with Headers')
-    await expectCopied(`name${eol}ann${eol}bob`)
+    await expectCopied(app, `name${eol}ann${eol}bob`)
     await cell(1, 0).click()
     await cell(1, 1).click({ modifiers: ['Shift'] })
     await menu(header, 'Copy with Headers')
-    await expectCopied(`id\tname${eol}2\tbob`)
+    await expectCopied(app, `id\tname${eol}2\tbob`)
     await menu(page.locator('.grid-corner'), 'Copy')
-    await expectCopied('2\tbob')
+    await expectCopied(app, '2\tbob')
   })
 })
 
@@ -549,7 +510,7 @@ describe('a copy that fails', () => {
       clipboard.writeText = (globalThis as unknown as { workingWriteText: typeof clipboard.writeText }).workingWriteText
     })
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied('ann')
+    await expectCopied(app, 'ann')
     await status('Query executed successfully.')
   })
 })
@@ -604,7 +565,7 @@ describe('the Messages pane', () => {
     await run('select 1 as a; create or replace table messages_t as select 1 as a;')
     await page.locator('.pane-tabs').getByRole('tab', { name: 'Messages' }).click()
     const messages = page.getByTestId('messages')
-    for (const selectAll of [() => page.keyboard.press('ControlOrMeta+A'), () => appMenu('Edit', 'Select All')]) {
+    for (const selectAll of [() => page.keyboard.press('ControlOrMeta+A'), () => clickMenu(app, 'Edit', 'Select All')]) {
       await messages.focus()
       await selectAll()
       await expect.poll(selected).toMatch(/^\(1 row\) line 1\s+\(1 row affected\) line 1\s+Total time: [\d.]+ m?s\s*$/)
@@ -635,7 +596,7 @@ describe('the value viewer', () => {
     expect(await dialog().locator('.value-key').allInnerTexts()).toEqual(all)
     await dialog().getByRole('button', { name: 'Copy' }).click()
     await expect
-      .poll(async () => JSON.parse((await copied()) ?? 'null') as unknown)
+      .poll(async () => JSON.parse((await copied(app)) ?? 'null') as unknown)
       .toEqual({ name: 'ann', tags: ['a', 'b', 'c'], home: { city: 'Oslo' } })
     await app.evaluate(() => delete (globalThis as { copiedText?: string }).copiedText)
     await page.keyboard.press('Escape')
@@ -652,7 +613,7 @@ describe('the value viewer', () => {
     await dialog().waitFor({ state: 'detached' })
     // The grid has the keyboard again.
     await page.keyboard.press('ControlOrMeta+C')
-    await expect.poll(async () => (await copied())?.length).toBe(3000)
+    await expect.poll(async () => (await copied(app))?.length).toBe(3000)
   })
 
   it('shows NULL, and a JSON column as a tree', async () => {
@@ -673,7 +634,7 @@ describe('the value viewer', () => {
     const clear = (): Promise<void> => page.evaluate(() => window.getSelection()?.removeAllRanges())
     await cell(0, 1).dblclick()
     await dialog().waitFor()
-    for (const selectAll of [() => page.keyboard.press('ControlOrMeta+A'), () => appMenu('Edit', 'Select All')]) {
+    for (const selectAll of [() => page.keyboard.press('ControlOrMeta+A'), () => clickMenu(app, 'Edit', 'Select All')]) {
       for (const part of [dialog().locator('.value-viewer-body'), dialog().getByRole('button', { name: 'Close' })]) {
         await clear()
         await part.focus()
@@ -697,10 +658,10 @@ describe('the value viewer', () => {
     expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('')
     // The key then copies the value, which is empty, as it does with nothing selected and as the button does.
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied('')
+    await expectCopied(app, '')
     // Edit > Copy.
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.copy())
-    await expectCopied('')
+    await expectCopied(app, '')
     await page.keyboard.press('Escape')
     await dialog().waitFor({ state: 'detached' })
     await cell(0, 1).dblclick()
@@ -747,7 +708,7 @@ describe('the value viewer', () => {
     await cell(0, 0).dblclick()
     await dialog().waitFor()
     const all = async (): Promise<void> => {
-      await expect.poll(async () => JSON.stringify(JSON.parse((await copied()) ?? 'null'))).toBe(person)
+      await expect.poll(async () => JSON.stringify(JSON.parse((await copied(app)) ?? 'null'))).toBe(person)
       await app.evaluate(() => delete (globalThis as { copiedText?: string }).copiedText)
     }
     await page.keyboard.press('ControlOrMeta+C')
@@ -909,7 +870,7 @@ describe('Save Results As', () => {
   it('saves as JSON when the file is named .json, from the File menu too', async () => {
     const path = join(outDir, 'out.json')
     await saveTo(path)
-    await appMenu('File', 'Save Results As…')
+    await clickMenu(app, 'File', 'Save Results As…')
     await status('out.json')
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual([
       { id: 1, name: 'a,b', nothing: null, list: [1, 2] },
@@ -986,7 +947,7 @@ describe('Save Results As', () => {
 
   it('says there is nothing to save before any query has run', async () => {
     await page.keyboard.press('ControlOrMeta+N')
-    await appMenu('File', 'Save Results As…')
+    await clickMenu(app, 'File', 'Save Results As…')
     await status('There are no results to save.')
   })
 })

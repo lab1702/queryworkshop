@@ -16,26 +16,14 @@ import {
   stageSql
 } from '../src/renderer/src/state/storage'
 import type { CatalogDatabase } from '../src/shared/protocol'
+import { stored, stubStorage } from './helpers/storage'
 
-const stored = new Map<string, string>()
 /** Keys that storage has no room for. */
 let full: (key: string) => boolean = () => false
 
 beforeEach(() => {
-  stored.clear()
   full = () => false
-  vi.stubGlobal('localStorage', {
-    get length() {
-      return stored.size
-    },
-    key: (index: number) => [...stored.keys()][index] ?? null,
-    getItem: (key: string) => stored.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      if (full(key)) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError')
-      stored.set(key, value)
-    },
-    removeItem: (key: string) => void stored.delete(key)
-  })
+  stubStorage((key) => !full(key))
   vi.stubGlobal('crypto', { randomUUID: () => 'first' })
   vi.stubGlobal('window', { queryWorkshop: { platform: 'win32' } })
 })
@@ -118,6 +106,28 @@ describe('query text left behind', () => {
     stageSql('opening', 'select 3;')
     forgetStraySql([])
     expect(stored.get('queryworkshop.sql.opening')).toBe('select 3;')
+  })
+})
+
+describe('a query window whose file was lost', () => {
+  const saved = (file: object): void => {
+    saveSql('q', 'select 1;')
+    stored.set('queryworkshop.tabs', JSON.stringify({ tabs: [{ id: 'q', title: 'a.sql', file: { path: 'C:\\q\\a.sql', encoding: 'utf8', ...file } }] }))
+  }
+
+  it.each(['gone', 'emptied'] as const)('comes back with its changes, and with how: %s', (lost) => {
+    saved({ lost })
+    expect(initialState().tabs[0]).toMatchObject({ dirty: true, file: { lost } })
+    // As earlier versions kept it.
+    saved({ [lost]: true })
+    expect(initialState().tabs[0]).toMatchObject({ dirty: true, file: { lost } })
+    expect(initialState().tabs[0].file).not.toHaveProperty(lost)
+  })
+
+  it('has no such mark where it was not', () => {
+    saved({ lost: 'other' })
+    expect(initialState().tabs[0].dirty).toBe(false)
+    expect(initialState().tabs[0].file).not.toHaveProperty('lost')
   })
 })
 

@@ -1,21 +1,17 @@
 /** Suggestions while typing in the editor of the real app. */
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp, runToEnd, succeeded } from './app'
-
-const root = resolve(__dirname, '../..')
+import { closeAndRemove, inPage, openApp, runScript, runToEnd, succeeded } from './app'
 
 let app: ElectronApplication
 let page: Page
 let userData: string
 
-const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const { editorText } = inPage(() => page)
 const widget = () => page.locator('.suggest-widget.visible')
-const editorText = async (): Promise<string> =>
-  (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
 
 /**
  * The labels in the suggestion list, top first. The list is narrowed again as
@@ -47,20 +43,11 @@ async function type(sql: string): Promise<void> {
 
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await status('DuckDB v')
-  await page.locator('.monaco-editor').first().click()
-  await page.keyboard.insertText(
+  ;({ app, page } = await openApp(userData))
+  await runScript(
+    page,
     'create table people(id integer, full_name varchar, "birth date" date); create table places(id integer, city varchar);'
   )
-  await page.keyboard.press('F5')
-  await succeeded(page)
   await page.locator('.tree-row', { hasText: 'main.people' }).waitFor()
 })
 

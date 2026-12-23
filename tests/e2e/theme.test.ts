@@ -1,26 +1,17 @@
 /** Dark Mode in the real app: the toolbar button, View > Dark Mode, and the next start. */
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, closeForRelaunch, launchApp } from './app'
-
-const root = resolve(__dirname, '../..')
+import { clickMenu, closeAndRemove, closeForRelaunch, menuTicked, openApp } from './app'
 
 let app: ElectronApplication
 let page: Page
 let userData: string
 
 async function launch(): Promise<void> {
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await page.locator('.status-bar', { hasText: 'DuckDB v' }).waitFor()
+  ({ app, page } = await openApp(userData))
 }
 
 const toggle = () => page.getByRole('button', { name: 'Dark Mode' })
@@ -42,19 +33,7 @@ const LIGHT = { dark: false, scheme: 'light', background: 'rgb(238, 238, 242)', 
 const DARK = { dark: true, scheme: 'dark', background: 'rgb(43, 43, 47)', editorDark: true, pressed: 'true' }
 
 /** Whether View > Dark Mode is ticked. */
-const menuTicked = (): Promise<boolean> =>
-  app.evaluate(({ Menu }) => {
-    const view = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === 'View')!
-    return view.submenu!.items.find((item) => item.label.replace('&', '') === 'Dark Mode')!.checked
-  })
-
-async function clickMenu(): Promise<void> {
-  await app.evaluate(({ Menu, BrowserWindow }) => {
-    const view = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === 'View')!
-    const item = view.submenu!.items.find((entry) => entry.label.replace('&', '') === 'Dark Mode')!
-    item.click(undefined, BrowserWindow.getAllWindows()[0], undefined)
-  })
-}
+const darkTicked = (): Promise<boolean> => menuTicked(app, 'View', 'Dark Mode')
 
 describe('Dark Mode', () => {
   beforeAll(async () => {
@@ -71,7 +50,7 @@ describe('Dark Mode', () => {
     expect(await app.evaluate(({ nativeTheme }) => nativeTheme.themeSource)).toBe('light')
     expect(await looks()).toEqual(LIGHT)
     expect(await toggle().getAttribute('aria-pressed')).toBe('false')
-    expect(await menuTicked()).toBe(false)
+    expect(await darkTicked()).toBe(false)
     const [button, toolbar] = await Promise.all([toggle().boundingBox(), page.locator('.toolbar').boundingBox()])
     expect(toolbar!.x + toolbar!.width - (button!.x + button!.width)).toBeLessThan(16)
   })
@@ -115,20 +94,20 @@ describe('Dark Mode', () => {
     await toggle().click()
     await expect.poll(looks).toEqual(DARK)
     expect(await toggle().getAttribute('aria-pressed')).toBe('true')
-    expect(await menuTicked()).toBe(true)
+    expect(await darkTicked()).toBe(true)
     expect(await app.evaluate(({ nativeTheme }) => nativeTheme.themeSource)).toBe('dark')
 
     await toggle().click()
     await expect.poll(looks).toEqual(LIGHT)
     expect(await toggle().getAttribute('aria-pressed')).toBe('false')
-    expect(await menuTicked()).toBe(false)
+    expect(await darkTicked()).toBe(false)
   })
 
   it('does the same from View > Dark Mode', async () => {
-    await clickMenu()
+    await clickMenu(app, 'View', 'Dark Mode')
     await expect.poll(looks).toEqual(DARK)
     await expect.poll(() => toggle().getAttribute('aria-pressed')).toBe('true')
-    expect(await menuTicked()).toBe(true)
+    expect(await darkTicked()).toBe(true)
   })
 
   it('is dark again on the next start, with the window dark before the page has drawn', async () => {
@@ -137,7 +116,7 @@ describe('Dark Mode', () => {
     await launch()
     expect(await looks()).toEqual(DARK)
     expect(await toggle().getAttribute('aria-pressed')).toBe('true')
-    expect(await menuTicked()).toBe(true)
+    expect(await darkTicked()).toBe(true)
     expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBackgroundColor().toLowerCase())).toBe('#2b2b2f')
   })
 })

@@ -6,32 +6,25 @@ import { EngineSession } from '../src/engine/session'
 import { errorMark } from '../src/renderer/src/errorMarks'
 import type { RunEvent, RunRequest } from '../src/shared/protocol'
 import { statementPieces } from '../src/shared/plans'
-import { messages } from './helpers/engineSession'
+import { errors, inSession, rowsOf } from './helpers/engineSession'
 
 let session: EngineSession
-let runs = 0
+const { run } = inSession(() => session)
 
 beforeEach(async () => {
   session = await EngineSession.open(':memory:')
 })
 afterEach(() => session.close())
 
-async function run(sql: string, tabId = 'tab', more: Partial<RunRequest> = {}): Promise<RunEvent[]> {
-  const events: RunEvent[] = []
-  await session.run({ type: 'run', tabId, runId: `run-${++runs}`, sql, ...more }, (event) => events.push(event))
-  return events
-}
 
-const errorsOf = (events: RunEvent[]): string[] =>
-  events.flatMap((event) => (event.type === 'message' && event.severity === 'error' ? [event.text] : []))
 
 /** What the one error of a script says of its place: the line's number, its text, and what the mark is under. */
 async function placeOf(sql: string): Promise<{ line: number; text: string; marked: string } | null> {
-  const errors = errorsOf(await run(sql))
-  expect(errors).toHaveLength(1)
-  const found = /\nLINE (\d+): ([^\n]*)\n( *)(\^+)/.exec(errors[0])
-  if (!found) return null
-  const [, line, text, before, mark] = found
+  const found = errors(await run(sql))
+  expect(found).toHaveLength(1)
+  const place = /\nLINE (\d+): ([^\n]*)\n( *)(\^+)/.exec(found[0])
+  if (!place) return null
+  const [, line, text, before, mark] = place
   const from = before.length - `LINE ${line}: `.length
   return { line: Number(line), text: text.trim(), marked: text.slice(from, from + mark.length) }
 }
@@ -72,7 +65,7 @@ describe('an error in a later statement of a script', () => {
   })
 
   it('leaves alone what an error says of lines itself', async () => {
-    const [error] = errorsOf(await run("select 1;\n\nselect error('see\nLINE 9: x\n        ^')"))
+    const [error] = errors(await run("select 1;\n\nselect error('see\nLINE 9: x\n        ^')"))
     expect(error).toContain('see\nLINE 9: x\n        ^')
   })
 
@@ -87,13 +80,11 @@ describe('an error in a later statement of a script', () => {
   })
 
   it('has the same line in an estimated plan', async () => {
-    const events: RunEvent[] = []
     await run('create table t(i int)')
-    await session.run({ type: 'run', tabId: 'tab', runId: `run-${++runs}`, sql: 'select 1;\n\nexplain select\n nope\nfrom t;\nselect zz from t', plan: 'estimated' }, (event) => events.push(event))
-    const errors = errorsOf(events)
-    expect(errors).toHaveLength(2)
-    expect(errors[0]).toMatch(/\nLINE 4: {2}nope\n {9}\^{4}$/)
-    expect(errors[1]).toMatch(/\nLINE 6: select zz from t\n {15}\^\^$/)
+    const said = errors(await run('select 1;\n\nexplain select\n nope\nfrom t;\nselect zz from t', 'tab', { plan: 'estimated' }))
+    expect(said).toHaveLength(2)
+    expect(said[0]).toMatch(/\nLINE 4: {2}nope\n {9}\^{4}$/)
+    expect(said[1]).toMatch(/\nLINE 6: select zz from t\n {15}\^\^$/)
   })
 
   it('takes no longer to be told, however slow what it reads is to answer: it is asked once', async () => {
@@ -118,7 +109,7 @@ describe('an error in a later statement of a script', () => {
   })
 
   it("has the script's own line where there are several batches", async () => {
-    const [error] = errorsOf(await run('select 1\nGO\nselect 2;\nselect * from nosuch'))
+    const [error] = errors(await run('select 1\nGO\nselect 2;\nselect * from nosuch'))
     expect(error).toMatch(/^Catalog Error: [^]*\nLINE 4: select \* from nosuch\n/)
   })
 
@@ -132,8 +123,8 @@ describe('an error in a later statement of a script', () => {
   it('leaves a transaction as the error alone does: failed, and to be rolled back', async () => {
     expect(await placeOf('begin;\ncreate table t(i int);\nselect zz\nfrom t')).toMatchObject({ line: 3, marked: 'zz' })
     expect(await session.openTransaction('tab')).toBe(true)
-    expect(errorsOf(await run('rollback'))).toEqual([])
-    expect(errorsOf(await run('create table t(i int)'))).toEqual([])
+    expect(errors(await run('rollback'))).toEqual([])
+    expect(errors(await run('create table t(i int)'))).toEqual([])
   })
 })
 
@@ -171,24 +162,22 @@ describe('an error on a line with blanks other than plain ones, as text from a w
 })
 
 describe('the statements of a script', () => {
-  const rows = (events: RunEvent[]) => events.flatMap((event) => (event.type === 'rows' ? event.rows : []))
-
   it('are each run once, whatever is in the names in backticks', async () => {
     await run('create table log(s varchar)')
     const events = await run("create table odd(`a;b` int);\ninsert into log values ('once');\nselect 1 as `Bob's`;\nselect 2 as `Ann's`")
     expect(events.at(-1)).toMatchObject({ status: 'ok' })
-    expect(rows(events)).toEqual([[1], [2]])
-    expect(rows(await run('select * from log'))).toEqual([['once']])
+    expect(rowsOf(events)).toEqual([[1], [2]])
+    expect(rowsOf(await run('select * from log'))).toEqual([['once']])
   })
 
   it('are all read before the first is run: a setting that changes how SQL is read is for the next script', async () => {
-    expect(rows(await run('set integer_division = true; select 7/2'))).toEqual([[3.5]])
-    expect(rows(await run('select 7/2'))).toEqual([[3]])
+    expect(rowsOf(await run('set integer_division = true; select 7/2'))).toEqual([[3.5]])
+    expect(rowsOf(await run('select 7/2'))).toEqual([[3]])
   })
 
   it('are none of them run when one of them cannot be read', async () => {
-    expect(errorsOf(await run('create table made(i int);\nselect 1;\nselec 3'))).toHaveLength(1)
-    expect(errorsOf(await run('select * from made'))).toHaveLength(1)
+    expect(errors(await run('create table made(i int);\nselect 1;\nselec 3'))).toHaveLength(1)
+    expect(errors(await run('select * from made'))).toHaveLength(1)
   })
 })
 
@@ -223,15 +212,15 @@ describe('the line of an error, where only what was selected is run or formatted
   ]
 
   it("is the script's in the error of a run", async () => {
-    expect(messages(await run(sql, 'tab', { pieces }), 'error')).toEqual([expect.stringMatching(/\nLINE 7: select from from\n/)])
+    expect(errors(await run(sql, 'tab', { pieces }))).toEqual([expect.stringMatching(/\nLINE 7: select from from\n/)])
     const second = sql.replace('select from from', 'select 3')
-    expect(messages(await run(second, 'tab', { pieces }), 'error')).toEqual([expect.stringMatching(/\nLINE 22: select from from\n/)])
-    expect(messages(await run(sql), 'error')).toEqual([expect.stringMatching(/\nLINE 3: select from from\n/)])
+    expect(errors(await run(second, 'tab', { pieces }))).toEqual([expect.stringMatching(/\nLINE 22: select from from\n/)])
+    expect(errors(await run(sql))).toEqual([expect.stringMatching(/\nLINE 3: select from from\n/)])
   })
 
   it('is that of its statement where the error names no line', async () => {
     const failing = sql.replace('select from from', "select error('no')")
-    expect(messages(await run(failing, 'tab', { pieces }), 'error')).toEqual([expect.stringMatching(/^Statement starting at line 7:\n/)])
+    expect(errors(await run(failing, 'tab', { pieces }))).toEqual([expect.stringMatching(/^Statement starting at line 7:\n/)])
   })
 
   it("is the script's line in what could not be formatted", async () => {

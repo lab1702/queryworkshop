@@ -5,14 +5,13 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
 import { estimateOf, firstWord, planFromProfile, splitStatements } from '../src/shared/plans'
-import type { RunEvent } from '../src/shared/protocol'
 import { trimBlanks, trimBlanksStart, withoutBlanks } from '../src/shared/tokens'
-import { end, runIn, texts } from './helpers/runEvents'
+import { end, inSession, texts } from './helpers/engineSession'
 
 let dir: string
 let session: EngineSession
 
-const run = (sql: string, tabId?: string, plan?: 'estimated'): Promise<RunEvent[]> => runIn(session, sql, tabId, plan)
+const { run } = inSession(() => session)
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'queryworkshop-blanks-'))
@@ -51,7 +50,7 @@ describe('the zero-width spaces DuckDB reads as blanks', () => {
 
   it('do not keep an estimated plan from stopping at USE', async () => {
     await run("attach ':memory:' as other; create table other.o (a integer)", 'setup')
-    const events = await run('select 1; \u200bUSE other; select * from o', 'estimate', 'estimated')
+    const events = await run('select 1; \u200bUSE other; select * from o', 'estimate', { plan: 'estimated' })
     expect(texts(events).join('\n')).toContain('Stopped at: USE other')
     expect(end(events).status).toBe('ok')
   })

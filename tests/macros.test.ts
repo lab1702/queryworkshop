@@ -4,23 +4,16 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { macroSignatures } from '../src/engine/macros'
 import { EngineSession } from '../src/engine/session'
-import type { MacroScriptAction, RunEvent } from '../src/shared/protocol'
+import type { MacroScriptAction } from '../src/shared/protocol'
+import { end, errors, inSession, rowsOf } from './helpers/engineSession'
 
 let session: EngineSession
 // A file a macro reads: DuckDB looks at it when the macro is made, and it is gone by the time the macro is scripted.
 const folder = mkdtempSync(join(tmpdir(), 'queryworkshop-macros-'))
 const file = join(folder, 'gone.csv')
 
-async function run(sql: string, tabId = 'tab'): Promise<RunEvent[]> {
-  const events: RunEvent[] = []
-  await session.run({ type: 'run', tabId, runId: crypto.randomUUID(), sql }, (event) => events.push(event))
-  return events
-}
+const { run } = inSession(() => session)
 
-const status = (events: RunEvent[]): string => (events.at(-1) as Extract<RunEvent, { type: 'runEnd' }>).status
-const errors = (events: RunEvent[]): string[] =>
-  events.flatMap((event) => (event.type === 'message' && event.severity === 'error' ? [event.text] : []))
-const rows = (events: RunEvent[]): unknown[][] => events.flatMap((event) => (event.type === 'rows' ? event.rows : []))
 
 const script = (action: MacroScriptAction, name: string, table = false, database = 'memory', schema = 'main'): Promise<string> =>
   session.scriptMacro({ action, database, schema, name, table })
@@ -46,7 +39,7 @@ beforeAll(async () => {
     create macro "my db"."s 1"."go"() as 1;
   `)
   expect(errors(setup)).toEqual([])
-  expect(status(setup)).toBe('ok')
+  expect(end(setup).status).toBe('ok')
   rmSync(file)
 })
 
@@ -91,11 +84,11 @@ describe('macros in the catalog', () => {
   })
 
   it('learns of a new macro, and forgets a dropped one', async () => {
-    expect(status(await run('create macro later(x) as x'))).toBe('ok')
+    expect(end(await run('create macro later(x) as x')).status).toBe('ok')
     const names = async (): Promise<string[]> =>
       (await session.catalog()).find((database) => database.name === 'memory')?.macros.map((macro) => macro.name) ?? []
     expect(await names()).toContain('later')
-    expect(status(await run('drop macro later'))).toBe('ok')
+    expect(end(await run('drop macro later')).status).toBe('ok')
     expect(await names()).not.toContain('later')
   })
 })
@@ -107,7 +100,7 @@ describe('scripts for a macro', () => {
     const copy = await run(`use copy; ${create}`, 'copy')
     expect(errors(copy)).toEqual([])
     expect(await script('create', 'add_tax', false, 'copy')).toBe(create)
-    expect(rows(await run('select copy.main.add_tax(10, rate := 0.5)', 'copy'))).toEqual([['15.0']])
+    expect(rowsOf(await run('select copy.main.add_tax(10, rate := 0.5)', 'copy'))).toEqual([['15.0']])
   })
 
   it('writes every overload in one statement', async () => {
@@ -115,7 +108,7 @@ describe('scripts for a macro', () => {
     expect(create).toMatch(/^CREATE MACRO main\.over\(a\) AS a,\s+\(a, b := 'zy'\) AS \(a \|\| b\);$/)
     const copy = await run(`use copy; ${create}; select over('x', b := 'w')`, 'copy')
     expect(errors(copy)).toEqual([])
-    expect(rows(copy)).toEqual([['xw']])
+    expect(rowsOf(copy)).toEqual([['xw']])
   })
 
   it('keeps declared types, and quotes awkward names', async () => {
@@ -124,7 +117,7 @@ describe('scripts for a macro', () => {
     expect(weird).toBe(`CREATE MACRO "s 1"."we""ird"(x INTEGER, "p q" := 'a,''b)') AS x;`)
     const copy = await run(`use copy; create schema "s 1"; ${weird}; select "s 1"."we""ird"(4, "p q" := 'z')`, 'copy')
     expect(errors(copy)).toEqual([])
-    expect(rows(copy)).toEqual([[4]])
+    expect(rowsOf(copy)).toEqual([[4]])
   })
 
   it('reads defaults that hold commas, brackets and quotes', async () => {
@@ -139,14 +132,14 @@ describe('scripts for a macro', () => {
     expect(create).toMatch(/^CREATE MACRO main\.tt\(n := 3\) AS TABLE\s+SELECT n AS n;$/)
     const copy = await run(`use copy; ${create}; select * from tt()`, 'copy')
     expect(errors(copy)).toEqual([])
-    expect(rows(copy)).toEqual([[3]])
+    expect(rowsOf(copy)).toEqual([[3]])
   })
 
   it('brackets the query of each overload of a table macro', async () => {
     const create = await script('create', 'tsf', true)
     const copy = await run(`use copy; ${create}; select * from tsf(1) union all select * from tsf(1, 2)`, 'copy')
     expect(errors(copy)).toEqual([])
-    expect(rows(copy)).toEqual([[1], [3]])
+    expect(rowsOf(copy)).toEqual([[1], [3]])
   })
 
   it('tells a table macro from a macro of the same name', async () => {
@@ -171,7 +164,7 @@ describe('scripts for a macro', () => {
     // With nothing to fill in, it runs as it is.
     const top = await script('select', 'tt', true)
     expect(top).toBe('SELECT *\nFROM memory.main.tt();')
-    expect(rows(await run(top))).toEqual([[3]])
+    expect(rowsOf(await run(top))).toEqual([[3]])
   })
 
   it('quotes a macro named "go", which would otherwise end a batch', async () => {

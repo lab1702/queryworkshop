@@ -1,26 +1,20 @@
 /** What completion puts first where the cursor is, and the columns it knows of the queries inside a statement. */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { EngineSession } from '../src/engine/session'
+import { beforeAll, describe, expect, it } from 'vitest'
 import { complete, sortText } from '../src/shared/completion'
 import type { CompletionContext, CompletionItem } from '../src/shared/completion'
 import { NOW, RANK, functionRank } from '../src/shared/completionRanks'
 import { SYNTAX_FUNCTIONS } from '../src/shared/functionHelp'
+import { completionOver } from './helpers/completionOver'
 
-let session: EngineSession
+const { opened } = completionOver(`
+  create table orders(order_id integer, customer_id integer, amount decimal(9,2));
+  create table customers(id integer, name varchar, city varchar);
+  create table sessions(sid integer)
+`)
 let context: CompletionContext
-
-beforeAll(async () => {
-  session = await EngineSession.open(':memory:')
-  const sql = `
-    create table orders(order_id integer, customer_id integer, amount decimal(9,2));
-    create table customers(id integer, name varchar, city varchar);
-    create table sessions(sid integer)
-  `
-  await session.run({ type: 'run', tabId: 'setup', runId: 'setup', sql }, () => undefined)
-  context = { catalog: await session.catalog(), database: 'memory', vocabulary: await session.vocabulary() }
+beforeAll(() => {
+  context = opened().context
 })
-
-afterAll(() => session.close())
 
 /** Completes at the `|` in `sql`. */
 function at(sql: string): { items: CompletionItem[]; typed: string } {
@@ -323,4 +317,16 @@ describe('the columns of a query inside the statement', () => {
     expect(columns('with recursive a as (select * from b union select * from a), b as (select * from a) select | from a')).toEqual([])
     expect(performance.now() - started).toBeLessThan(3000)
   })
+})
+
+describe('the kind of thing CREATE makes', () => {
+  it.each(['create index', 'create unique index', 'create or replace index', 'create or replace unique index'])('is known: %s', (create) => {
+    expect(at(`${create} q on orders (|`).items.map(({ label }) => label)).toContain('order_id')
+  })
+})
+
+it('takes no unit of an INTERVAL for the name of a column', () => {
+  for (const unit of ['days', 'centuries', 'millennia']) {
+    expect(at(`with q as (select interval 3 ${unit} from orders) select q.|`).items.map(({ label }) => label), unit).not.toContain(unit)
+  }
 })

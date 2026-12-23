@@ -4,6 +4,7 @@ import { sameName } from '../../shared/names'
 import type { AppCommand, CatalogDatabase } from '../../shared/protocol'
 import { keyHint } from './keys'
 import { isMac } from './platform'
+import { isBusy } from './state/model'
 import type { AppState, QueryTab } from './state/model'
 import { currentTheme, onThemeChange } from './theme'
 
@@ -52,7 +53,7 @@ function boxTitle({ value, missing, path }: BoxDatabase): string {
  */
 export function runButtons(tab: QueryTab, waiting: boolean): { run: boolean; cancel: boolean } {
   // Also while a result is being saved as Parquet: the engine is running its query again.
-  const busy = tab.status === 'running' || tab.exporting !== null || waiting
+  const busy = isBusy(tab) || waiting
   return { run: !busy, cancel: busy }
 }
 
@@ -97,7 +98,7 @@ export function Toolbar({ ref, database, running, buttons, actualPlan, onCommand
       <button
         className="tool-button"
         onClick={() => onCommand('newQuery')}
-        title={`New Query (${isMac() ? '⌘' : 'Ctrl+'}N)`}
+        title={`New Query (${keyHint('Mod+N')})`}
       >
         <span className="tool-glyph glyph-new" aria-hidden="true" />
         <span className="tool-label is-plain">New Query</span>
@@ -144,7 +145,7 @@ export function Toolbar({ ref, database, running, buttons, actualPlan, onCommand
         className="tool-button"
         disabled={!buttons.run}
         onClick={() => onCommand('estimatedPlan')}
-        title={`Display Estimated Execution Plan (${isMac() ? '⌘' : 'Ctrl+'}L). The statements are not executed.`}
+        title={`Display Estimated Execution Plan (${keyHint('Mod+L')}). The statements are not executed.`}
       >
         <span className="tool-glyph glyph-plan" aria-hidden="true" />
         <span className="tool-label is-plan">Estimated Plan</span>
@@ -153,7 +154,7 @@ export function Toolbar({ ref, database, running, buttons, actualPlan, onCommand
         className={'tool-button' + (actualPlan ? ' is-on' : '')}
         aria-pressed={actualPlan}
         onClick={() => onCommand('toggleActualPlan')}
-        title={`Include Actual Execution Plan (${isMac() ? '⇧⌘' : 'Ctrl+'}M). Each query you execute also shows its plan, if DuckDB makes one.`}
+        title={`Include Actual Execution Plan (${keyHint(isMac() ? 'Mod+Shift+M' : 'Mod+M')}). Each query you execute also shows its plan, if DuckDB makes one.`}
       >
         <span className="tool-glyph glyph-plan is-actual" aria-hidden="true" />
         <span className="tool-label is-plan">Actual Plan</span>

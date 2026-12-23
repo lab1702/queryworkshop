@@ -1,12 +1,11 @@
 /** Graphical query plans in the real app. */
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp, runToEnd } from './app'
+import { clickMenu, closeAndRemove, inPage, menuTicked, openApp, replaceScript, runScript, runToEnd } from './app'
 
-const root = resolve(__dirname, '../..')
 /** Include Actual Execution Plan's key. On macOS Cmd+M minimizes the window, so it is Cmd+Shift+M there. */
 const ACTUAL_PLAN_KEY = process.platform === 'darwin' ? 'Meta+Shift+M' : 'Control+M'
 
@@ -14,40 +13,21 @@ let app: ElectronApplication
 let page: Page
 let userData: string
 
-const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const { status } = inPage(() => page)
 const paneTabs = (): Promise<string[]> => page.locator('.pane-tabs [role="tab"]').allInnerTexts()
 const selectedPane = (): Promise<string> => page.locator('.pane-tabs [role="tab"][aria-selected="true"]').innerText()
 const nodeTitles = (): Promise<string[]> => page.locator('.plan-node-title').allInnerTexts()
 
-async function type(sql: string): Promise<void> {
-  await page.locator('.monaco-editor').first().click()
-  await page.keyboard.press('ControlOrMeta+A')
-  await page.keyboard.insertText(sql)
-}
+const type = (sql: string): Promise<void> => replaceScript(page, sql)
 
-async function execute(sql: string): Promise<void> {
-  await type(sql)
-  await runToEnd(page)
-  await status(/Query executed successfully|Query completed with errors/)
-}
+const execute = (sql: string): Promise<void> => runScript(page, sql, /Query executed successfully|Query completed with errors/)
 
 /** Whether Query > Include Actual Execution Plan is ticked in the menu. */
-const menuTicked = (): Promise<boolean> =>
-  app.evaluate(({ Menu }) => {
-    const query = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === 'Query')!
-    return query.submenu!.items.find((item) => item.label.replace('&', '') === 'Include Actual Execution Plan')!.checked
-  })
+const actualTicked = (): Promise<boolean> => menuTicked(app, 'Query', 'Include Actual Execution Plan')
 
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await status('DuckDB v')
+  ;({ app, page } = await openApp(userData))
   await execute('create table plan_t as select range as id, range % 10 as g from range(5000)')
 })
 
@@ -97,9 +77,9 @@ describe('Execution plans', () => {
   })
 
   it('adds actual plans to an execution once Include Actual Execution Plan is on', async () => {
-    expect(await menuTicked()).toBe(false)
+    expect(await actualTicked()).toBe(false)
     await page.keyboard.press(ACTUAL_PLAN_KEY)
-    await expect.poll(menuTicked).toBe(true)
+    await expect.poll(actualTicked).toBe(true)
     expect(await page.getByRole('button', { name: 'Actual Plan' }).getAttribute('aria-pressed')).toBe('true')
 
     // From the results: on Execution Plan, where the last test left it, a run stays there.
@@ -224,12 +204,8 @@ describe('Execution plans', () => {
   })
 
   it('stops adding plans when it is turned off again, from the menu', async () => {
-    await app.evaluate(({ Menu, BrowserWindow }) => {
-      const query = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === 'Query')!
-      const item = query.submenu!.items.find((entry) => entry.label.replace('&', '') === 'Include Actual Execution Plan')!
-      item.click(undefined, BrowserWindow.getAllWindows()[0], undefined)
-    })
-    await expect.poll(menuTicked).toBe(false)
+    await clickMenu(app, 'Query', 'Include Actual Execution Plan')
+    await expect.poll(actualTicked).toBe(false)
     await expect.poll(() => page.getByRole('button', { name: 'Actual Plan' }).getAttribute('aria-pressed')).toBe('false')
     await execute('select 7 as seven')
     await page.locator('.grid-cell', { hasText: /^7$/ }).first().waitFor()

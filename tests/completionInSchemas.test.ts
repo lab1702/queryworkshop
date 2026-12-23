@@ -7,7 +7,7 @@ import { complete, sortText } from '../src/shared/completion'
 import type { CompletionContext, CompletionItem } from '../src/shared/completion'
 import { nameHelp } from '../src/shared/sqlHelp'
 import { completionOver } from './helpers/completionOver'
-import { end, rows, runIn } from './helpers/runEvents'
+import { end, inSession, rowsOf } from './helpers/engineSession'
 
 const { opened } = completionOver(`
   attach ':memory:' as w;
@@ -21,12 +21,13 @@ const { opened } = completionOver(`
   create macro w.main.listed() as table select 'main.listed' as place;
   create table memory.main.far as select 'memory.far' as place;
 `)
+const { run } = inSession(() => opened().session)
 
 /** A window in w.main or w.sales that has run `setup`, and what completion knows of it. */
 async function windowIn(schema: 'main' | 'sales', setup = ''): Promise<{ tabId: string; context: CompletionContext }> {
-  const { session, context } = opened()
+  const { context } = opened()
   const tabId = `${schema} ${setup}`
-  const ended = end(await runIn(session, `use w.${schema}; ${setup}`, tabId))
+  const ended = end(await run(`use w.${schema}; ${setup}`, tabId))
   expect(ended.status).toBe('ok')
   return { tabId, context: { ...context, database: ended.database, schema: ended.schema, temporary: ended.temporary } }
 }
@@ -58,7 +59,7 @@ describe.each([
       const name = label.split('.').at(-1)!
       // "table in w.sales" for a bare name, "table in w" for one written with its schema, and "temporary table".
       const from = detail!.startsWith('temporary') ? 'temp' : (/ in w\.(\w+)$/.exec(detail!)?.[1] ?? label.split('.').at(-2)!)
-      found[`${from}.${name}`] = rows(await runIn(opened().session, `${sql}${insertText}`, tabId)).at(0)?.at(0)
+      found[`${from}.${name}`] = rowsOf(await run(`${sql}${insertText}`, tabId)).at(0)?.at(0)
     }
     return found
   }
@@ -117,7 +118,7 @@ describe('in a window in another schema than main', () => {
     const inserts = at('select w.|', context).flatMap(({ kind, insertText }) => (kind === 'function' ? [insertText.replace('($0)', '()')] : []))
     expect(inserts).toEqual(['rate()', 'main.rate()'])
     for (const [index, place] of ['sales.rate', 'main.rate'].entries()) {
-      expect(rows(await runIn(opened().session, `select w.${inserts[index]}`, tabId))).toEqual([[place]])
+      expect(rowsOf(await run(`select w.${inserts[index]}`, tabId))).toEqual([[place]])
     }
   })
 

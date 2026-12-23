@@ -7,6 +7,7 @@
 import { randomBytes } from 'node:crypto'
 import { constants } from 'node:os'
 import { StringDecoder } from 'node:string_decoder'
+import { settledWithin } from '../shared/waits'
 import { stopProcess } from './engineStop'
 import type { AskableProcess, EngineStop, StoppableProcess } from './engineStop'
 
@@ -111,14 +112,7 @@ export const PRINTED_DRAIN_MS = 500
 /** Gives a wait for each stream to end, which lasts PRINTED_DRAIN_MS at most from when it begins. */
 function allPrinted(streams: PrintedOutput[]): () => Promise<void> {
   const ended = Promise.all(streams.map((stream) => new Promise<void>((resolve) => stream.on('end', resolve))))
-  return () =>
-    new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, PRINTED_DRAIN_MS)
-      void ended.then(() => {
-        clearTimeout(timer)
-        resolve()
-      })
-    })
+  return () => settledWithin([ended], PRINTED_DRAIN_MS)
 }
 
 export function createEngineHost<P extends EngineProcess>(parts: EngineHostParts<P>): EngineHost<P> {

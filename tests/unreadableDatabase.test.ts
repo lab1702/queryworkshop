@@ -9,7 +9,7 @@ import { ENGINE_LOG_MARK_VARIABLE } from '../src/shared/protocol'
 import { touchedBy } from '../src/engine/touched'
 import type { RunTrace } from '../src/engine/touched'
 import type { CatalogDatabase, RunEvent } from '../src/shared/protocol'
-import { startEngine, stopEngine } from './engineProcess'
+import { startEngine, stopEngine } from './helpers/engineProcess'
 
 let session: EngineSession
 let dir: string

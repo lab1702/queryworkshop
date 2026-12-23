@@ -4,12 +4,11 @@
  */
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, closeForRelaunch, launchApp, succeeded } from './app'
+import { chooseFrom, closeAndRemove, closeForRelaunch, expectCopied, inPage, noteCopies, openApp, pick, succeeded } from './app'
 
-const root = resolve(__dirname, '../..')
 const isMac = process.platform === 'darwin'
 
 let app: ElectronApplication
@@ -17,20 +16,14 @@ let page: Page
 let userData: string
 let dir: string
 
-const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const { status, editorText, keyboardIn } = inPage(() => page)
 const names = (): Promise<string[]> => page.locator('.doc-tabs .doc-tab-name').allInnerTexts()
 const activeName = (): Promise<string> => page.locator('.doc-tab.is-active .doc-tab-name').innerText()
 const tab = (name: string) => page.locator('.doc-tabs [role="tab"]', { hasText: name })
-const editorText = async (): Promise<string> =>
-  (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
-const keyboardIn = (selector: string): Promise<boolean> =>
-  page.evaluate((within) => document.activeElement?.closest(within) != null, selector)
 
 /** Has the Open dialog give these files, and opens them. */
 async function open(...paths: string[]): Promise<void> {
-  await app.evaluate(({ dialog }, filePaths) => {
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths })
-  }, paths)
+  await pick(app, ...paths)
   await page.keyboard.press('ControlOrMeta+O')
 }
 
@@ -47,19 +40,11 @@ async function newQuery(sql: string): Promise<string> {
 }
 
 async function choose(name: string, item: string): Promise<void> {
-  await tab(name).click({ button: 'right' })
-  await page.getByRole('menuitem', { name: item, exact: true }).click()
+  await chooseFrom(page, tab(name), item)
 }
 
 async function launch(): Promise<void> {
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await status('DuckDB v')
+  ({ app, page } = await openApp(userData))
 }
 
 beforeAll(async () => {
@@ -79,9 +64,7 @@ describe('an empty query window', () => {
   it('says how to begin, and opens a delimited text file from there as a preview named after it', async () => {
     const empty = page.locator('.results-empty')
     await expect.poll(() => empty.innerText()).toContain(isMac ? '(⌘O)' : '(Ctrl+O)')
-    await app.evaluate(({ dialog }, path) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
-    }, join(dir, 'orders.txt'))
+    await pick(app, join(dir, 'orders.txt'))
     await empty.getByRole('button', { name: 'Open…' }).click()
     await expect.poll(names).toEqual(['SQLQuery1.sql', 'orders.txt'])
     // The rows end at the limit, which the first line says.
@@ -367,20 +350,15 @@ describe('a strip too narrow for all the tabs', () => {
 
 describe('the right-click menu of a tab', () => {
   it('copies the path of a file and opens its folder', async () => {
-    await app.evaluate(({ clipboard, shell }) => {
-      const noted = globalThis as { copied?: string; shown?: string }
-      clipboard.writeText = ((text: string) => void (noted.copied = text)) as never
-      // Read back by the app on Windows, to see that it got there.
-      clipboard.readText = async () => noted.copied ?? ''
-      shell.showItemInFolder = (path) => void (noted.shown = path)
+    await noteCopies(app)
+    await app.evaluate(({ shell }) => {
+      shell.showItemInFolder = (path) => void ((globalThis as { shown?: string }).shown = path)
     })
-    const noted = (key: 'copied' | 'shown'): Promise<string | undefined> =>
-      app.evaluate((_electron, name) => (globalThis as { copied?: string; shown?: string })[name], key)
     const path = join(dir, 'y', 'report.sql')
     await choose('report.sql (y)', 'Copy Full Path')
-    await expect.poll(() => noted('copied')).toBe(path)
+    await expectCopied(app, path)
     await choose('report.sql (y)', 'Open Containing Folder')
-    await expect.poll(() => noted('shown')).toBe(path)
+    await expect.poll(() => app.evaluate(() => (globalThis as { shown?: string }).shown)).toBe(path)
   })
 
   it('closes the other queries, all of which can be brought back', async () => {

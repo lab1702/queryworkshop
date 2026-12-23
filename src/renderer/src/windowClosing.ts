@@ -1,9 +1,10 @@
-import type { CloseAnswer } from '../../shared/protocol'
+import type { CloseAnswer, LostFile } from '../../shared/protocol'
 import { trimBlanks } from '../../shared/tokens'
 import { askInFront } from './askInFront'
 import type { ClosedQueries } from './closedQueries'
 import type { Databases } from './databases'
 import { forgetFindText } from './findTexts'
+import { keyHint } from './keys'
 import type { Page } from './page'
 import { forgetPlanViews } from './planViews'
 import type { QueryRuns } from './runs'
@@ -41,7 +42,7 @@ export type SaveResult = false | 'saved' | 'changedSince'
 /** The questions closing a query window asks, and how saving its text goes: see `askToCloseTab`. */
 export interface CloseQuestions {
   confirmClose(name: string, warnings: string[], mayCommit: boolean): Promise<CloseAnswer>
-  confirmSave(name: string, incomplete: boolean, gone?: boolean, emptied?: boolean): Promise<'save' | 'discard' | 'cancel'>
+  confirmSave(name: string, incomplete: boolean, lost?: LostFile): Promise<'save' | 'discard' | 'cancel'>
   save(): Promise<SaveResult>
   /**
    * Commits the window's transaction. As for a save: false when that failed, and else whether the text was changed
@@ -115,8 +116,8 @@ export async function askToCloseTab(find: () => QueryTab | undefined, heard: boo
     }
     // A file a failed save left incomplete stays so if the changes are not saved, and the question
     // says so, as it does of one that is gone or emptied. One saved here since is there, and whole.
-    const { incomplete, gone, emptied } = saved === null ? asked.file : {}
-    const answer = await ask.confirmSave(asked.title, incomplete === true, gone === true, emptied === true)
+    const { incomplete, lost } = saved === null ? asked.file : {}
+    const answer = await ask.confirmSave(asked.title, incomplete === true, lost)
     if (answer === 'cancel') return false
     if (answer === 'discard') {
       discarded = true
@@ -144,7 +145,7 @@ export function windowClosing(
 ) {
   const { state, dispatch, api, engine, switches } = page
 
-  let transactionsWaiting: (() => void)[] = []
+  const transactionsWaiting: (() => void)[] = []
   /**
    * Resolves to true once the engine has said which query windows are inside a transaction, which
    * it does as the page connects, or once there is no engine to have kept one. It may not say for
@@ -156,17 +157,7 @@ export function windowClosing(
   const transactionsHeard = (): Promise<boolean> =>
     state().transactionsKnown
       ? Promise.resolve(true)
-      : new Promise((resolve) => {
-          const heard = (): void => {
-            clearTimeout(timer)
-            resolve(true)
-          }
-          const timer = setTimeout(() => {
-            transactionsWaiting = transactionsWaiting.filter((waiting) => waiting !== heard)
-            resolve(false)
-          }, TRANSACTIONS_WAIT_MS)
-          transactionsWaiting.push(heard)
-        })
+      : answeredWithin(new Promise<boolean>((resolve) => void transactionsWaiting.push(() => resolve(true))), TRANSACTIONS_WAIT_MS, false)
 
   /** The commits that went through of query windows that are being closed. */
   const committed = new Set<string>()
@@ -243,16 +234,12 @@ export function windowClosing(
       const find = (): QueryTab | undefined => {
         const now = windowNow(tabId)
         if (!lost || !now?.file) return now
-        const { gone: _gone, emptied: _emptied, ...file } = now.file
-        return { ...now, dirty: true, file: { ...file, [lost]: true } }
+        return { ...now, dirty: true, file: { ...now.file, lost } }
       }
       const close = await askToCloseTab(find, heard, {
         confirmClose: (title, warnings, mayCommit) =>
           askInFront(page, tabId, () => api.confirmClose(names.get(tabId) ?? title, warnings, alone && mayCommit)),
-        confirmSave: (title, incomplete, gone, emptied) =>
-          askInFront(page, tabId, () =>
-            api.confirmSave(names.get(tabId) ?? title, incomplete, ...(emptied ? [gone === true, true] : gone ? [true] : []))
-          ),
+        confirmSave: (title, incomplete, how) => askInFront(page, tabId, () => api.confirmSave(names.get(tabId) ?? title, incomplete, how)),
         save: () => scripts.save(tabId, false),
         commit: () => {
           const now = windowNow(tabId)
@@ -299,7 +286,7 @@ export function windowClosing(
     scripts.forget(tabId)
     onClosed?.()
     // Its text is nowhere else, and it was closed without a question.
-    const keys = api.platform === 'darwin' ? '⇧⌘T' : 'Ctrl+Shift+T'
+    const keys = keyHint('Mod+Shift+T', api.platform === 'darwin')
     const text = many.kept > 1 ? `Closed ${many.kept} queries. ${keys} brings them back, one at a time.` : `Closed ${title}. ${keys} brings it back.`
     const notice = scratch || (many.scratch && many.kept > 1) ? { text, error: false } : undefined
     dispatch({ type: 'closeTab', id: tabId, replacementId: crypto.randomUUID(), database, notice })

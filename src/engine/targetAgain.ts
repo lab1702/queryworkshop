@@ -4,8 +4,9 @@
  * unless the WHERE ties the two together.
  */
 import { sameName, unquotedName } from '../shared/names'
-import { scanSql } from '../shared/tokens'
 import { isName } from './hintTokens'
+import { scanPlaced } from './placedTokens'
+import type { PlacedTokens } from './placedTokens'
 
 /** A table as a statement names it: `path` with its schema and database, `called` what the rest of the statement calls it. */
 interface Named {
@@ -18,12 +19,6 @@ interface Named {
   end: number
 }
 
-interface Read {
-  tokens: string[]
-  /** Where in the text each token begins. */
-  starts: number[]
-}
-
 /** The words that can come after the name of a table and are no other name for it. */
 const NO_ALIAS = new Set(
   ('set from using where on join inner left right full outer cross natural lateral asof semi anti positional returning when then ' +
@@ -33,7 +28,7 @@ const JOINS = new Set([',', 'join'])
 const ENDS = new Set(['where', 'returning', ';', 'when'])
 
 /** The table named at `start`, with the other name it is given if any; null where no table is. */
-function namedAt(text: string, { tokens, starts }: Read, start: number): Named | null {
+function namedAt(text: string, { tokens, starts }: PlacedTokens, start: number): Named | null {
   if (!isName(tokens[start]) || NO_ALIAS.has(tokens[start])) return null
   const name = (index: number): string => unquotedName(text.slice(starts[index], starts[index] + tokens[index].length))
   const path = [name(start)]
@@ -65,7 +60,7 @@ interface ChangedTable {
  * What an UPDATE or DELETE changes and what it takes from; null for any other statement, and one without a second list
  * of tables. Also as SQL Server has a DELETE, with no FROM before what it changes.
  */
-function changedTable(text: string, read: Read): ChangedTable | null {
+function changedTable(text: string, read: PlacedTokens): ChangedTable | null {
   const { tokens } = read
   let depth = 0
   let verb = -1
@@ -111,14 +106,9 @@ function advice(verb: ChangedTable['verb'], table: string, called: string, more:
     : `write DELETE FROM ${named} WHERE ...`
 }
 
-function reading(text: string): Read {
-  const starts: number[] = []
-  return { tokens: scanSql(text, starts).tokens, starts }
-}
-
 /** The hint for a statement, which `text` begins with, that DuckDB does not take, as what it is to change is another name given in its FROM; null for any other. */
 export function aliasHint(text: string): string | null {
-  const found = changedTable(text, reading(text))
+  const found = changedTable(text, scanPlaced(text))
   if (!found || found.target.path.length > 1) return null
   const { verb, target, sources, more } = found
   const own = sources.filter(({ called }) => sameName(called, target.path[0]))
@@ -137,7 +127,7 @@ export async function secondCopy(
   text: string,
   sameTable: (one: string[], other: string[]) => Promise<boolean>
 ): Promise<{ hint: string; at: number; length: number } | null> {
-  const read = reading(text)
+  const read = scanPlaced(text)
   const { tokens, starts } = read
   const found = changedTable(text, read)
   if (!found) return null

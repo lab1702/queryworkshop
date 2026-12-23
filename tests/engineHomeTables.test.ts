@@ -1,23 +1,15 @@
 // How many tables of the databases in memory go with the app: none of one once all of it is in a database file.
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
-import { inSession, quoted } from './helpers/engineSession'
+import { eachInMemory, inSession, quoted } from './helpers/engineSession'
 
 let session: EngineSession
 let dir: string
 const { run } = inSession(() => session)
 
-beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-home-'))
-  session = await EngineSession.open(':memory:')
-})
-afterEach(() => {
-  session.close()
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
-})
+eachInMemory('home', (opened, folder) => ([session, dir] = [opened, folder]), () => session)
 
 /** The tables that would be lost, asked as after a run, when the catalog has been read. */
 async function lost(): Promise<number> {
@@ -46,6 +38,23 @@ describe('the tables that go with the app', () => {
     expect(await lost()).toBe(1)
     await run('drop table a')
     expect(await lost()).toBe(0)
+  })
+
+  it.each(['copy from database `memory` to kept', "pragma copy_database('memory', 'kept')"])(
+    'are none after a copy, however it is written: %s',
+    async (sql) => {
+      await run('create table a(i int); insert into a values (1)')
+      await session.attach({ path: join(dir, 'kept.duckdb'), readOnly: false, create: true })
+      await run(sql)
+      expect(await lost()).toBe(0)
+    }
+  )
+
+  it('are still there after a copy without the rows', async () => {
+    await run('create table a(i int); insert into a values (1)')
+    await session.attach({ path: join(dir, 'kept.duckdb'), readOnly: false, create: true })
+    await run('copy from database memory to kept (schema)')
+    expect(await lost()).toBeGreaterThanOrEqual(1)
   })
 
   it('are none after a copy to a file, also when the file is worked in from then on', async () => {

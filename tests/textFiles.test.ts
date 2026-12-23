@@ -16,7 +16,6 @@ import {
   utimesSync,
   writeFileSync
 } from 'node:fs'
-import { open } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import type { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -27,7 +26,6 @@ import {
   decodeText,
   encodeText,
   fileStamp,
-  isFileStamp,
   MAX_TEXT_FILE_BYTES,
   overwriteQuestion,
   readTextFile,
@@ -35,8 +33,9 @@ import {
   writeAll,
   writeTextFile
 } from '../src/main/textFiles'
+import { isFileStamp } from '../src/shared/protocol'
 import type { FileStamp, TextEncoding } from '../src/shared/protocol'
-import { handlePrototype } from './helpers/fileHandles'
+import { full, handlePrototype } from './helpers/fileHandles'
 
 const dir = mkdtempSync(join(tmpdir(), 'queryworkshop-text-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
@@ -384,18 +383,16 @@ describe('a save that fails part-way', () => {
    * The file is left holding the start of the new text and the rest of the old.
    */
   const failingWrite = async (path: string, text: string, expected: FileStamp): Promise<void> => {
-    const handle = await open(path, 'r')
-    const prototype = Object.getPrototypeOf(handle) as { write(...args: unknown[]): Promise<{ bytesWritten: number }> }
-    await handle.close()
+    const prototype = await handlePrototype(path)
     const real = prototype.write
     let calls = 0
     const write = vi.spyOn(prototype, 'write').mockImplementation(function (this: unknown, ...args: unknown[]) {
-      if (calls++ > 0) return Promise.reject(Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }))
+      if (calls++ > 0) return full()
       const [bytes, offset, , position] = args as [Uint8Array, number, number, number]
       return real.call(this, bytes, offset, 5, position)
     })
     try {
-      await expect(writeTextFile(path, text, 'utf8', expected)).rejects.toThrow('ENOSPC')
+      expect(await writeTextFile(path, text, 'utf8', expected)).toMatchObject({ written: false, incomplete: expect.stringContaining('ENOSPC') })
     } finally {
       write.mockRestore()
     }
@@ -420,15 +417,13 @@ describe('a save that fails part-way', () => {
     writeFileSync(path, 'select 1; -- the text as it was')
     const { stamp } = await readTextFile(path)
     // A share that drops: the write puts nothing in the file, and the file cannot be reached afterwards.
-    const handle = await open(path, 'r')
-    const prototype = Object.getPrototypeOf(handle) as { write(...args: unknown[]): Promise<{ bytesWritten: number }> }
-    await handle.close()
+    const prototype = await handlePrototype(path)
     const write = vi.spyOn(prototype, 'write').mockImplementation(() => {
       renameSync(path, away)
       return Promise.reject(Object.assign(new Error('EIO: i/o error, write'), { code: 'EIO' }))
     })
     try {
-      await expect(writeTextFile(path, 'mine', 'utf8', stamp)).rejects.toThrow('EIO')
+      expect(await writeTextFile(path, 'mine', 'utf8', stamp)).toEqual({ written: false, incomplete: expect.stringContaining('EIO') })
     } finally {
       write.mockRestore()
     }

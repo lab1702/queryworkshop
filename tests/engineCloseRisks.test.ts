@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ENGINE_CLOSE_RISKS, ENGINE_CLOSE_RISKS_ANSWER } from '../src/shared/protocol'
-import { startEngine, stopEngine } from './engineProcess'
+import { startEngine, stopEngine } from './helpers/engineProcess'
 
 afterEach(() => {
   stopEngine()

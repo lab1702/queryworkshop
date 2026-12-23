@@ -1,20 +1,17 @@
 /** The window of the real app as a whole: where it opens, the keys of its zoom, and that what is typed goes to disk soon. */
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, expect, it } from 'vitest'
-import { clickInScript, closeAndRemove, closeForRelaunch, launchApp } from './app'
+import { clickInScript, closeAndRemove, closeForRelaunch, openApp } from './app'
 
-const root = resolve(__dirname, '../..')
 let app: ElectronApplication
 let page: Page
 let userData: string
 
 async function launch(): Promise<void> {
-  app = await launchApp({ args: [root], cwd: root, env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData } })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
+  ({ app, page } = await openApp(userData))
 }
 const bounds = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBounds())
 

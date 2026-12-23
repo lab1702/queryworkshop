@@ -6,9 +6,11 @@ import { EngineSession } from '../src/engine/session'
 import type { CellValue, PlanNode, RunEvent } from '../src/shared/protocol'
 import { cellText, exportEnd, exportRows, exportStart } from '../src/shared/results'
 import { splitBatches } from '../src/shared/batches'
+import { inSession, SLOW, untilReading } from './helpers/engineSession'
 
 let session: EngineSession | undefined
 let runCounter = 0
+const { start } = inSession(() => session!)
 
 async function open(rowLimit?: number): Promise<EngineSession> {
   session = await EngineSession.open(':memory:', { rowLimit })
@@ -595,14 +597,10 @@ describe('EngineSession.run', () => {
 
   it('cancels a running query and leaves the tab usable', async () => {
     const target = await open()
-    const events: RunEvent[] = []
-    const running = target.run(
-      { type: 'run', tabId: 'tab', runId: 'slow', sql: 'select count(*) from range(10000000000) t(i) where i % 7 = 3' },
-      (event) => events.push(event)
-    )
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    const { events, done } = start('tab', SLOW, 'slow')
+    await untilReading(events)
     target.cancel('tab', 'slow')
-    await running
+    await done
     expect(end(events).status).toBe('cancelled')
     expect(messages(events)).toEqual(['Query was cancelled by user.'])
     expect(end(await run(target, 'select 1')).status).toBe('ok')
@@ -618,16 +616,12 @@ describe('EngineSession.run', () => {
   it('cancelAll frees a busy tab for the next run without refusing it', async () => {
     const target = await open()
     await run(target, 'create temp table keep_me(a int)')
-    const events: RunEvent[] = []
-    const running = target.run(
-      { type: 'run', tabId: 'tab', runId: 'slow', sql: 'select count(*) from range(10000000000) t(i) where i % 7 = 3' },
-      (event) => events.push(event)
-    )
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    const { events, done } = start('tab', SLOW, 'slow')
+    await untilReading(events)
     target.cancelAll()
     // Sent before the cancelled run has unwound: it must wait, not be refused.
     const next = await run(target, 'select count(*) from keep_me')
-    await running
+    await done
     expect(end(events).status).toBe('cancelled')
     expect(end(next).status).toBe('ok')
   })
@@ -636,20 +630,17 @@ describe('EngineSession.run', () => {
     const target = await open()
     await run(target, "attach ':memory:' as other")
     expect(target.tabDatabaseList()).toEqual([{ tabId: 'tab', database: 'memory', file: null }])
-    const events: RunEvent[] = []
-    const running = target.run(
-      { type: 'run', tabId: 'tab', runId: 'slow', sql: 'use other; select count(*) from range(10000000000) t(i) where i % 7 = 3', database: 'memory' },
-      (event) => events.push(event)
-    )
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    const { done } = start('tab', `use other; ${SLOW}`, 'slow', { database: 'memory' })
+    // Known as soon as the USE has run, so the query after it is what the cancel stops.
+    await expect.poll(() => target.schemaOf('tab')?.database, { timeout: 30_000 }).toBe('other')
     target.cancelAll()
-    await running
+    await done
     // What a page that connects now is told, so that its next run is sent for the database the window is in.
     expect(target.tabDatabaseList()).toEqual([{ tabId: 'tab', database: 'other', file: null }])
     const next: RunEvent[] = []
     await target.run({ type: 'run', tabId: 'tab', runId: 'next', sql: 'select 1', database: 'other' }, (event) => next.push(event))
     expect(end(next)).toMatchObject({ status: 'ok', database: 'other' })
-  })
+  }, 60_000)
 
   it('ignores a cancel meant for another run', async () => {
     const target = await open()
@@ -674,14 +665,10 @@ describe('EngineSession.run', () => {
 
   it('drops a tab connection on close, even mid-run', async () => {
     const target = await open()
-    const events: RunEvent[] = []
-    const running = target.run(
-      { type: 'run', tabId: 'tab', runId: 'slow', sql: 'select count(*) from range(10000000000) t(i) where i % 7 = 3' },
-      (event) => events.push(event)
-    )
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    const { events, done } = start('tab', SLOW, 'slow')
+    await untilReading(events)
     target.closeTab('tab')
-    await running
+    await done
     expect(end(events).status).toBe('cancelled')
     // A new run in the same tab id gets a fresh connection.
     expect(end(await run(target, 'select 1')).status).toBe('ok')

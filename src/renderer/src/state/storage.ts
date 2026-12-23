@@ -1,7 +1,9 @@
 /** What the page keeps for the next launch: the query windows, each one's text, and the databases that were open. */
 import { sameName } from '../../../shared/names'
-import type { CatalogDatabase, FileStamp } from '../../../shared/protocol'
+import { isFileStamp, isTextEncoding } from '../../../shared/protocol'
+import type { CatalogDatabase } from '../../../shared/protocol'
 import type { ClosedQuery } from '../closedQueries'
+import { readKept } from '../kept'
 import { notAttached } from './databaseLists'
 import { DEFAULT_DATABASE, blankTab, updateTab } from './model'
 import type { AppState, QueryTab, SavedDatabase, TabFile, UnavailableDatabase } from './model'
@@ -186,44 +188,36 @@ export function keepClosed(closed: ClosedQuery[]): void {
 
 /** The closed queries that the last session left, the one closed last at the end. */
 export function loadClosed(): ClosedQuery[] {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(CLOSED_KEY) ?? '[]')
-    if (!Array.isArray(saved)) return []
-    return saved.flatMap((entry: Partial<Record<keyof ClosedQuery, unknown>> | null): ClosedQuery[] => {
-      const { title, previewOf, database, databaseFile, dirty, sql, at, view } = entry ?? {}
-      if (typeof title !== 'string' || typeof sql !== 'string' || typeof database !== 'string') return []
-      return [
-        {
-          title,
-          previewOf: typeof previewOf === 'string' ? previewOf : undefined,
-          database,
-          databaseFile: typeof databaseFile === 'string' || databaseFile === null ? databaseFile : undefined,
-          dirty: dirty === true,
-          sql,
-          ...(Number.isInteger(at) ? { at: at as number } : {}),
-          ...(typeof view === 'object' && view !== null ? { view } : {})
-        }
-      ]
-    })
-  } catch {
-    return []
-  }
+  const saved = readKept(CLOSED_KEY)
+  if (!Array.isArray(saved)) return []
+  return saved.flatMap((entry: Partial<Record<keyof ClosedQuery, unknown>> | null): ClosedQuery[] => {
+    const { title, previewOf, database, databaseFile, dirty, sql, at, view } = entry ?? {}
+    if (typeof title !== 'string' || typeof sql !== 'string' || typeof database !== 'string') return []
+    return [
+      {
+        title,
+        previewOf: typeof previewOf === 'string' ? previewOf : undefined,
+        database,
+        databaseFile: typeof databaseFile === 'string' || databaseFile === null ? databaseFile : undefined,
+        dirty: dirty === true,
+        sql,
+        ...(Number.isInteger(at) ? { at: at as number } : {}),
+        ...(typeof view === 'object' && view !== null ? { view } : {})
+      }
+    ]
+  })
 }
 
 const DATABASES_KEY = 'queryworkshop.databases'
 
 /** The database files that were attached when the app was last used. */
 export function loadDatabases(): SavedDatabase[] {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(DATABASES_KEY) ?? '[]')
-    if (!Array.isArray(saved)) return []
-    return saved.filter(
-      (entry): entry is SavedDatabase =>
-        typeof entry?.name === 'string' && typeof entry?.path === 'string' && typeof entry?.readOnly === 'boolean'
-    )
-  } catch {
-    return []
-  }
+  const saved = readKept(DATABASES_KEY)
+  if (!Array.isArray(saved)) return []
+  return saved.filter(
+    (entry): entry is SavedDatabase =>
+      typeof entry?.name === 'string' && typeof entry?.path === 'string' && typeof entry?.readOnly === 'boolean'
+  )
 }
 
 /** Takes a database file off the remembered list right away, whatever state the engine is in. */
@@ -342,25 +336,22 @@ function keptFile(tabId: string, file: TabFile | null): (TabFile & { saving?: tr
   return file && path !== undefined && samePath(file.path, path) ? { ...file, saving: true } : file
 }
 
-const ENCODINGS: readonly string[] = ['utf8', 'utf8bom', 'utf16le', 'utf16be']
-
 function savedFile(saved: unknown): TabFile | null {
-  const file = saved as (Partial<TabFile> & { saving?: unknown }) | null
-  if (typeof file?.path !== 'string' || typeof file.encoding !== 'string' || !ENCODINGS.includes(file.encoding)) return null
-  const stamp = file.stamp as Partial<FileStamp> | null | undefined
-  const known = typeof stamp?.mtimeMs === 'number' && typeof stamp.size === 'number'
+  const file = saved as (Partial<TabFile> & { saving?: unknown; gone?: unknown; emptied?: unknown }) | null
+  if (typeof file?.path !== 'string' || !isTextEncoding(file.encoding)) return null
+  // Earlier versions kept each way a file can be lost under a name of its own.
+  const lost = file.lost === 'gone' || file.gone === true ? 'gone' : file.lost === 'emptied' || file.emptied === true ? 'emptied' : undefined
   return {
     path: file.path,
     encoding: file.encoding,
-    ...(known ? { stamp: { mtimeMs: stamp.mtimeMs!, size: stamp.size! } } : {}),
+    ...(isFileStamp(file.stamp) ? { stamp: file.stamp } : {}),
     ...(file.cr === true ? { cr: true } : {}),
     // A save the app was stopped in the middle of may have left the file holding part of the text.
     // The stamp kept is the one from before that save, so the next save asks before it writes over
     // the file as the stopped one left it, and says why it may differ.
     ...(file.incomplete === true || file.saving === true ? { incomplete: true } : {}),
     ...((file.incomplete === true && file.unfinished === true) || file.saving === true ? { unfinished: true } : {}),
-    ...(file.gone === true ? { gone: true } : {}),
-    ...(file.emptied === true ? { emptied: true } : {})
+    ...(lost ? { lost } : {})
   }
 }
 
@@ -395,7 +386,7 @@ export function initialState(): AppState {
           previewOf: typeof tab.previewOf === 'string' ? tab.previewOf : undefined,
           file,
           // A window whose file may be incomplete, or is gone or emptied, has changes until a save succeeds.
-          dirty: tab.dirty === true || file?.incomplete === true || file?.gone === true || file?.emptied === true
+          dirty: tab.dirty === true || file?.incomplete === true || file?.lost !== undefined
         }
       })
       // A window on a file whose text was not kept would come back empty, and a save would empty the file.

@@ -3,6 +3,8 @@
  * and the words the main process puts to the user about it.
  */
 
+import { plural } from './text'
+
 /** How many tables a database in memory has. */
 export interface MemoryTables {
   database: string
@@ -92,16 +94,6 @@ export function readCloseRisks(value: unknown): CloseRisks {
 }
 
 /**
- * Adds to an answer the database files the engine says are being opened or closed. Only the
- * engine knows of them, so it is asked every time, also when the page could say the rest; an
- * engine that did not answer, or is not running, adds nothing.
- */
-export function withDatabases(risks: CloseRisks, databases: number): CloseRisks {
-  const most = Math.max(risks.databases ?? 0, databases)
-  return most > 0 ? { ...risks, databases: most } : risks
-}
-
-/**
  * True when the page gave an answer at all. Its preload answers null until the
  * page has set up its own answer, as it has not while it starts: that says
  * nothing about what is at risk, and the engine is asked instead. A page that
@@ -123,16 +115,13 @@ export function isCloseAnswer(value: unknown): boolean {
  */
 export function withEngineRisks(page: CloseRisks, engine: CloseRisks | null): CloseRisks {
   if (!page.transactionsUnknown || engine === null) return page
-  return withDatabases(
-    {
-      running: Math.max(page.running, engine.running),
-      exporting: Math.max(page.exporting, engine.exporting),
-      transactions: Math.max(page.transactions, engine.transactions),
-      unsaved: page.unsaved,
-      ...(page.names ? { names: page.names } : {})
-    },
-    Math.max(page.databases ?? 0, engine.databases ?? 0)
-  )
+  return {
+    running: Math.max(page.running, engine.running),
+    exporting: Math.max(page.exporting, engine.exporting),
+    transactions: Math.max(page.transactions, engine.transactions),
+    unsaved: page.unsaved,
+    ...(page.names ? { names: page.names } : {})
+  }
 }
 
 /**
@@ -159,21 +148,21 @@ export async function engineCloseRisks(
 /** Said of results that are being saved, whether the app or their query window is closed. */
 export const EXPORT_WARNING = 'Results are being saved to a file. The file will not be written.'
 
-const tablesWord = (tables: number): string => (tables === 1 ? '1 table' : `${tables.toLocaleString('en-US')} tables`)
+/** A name as a question has it: that has a line for each thing, which a line break in a name would break up. */
+export const nameOnLine = (name: string): string => name.replace(/[\r\n]+/g, ' ')
 
 /** What is said of the tables in memory, and how to keep them. */
 function memoryWarning(memory: MemoryTables[]): string {
-  // The question has a line for each thing, which a line break in a name would break up.
-  const named = memory.map(({ database, tables }) => ({ name: database.replace(/[\r\n]+/g, ' '), tables }))
+  const named = memory.map(({ database, tables }) => ({ name: nameOnLine(database), tables }))
   if (named.length === 1) {
     const [{ name, tables }] = named
     const what = name === 'memory' ? 'The memory database' : `The database "${name}" is only in memory. It`
     return (
-      `${what} has ${tablesWord(tables)}, which ${tables === 1 ? 'is' : 'are'} lost when Query Workshop closes. ` +
+      `${what} has ${plural(tables, 'table')}, which ${tables === 1 ? 'is' : 'are'} lost when Query Workshop closes. ` +
       `To keep ${tables === 1 ? 'it' : 'them'}, right-click ${name} in Object Explorer and choose Save to Database File.`
     )
   }
-  const listed = named.slice(0, NAMED_TITLES).map(({ name, tables }) => `${name} (${tablesWord(tables)})`)
+  const listed = named.slice(0, NAMED_TITLES).map(({ name, tables }) => `${name} (${plural(tables, 'table')})`)
   const last = named.length > NAMED_TITLES ? `${named.length - NAMED_TITLES} more` : listed.pop()
   return (
     `${named.length} databases are only in memory, and their tables are lost when Query Workshop closes: ${listed.join(', ')} and ${last}. ` +
@@ -183,8 +172,7 @@ function memoryWarning(memory: MemoryTables[]): string {
 
 /** The first names of `count` windows, and how many more there are: "a.sql, b.sql and 2 more". */
 function listed(names: string[], count = names.length): string {
-  // As in `memoryWarning`: a name that has a line break in it is still on one line.
-  const shown = names.slice(0, NAMED_TITLES).map((name) => name.replace(/[\r\n]+/g, ' '))
+  const shown = names.slice(0, NAMED_TITLES).map(nameOnLine)
   return shown.join(', ') + (count > shown.length ? ` and ${count - shown.length} more` : '')
 }
 

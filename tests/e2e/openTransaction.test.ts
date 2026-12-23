@@ -5,27 +5,25 @@
  */
 import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp, runToEnd, succeeded } from './app'
-
-const root = resolve(__dirname, '../..')
+import { chooseFrom, closeAndRemove, inPage, openApp, pick, replaceScript, runScript } from './app'
 
 let app: ElectronApplication
 let page: Page
 let userData: string
 let dir: string
 
+const { status, cells } = inPage(() => page)
+
 interface Asked {
   asked?: { detail: string; buttons: string[] }[]
   answer?: string
 }
 
-const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
 const tab = (title: string) => page.locator('.doc-tab', { has: page.locator('.doc-tab-name', { hasText: title }) })
 const activeTitle = (): Promise<string> => page.locator('.doc-tabs [aria-selected="true"] .doc-tab-name').innerText()
-const cells = (): Promise<string[]> => page.locator('.grid-row .grid-cell').allInnerTexts()
 const windowTitle = (): Promise<string> => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle())
 const asked = () => app.evaluate(() => (globalThis as Asked).asked!)
 /** The button that questions asked from now on are answered with. */
@@ -34,18 +32,8 @@ const answerWith = (label: string): Promise<void> =>
     Object.assign(globalThis as Asked, { answer: label, asked: [] })
   }, label)
 
-async function type(sql: string): Promise<void> {
-  await page.locator('.monaco-editor').first().click()
-  await page.keyboard.press('ControlOrMeta+A')
-  await page.keyboard.press('Delete')
-  await page.keyboard.insertText(sql)
-}
-
-async function run(sql: string): Promise<void> {
-  await type(sql)
-  await runToEnd(page)
-  await succeeded(page)
-}
+const type = (sql: string): Promise<void> => replaceScript(page, sql)
+const run = (sql: string): Promise<void> => runScript(page, sql)
 
 /** Goes to a new query window, which is in the database of the one before it. Gives its name. */
 async function newQuery(): Promise<string> {
@@ -61,22 +49,17 @@ beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
   dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-open-')))
   writeFileSync(join(dir, 'report.sql'), 'select 1;\n')
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  await app.evaluate(({ dialog }) => {
-    const state = globalThis as Asked
-    Object.assign(state, { asked: [], answer: 'Cancel' })
-    dialog.showMessageBox = (async (_window: unknown, { detail = '', buttons = [] }: { detail?: string; buttons?: string[] }) => {
-      state.asked!.push({ detail, buttons })
-      return { response: buttons.indexOf(state.answer!), checkboxChecked: false }
-    }) as unknown as typeof dialog.showMessageBox
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await status('DuckDB v')
+  ;({ app, page } = await openApp(userData, {
+    stub: (opened) =>
+      opened.evaluate(({ dialog }) => {
+        const state = globalThis as Asked
+        Object.assign(state, { asked: [], answer: 'Cancel' })
+        dialog.showMessageBox = (async (_window: unknown, { detail = '', buttons = [] }: { detail?: string; buttons?: string[] }) => {
+          state.asked!.push({ detail, buttons })
+          return { response: buttons.indexOf(state.answer!), checkboxChecked: false }
+        }) as unknown as typeof dialog.showMessageBox
+      })
+  }))
   await run(
     `attach '${join(dir, 'bank.duckdb').replaceAll("'", "''")}' as bank; attach '${join(dir, 'small.duckdb').replaceAll("'", "''")}' as small; ` +
       'use bank; create table paid(id int primary key);'
@@ -149,11 +132,9 @@ describe('detaching a file while a query window has a transaction open', () => {
     const writer = await newQuery()
     await run('begin; select count(*) from paid;')
     await newQuery()
-    await page.locator('.tree-row', { hasText: 'small' }).first().click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'Detach (Release File)', exact: true }).click()
+    await chooseFrom(page, page.locator('.tree-row', { hasText: 'small' }).first(), 'Detach (Release File)')
     await status(`Could not detach "small": ${writer} has an open transaction. Commit it or roll it back before detaching "small".`)
-    await page.locator('.tree-row', { hasText: 'small' }).first().click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'Reopen Read-Only', exact: true }).click()
+    await chooseFrom(page, page.locator('.tree-row', { hasText: 'small' }).first(), 'Reopen Read-Only')
     await status(`${writer} has an open transaction. Commit it or roll it back before reopening "small".`)
     await answerWith('Roll Back and Close')
     await close(writer)
@@ -165,9 +146,7 @@ describe('the title of the window', () => {
   it('has the script in front, whether it has changes, and its database', async () => {
     const scratch = await activeTitle()
     await expect.poll(windowTitle).toBe(`${scratch} - bank - Query Workshop`)
-    await app.evaluate(({ dialog }, path) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
-    }, join(dir, 'report.sql'))
+    await pick(app, join(dir, 'report.sql'))
     await page.keyboard.press('ControlOrMeta+O')
     await expect.poll(windowTitle).toBe('report.sql - bank - Query Workshop')
     await page.locator('.monaco-editor').first().click()

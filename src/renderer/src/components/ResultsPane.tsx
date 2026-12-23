@@ -9,6 +9,8 @@ import type { GridCell } from '../state/rows'
 import { gridViews, hasUsedGrid, rowStore, keepUsedGrid, usedResult } from '../state/rows'
 import { aroundLine, linkedLines } from '../places'
 import { findTextOf, keepFindText } from '../findTexts'
+import { selectAllIn } from '../modalDialog'
+import { clipboardEol } from '../platform'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem, MenuState } from './ContextMenu'
 import { FindBar, goesToMatch } from './FindBar'
@@ -349,10 +351,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
 
   // The browser's own Select All starts from the whole page, most of which cannot be selected, and
   // ends up with none of the messages. So they are selected here, for the key and for Edit > Select All.
-  const selectMessages = (event: { preventDefault(): void }): void => {
-    event.preventDefault()
-    if (messagesRef.current) window.getSelection()?.selectAllChildren(messagesRef.current)
-  }
+  const selectMessages = (event: { preventDefault(): void }): void => selectAllIn(messagesRef.current, event)
   useEffect(() => {
     const messages = messagesRef.current
     messages?.addEventListener(SELECT_ALL_EVENT, selectMessages)
@@ -363,7 +362,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
   /** Opens the menu of the messages. `on` is what it is opened on, and going to a line is there for a message that names one. */
   const openMessagesMenu = (on: Element, x: number, y: number): void => {
     const body = messagesRef.current!
-    const eol = window.queryWorkshop.platform === 'win32' ? '\r\n' : '\n'
+    const eol = clipboardEol()
     const copyItem = (label: string, text: string, shortcut?: string): MenuItem => ({
       label,
       shortcut,

@@ -336,7 +336,7 @@ describe('a script whose file is deleted, moved or renamed', () => {
   /** A page whose files are gone once they are deleted, with the questions asked as windows close, which are cancelled. */
   const deletable = async (ids = ['a'], dirty: string[] = [], main: Partial<QueryWorkshopApi> = {}) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const confirmSave = vi.fn(async (_name: string, _incomplete?: boolean, _gone?: boolean): Promise<'save' | 'cancel'> => 'cancel')
+    const confirmSave = vi.fn(async (_name: string, _incomplete?: boolean, _lost?: 'gone' | 'emptied'): Promise<'save' | 'cancel'> => 'cancel')
     const fileIsGone = async (path: string): Promise<boolean> => !disk.files.has(path)
     const disk = await onDisk(ids, { confirmSave, fileIsGone, ...main }, dirty)
     /** The user comes back, and what is looked at again a moment later has been. */
@@ -353,7 +353,7 @@ describe('a script whose file is deleted, moved or renamed', () => {
     files.delete(pathOf('a'))
     await comeBack()
     expect(app.notice()).toEqual({ text: GONE, detail: `No longer there:\n${pathOf('a')}`, error: false })
-    expect(tab('a')).toMatchObject({ dirty: true, file: { path: pathOf('a'), gone: true } })
+    expect(tab('a')).toMatchObject({ dirty: true, file: { path: pathOf('a'), lost: 'gone' } })
     expect(text('a')).toBe('select 1')
     await app.command('newQuery')
     await app.command('newQuery')
@@ -369,8 +369,8 @@ describe('a script whose file is deleted, moved or renamed', () => {
     const { app, files, tab, confirmSave } = await deletable()
     files.delete(pathOf('a'))
     await app.command('closeQuery')
-    expect(confirmSave).toHaveBeenLastCalledWith('a.sql', false, true)
-    expect(tab('a')).toMatchObject({ dirty: true, file: { gone: true } })
+    expect(confirmSave).toHaveBeenLastCalledWith('a.sql', false, 'gone')
+    expect(tab('a')).toMatchObject({ dirty: true, file: { lost: 'gone' } })
   })
 
   it('is not kept from closing by a drive that does not answer', async () => {
@@ -420,7 +420,7 @@ describe('a script whose file is deleted, moved or renamed', () => {
     expect(tab('a')!.dirty).toBe(true)
     expect(text('a')).toBe('select 1 -- mine')
     await app.command('closeQuery')
-    expect(confirmSave).toHaveBeenLastCalledWith('a.sql', false)
+    expect(confirmSave).toHaveBeenLastCalledWith('a.sql', false, undefined)
   })
 
   it('shows the new text of a file that was missing only while another program saved it, and is not told it was gone', async () => {
@@ -562,8 +562,8 @@ describe('a script whose file another program empties', () => {
     const { change, tab, text, confirmSave, close } = await emptiable(['a', 'b'])
     change('a', '')
     await close()
-    expect(confirmSave).toHaveBeenLastCalledWith('a.sql', false, false, true)
-    expect(tab('a')).toMatchObject({ dirty: true, file: { emptied: true, stamp: opened } })
+    expect(confirmSave).toHaveBeenLastCalledWith('a.sql', false, 'emptied')
+    expect(tab('a')).toMatchObject({ dirty: true, file: { lost: 'emptied', stamp: opened } })
     expect(text('a')).toBe('select 1')
   })
 
@@ -675,7 +675,7 @@ describe('a script whose file went while the app was closed', () => {
     const files = new Map<string, TextFile>()
     let { app, tab } = await relaunch(first.app.kept, files)
     await vi.waitFor(() => expect(app.notice()?.text).toContain('"a.sql" was deleted, moved or renamed'), { timeout: 10_000 })
-    await vi.waitFor(() => expect(tab()).toMatchObject({ dirty: true, file: { gone: true } }))
+    await vi.waitFor(() => expect(tab()).toMatchObject({ dirty: true, file: { lost: 'gone' } }))
 
     ;({ app, tab } = await relaunch(app.kept, files))
     await settle()

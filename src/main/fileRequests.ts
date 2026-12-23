@@ -1,8 +1,10 @@
 /** The dialogs the page asks for, and the script files it has read and written. */
 import { basename, parse } from 'node:path'
-import type { Dialog } from 'electron'
+import type { BrowserWindow, Dialog, MessageBoxOptions } from 'electron'
+import { nameOnLine } from '../shared/closing'
 import { DATA_EXTENSIONS, OPENABLE_EXTENSIONS, databaseFileName, isDataFile } from '../shared/files'
 import { quotedName, sameName } from '../shared/names'
+import { isFileStamp, isTextEncoding } from '../shared/protocol'
 import type { CloseAnswer, FileStamp, TextFile, WriteOutcome } from '../shared/protocol'
 import { notAllowed } from './fromPage'
 import type { FromPage } from './fromPage'
@@ -12,8 +14,6 @@ import {
   fileIsGone,
   fileIsMissing,
   fileStamp,
-  isFileStamp,
-  isTextEncoding,
   overwriteQuestion,
   readTextFile,
   saveForPage
@@ -37,6 +37,26 @@ type OverwriteAnswer = 'overwrite' | 'reload' | 'cancel'
 
 export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
   const none = (): null => null
+
+  /**
+   * Asks a question with a button for each of `ways`, and gives what goes with the one chosen. The last is the way
+   * out: Escape gives it, and so does Enter, unless `enter` says which button that is.
+   */
+  const choose = async <T>(
+    window: BrowserWindow,
+    box: Pick<MessageBoxOptions, 'type' | 'message' | 'detail'>,
+    ways: [string, T][],
+    enter = ways.length - 1
+  ): Promise<T> => {
+    const { response } = await dialog.showMessageBox(window, {
+      ...box,
+      buttons: ways.map(([label]) => label),
+      defaultId: enter,
+      cancelId: ways.length - 1,
+      noLink: true
+    })
+    return (ways[response] ?? ways.at(-1)!)[1]
+  }
 
   // The page asks for a file; only a path the user picked in the dialog goes back.
   page.answer<string | null>('dialog:database', none, async (window, mode) => {
@@ -137,18 +157,17 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
   page.answer<SaveAnswer>(
     'dialog:confirmSave',
     () => 'cancel',
-    async (window, name, incomplete, gone, emptied) => {
-      const { response } = await dialog.showMessageBox(window, {
-        type: 'question',
-        message: `Save changes to ${typeof name === 'string' ? name : 'this file'}?`,
-        detail: confirmSaveDetail(incomplete === true, gone === true, emptied === true),
-        buttons: ['Save', "Don't Save", 'Cancel'],
-        defaultId: 0,
-        cancelId: 2,
-        noLink: true
-      })
-      return response === 0 ? 'save' : response === 1 ? 'discard' : 'cancel'
-    }
+    (window, name, incomplete, lost) =>
+      choose(
+        window,
+        {
+          type: 'question',
+          message: `Save changes to ${typeof name === 'string' ? name : 'this file'}?`,
+          detail: confirmSaveDetail(incomplete === true, lost)
+        },
+        [['Save', 'save'], ["Don't Save", 'discard'], ['Cancel', 'cancel']],
+        0
+      )
   )
 
   // Asked as closing the app is asked, for the one query window, with what closing it would lose.
@@ -162,16 +181,8 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
           ? [['Commit and Close', 'commit'], ['Roll Back and Close', 'close'], ['Cancel', 'cancel']]
           : [['Close', 'close'], ['Cancel', 'cancel']]
       const lines = Array.isArray(warnings) ? warnings.filter((line): line is string => typeof line === 'string') : []
-      const { response } = await dialog.showMessageBox(window, {
-        type: 'warning',
-        message: `Close ${typeof name === 'string' ? name : 'this query window'}?`,
-        detail: lines.join('\n'),
-        buttons: ways.map(([label]) => label),
-        defaultId: ways.length - 1,
-        cancelId: ways.length - 1,
-        noLink: true
-      })
-      return ways[response]?.[1] ?? 'cancel'
+      const message = `Close ${typeof name === 'string' ? name : 'this query window'}?`
+      return choose(window, { type: 'warning', message, detail: lines.join('\n') }, ways)
     }
   )
 
@@ -181,18 +192,14 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
     () => false,
     async (window, name, tables) => {
       const one = tables === 1
-      const { response } = await dialog.showMessageBox(window, {
-        type: 'warning',
-        message: `Detach ${typeof name === 'string' ? name.replace(/[\r\n]+/g, ' ') : 'this database'}?`,
+      const box = {
+        type: 'warning' as const,
+        message: `Detach ${typeof name === 'string' ? nameOnLine(name) : 'this database'}?`,
         detail:
           `It is only in memory, and its ${one || typeof tables !== 'number' ? 'table is' : `${tables.toLocaleString('en-US')} tables are`} lost when it is detached. ` +
-          `To keep ${one ? 'it' : 'them'}, choose Save to Database File on its right-click menu first.`,
-        buttons: ['Detach', 'Cancel'],
-        defaultId: 1,
-        cancelId: 1,
-        noLink: true
-      })
-      return response === 0
+          `To keep ${one ? 'it' : 'them'}, choose Save to Database File on its right-click menu first.`
+      }
+      return choose(window, box, [['Detach', true], ['Cancel', false]])
     }
   )
 
@@ -200,17 +207,12 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
   page.answer<OverwriteAnswer>(
     'dialog:confirmOverwrite',
     () => 'cancel',
-    async (window, name, unfinished) => {
-      const { response } = await dialog.showMessageBox(window, {
-        type: 'warning',
-        ...overwriteQuestion(typeof name === 'string' ? name : 'This file', unfinished === true),
-        buttons: ['Overwrite', 'Reload from Disk', 'Cancel'],
-        defaultId: 2,
-        cancelId: 2,
-        noLink: true
-      })
-      return response === 0 ? 'overwrite' : response === 1 ? 'reload' : 'cancel'
-    }
+    (window, name, unfinished) =>
+      choose(window, { type: 'warning', ...overwriteQuestion(typeof name === 'string' ? name : 'This file', unfinished === true) }, [
+        ['Overwrite', 'overwrite'],
+        ['Reload from Disk', 'reload'],
+        ['Cancel', 'cancel']
+      ])
   )
 
   page.answer<boolean>(

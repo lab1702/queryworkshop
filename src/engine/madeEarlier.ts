@@ -43,7 +43,7 @@ const BEFORE_KIND = new Set(['or', 'replace', 'temp', 'temporary', 'persistent',
 /** The words a statement starts with that makes something, or takes it away again. */
 const TELLING = new Set(['create', 'alter', 'drop', 'attach', 'detach', 'prepare', 'deallocate', 'begin', 'start', 'rollback', 'abort'])
 
-const isName = (token: string | undefined): token is string => token !== undefined && (token.startsWith('"') || /^[\p{L}_]/u.test(token))
+const isName = (token: string | undefined): token is string => token !== undefined && /^["`\p{L}_]/u.test(token)
 
 /** The name that starts at `at`, in its parts, and where it is over. */
 function nameAt(tokens: string[], at: number): { name: string[]; end: number } {

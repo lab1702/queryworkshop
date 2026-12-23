@@ -1,6 +1,7 @@
 /** Query plans as plain text, to send to someone or keep with a ticket. */
 import { entriesOf, formatSeconds, operatorSeconds, operatorTitle, subjectEntries } from './plans'
 import type { PlanNode, QueryPlan, ScriptPlace } from './protocol'
+import { plural } from './text'
 
 const count = (rows: number): string => rows.toLocaleString('en-US')
 const percent = (part: number): string => `${Math.round(part * 100)}%`
@@ -50,9 +51,8 @@ export function operatorTip(node: PlanNode, total: number, actual: boolean): str
 function figures(node: PlanNode, total: number, actual: boolean): string {
   const { rows, estimatedRows, seconds } = node
   const said: string[] = []
-  const words = (number: number): string => `${count(number)} ${number === 1 ? 'row' : 'rows'}`
-  if (actual && rows !== null) said.push(words(rows) + (estimatedRows === null ? '' : ` (${count(estimatedRows)} estimated)`))
-  else if (estimatedRows !== null) said.push(`${words(estimatedRows)} estimated`)
+  if (actual && rows !== null) said.push(plural(rows, 'row') + (estimatedRows === null ? '' : ` (${count(estimatedRows)} estimated)`))
+  else if (estimatedRows !== null) said.push(`${plural(estimatedRows, 'row')} estimated`)
   if (seconds !== null) said.push(formatSeconds(seconds) + (total > 0 ? ` (${percent(seconds / total)})` : ''))
   return said.join(', ')
 }

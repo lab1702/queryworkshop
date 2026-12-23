@@ -2,9 +2,9 @@
 import type { DuckDBConnection } from '@duckdb/node-api'
 import { SEPARATORS, literalPattern } from '../shared/files'
 import type { SkippedRows } from '../shared/protocol'
-import { errorText } from './errors'
+import { errorText, plural } from '../shared/text'
 import { NOT_LATIN1, NOT_UTF8 } from './sqlServerHints'
-import { literal, plural } from './text'
+import { literal } from './text'
 
 /** What is given to the reader for the lines of a file in an encoding that is not known: each is tried where the one before does not do. */
 const LINE_ENCODINGS = [

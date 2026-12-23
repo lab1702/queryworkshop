@@ -1,26 +1,19 @@
 /** What the editor shows of a script in the real app beside its text: where an error is, long lines wrapped, and the text larger. */
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { clickInScript, closeAndRemove, closeApp, launchApp, runToEnd, START_OF_SCRIPT } from './app'
-
-const root = resolve(__dirname, '../..')
+import { clickMenu, closeAndRemove, closeApp, inPage, menuTicked, openApp, replaceScript, runToEnd, START_OF_SCRIPT } from './app'
 
 let app: ElectronApplication
 let page: Page
 let userData: string
 
+const { status } = inPage(() => page)
+
 async function launch(): Promise<void> {
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await page.locator('.status-bar', { hasText: 'DuckDB v' }).waitFor()
+  ({ app, page } = await openApp(userData))
 }
 
 beforeAll(async () => {
@@ -30,13 +23,8 @@ beforeAll(async () => {
 afterAll(() => closeAndRemove(app, userData))
 
 const marks = () => page.locator('.monaco-editor .squiggly-error')
-const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
 
-async function put(sql: string): Promise<void> {
-  await clickInScript(page)
-  await page.keyboard.press('ControlOrMeta+A')
-  await page.keyboard.insertText(sql)
-}
+const put = (sql: string): Promise<void> => replaceScript(page, sql)
 
 /** The text the first mark is under, by where both are on the screen. */
 const underlined = (): Promise<string> =>
@@ -60,21 +48,7 @@ const underlined = (): Promise<string> =>
       return text
     })
 
-/** Clicks an item of the View menu, by its labels. */
-const view = (...labels: string[]): Promise<void> =>
-  app.evaluate(({ Menu, BrowserWindow }, names) => {
-    let items = Menu.getApplicationMenu()!.items
-    for (const [index, name] of ['View', ...names].entries()) {
-      const item = items.find(({ label }) => label.replace('&', '') === name)!
-      if (index === names.length) item.click(undefined, BrowserWindow.getAllWindows()[0], undefined)
-      else items = item.submenu!.items
-    }
-  }, labels)
-const wrapTicked = (): Promise<boolean> =>
-  app.evaluate(({ Menu }) => {
-    const menu = Menu.getApplicationMenu()!.items.find(({ label }) => label.replace('&', '') === 'View')!
-    return menu.submenu!.items.find(({ label }) => label.replace('&', '') === 'Word Wrap')!.checked
-  })
+const wrapTicked = (): Promise<boolean> => menuTicked(app, 'View', 'Word Wrap')
 const linesDrawn = (): Promise<number> => page.locator('.monaco-editor .view-lines .view-line').count()
 const textSize = (): Promise<number> =>
   page.locator('.monaco-editor .view-lines').first().evaluate((lines) => parseFloat(getComputedStyle(lines).fontSize))
@@ -142,7 +116,7 @@ describe('Word Wrap and the size of the query text', () => {
     await put(LONG)
     await expect.poll(linesDrawn).toBe(1)
     // On macOS it has no key.
-    if (process.platform === 'darwin') await view('Word Wrap')
+    if (process.platform === 'darwin') await clickMenu(app, 'View', 'Word Wrap')
     else await page.keyboard.press('Alt+Z')
     await expect.poll(linesDrawn).toBeGreaterThan(1)
     await expect.poll(wrapTicked).toBe(true)
@@ -161,9 +135,9 @@ describe('Word Wrap and the size of the query text', () => {
     await page.mouse.wheel(0, -120)
     await page.keyboard.up('Control')
     await expect.poll(textSize).toBeGreaterThan(usual)
-    await view('Query Text Size', 'Normal')
+    await clickMenu(app, 'View', 'Query Text Size', 'Normal')
     await expect.poll(textSize).toBe(usual)
-    await view('Query Text Size', 'Larger')
+    await clickMenu(app, 'View', 'Query Text Size', 'Larger')
     await expect.poll(textSize).toBeGreaterThan(usual)
     const larger = await textSize()
 
@@ -173,7 +147,7 @@ describe('Word Wrap and the size of the query text', () => {
     await expect.poll(wrapTicked).toBe(true)
     await put(LONG)
     await expect.poll(linesDrawn).toBeGreaterThan(1)
-    await view('Word Wrap')
+    await clickMenu(app, 'View', 'Word Wrap')
     await expect.poll(linesDrawn).toBe(1)
     await expect.poll(wrapTicked).toBe(false)
   })

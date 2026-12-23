@@ -6,12 +6,11 @@ import type { DuckDBConnection } from '@duckdb/node-api'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
 import type { ExportResult, RunEvent } from '../src/shared/protocol'
+import { end, inSession, rowsOf, texts } from './helpers/engineSession'
 
 let dir: string
 let session: EngineSession
-let runCounter = 0
-
-type RunEnd = Extract<RunEvent, { type: 'runEnd' }>
+const { run } = inSession(() => session)
 
 /**
  * Some ten seconds on one thread, however many the machine has, and no row before it ends. A cancel
@@ -23,15 +22,6 @@ const LONG = 'select count(*) as n from range(4000000000) t(i) where i % 7 = 3'
  * slow machine that is running other tests' queries too, and for the crowding queries below.
  */
 const PROMPT_MS = 3_000
-
-async function run(sql: string, tabId = 'tab', runId = `run-${++runCounter}`): Promise<RunEvent[]> {
-  const events: RunEvent[] = []
-  await session.run({ type: 'run', tabId, runId, sql }, (event) => events.push(event))
-  return events
-}
-
-const end = (events: RunEvent[]): RunEnd => events.at(-1) as RunEnd
-const texts = (events: RunEvent[]): string[] => events.flatMap((event) => (event.type === 'message' ? [event.text] : []))
 
 /** The helper that reads how far the temporary sequences have got, as the save asks it just before its query. */
 type Sequences = { temporarySequences: (connection: DuckDBConnection) => Promise<string> }
@@ -119,8 +109,8 @@ afterEach(() => {
 
 describe('a cancel that comes just before a save as Parquet runs its query', () => {
   it('stops the save when it comes while the temporary sequences are read', async () => {
-    const helpers = session as unknown as Sequences
-    const read = helpers.temporarySequences.bind(session)
+    const { conditions: helpers } = session as unknown as { conditions: Sequences }
+    const read = helpers.temporarySequences.bind(helpers)
     helpers.temporarySequences = async (connection) => {
       session.cancelAll()
       return read(connection)
@@ -132,8 +122,8 @@ describe('a cancel that comes just before a save as Parquet runs its query', () 
   })
 
   it('stops the save when it comes as the transaction is begun', async () => {
-    const helpers = session as unknown as Sequences
-    const read = helpers.temporarySequences.bind(session)
+    const { conditions: helpers } = session as unknown as { conditions: Sequences }
+    const read = helpers.temporarySequences.bind(helpers)
     let first = true
     helpers.temporarySequences = async (connection) => {
       const sequences = await read(connection)
@@ -194,7 +184,7 @@ describe('a cancel that comes as a statement of a script is asked for', () => {
       let failure: unknown
       const started = performance.now()
       try {
-        events = await run(`${LONG}; create table after_cancel(a int)`, 'tab', `long-${attempt}`)
+        events = await run(`${LONG}; create table after_cancel(a int)`, 'tab', { runId: `long-${attempt}` })
       } finally {
         DuckDBPreparedStatement.prototype.stream = original
         failure = await crowded
@@ -229,7 +219,7 @@ describe('a cancel that comes as a statement of a script is asked for', () => {
     let failure: unknown
     const started = performance.now()
     try {
-      events = await run(`insert into counted ${LONG}`, 'tab', 'insert')
+      events = await run(`insert into counted ${LONG}`, 'tab', { runId: 'insert' })
     } finally {
       DuckDBPreparedStatement.prototype.stream = original
       failure = await crowded
@@ -239,6 +229,6 @@ describe('a cancel that comes as a statement of a script is asked for', () => {
     expect(performance.now() - started).toBeLessThan(PROMPT_MS)
     expect(end(events)).toMatchObject({ type: 'runEnd', status: 'cancelled' })
     const counted = await run('select count(*) from counted')
-    expect(counted.flatMap((event) => (event.type === 'rows' ? event.rows : []))).toEqual([['0']])
+    expect(rowsOf(counted)).toEqual([['0']])
   })
 })

@@ -13,7 +13,8 @@ import type { FileColumns, FileSource } from '../shared/fileSources'
 import { sameName } from '../shared/names'
 import { firstWord } from '../shared/plans'
 import type { CatalogColumn, CatalogDatabase, CellValue } from '../shared/protocol'
-import { isPunct } from '../shared/tokenTests'
+import { createdKind, isPunct } from '../shared/tokenTests'
+import { settledWithin } from '../shared/waits'
 import { literal } from './text'
 
 /** The most files learnt of one run: a script that loads a folder may name hundreds. */
@@ -41,15 +42,12 @@ export interface FilesRead {
   home: string
 }
 
-/** What CREATE makes that a name in FROM can mean, and the words that can stand before that. */
+/** What CREATE makes that a name in FROM can mean. */
 const MAKES = new Set(['table', 'view', 'macro', 'function'])
-const BEFORE_MADE = new Set(['or', 'replace', 'temp', 'temporary', 'persistent', 'unlogged'])
 
 /** The kind of thing a CREATE statement makes, and the token of that word; null for any other statement. */
 function made(tokens: Token[], start: number): { kind: string; at: number } | null {
-  if (tokens[start]?.word !== 'create') return null
-  let at = start + 1
-  while (BEFORE_MADE.has(tokens[at]?.word ?? '')) at++
+  const at = createdKind(tokens, start)
   return MAKES.has(tokens[at]?.word ?? '') ? { kind: tokens[at].word, at } : null
 }
 
@@ -163,10 +161,7 @@ export class FileColumnsReader {
       learning.stop?.()
       wait = true
     }
-    if (!wait) return
-    let timer: ReturnType<typeof setTimeout> | undefined
-    await Promise.race([this.queue, new Promise((done) => (timer = setTimeout(done, RELEASE_MS)))])
-    clearTimeout(timer)
+    if (wait) await settledWithin([this.queue], RELEASE_MS)
   }
 
   private async columnsOf(learning: Learning): Promise<FileColumns> {

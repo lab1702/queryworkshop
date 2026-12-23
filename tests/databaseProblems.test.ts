@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
 import { problemNotice, reasonOf } from '../src/renderer/src/problems'
-import type { RunEvent } from '../src/shared/protocol'
+import { end, errors, inSession } from './helpers/engineSession'
 
 const CUT_SHORT = 'The file is incomplete or damaged: it ends too early.'
 // With a quote in it, which the path in an ATTACH has to have doubled.
@@ -14,13 +14,10 @@ const file = (name: string): string => join(folder, name)
 const quoted = (name: string): string => `'${file(name).replaceAll("'", "''")}'`
 
 let session: EngineSession
+const helpers = inSession(() => session)
 async function run(sql: string): Promise<{ status: string; errors: string[] }> {
-  const events: RunEvent[] = []
-  await session.run({ type: 'run', tabId: 'tab', runId: crypto.randomUUID(), sql }, (event) => events.push(event))
-  return {
-    status: (events.at(-1) as Extract<RunEvent, { type: 'runEnd' }>).status,
-    errors: events.flatMap((event) => (event.type === 'message' && event.severity === 'error' ? [event.text] : []))
-  }
+  const events = await helpers.run(sql)
+  return { status: end(events).status, errors: errors(events) }
 }
 /** Opens a file as File > Open Database does, which it cannot be. Resolves to what DuckDB said. */
 async function failure(name: string): Promise<unknown> {

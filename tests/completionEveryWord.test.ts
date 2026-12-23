@@ -21,8 +21,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
 import { complete, enterTakes, offeredUnasked } from '../src/shared/completion'
 import type { CompletionContext, CompletionItem } from '../src/shared/completion'
-import { errors } from './helpers/engineSession'
-import { runIn } from './helpers/runEvents'
+import { errors, inSession } from './helpers/engineSession'
 
 const STATEMENTS: string[] = [
   // SELECT and its clauses.
@@ -383,6 +382,7 @@ const TABLES = new Set(['orders', 'customers', 'prices', 'sales', 'monthly', 'it
 let session: EngineSession
 let context: CompletionContext
 let dir: string
+const { run } = inSession(() => session)
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'qw-every-word-')).replaceAll('\\', '/')
@@ -399,7 +399,7 @@ beforeAll(async () => {
     copy customers to '${dir}/c.csv' (header);
     copy (select id, name from customers) to '${dir}/n.csv'
   `
-  expect(errors(await runIn(session, setup, 'setup'))).toEqual([])
+  expect(errors(await run(setup, 'setup'))).toEqual([])
   context = { catalog: await session.catalog(), database: 'memory', vocabulary: await session.vocabulary() }
 })
 
@@ -530,8 +530,8 @@ function typeWord(before: string, after: string, word: Word): string | null {
 describe.each(STATEMENTS)('%s', (marked) => {
   it('is one DuckDB runs', async () => {
     const { sql } = wordsOf(marked)
-    const events = await runIn(session, `begin; ${sql}`, 'check')
-    await runIn(session, 'rollback', 'check')
+    const events = await run(`begin; ${sql}`, 'check')
+    await run('rollback', 'check')
     expect(errors(events)).toEqual([])
   })
 
@@ -557,8 +557,8 @@ describe.each(STATEMENTS)('%s', (marked) => {
   it('offers as aliases of its SELECT list only the names DuckDB gives the columns', async () => {
     const { sql, words } = wordsOf(marked)
     if (!/^(select|from|with)\b/.test(sql)) return
-    const events = await runIn(session, `begin; ${sql}`, 'check')
-    await runIn(session, 'rollback', 'check')
+    const events = await run(`begin; ${sql}`, 'check')
+    await run('rollback', 'check')
     const names = events.flatMap((event) => (event.type === 'resultStart' ? event.columns.map(({ name }) => name.toLowerCase()) : []))
     // At each word of the statement outside brackets, where the query's own select list is the one in scope, and in an
     // ORDER BY after its end.

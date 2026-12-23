@@ -7,6 +7,7 @@ import type { FileHandle } from 'node:fs/promises'
 import { realpathSync } from 'node:fs'
 import type { Stats } from 'node:fs'
 import { basename, dirname, extname, join } from 'node:path'
+import { errorText } from '../shared/text'
 import { followLinks } from './paths'
 import { plainRefusal, removeFile, writeAll } from './textFiles'
 
@@ -196,7 +197,7 @@ async function writeOver(part: string, target: string, moved: () => void): Promi
     return renamePart(whole, target).catch(async () => {
       const kept = await keepWhole(whole, target).catch(() => null)
       const where = kept === null ? 'save them again' : `all of them are in "${basename(kept)}"`
-      throw new Error(`${error instanceof Error ? error.message : String(error)}. The file may now hold only part of the results: ${where}.`)
+      throw new Error(`${errorText(error)}. The file may now hold only part of the results: ${where}.`)
     })
   }
   // The results are saved. A copy that something holds for longer than this is not a reason to say otherwise.

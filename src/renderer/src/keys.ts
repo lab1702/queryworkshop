@@ -1,3 +1,5 @@
+import { isMac } from './platform'
+
 /**
  * The letter a key press stands for. Uses the character the layout produces,
  * so Ctrl+E is the key labelled E on Dvorak or Colemak too; falls back to the
@@ -50,7 +52,7 @@ const MAC_KEYS: Record<string, string> = { Ctrl: '⌃', Alt: '⌥', Shift: '⇧'
  * How the keys of a command are shown: `Mod+Shift+C` is Ctrl+Shift+C, and on macOS ⇧⌘C, with the signs in the order
  * its menus have them. `Mod` is Cmd there and Ctrl elsewhere.
  */
-export function keyHint(keys: string, mac = window.queryWorkshop.platform === 'darwin'): string {
+export function keyHint(keys: string, mac = isMac()): string {
   const parts = keys.split('+')
   if (!mac) return parts.map((part) => (part === 'Mod' ? 'Ctrl' : part)).join('+')
   const signs = Object.keys(MAC_KEYS).filter((name) => parts.includes(name))

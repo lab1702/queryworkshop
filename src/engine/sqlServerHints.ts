@@ -95,25 +95,6 @@ function brackets({ error, sql, at }: At): string | null {
   return `DuckDB takes [${name}] for a list, which has commas. If it is a name, write it in double quotes: "${name}".`
 }
 
-function getDate({ error, after }: At): string | null {
-  if (!/^Catalog Error: Scalar Function with name getdate does not exist!/i.test(error)) return null
-  return after[0] === 'getdate' && after[1] === '(' ? 'DuckDB has no GETDATE: use now(), or current_date for the date alone.' : null
-}
-
-function isNull({ error, after }: At): string | null {
-  if (!/^Catalog Error: Scalar Function with name isnull does not exist!/i.test(error)) return null
-  if (after[0] !== 'isnull' || after[1] !== '(') return null
-  // With one argument, as other databases have it, it is a test and gives no other value.
-  let depth = 0
-  for (const token of after.slice(1)) {
-    if (token === '(' || token === '[' || token === '{') depth++
-    else if (token === ')' || token === ']' || token === '}') depth--
-    else if (token === ',' && depth === 1) return 'DuckDB has no ISNULL: use coalesce(value, replacement).'
-    if (depth === 0) return null
-  }
-  return null
-}
-
 function plus({ error, after }: At): string | null {
   const types = /^Binder Error: (?:No function matches the given name and argument types '|Could not choose a best candidate function for the function call ")\+\((\w+), (\w+)\)/.exec(error)
   const text = new Set(['VARCHAR', 'STRING_LITERAL'])
@@ -161,6 +142,8 @@ const CONVERT: Record<number, string> = {
 const FUNCTIONS: Record<string, string | Record<number, string>> = {
   convert: CONVERT,
   try_convert: { 2: 'use TRY_CAST(value AS type).' },
+  // With one argument, as other databases have it, it is a test and gives no other value.
+  isnull: { 2: 'use coalesce(value, replacement).' },
   iif: { 3: 'use if(condition, value, other).' },
   charindex: {
     2: 'use instr(text, search), with what is looked for last.',
@@ -170,6 +153,7 @@ const FUNCTIONS: Record<string, string | Record<number, string>> = {
   eomonth: { 1: 'use last_day(date).' },
   replicate: { 2: 'use repeat(text, count).' },
   newid: { 0: 'use uuid().' },
+  getdate: NOW,
   sysdatetime: { 0: NOW },
   sysdatetimeoffset: { 0: 'use now().' },
   getutcdate: { 0: UTC },
@@ -359,8 +343,6 @@ function countedGo({ error, sql, at }: At): string | null {
 const HINTS = [
   top,
   brackets,
-  getDate,
-  isNull,
   plus,
   declare,
   tran,

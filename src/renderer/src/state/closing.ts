@@ -2,6 +2,7 @@
 import { EXPORT_WARNING } from '../../../shared/closing'
 import type { CloseRisks } from '../../../shared/closing'
 import type { EngineEvent } from '../../../shared/protocol'
+import { isBusy } from './model'
 import type { AppState, QueryTab } from './model'
 import { unkept } from './storage'
 import { shownNames } from '../tabNames'
@@ -57,7 +58,7 @@ export const TRANSACTION_WARNING = 'This query window has an open transaction. C
  * be committed, and does nothing else that would have to end first.
  */
 export const mayCommit = (tab: QueryTab): boolean =>
-  tab.transaction && tab.transactionFailed !== true && tab.status !== 'running' && tab.exporting === null
+  tab.transaction && tab.transactionFailed !== true && !isBusy(tab)
 
 /**
  * What closing one query window now would lose: its running query or the work in its open transaction, which

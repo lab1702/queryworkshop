@@ -5,12 +5,10 @@
  */
 import { existsSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, closeForRelaunch, launchApp, runToEnd } from './app'
-
-const root = resolve(__dirname, '../..')
+import { clickMenu, closeAndRemove, closeForRelaunch, openApp, replaceScript, runToEnd } from './app'
 
 let app: ElectronApplication
 let page: Page
@@ -20,21 +18,9 @@ const log = (): string => readFileSync(join(userData, 'logs', 'queryworkshop.log
 
 /** Runs a script to its end: with a run still under way, the app would ask before it closes. */
 async function run(sql: string): Promise<void> {
-  await page.locator('.monaco-editor').first().click()
-  await page.keyboard.press('ControlOrMeta+A')
-  await page.keyboard.insertText(sql)
+  await replaceScript(page, sql)
   await runToEnd(page)
 }
-
-/** Clicks an item of the application menu. */
-const choose = (menu: string, label: string): Promise<void> =>
-  app.evaluate(
-    ({ Menu }, [menu, label]) => {
-      const items = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === menu)!.submenu!.items
-      items.find((item) => item.label.replace('&', '') === label)!.click()
-    },
-    [menu, label]
-  )
 
 /** The engine's process, or null while there is none. */
 const enginePid = (): Promise<number | null> =>
@@ -62,14 +48,7 @@ type Listening = typeof globalThis & { engineEnded?: Promise<string> }
 
 beforeAll(async () => {
   userData = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-')))
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await page.locator('.status-bar', { hasText: 'DuckDB v' }).waitFor()
+  ;({ app, page } = await openApp(userData))
 })
 
 afterAll(() => closeAndRemove(app, userData))
@@ -100,10 +79,10 @@ describe('the menu as the system shows it', () => {
       shell.openExternal = async (url) => void state.opened!.push(url)
     })
     const opened = (): Promise<string[]> => app.evaluate(() => (globalThis as { opened?: string[] }).opened!)
-    await choose('Help', 'Open Log Folder')
+    await clickMenu(app, 'Help', 'Open Log Folder')
     // Not where the user's own log is: this is a profile for tests.
     await expect.poll(opened).toEqual([join(userData, 'logs')])
-    await choose('Help', 'Report a Problem')
+    await clickMenu(app, 'Help', 'Report a Problem')
     await expect.poll(async () => (await opened()).length).toBe(2)
     const report = new URL((await opened())[1]).searchParams.get('body')!
     expect(report).toContain(`Query Workshop ${await app.evaluate(({ app }) => app.getVersion())} on `)

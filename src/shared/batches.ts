@@ -1,4 +1,4 @@
-import { LINE_BLANKS, dollarTagAt, isBlank, isWordChar } from './tokens'
+import { LINE_BLANKS, blockCommentEnd, dollarTagAt, isBlank, isQuote, lineCommentEnd, quotedEnd } from './tokens'
 import type { PieceLine, ScriptPlace } from './protocol'
 
 export interface Batch {
@@ -16,11 +16,8 @@ export type ScriptPart =
   | { kind: 'batch'; sql: string; startLine: number; hasCode: boolean; end: string }
   | { kind: 'separator'; text: string; end: string }
 
-/** A line holding only `GO`, optionally followed by `;` or a line comment. */
-const GO_LINE = new RegExp(`^[${LINE_BLANKS}]*GO[${LINE_BLANKS}]*;?[${LINE_BLANKS}]*(--.*)?$`, 'i')
-
-/** `escaped` is an `E'...'` string, where a backslash escapes the next character. */
-type ScanState = 'normal' | 'single' | 'escaped' | 'double' | 'block' | 'dollar'
+/** A line holding only `GO`, optionally followed by `;` or a line comment, and the ending of that line. */
+const GO_LINE = new RegExp(`([${LINE_BLANKS}]*GO[${LINE_BLANKS}]*;?[${LINE_BLANKS}]*(?:--.*)?)(\\r?\\n|$)`, 'iy')
 
 /**
  * Splits a script on `GO` lines, the SSMS batch separator. DuckDB itself has
@@ -45,113 +42,55 @@ export function splitBatches(script: string): Batch[] {
  */
 export function splitScript(script: string): ScriptPart[] {
   const parts: ScriptPart[] = []
-  // The capture keeps the line endings: lines at the even places, each followed by its own ending.
-  const pieces = script.split(/(\r?\n)/)
-  const lineCount = (pieces.length + 1) / 2
-
-  let state: ScanState = 'normal'
-  let blockDepth = 0
-  let dollarTag = ''
-  // The lines of the batch so far, each but the last with its ending.
-  let current: string | null = null
-  // The ending of the line before this one.
-  let lastEnd = ''
-  let currentStart = 1
+  const length = script.length
+  // Where the batch at hand begins, and on which line.
+  let start = 0
+  let startLine = 1
   let hasCode = false
+  let i = 0
 
-  const flush = (nextStart: number): void => {
-    if (current !== null) {
-      parts.push({ kind: 'batch', sql: current, startLine: currentStart, hasCode, end: lastEnd })
+  while (i < length) {
+    // Strings, names in quotes and block comments are stepped over whole, so a line that begins in one is not looked at.
+    // A carriage return on its own ends a line comment, as it does for DuckDB, but does not start a new line here.
+    if (i === 0 || script[i - 1] === '\n') {
+      GO_LINE.lastIndex = i
+      const go = GO_LINE.exec(script)
+      if (go) {
+        const batch = script.slice(start, i)
+        if (batch !== '') {
+          const end = batch.endsWith('\r\n') ? '\r\n' : '\n'
+          parts.push({ kind: 'batch', sql: batch.slice(0, -end.length), startLine, hasCode, end })
+        }
+        parts.push({ kind: 'separator', text: go[1], end: go[2] })
+        i = start = GO_LINE.lastIndex
+        startLine += batch.split('\n').length
+        hasCode = false
+        continue
+      }
     }
-    current = null
-    currentStart = nextStart
-    hasCode = false
-  }
-
-  for (let index = 0; index < lineCount; index++) {
-    const line = pieces[index * 2]
-    const end = pieces[index * 2 + 1] ?? ''
-    if (state === 'normal' && GO_LINE.test(line)) {
-      flush(index + 2)
-      parts.push({ kind: 'separator', text: line, end })
-      continue
-    }
-    current = current === null ? line : current + lastEnd + line
-    lastEnd = end
-
-    let i = 0
-    while (i < line.length) {
-      const ch = line[i]
-      const next = line[i + 1]
-      if (state === 'normal') {
-        if (ch === '-' && next === '-') {
-          // The comment runs to the end of the line. A carriage return on its own ends it too,
-          // as it does for DuckDB, though it does not start a new line here.
-          const end = line.indexOf('\r', i)
-          if (end === -1) break
-          i = end
-          continue
-        }
-        if (ch === '/' && next === '*') {
-          state = 'block'
-          blockDepth = 1
-          i += 2
-          continue
-        }
-        if (ch !== ';' && !isBlank(ch)) hasCode = true
-        if (ch === "'") {
-          // E'...' only when the E is a word of its own: after `äe` the quote starts a plain string,
-          // as it does for DuckDB and for the other scanners, which take a letter outside ASCII for a letter.
-          const prefix = line[i - 1]
-          const isEscapeString = (prefix === 'e' || prefix === 'E') && (i < 2 || !isWordChar(line[i - 2]))
-          state = isEscapeString ? 'escaped' : 'single'
-        } else if (ch === '"') {
-          state = 'double'
-        } else if (ch === '$') {
-          const tag = dollarTagAt(line, i)
-          if (tag !== null) {
-            state = 'dollar'
-            dollarTag = tag
-            i += dollarTag.length
-            continue
-          }
-        }
-        i++
-      } else if (state === 'single' || state === 'double' || state === 'escaped') {
-        const quote = state === 'double' ? '"' : "'"
-        if (state === 'escaped' && ch === '\\') {
-          i += 2
-          continue
-        }
-        if (ch === quote) {
-          if (next === quote) {
-            i += 2
-            continue
-          }
-          state = 'normal'
-        }
-        i++
-      } else if (state === 'block') {
-        if (ch === '/' && next === '*') {
-          blockDepth++
-          i += 2
-        } else if (ch === '*' && next === '/') {
-          blockDepth--
-          i += 2
-          if (blockDepth === 0) state = 'normal'
-        } else {
-          i++
-        }
-      } else if (line.startsWith(dollarTag, i)) {
-        state = 'normal'
-        i += dollarTag.length
+    const ch = script[i]
+    if (script.startsWith('--', i)) {
+      i = lineCommentEnd(script, i)
+    } else if (script.startsWith('/*', i)) {
+      const end = blockCommentEnd(script, i)
+      i = end === -1 ? length : end
+    } else {
+      if (ch !== ';' && !isBlank(ch)) hasCode = true
+      const tag = dollarTagAt(script, i)
+      if (isQuote(ch)) {
+        const end = quotedEnd(script, i)
+        i = end === -1 ? length : end
+      } else if (tag !== null) {
+        const end = script.indexOf(tag, i + tag.length)
+        i = end === -1 ? length : end + tag.length
       } else {
         i++
       }
     }
   }
 
-  flush(lineCount + 1)
+  // Behind a `GO` line that has an ending there is one more line, which is empty where the script ends.
+  if (parts.at(-1)?.end !== '') parts.push({ kind: 'batch', sql: script.slice(start), startLine, hasCode, end: '' })
   return parts
 }
 

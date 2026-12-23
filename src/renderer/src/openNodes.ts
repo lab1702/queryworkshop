@@ -6,6 +6,7 @@
  * stands then. Nothing is dropped because the catalog does not have it. A database may not be open yet, or be
  * gone for now, and finds its nodes as they were when it is back.
  */
+import { keepQuietly, readKept } from './kept'
 
 /** The nodes the user has opened (true) or closed (false) by their ids, the one chosen last at the end. */
 export type OpenNodes = ReadonlyMap<string, boolean>
@@ -24,18 +25,14 @@ export function withChoice(nodes: OpenNodes, id: string, open: boolean): OpenNod
 
 /** The choices kept, or none when nothing is, or something else is there. */
 export function loadOpenNodes(): OpenNodes {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(OPEN_NODES_KEY) ?? '[]')
-    if (!Array.isArray(saved)) return new Map()
-    return new Map(
-      saved.filter(
-        (entry): entry is [string, boolean] =>
-          Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'boolean'
-      )
+  const saved = readKept(OPEN_NODES_KEY)
+  if (!Array.isArray(saved)) return new Map()
+  return new Map(
+    saved.filter(
+      (entry): entry is [string, boolean] =>
+        Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'boolean'
     )
-  } catch {
-    return new Map()
-  }
+  )
 }
 
 /** Keeps the choices, the latest ones where there is not room for all of them. */
@@ -47,9 +44,5 @@ export function saveOpenNodes(nodes: OpenNodes): void {
     if (characters > MOST_CHARACTERS) break
     kept.push(entry)
   }
-  try {
-    localStorage.setItem(OPEN_NODES_KEY, JSON.stringify(kept.reverse()))
-  } catch {
-    // Not kept for the next launch; the tree is still right for this one.
-  }
+  keepQuietly(OPEN_NODES_KEY, kept.reverse())
 }

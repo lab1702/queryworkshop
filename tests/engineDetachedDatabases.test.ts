@@ -1,24 +1,15 @@
 /** What is left for a query window of a database that has been detached: its search path, its transaction, its connection. */
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
-import { end, inSession, messages, quoted, rowsOf, texts } from './helpers/engineSession'
+import { eachInMemory, end, inSession, messages, quoted, rowsOf, texts } from './helpers/engineSession'
 
 let dir: string
 let session: EngineSession
 const { run, start, value, holdAdmin } = inSession(() => session)
 
-beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-detached-databases-'))
-  session = await EngineSession.open(':memory:')
-})
-
-afterEach(() => {
-  session.close()
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
-})
+eachInMemory('detached-databases', (opened, folder) => ([session, dir] = [opened, folder]), () => session)
 
 describe('a tab whose search path names a database that is detached', () => {
   it('has that database taken out of its path, and can still run queries', async () => {

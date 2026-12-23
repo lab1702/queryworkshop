@@ -6,9 +6,8 @@
  */
 import { StatementType } from '@duckdb/node-api'
 import type { DuckDBConnection } from '@duckdb/node-api'
-import { foldName, sameName, unquotedName } from '../shared/names'
+import { foldName, sameName } from '../shared/names'
 import { firstWord } from '../shared/plans'
-import { scanSql } from '../shared/tokens'
 import { droppable } from './statements'
 
 /** The statements that change nothing in a database. An EXECUTE of a prepared one may, but preparing it does not. */
@@ -44,16 +43,7 @@ export function mayChangeHome({ type, text, database }: RanStatement, home: stri
   if (type === StatementType.EXECUTE || text === undefined) return true
   if (sameName(database, home)) return true
   // A quote in a name is written twice in SQL.
-  return [home, home.replaceAll('"', '""')].some((name) => text.toLowerCase().includes(name.toLowerCase()))
-}
-
-/** The database that a statement copies all of, and the one it copies it to; undefined for any other statement. */
-export function databaseCopy(text: string | undefined): { from: string; to: string } | undefined {
-  if (text === undefined) return undefined
-  const { tokens } = scanSql(text)
-  // Not with (SCHEMA) after it, which copies no rows.
-  if (tokens.length !== 6 || tokens.slice(0, 3).join(' ') !== 'copy from database' || tokens[4] !== 'to') return undefined
-  return { from: unquotedName(tokens[3]), to: unquotedName(tokens[5]) }
+  return [home, home.replaceAll('"', '""'), home.replaceAll('`', '``')].some((name) => text.toLowerCase().includes(name.toLowerCase()))
 }
 
 /** What is known of one database in memory, `home`. */

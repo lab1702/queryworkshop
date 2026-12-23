@@ -1,9 +1,8 @@
 /** The engine shutting down while a database is being opened: what is written out, and what it tells the main process. */
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { DuckDBInstance } from '@duckdb/node-api'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { shutDown } from '../src/engine/closing'
 import { EngineSession } from '../src/engine/session'
 import {
@@ -13,22 +12,14 @@ import {
   ENGINE_SHUTDOWN_DONE,
   ENGINE_SHUTDOWN_PROGRESS
 } from '../src/shared/protocol'
-import type { EngineEvent } from '../src/shared/protocol'
-import { end, inSession } from './helpers/engineSession'
+import { startEngine, stopEngine } from './helpers/engineProcess'
+import { eachInMemory, end, inSession } from './helpers/engineSession'
 
 let dir: string
 let session: EngineSession
 const { run } = inSession(() => session)
 
-beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-shutdown-'))
-  session = await EngineSession.open(':memory:')
-})
-
-afterEach(() => {
-  session.close()
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
-})
+eachInMemory('shutdown', (opened, folder) => ([session, dir] = [opened, folder]), () => session)
 
 describe('shutting down while a database is being opened', () => {
   const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
@@ -152,54 +143,21 @@ describe('shutting down while a database is being opened', () => {
 })
 
 describe("the engine's entry point while a database is being opened", () => {
-  class FakePort {
-    readonly posted: EngineEvent[] = []
-    listener: (event: { data: unknown }) => void = () => undefined
-    postMessage(event: EngineEvent): void {
-      this.posted.push(event)
-    }
-    on(_event: 'message', listener: (event: { data: unknown }) => void): void {
-      this.listener = listener
-    }
-    start(): void {}
-    close(): void {}
-  }
-
-  const parent = process as unknown as { parentPort?: unknown }
   afterEach(() => {
-    delete parent.parentPort
-    vi.doUnmock('../src/engine/session')
-    vi.resetModules()
+    stopEngine()
     vi.restoreAllMocks()
   })
 
-  /** Starts the entry point over a session whose attach waits until it is let go. */
-  async function startEngine(): Promise<{
-    send: (data: unknown) => void
-    port: FakePort
-    toMain: unknown[]
-    attached: () => void
-    calls: string[]
-  }> {
-    let onMessage: (message: { data: unknown; ports: FakePort[] }) => void = () => undefined
-    const toMain: unknown[] = []
-    parent.parentPort = {
-      on: (_event: 'message', listener: typeof onMessage) => (onMessage = listener),
-      postMessage: (message: unknown) => toMain.push(message)
-    }
+  /** Starts the entry point over a session whose attach waits until it is let go, and has the page ask for one. */
+  async function startAttaching(): Promise<Awaited<ReturnType<typeof startEngine>> & { attached: () => void; calls: string[] }> {
     let attached = (): void => undefined
+    const attach = vi.fn(
+      () => new Promise((resolve) => (attached = () => resolve({ name: 'big', path: 'big.duckdb', readOnly: false, alreadyAttached: false })))
+    )
     const calls: string[] = []
-    const stub = {
-      duckdbVersion: 'v1',
-      database: 'memory',
+    const engine = await startEngine({
       cancelAll: () => calls.push('cancelAll'),
-      catalog: async () => [],
-      memoryTables: () => [],
-      vocabulary: async () => ({ keywords: [], functions: [], types: [] }),
-      tabsInTransaction: async () => [],
-      askedSoFar: () => 0,
-      tabDatabaseList: () => [],
-      attach: () => new Promise((resolve) => (attached = () => resolve({ name: 'big', path: 'big.duckdb', readOnly: false, alreadyAttached: false }))),
+      attach,
       checkpointAll: async (progress: () => void) => {
         calls.push('checkpointAll')
         progress()
@@ -207,51 +165,44 @@ describe("the engine's entry point while a database is being opened", () => {
       },
       closeTabs: () => calls.push('closeTabs'),
       close: () => calls.push('close')
-    }
-    vi.resetModules()
-    vi.doMock('../src/engine/session', () => ({ EngineSession: { open: async () => stub } }))
-    await import('../src/engine/index')
-    const port = new FakePort()
-    onMessage({ data: null, ports: [port] })
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    })
     // A page that connects has the runs of the page before it cancelled; that is not part of what is tested.
     calls.length = 0
-    return { send: (data) => onMessage({ data, ports: [] }), port, toMain, attached: () => attached(), calls }
+    engine.page.ask({ type: 'attach', requestId: 'r1', path: 'big.duckdb', readOnly: false, create: false })
+    await vi.waitFor(() => expect(attach).toHaveBeenCalled(), { timeout: 10_000 })
+    return { ...engine, attached: () => attached(), calls }
   }
 
-  const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20))
-
   it('counts a database being opened in what closing would lose, when asked the quick question', async () => {
-    const engine = await startEngine()
-    engine.port.listener({ data: { type: 'attach', requestId: 'r1', path: 'big.duckdb', readOnly: false, create: false } })
-    await settle()
+    const engine = await startAttaching()
     engine.send({ type: ENGINE_CLOSE_RISKS, id: 1, quick: true })
     // Answered at once, before anything else is done.
     expect(engine.toMain).toContainEqual(expect.objectContaining({ type: ENGINE_CLOSE_RISKS_ANSWER, id: 1, databases: 1 }))
 
     engine.attached()
-    await settle()
+    await vi.waitFor(() => expect(engine.page.told('reply')).toHaveLength(1), { timeout: 10_000 })
     engine.send({ type: ENGINE_CLOSE_RISKS, id: 3, quick: true })
-    await settle()
-    expect(engine.toMain).toContainEqual(expect.objectContaining({ type: ENGINE_CLOSE_RISKS_ANSWER, id: 3, databases: 0 }))
+    await vi.waitFor(
+      () => expect(engine.toMain).toContainEqual(expect.objectContaining({ type: ENGINE_CLOSE_RISKS_ANSWER, id: 3, databases: 0 })),
+      { timeout: 10_000 }
+    )
   })
 
   it('tells the main process it is still at work while it shuts down, and writes the open databases out first', async () => {
     const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never)
-    const engine = await startEngine()
-    engine.port.listener({ data: { type: 'attach', requestId: 'r1', path: 'big.duckdb', readOnly: false, create: false } })
-    await settle()
+    const engine = await startAttaching()
     engine.send({ type: ENGINE_SHUTDOWN })
-    await settle()
-    const types = (): unknown[] => engine.toMain.map((message) => (message as { type: unknown }).type)
-    expect(types()).toContain(ENGINE_SHUTDOWN_PROGRESS)
-    expect(types()).not.toContain(ENGINE_SHUTDOWN_DONE)
+    const types = (): unknown[] => engine.toMain.map((message) => message.type)
     // Written out while the attach is still under way, and once more after it.
-    expect(engine.calls).toEqual(['cancelAll', 'checkpointAll'])
+    await vi.waitFor(() => expect(engine.calls).toEqual(['cancelAll', 'checkpointAll']), { timeout: 10_000 })
+    expect(types()).toContain(ENGINE_SHUTDOWN_PROGRESS)
     // And says so every second while the attach goes on.
     const progressed = (): number => types().filter((type) => type === ENGINE_SHUTDOWN_PROGRESS).length
     const before = progressed()
     await expect.poll(progressed, { timeout: 10_000 }).toBeGreaterThan(before)
+    // It is waiting by then, and has done nothing more.
+    expect(types()).not.toContain(ENGINE_SHUTDOWN_DONE)
+    expect(engine.calls).toEqual(['cancelAll', 'checkpointAll'])
     engine.attached()
     // The last thing it does, and it must not come once this test and its stand-in for it are over.
     await expect.poll(() => exit.mock.calls.length, { timeout: 10_000 }).toBe(1)

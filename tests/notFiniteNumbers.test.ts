@@ -8,23 +8,22 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
-import type { CellValue, ColumnInfo, RunEvent } from '../src/shared/protocol'
+import type { CellValue, ColumnInfo } from '../src/shared/protocol'
 import { cellText, clipboardText, exportEnd, exportRows, exportStart, indentedJson, strictJson } from '../src/shared/results'
 import type { TextFormat } from '../src/shared/results'
-import { columns, rows, runIn } from './helpers/runEvents'
+import { columnsOf, inSession, quoted, rowsOf } from './helpers/engineSession'
 
 let session: EngineSession
 let dir: string
 
-const run = (sql: string, tabId?: string): Promise<RunEvent[]> => runIn(session, sql, tabId)
-const quoted = (path: string): string => `'${path.replaceAll("'", "''")}'`
+const { run } = inSession(() => session)
 
 /** The result of `sql`, saved as line-delimited JSON. */
 async function saved(sql: string): Promise<string> {
   const events = await run(sql)
-  const result = rows(events)
+  const result = rowsOf(events)
   expect(result.length).toBeGreaterThan(0)
-  return exportRows('ndjson', columns(events), result, 0, result.length)
+  return exportRows('ndjson', columnsOf(events), result, 0, result.length)
 }
 
 beforeAll(async () => {
@@ -48,15 +47,15 @@ describe('a FLOAT or DOUBLE that is not a finite number, saved as text', () => {
 
   async function saved(format: TextFormat, name: string): Promise<string> {
     const events = await run(query)
-    const cols = columns(events)
-    const data = rows(events)
+    const cols = columnsOf(events)
+    const data = rowsOf(events)
     const path = join(dir, name)
     writeFileSync(path, exportStart(format, cols) + exportRows(format, cols, data, 0, data.length) + exportEnd(format))
     return path
   }
 
   const readBack = async (path: string): Promise<CellValue[][]> =>
-    rows(
+    rowsOf(
       await run(
         `select typeof(d), typeof(f), typeof(l), d::varchar, f::varchar, l::varchar from ${quoted(path)}`,
         'reader'
@@ -121,7 +120,7 @@ describe('JSON that goes beyond strict JSON', () => {
       const path = join(dir, 'saved.jsonl')
       writeFileSync(path, await saved(`select 1 id, json_object('k', 'nan'::double) j union all select 2, '{"k":0.5}'`))
       const back = await run(`select j->>'k' k, json_type(j) t from read_json('${path.replaceAll("'", "''")}') order by id`)
-      expect(rows(back)).toEqual([
+      expect(rowsOf(back)).toEqual([
         ['NaN', 'OBJECT'],
         ['0.5', 'OBJECT']
       ])
@@ -132,8 +131,8 @@ describe('JSON that goes beyond strict JSON', () => {
 
   it('shows and copies such a value as strict JSON, with the numbers in quotes', async () => {
     const events = await run("select [json_object('k', 'nan'::double), '[1,2,]'::json] a")
-    const [column] = columns(events)
-    const value = rows(events)[0][0]
+    const [column] = columnsOf(events)
+    const value = rowsOf(events)[0][0]
     expect(cellText(value, column.numbers)).toBe('[{"k":"NaN"},[1,2]]')
     expect(clipboardText([column], [[value]], { top: 0, bottom: 0, left: 0, right: 0 }, false, '\n')).toBe(
       '[{"k":"NaN"},[1,2]]'
@@ -175,7 +174,7 @@ describe('JSON with nan, inf or -NaN in it', () => {
       await saved(`select 1 id, '{"x":nan}'::json j union all select 2, '{"x":-inf}' union all select 3, '{"x":0.5}'`)
     )
     const back = await run(`select j->>'x' x, json_type(j) t from read_json(${quoted(path)}) order by id`)
-    expect(rows(back)).toEqual([
+    expect(rowsOf(back)).toEqual([
       ['NaN', 'OBJECT'],
       ['-Infinity', 'OBJECT'],
       ['0.5', 'OBJECT']
@@ -189,8 +188,8 @@ describe('JSON with nan, inf or -NaN in it', () => {
 
   it('shows and copies such a value as strict JSON, with the numbers in quotes', async () => {
     const events = await run(`select ['{"x":nan,"y":[1,inf]}'::json, '{"x":-NaN}'::json] a`)
-    const [column] = columns(events)
-    const value = rows(events)[0][0]
+    const [column] = columnsOf(events)
+    const value = rowsOf(events)[0][0]
     expect(cellText(value, column.numbers)).toBe('[{"x":"NaN","y":[1,"Infinity"]},{"x":"NaN"}]')
     expect(JSON.parse(indentedJson(value, column.numbers))).toEqual([{ x: 'NaN', y: [1, 'Infinity'] }, { x: 'NaN' }])
   })

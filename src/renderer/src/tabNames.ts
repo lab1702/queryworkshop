@@ -1,6 +1,6 @@
 /** What tells the query windows apart in the tab strip and in the list of all of them. */
 import { fileName } from '../../shared/files'
-import { isBlank, lineCommentEnd, trimBlanks } from '../../shared/tokens'
+import { blockCommentEnd, isBlank, lineCommentEnd, trimBlanks } from '../../shared/tokens'
 import type { QueryTab } from './state/model'
 
 /** The last `count` folders of a path to a folder, as they are written in it. */
@@ -57,13 +57,8 @@ export function firstSqlLine(sql: string): string {
       at = lineCommentEnd(sql, at)
     } else if (sql.startsWith('/*', at)) {
       comment ??= lineAt(at)
-      // One can be inside another.
-      let depth = 1
-      for (at += 2; at < sql.length && depth > 0; ) {
-        const step = sql.startsWith('/*', at) ? 1 : sql.startsWith('*/', at) ? -1 : 0
-        depth += step
-        at += step === 0 ? 1 : 2
-      }
+      const end = blockCommentEnd(sql, at)
+      at = end === -1 ? sql.length : end
     } else return lineAt(at)
   }
   return comment ?? ''

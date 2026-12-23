@@ -1,25 +1,15 @@
 /** Reopening a database read-only or read-write: which can be, what is refused, and what a failure leaves. */
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { wasUntouched } from '../src/engine/errors'
 import { EngineSession } from '../src/engine/session'
-import { end, inSession, quoted, rowsOf, texts } from './helpers/engineSession'
+import { eachInMemory, end, inSession, quoted, rowsOf, texts } from './helpers/engineSession'
 
 let dir: string
 let session: EngineSession
 const { run } = inSession(() => session)
 
-beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-reopening-databases-'))
-  session = await EngineSession.open(':memory:')
-})
-
-afterEach(() => {
-  session.close()
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
-})
+eachInMemory('reopening-databases', (opened, folder) => ([session, dir] = [opened, folder]), () => session)
 
 describe('whether a database can be reopened by its path', () => {
   it('is said of each database, as a plain attach of its path would find it', async () => {

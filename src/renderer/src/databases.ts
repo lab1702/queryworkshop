@@ -1,6 +1,7 @@
 import { flushSync } from 'react-dom'
 import { fileName } from '../../shared/files'
 import type { AttachResult, EngineEvent } from '../../shared/protocol'
+import { errorText } from '../../shared/text'
 import {
   attachNotice,
   loadChosenReadOnly,
@@ -16,7 +17,7 @@ import type { ModeReopen, OpenMode } from './databaseOpening'
 import type { Page } from './page'
 import { whyNotClosed } from './openTransactions'
 import { notReopenedNotice } from './state/notices'
-import { errorText, problemNotice } from './problems'
+import { problemNotice } from './problems'
 import { noteDatabase } from './recent'
 import { databaseFileOf, reservedDatabases } from './state/databaseLists'
 import type { Notice, SavedDatabase } from './state/model'

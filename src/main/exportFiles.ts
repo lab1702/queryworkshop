@@ -11,6 +11,7 @@ import { existsSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { open, readFile, stat } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { basename, dirname, isAbsolute } from 'node:path'
+import { settledWithin } from '../shared/waits'
 import { endWhole, finishFile, wholeName, withinLimit } from './finishFile'
 import { removeFile, SAVE_WAIT_LIMIT_MS, writeAll } from './textFiles'
 
@@ -304,16 +305,6 @@ export async function abandonExports(): Promise<void> {
  */
 export function exportsAbandoned(limitMs = SAVE_WAIT_LIMIT_MS): Promise<void> {
   return settledWithin([abandonExports()], limitMs)
-}
-
-/** Resolves once all of `waits` have settled, or after `ms`, whichever comes first. */
-function settledWithin(waits: Promise<unknown>[], ms: number): Promise<void> {
-  if (waits.length === 0) return Promise.resolve()
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const late = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, ms)
-  })
-  return Promise.race([Promise.allSettled(waits).then(() => undefined), late]).finally(() => clearTimeout(timer))
 }
 
 // --- Parquet files: the engine writes them, and they are removed here if it does not live to finish ---

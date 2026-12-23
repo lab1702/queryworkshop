@@ -2,22 +2,18 @@
  * What the list that opens by itself has, which is less than Ctrl+Space gives where an alias may be typed, and where
  * Enter takes from it the suggestion the user has gone to, which is not where the word may be a name the user makes up.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { EngineSession } from '../src/engine/session'
+import { beforeAll, describe, expect, it } from 'vitest'
 import { complete, enterTakes, offeredUnasked } from '../src/shared/completion'
 import type { CompletionContext } from '../src/shared/completion'
+import { completionOver } from './helpers/completionOver'
 
-let session: EngineSession
+const { opened } = completionOver(
+  'create table orders(order_id integer, jo integer, whole integer); create table customers(id integer, name varchar)'
+)
 let context: CompletionContext
-
-beforeAll(async () => {
-  session = await EngineSession.open(':memory:')
-  const sql = 'create table orders(order_id integer, jo integer, whole integer); create table customers(id integer, name varchar)'
-  await session.run({ type: 'run', tabId: 'setup', runId: 'setup', sql }, () => undefined)
-  context = { catalog: await session.catalog(), database: 'memory', vocabulary: await session.vocabulary() }
+beforeAll(() => {
+  context = opened().context
 })
-
-afterAll(() => session.close())
 
 function at(sql: string): { unasked: string[]; asked: string[]; enterTakes: boolean } {
   const offset = sql.indexOf('|')

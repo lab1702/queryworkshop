@@ -2,6 +2,7 @@
  * How the editor shows the scripts, of every query window alike: whether long lines are wrapped, and the size of the
  * text. Kept from one launch to the next.
  */
+import { keepQuietly, readKept } from './kept'
 
 export interface EditorView {
   wordWrap: boolean
@@ -15,13 +16,8 @@ const MIN_ZOOM = -5
 const MAX_ZOOM = 20
 
 function load(): EditorView {
-  try {
-    const saved = JSON.parse(localStorage.getItem(EDITOR_VIEW_KEY) ?? 'null') as { [Part in keyof EditorView]?: unknown } | null
-    const { wordWrap, textZoom } = saved ?? {}
-    return { wordWrap: wordWrap === true, textZoom: typeof textZoom === 'number' && Number.isFinite(textZoom) ? textZoom : 0 }
-  } catch {
-    return { wordWrap: false, textZoom: 0 }
-  }
+  const { wordWrap, textZoom } = (readKept(EDITOR_VIEW_KEY) ?? {}) as { [Part in keyof EditorView]?: unknown }
+  return { wordWrap: wordWrap === true, textZoom: typeof textZoom === 'number' && Number.isFinite(textZoom) ? textZoom : 0 }
 }
 
 let view: EditorView | null = null
@@ -38,11 +34,7 @@ export function setEditorView(change: Partial<EditorView>): void {
   next.textZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, next.textZoom))
   if (next.wordWrap === now.wordWrap && next.textZoom === now.textZoom) return
   view = next
-  try {
-    localStorage.setItem(EDITOR_VIEW_KEY, JSON.stringify(next))
-  } catch {
-    // Not kept for the next launch; it is still right for this one.
-  }
+  keepQuietly(EDITOR_VIEW_KEY, next)
   for (const listener of listeners) listener(next)
 }
 

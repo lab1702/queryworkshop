@@ -1,9 +1,10 @@
 /** Triggers: their CREATE statements written for another place than they were made in, and made again in a copy of a database. */
 import type { DuckDBConnection } from '@duckdb/node-api'
 import { quotedName as ident, sameName, unquotedName } from '../shared/names'
-import type { CellValue, LostTrigger } from '../shared/protocol'
-import { scanSql } from '../shared/tokens'
-import { errorText } from './errors'
+import type { LostTrigger } from '../shared/protocol'
+import { errorText } from '../shared/text'
+import { scanPlaced } from './placedTokens'
+import { rowsOf } from './rows'
 
 /** A token of a statement and where it is. */
 interface Placed {
@@ -12,18 +13,10 @@ interface Placed {
   end: number
 }
 
-/** The tokens of a statement as DuckDB writes it, which has no comments, with their places. */
+/** The tokens of a statement, with their places. */
 function placed(sql: string): Placed[] {
-  // Words come out of the scanner in lower case, and what is in quotes as it is. No letter may move another.
-  const lowered = sql.replace(/\p{Lu}/gu, (letter) => (letter.toLowerCase().length === letter.length ? letter.toLowerCase() : letter))
-  let from = 0
-  return scanSql(sql).tokens.flatMap((token) => {
-    const found = [lowered.indexOf(token, from), sql.indexOf(token, from)].filter((index) => index >= 0)
-    if (found.length === 0) return []
-    const start = Math.min(...found)
-    from = start + token.length
-    return [{ token, start, end: from }]
-  })
+  const { tokens, starts } = scanPlaced(sql)
+  return tokens.map((token, index) => ({ token, start: starts[index], end: starts[index] + token.length }))
 }
 
 /**
@@ -51,10 +44,9 @@ export interface Surroundings {
 
 /** What is around the triggers of `database`; `written` is what is to stand before a schema that has the name of a database. */
 export async function readSurroundings(connection: DuckDBConnection, database: string, written: string): Promise<Surroundings> {
-  const rows = async (sql: string, values: string[] = []): Promise<CellValue[][]> =>
-    (await connection.runAndReadAll(sql, values)).getRowsJson() as CellValue[][]
-  const databases = (await rows('SELECT database_name FROM system.main.duckdb_databases()')).map(([name]) => String(name))
-  const tables = await rows(
+  const databases = (await rowsOf(connection, 'SELECT database_name FROM system.main.duckdb_databases()')).map(([name]) => String(name))
+  const tables = await rowsOf(
+    connection,
     `SELECT schema_name, table_name FROM system.main.duckdb_tables() WHERE database_name = $1
      UNION ALL
      SELECT schema_name, view_name FROM system.main.duckdb_views() WHERE database_name = $1 AND NOT internal`,
@@ -121,18 +113,17 @@ export function triggerParts(sql: string): [head: string, body: string] {
  * the trigger is made too, but does not keep where. So it is made from any schema that has the names, and is the same trigger.
  */
 export async function copyTriggers(connection: DuckDBConnection, from: string, to: string): Promise<LostTrigger[]> {
-  const rows = async (sql: string, values: string[]): Promise<CellValue[][]> =>
-    (await connection.runAndReadAll(sql, values)).getRowsJson() as CellValue[][]
   // DuckDB's own functions are named in full, for the reason `readVocabulary` gives.
-  const triggers = await rows(
+  const triggers = await rowsOf(
+    connection,
     `SELECT schema_name, table_name, trigger_name, sql FROM system.main.duckdb_triggers() WHERE database_name = $1
      ORDER BY 1 ASC, 2 ASC, trigger_oid ASC`,
     [from]
   )
   if (triggers.length === 0) return []
-  const schemas = (await rows('SELECT schema_name FROM system.main.duckdb_schemas() WHERE database_name = $1 AND NOT internal ORDER BY 1 ASC', [to])).map(
-    ([schema]) => String(schema)
-  )
+  const schemas = (
+    await rowsOf(connection, 'SELECT schema_name FROM system.main.duckdb_schemas() WHERE database_name = $1 AND NOT internal ORDER BY 1 ASC', [to])
+  ).map(([schema]) => String(schema))
   const around = await readSurroundings(connection, from, ident(to))
   const lost: LostTrigger[] = []
   for (const [schema, table, name, sql] of triggers.map((row) => row.map(String))) {

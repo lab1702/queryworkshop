@@ -4,12 +4,10 @@
  */
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp } from './app'
-
-const root = resolve(__dirname, '../..')
+import { clickMenu, closeAndRemove, openApp, pick } from './app'
 
 let app: ElectronApplication
 let page: Page
@@ -26,19 +24,8 @@ const editorText = async (): Promise<string> =>
   (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ').trim()
 const clipboard = (): Promise<string> => app.evaluate(({ clipboard }) => clipboard.readText())
 
-/** Chooses from the menu of the app, as with the mouse. */
-const menu = (...labels: string[]): Promise<void> =>
-  app.evaluate(({ BrowserWindow, Menu }, path) => {
-    let items = Menu.getApplicationMenu()!.items
-    for (const [index, label] of path.entries()) {
-      const item = items.find((each) => each.label.replaceAll('&', '') === label)!
-      if (index === path.length - 1) item.click(undefined, BrowserWindow.getAllWindows()[0], {})
-      else items = item.submenu!.items
-    }
-  }, labels)
-
 const openShortcuts = async (): Promise<void> => {
-  await menu('Help', 'Keyboard Shortcuts')
+  await clickMenu(app, 'Help', 'Keyboard Shortcuts')
   await dialog().waitFor()
 }
 /** The whole of the message there is all along: it is of a file of a kind that is not opened. */
@@ -70,17 +57,8 @@ beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
   dir = mkdtempSync(join(tmpdir(), 'queryworkshop-keyboard-'))
   writeFileSync(join(dir, 'app.log'), 'a,b\n1,2\n')
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await page.locator('.status-bar', { hasText: 'DuckDB v' }).waitFor()
-  await app.evaluate(({ dialog }, path) => {
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
-  }, join(dir, 'app.log'))
+  ;({ app, page } = await openApp(userData))
+  await pick(app, join(dir, 'app.log'))
   await page.locator('.monaco-editor').first().click()
   await page.keyboard.press('ControlOrMeta+O')
   await page.locator('.status-bar', { hasText: 'Cannot open "app.log"' }).waitFor()

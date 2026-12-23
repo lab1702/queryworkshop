@@ -45,8 +45,7 @@ beforeEach(async () => {
         exportParquet: work('exportParquet'),
         attach: work('attach')
       })
-    },
-    wasUntouched: () => false
+    }
   }))
   vi.doMock('../src/engine/closing', () => ({
     openTransaction: async (_session: unknown, tabId: string) => tabId === 'idle',

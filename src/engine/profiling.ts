@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import type { DuckDBConnection } from '@duckdb/node-api'
 import type { CellValue } from '../shared/protocol'
-import { errorText } from './errors'
+import { errorText } from '../shared/text'
 import { discard, isOwnFolder } from './tempFiles'
 import { literal } from './text'
 

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ResultsPane, regainedFocus, scrollOwner, stackedHeights, tabTarget } from '../src/renderer/src/components/ResultsPane'
 import { gridViews } from '../src/renderer/src/state/rows'
 import { initialState } from '../src/renderer/src/state/storage'
+import { blankTab } from '../src/renderer/src/state/model'
 import type { QueryTab } from '../src/renderer/src/state/model'
 import type { GridView } from '../src/renderer/src/state/rows'
 import { tagsWith } from './helpers/markup'
@@ -28,22 +29,9 @@ describe('the tabs of the results pane', () => {
   })
 
   const tab = (pane: QueryTab['pane']): QueryTab => ({
-    id: 't1',
-    title: 'SQLQuery1.sql',
-    file: null,
-    dirty: false,
-    database: 'memory',
-    runId: null,
-    status: 'idle',
-    results: [],
-    exporting: null,
-    transaction: false,
-    planOnly: false,
-    plans: [],
-    messages: [{ severity: 'error', text: 'Catalog Error: no_such_table' }],
-    startedAt: null,
-    elapsedMs: null,
-    pane
+    ...blankTab('t1', 1),
+    pane,
+    messages: [{ severity: 'error', text: 'Catalog Error: no_such_table' }]
   })
   const render = (pane: QueryTab['pane']): string =>
     renderToStaticMarkup(createElement(ResultsPane, { tab: tab(pane), onPane: never, onSave: never }))

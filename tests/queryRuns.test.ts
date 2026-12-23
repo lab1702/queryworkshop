@@ -9,15 +9,12 @@ import { reducer } from '../src/renderer/src/state/reducer'
 import { initialState } from '../src/renderer/src/state/storage'
 import { databaseSwitches } from '../src/renderer/src/switches'
 import type { SwitchResult } from '../src/renderer/src/switches'
+import { stubStorage } from './helpers/storage'
+import { settle } from './helpers/switches'
 
 let ids = 0
 beforeEach(() => {
-  const kept = new Map<string, string>()
-  vi.stubGlobal('localStorage', {
-    getItem: (key: string) => kept.get(key) ?? null,
-    setItem: (key: string, value: string) => void kept.set(key, value),
-    removeItem: (key: string) => void kept.delete(key)
-  })
+  stubStorage()
   vi.stubGlobal('crypto', { randomUUID: () => `id${++ids}` })
 })
 afterEach(() => void vi.unstubAllGlobals())
@@ -47,7 +44,6 @@ function started() {
   }
   return { page, runs, sent, waiting, closing, tab, switching, notice: () => state.notice }
 }
-const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve))
 
 describe('a run that waits for the switches of its query window', () => {
   it('is told of as it starts and ends waiting, and is sent to the database the switch says', async () => {

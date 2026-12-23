@@ -1,34 +1,23 @@
 /** Finding things in Object Explorer, taking their names out of it, and what it has open after a relaunch, in the real app. */
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { clickInScript, closeAndRemove, closeForRelaunch, launchApp, runToEnd, succeeded } from './app'
-
-const root = resolve(__dirname, '../..')
+import { chooseFrom, clickInScript, closeAndRemove, closeForRelaunch, expectCopied, inPage, noteCopies, openApp, pick, replaceScript, runScript, runToEnd, succeeded } from './app'
 
 let app: ElectronApplication
 let page: Page
 let userData: string
 let dataDir: string
 
-const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const { status, editorText, focusedRow: focused } = inPage(() => page)
 const labels = (): Promise<string[]> => page.locator('.tree-label').allInnerTexts()
 /** The row with exactly this name. */
 const row = (label: string): Locator => page.locator('.tree-row', { has: page.getByText(label, { exact: true }) }).first()
 const box = (): Locator => page.getByRole('textbox', { name: 'Filter objects' })
-const focused = (): Promise<string | null> =>
-  page.evaluate(() => document.activeElement?.closest('.tree-row')?.querySelector('.tree-label')?.textContent ?? null)
-const editorText = async (): Promise<string> =>
-  (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
 
-async function writeScript(sql: string): Promise<void> {
-  await page.locator('.monaco-editor').first().click()
-  await page.keyboard.press('ControlOrMeta+A')
-  await page.keyboard.press('Delete')
-  if (sql !== '') await page.keyboard.insertText(sql)
-}
+const writeScript = (sql: string): Promise<void> => replaceScript(page, sql)
 
 /** Drags a row of the tree to the end of the script's first line. */
 async function dragToScript(dragged: Locator): Promise<void> {
@@ -42,34 +31,10 @@ async function dragToScript(dragged: Locator): Promise<void> {
   await page.mouse.up()
 }
 
-async function run(sql: string): Promise<void> {
-  await writeScript(sql)
-  await runToEnd(page)
-  await succeeded(page)
-}
+const run = (sql: string): Promise<void> => runScript(page, sql)
 
 async function launch(): Promise<void> {
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  // What the app puts on the clipboard is noted, and the real clipboard left alone.
-  await app.evaluate(({ clipboard }) => {
-    clipboard.writeText = ((text: string) => {
-      ;(globalThis as { copiedText?: string }).copiedText = text
-    }) as typeof clipboard.writeText
-    // Read back by the app on Windows, to see that it got there.
-    clipboard.readText = async () => (globalThis as { copiedText?: string }).copiedText ?? ''
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await status('DuckDB v')
-}
-
-async function expectCopied(text: string): Promise<void> {
-  await expect.poll(() => app.evaluate(() => (globalThis as { copiedText?: string }).copiedText ?? null)).toBe(text)
-  await app.evaluate(() => delete (globalThis as { copiedText?: string }).copiedText)
+  ({ app, page } = await openApp(userData, { stub: noteCopies }))
 }
 
 beforeAll(async () => {
@@ -162,11 +127,9 @@ describe('the file of a database', () => {
     await app.evaluate(({ shell }) => {
       shell.showItemInFolder = (path) => void ((globalThis as { shown?: string }).shown = path)
     })
-    await row('shop').click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'Copy Full Path', exact: true }).click()
-    await expectCopied(join(dataDir, 'shop.duckdb'))
-    await row('shop').click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'Open Containing Folder', exact: true }).click()
+    await chooseFrom(page, row('shop'), 'Copy Full Path')
+    await expectCopied(app, join(dataDir, 'shop.duckdb'))
+    await chooseFrom(page, row('shop'), 'Open Containing Folder')
     await expect.poll(() => app.evaluate(() => (globalThis as { shown?: string }).shown ?? null)).toBe(join(dataDir, 'shop.duckdb'))
   })
 })
@@ -190,17 +153,14 @@ describe('typing on the tree', () => {
 
 describe('names', () => {
   it('are copied by Copy Name in the menu', async () => {
-    await row('main.My Table').click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'Copy Name', exact: true }).click()
-    await expectCopied('"My Table"')
+    await chooseFrom(page, row('main.My Table'), 'Copy Name')
+    await expectCopied(app, '"My Table"')
     // The query window is in memory, and this one in another database.
-    await row('sales.order').click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'Copy Name', exact: true }).click()
-    await expectCopied('shop.sales."order"')
+    await chooseFrom(page, row('sales.order'), 'Copy Name')
+    await expectCopied(app, 'shop.sales."order"')
     await row('main.customers').click()
-    await row('full name').click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'Copy Name', exact: true }).click()
-    await expectCopied('"full name"')
+    await chooseFrom(page, row('full name'), 'Copy Name')
+    await expectCopied(app, '"full name"')
     await row('main.customers').click()
   })
 
@@ -214,9 +174,8 @@ describe('names', () => {
       ['shop.items', 'memory.shop.items'],
       ['system.logs', 'memory.system.logs']
     ]) {
-      await row(label).click({ button: 'right' })
-      await page.getByRole('menuitem', { name: 'Copy Name', exact: true }).click()
-      await expectCopied(name)
+      await chooseFrom(page, row(label), 'Copy Name')
+      await expectCopied(app, name)
       await run(`select count(*) from ${name}`)
     }
     await run('drop schema memory.shop cascade; drop schema memory."system" cascade')
@@ -229,11 +188,11 @@ describe('names', () => {
     await page.keyboard.press('ControlOrMeta+A')
     await row('main.adults').click()
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied('adults')
+    await expectCopied(app, 'adults')
     // Edit > Copy, which arrives without a key press.
     await row('main.people').focus()
     await page.evaluate(() => document.activeElement!.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true })))
-    await expectCopied('people')
+    await expectCopied(app, 'people')
     await page.getByRole('tab', { name: 'Messages' }).click()
     await page.locator('.messages-body').evaluate((element) => {
       getSelection()!.selectAllChildren(element)
@@ -247,7 +206,7 @@ describe('names', () => {
     await page.evaluate(() => getSelection()!.removeAllRanges())
     await row('main.pets').focus()
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied('pets')
+    await expectCopied(app, 'pets')
   })
 
   // The editor takes the text dropped on it, where it is dropped.
@@ -270,9 +229,8 @@ describe('names in a query window whose schema is not main', () => {
     )
     expect(await shown()).toBe('shop.stock')
     await row('stock.lots').waitFor()
-    await row('main.lots').click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'Copy Name', exact: true }).click()
-    await expectCopied('main.lots')
+    await chooseFrom(page, row('main.lots'), 'Copy Name')
+    await expectCopied(app, 'main.lots')
     await writeScript('select * from ')
     await expect.poll(editorText).toContain('select * from')
     await dragToScript(row('main.lots'))
@@ -287,7 +245,7 @@ describe('names in a query window whose schema is not main', () => {
     await expect.poll(shown).toBe('shop')
     await row('main.lots').focus()
     await page.keyboard.press('ControlOrMeta+C')
-    await expectCopied('lots')
+    await expectCopied(app, 'lots')
     await run('drop schema shop.stock cascade; drop table shop.main.lots; use memory')
     await row('main.lots').waitFor({ state: 'detached' })
   })
@@ -484,8 +442,7 @@ describe('a database that is opened again read-only', () => {
     const boxed = (): Promise<string[]> => page.locator('.database-box option').allInnerTexts()
     const order = ['memory', 'Alpha', 'shop', 'zulu']
     expect(await databases()).toEqual(order)
-    await row('Alpha').click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'Reopen Read-Only', exact: true }).click()
+    await chooseFrom(page, row('Alpha'), 'Reopen Read-Only')
     await row('Alpha').locator('.tree-detail', { hasText: 'read-only' }).waitFor()
     expect(await databases()).toEqual(order)
     expect(await boxed()).toEqual(order)
@@ -550,9 +507,7 @@ describe('a database that is opened', () => {
     await row('main.filler_39').waitFor()
     await page.locator('.explorer-tree').evaluate((tree) => tree.scrollTo(0, 0))
     const path = join(dataDir, 'fresh.duckdb')
-    await app.evaluate(({ dialog }, filePath) => {
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
-    }, path)
+    await pick(app, path)
     await clickInScript(page)
     await app.evaluate(({ Menu }) => {
       const items = Menu.getApplicationMenu()!.items.flatMap((item) => item.submenu?.items ?? [])
@@ -577,8 +532,7 @@ describe('triggers, types and a database in memory', () => {
     await row('noted').click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Script as DROP' }).click()
     await expect.poll(editorText).toContain('DROP TRIGGER noted ON scratch.main.notes;')
-    await row('main.mood').click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'Script as CREATE', exact: true }).click()
+    await chooseFrom(page, row('main.mood'), 'Script as CREATE')
     await expect.poll(editorText).toContain("CREATE TYPE mood AS ENUM('sad', 'ok');")
     await app.evaluate(({ dialog }) => {
       dialog.showMessageBox = (async (_window: unknown, { message }: { message: string }) => {
@@ -588,11 +542,9 @@ describe('triggers, types and a database in memory', () => {
       }) as unknown as typeof dialog.showMessageBox
     })
     const asked = (): Promise<string[]> => app.evaluate(() => (globalThis as { asked?: string[] }).asked ?? [])
-    await row('scratch').click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'Detach', exact: true }).click()
+    await chooseFrom(page, row('scratch'), 'Detach')
     await expect.poll(asked).toEqual(['Detach scratch?'])
-    await row('scratch').click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'Detach', exact: true }).click()
+    await chooseFrom(page, row('scratch'), 'Detach')
     await row('scratch').waitFor({ state: 'detached' })
     await status('Detached "scratch".')
     expect(await asked()).toHaveLength(2)

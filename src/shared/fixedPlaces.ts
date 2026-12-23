@@ -3,7 +3,7 @@
  * window, or in the brackets of COPY's options: which words those are, for completion to put first.
  */
 import type { Token } from './completion'
-import { cursorBracket, isName, isPunct, openingBracket } from './tokenTests'
+import { chainTo, createdKind, cursorBracket, isName, isPunct, openingBracket } from './tokenTests'
 
 /** Words that fit a place. */
 export interface FixedWords {
@@ -16,12 +16,10 @@ const only = (list: string): FixedWords => ({ words: new Set(list.split(' ')), o
 const also = (list: string): FixedWords => ({ words: new Set(list.split(' ')), only: false })
 
 /** The units of an INTERVAL, and the parts of a date for extract(). */
-const UNITS =
-  'year years month months week weeks day days hour hours minute minutes second seconds millisecond milliseconds ' +
-  'microsecond microseconds quarter quarters decade decades century centuries millennium millennia'
-
-/** The words before the kind of thing that CREATE makes. */
-const BEFORE_KIND = new Set(['or', 'replace', 'temp', 'temporary', 'persistent', 'unique', 'unlogged'])
+export const UNITS: ReadonlySet<string> = new Set(
+  ('year years month months week weeks day days hour hours minute minutes second seconds millisecond milliseconds ' +
+  'microsecond microseconds quarter quarters decade decades century centuries millennium millennia').split(' ')
+)
 
 const FRAMES = new Set(['rows', 'range', 'groups'])
 
@@ -38,7 +36,7 @@ export function fixedWords(
   { first, follows, inCase, unit }: { first: string; follows: boolean; inCase: boolean; unit: boolean }
 ): FixedWords | null {
   if (before < start) return null
-  if (unit) return only(UNITS)
+  if (unit) return { words: UNITS, only: true }
   const open = cursorBracket(tokens, inside, start, before)
   const { word } = tokens[before]
   if (open > start) {
@@ -48,7 +46,7 @@ export function fixedWords(
       // What is cast may go on, and has to in CASE a WHEN 1 and in a BETWEEN 1.
       return inCase || awaitsAnd(tokens, inside, open, before) ? null : also('as')
     }
-    if (caller === 'extract' && before === open) return also(UNITS)
+    if (caller === 'extract' && before === open) return { words: UNITS, only: false }
     // count(*) FILTER (WHERE ...), which can do without the word, and not the function filter(list, ...).
     if (caller === 'filter' && before === open && isPunct(tokens[open - 2], ')')) return also('where')
     if (caller === 'extract' && before === open + 1) return only('from')
@@ -130,7 +128,7 @@ function insertWords(tokens: Token[], inside: Int32Array, start: number, before:
   if (word === 'on') return awaitsCondition(tokens, inside, start, before - 1, inside[before]) ? null : only('conflict')
   if (word === 'conflict') return only('do')
   // INSERT INTO t BY NAME, and VALUES (1) ON CONFLICT before the ORDER BY and OFFSET that VALUES can have as well.
-  if (inside[before] === -1 && isName(tokens[before]) && nameStart(tokens, before) - 1 === intoOf(tokens, start)) return also('by')
+  if (inside[before] === -1 && isName(tokens[before]) && chainTo(tokens, before).first - 1 === intoOf(tokens, start)) return also('by')
   if (isPunct(tokens[before], ')') && valuesBefore(tokens, inside, before)) return also('on returning')
   if (word === 'do') return only('update nothing')
   if (word === 'update' && previous === 'do') return only('set')
@@ -140,13 +138,6 @@ function insertWords(tokens: Token[], inside: Int32Array, start: number, before:
   // ON CONFLICT (a) WHERE a > 0 DO UPDATE.
   if (between(tokens, inside, start, before, 'conflict') && !between(tokens, inside, start, before, 'do')) return also('do')
   return null
-}
-
-/** The first token of the name, with the schema in front of it, that ends at token `at`. */
-function nameStart(tokens: Token[], at: number): number {
-  let k = at
-  while (isPunct(tokens[k - 1], '.') && isName(tokens[k - 2])) k -= 2
-  return k
 }
 
 /** The INTO of the INSERT that starts at or after token `start`; -1 before it is written. */
@@ -215,8 +206,7 @@ function mergeWords(tokens: Token[], inside: Int32Array, start: number, before: 
 
 /** The words after the name of what CREATE makes, and after the brackets that come next. */
 function createWords(tokens: Token[], inside: Int32Array, start: number, before: number): FixedWords | null {
-  let k = start + 1
-  while (BEFORE_KIND.has(tokens[k]?.word ?? '')) k++
+  let k = createdKind(tokens, start)
   const kind = tokens[k]?.word ?? ''
   if (tokens[k + 1]?.word === 'if') {
     // CREATE TABLE IF: NOT EXISTS comes next, and then the name.
@@ -313,9 +303,11 @@ export function columnListAt(
     // Back over the name in front of the bracket, and its alias: INSERT INTO s.t AS x (a).
     let k = open - 1
     if (tokens[k - 1]?.word === 'as' && isName(tokens[k])) k -= 2
-    while (isName(tokens[k]) && isPunct(tokens[k - 1], '.')) k -= 2
-    if (isName(tokens[k]) && tokens[k - 1]?.word === 'into') return { of: 'into', from: open, mayBeQuery: before === open }
-    if (isName(tokens[k]) && k === start + 1 && tokens[start].word === 'copy') return { of: 'copy', from: open, mayBeQuery: false }
+    if (isName(tokens[k])) {
+      k = chainTo(tokens, k).first
+      if (tokens[k - 1]?.word === 'into') return { of: 'into', from: open, mayBeQuery: before === open }
+      if (k === start + 1 && tokens[start].word === 'copy') return { of: 'copy', from: open, mayBeQuery: false }
+    }
   }
   if (clause !== -1 && tokens[clause].word === 'set' && (before === clause || isPunct(tokens[before], ','))) return setList(tokens, clause, first, clause)
   return null

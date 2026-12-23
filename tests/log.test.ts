@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { DuckDBInstance } from '@duckdb/node-api'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LOG_NAME, OLD_LOG_NAME, openLog } from '../src/main/log'
-import { errorText, homeHider, lineCleaner } from '../src/main/logText'
+import { homeHider, lineCleaner, loggedError } from '../src/main/logText'
 
 /** While `stuck` is set, adding to a file waits for it, as on a drive that has stopped answering. */
 const drive = vi.hoisted(() => ({ stuck: null as Promise<void> | null }))
@@ -232,10 +232,10 @@ describe('what of an error the log has', () => {
   })
 
   it('has the stack of an error of the main process, and nothing of what is thrown that is no error', () => {
-    const text = errorText(new Error('Could not open "shop"\nwith secret'), '/home/me')
+    const text = loggedError(new Error('Could not open "shop"\nwith secret'), '/home/me')
     expect(text).toMatch(/^Error: Could not open …\n\s+at .*log\.test\.ts/)
     expect(text).not.toContain('secret')
-    expect(errorText('select secret', '/home/me')).toBe('string thrown')
+    expect(loggedError('select secret', '/home/me')).toBe('string thrown')
   })
 })
 

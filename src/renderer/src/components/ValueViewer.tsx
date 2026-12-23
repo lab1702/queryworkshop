@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CellValue, ColumnInfo, NumberShape } from '../../../shared/protocol'
 import { cellText, indentedJson, isNested, pasteText, strictJson } from '../../../shared/results'
-import { keyboardBack } from '../dialogs'
+import { plural } from '../../../shared/text'
 import { matchIn } from '../foundText'
 import { SELECT_ALL_EVENT, letterOf } from '../keys'
+import { selectAllIn, useModalDialog } from '../modalDialog'
 import { mapTypes, memberType } from '../valueTypes'
 import { MIN_VIEWER, keyedViewerSize, setValueView, valueView, viewerSizeWithin } from '../valueView'
 import type { ViewerSize } from '../valueView'
@@ -25,10 +26,9 @@ const isMap = (value: CellValue, type: string, shape: NumberShape | undefined): 
   Array.isArray(value) && (mapTypes(type) !== null || (typeof shape === 'object' && 'map' in shape))
 
 function summary(value: CellValue[] | { [key: string]: CellValue }, map: boolean): string {
-  if (map) return value.length === 1 ? '1 entry' : `${Number(value.length).toLocaleString('en-US')} entries`
-  if (Array.isArray(value)) return value.length === 1 ? '1 item' : `${value.length.toLocaleString('en-US')} items`
-  const count = Object.keys(value).length
-  return count === 1 ? '1 field' : `${count.toLocaleString('en-US')} fields`
+  if (map) return plural(Number(value.length), 'entry', 'entries')
+  if (Array.isArray(value)) return plural(value.length, 'item')
+  return plural(Object.keys(value).length, 'field')
 }
 
 /**
@@ -310,8 +310,7 @@ export function sizeText(value: CellValue, type: string): string | null {
     // The first half of a character that takes two places in a JavaScript string.
     else if (code >= 0xd800 && code <= 0xdbff) count--
   }
-  const unit = type === 'BLOB' ? 'byte' : 'character'
-  return `${count.toLocaleString('en-US')} ${unit}${count === 1 ? '' : 's'}`
+  return plural(count, type === 'BLOB' ? 'byte' : 'character')
 }
 
 /** The texts of the value in the viewer, in their order: names, keys and what they hold, or the one text it is. */
@@ -423,8 +422,9 @@ function Corner({ onSize }: { onSize(size: ViewerSize | null, done: boolean): vo
  * closes, anything else as text that is not cut off.
  */
 export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(): void }) {
-  const ref = useRef<HTMLDialogElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
+  // The keyboard goes to the value, and Enter still closes the viewer from there: see `closesViewer`.
+  const { ref, close, props } = useModalDialog(bodyRef, onClose)
   const { column, row, value, wanted = '' } = viewed
   const [size, setSize] = useState(() => valueView().size)
   const isPlan = column.name === PLAN_COLUMN
@@ -434,45 +434,19 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
   useEffect(() => window.queryWorkshop.onCopyProblem(setNotCopied), [])
 
   // Only the value: the browser's own Select All takes the page's text, and with it what is around the value.
-  const selectAll = (event: { preventDefault(): void }): void => {
-    event.preventDefault()
-    if (bodyRef.current) window.getSelection()?.selectAllChildren(bodyRef.current)
-  }
+  const selectAll = (event: { preventDefault(): void }): void => selectAllIn(bodyRef.current, event)
   useEffect(() => {
     const dialog = ref.current!
     dialog.addEventListener(SELECT_ALL_EVENT, selectAll)
     return () => dialog.removeEventListener(SELECT_ALL_EVENT, selectAll)
-  }, [])
+  }, [ref])
 
-  useEffect(() => {
-    const dialog = ref.current!
-    if (!dialog.open) dialog.showModal()
-    // The keyboard goes to the value, so the arrow keys, Page Down and Space scroll a long
-    // one at once. Enter still closes the viewer from there: see `closesViewer`.
-    bodyRef.current?.focus()
-  }, [])
-
-  // A JSON column arrives as text; it is shown as the tree it describes.
-  const { tree, shape } = useMemo((): { tree: CellValue; shape: NumberShape | undefined } => {
-    if (isNested(value)) return { tree: value, shape: column.numbers }
-    if (typeof value === 'string' && column.type === 'JSON') {
-      try {
-        const parsed = parseJsonTree(value)
-        if (isNested(parsed.tree)) return parsed
-      } catch {
-        // Not JSON after all: shown as text.
-      }
-    }
-    return { tree: null, shape: undefined }
-  }, [value, column.type, column.numbers])
-
-  // A JSON column is copied as its own text, not as the tree read from it. A nested value
-  // is copied with the numbers in it as numbers, as the grid copies it.
   /** The value, or in place of a JSON column's text the tree it describes, as the top of a tree. */
-  const top = useMemo(
-    (): Member => ({ label: column.name, value: tree, shape, type: isNested(value) ? column.type : '', json: !isNested(value) }),
-    [column, value, tree, shape]
-  )
+  const top = useMemo(() => {
+    const isJson = typeof value === 'string' && column.type === 'JSON'
+    return readMember({ label: column.name, value, shape: isJson ? 'json' : column.numbers, type: column.type, json: false })
+  }, [column, value])
+  const tree = top.value
   const way = useMemo(() => (wanted !== '' && isNested(tree) ? wayToMatch(top, wanted) : null), [top, tree, wanted])
   useEffect(() => {
     if (wanted === '') return
@@ -480,6 +454,8 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
     return () => void CSS.highlights?.delete(FOUND)
   }, [wanted])
 
+  // A JSON column is copied as its own text, not as the tree read from it. A nested value
+  // is copied with the numbers in it as numbers, as the grid copies it.
   const copy = (): void =>
     window.queryWorkshop.copyText(pasteText(isNested(value) ? indentedJson(value, column.numbers) : cellText(value, column.numbers)))
 
@@ -494,7 +470,6 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
   return (
     <dialog
       className="value-viewer"
-      ref={ref}
       // Kept as it was chosen: a smaller window shows it smaller, and a larger one has it back.
       style={size ? { width: `min(${size.width}px, 96vw)`, height: `min(${size.height}px, 96vh)` } : undefined}
       // For the key and for Edit > Copy. A part that is selected is copied as it is, and all of the value, or nothing, as by
@@ -508,16 +483,13 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
         event.preventDefault()
         copy()
       }}
-      onClose={() => {
-        onClose()
-        keyboardBack()
-      }}
+      {...props}
       onKeyDown={(event) => {
         const held = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
         if (held && letterOf(event.nativeEvent) === 'a') return selectAll(event)
         if (!closesViewer(event, (event.target as HTMLElement).closest('button') !== null)) return
         event.preventDefault()
-        ref.current?.close()
+        close()
       }}
       aria-label={`Value of ${column.name}, row ${row + 1}`}
     >
@@ -568,7 +540,7 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
           {notCopied !== null && `Nothing was copied: ${notCopied}.`}
         </span>
         <button className="dialog-button" onClick={copy}>Copy</button>
-        <button className="dialog-button" onClick={() => ref.current?.close()}>
+        <button className="dialog-button" onClick={close}>
           Close
         </button>
       </div>

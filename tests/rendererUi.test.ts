@@ -4,6 +4,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Splitter, maxExplorerWidth, maxResultsHeight, splitterSize } from '../src/renderer/src/splitter'
+import { blankTab } from '../src/renderer/src/state/model'
 import type { QueryTab } from '../src/renderer/src/state/model'
 import { QueryTabs, queryTabKey, tabKeysDone } from '../src/renderer/src/tabStrip'
 import { databaseChoices } from '../src/renderer/src/toolbar'
@@ -101,24 +102,7 @@ describe('moving a splitter with the keyboard', () => {
 })
 
 describe('the query tabs', () => {
-  const tab = (id: string, title: string): QueryTab => ({
-    id,
-    title,
-    file: null,
-    dirty: false,
-    database: 'memory',
-    runId: null,
-    status: 'idle',
-    results: [],
-    exporting: null,
-    transaction: false,
-    planOnly: false,
-    plans: [],
-    messages: [],
-    startedAt: null,
-    elapsedMs: null,
-    pane: 'results'
-  })
+  const tab = (id: string, title: string): QueryTab => ({ ...blankTab(id, 1), title })
   const never = (): void => {
     throw new Error('not expected')
   }

@@ -5,22 +5,18 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { transactionsInTheWay, wasUntouched } from '../src/engine/errors'
 import { EngineSession } from '../src/engine/session'
 import type { RunEvent } from '../src/shared/protocol'
+import { end, inSession, quoted, SLOW, texts, untilReading } from './helpers/engineSession'
+import type { RunEnd } from './helpers/engineSession'
 
 let dir: string
 let session: EngineSession
-let runCounter = 0
-const slowQueries: Promise<unknown>[] = []
-
-type RunEnd = Extract<RunEvent, { type: 'runEnd' }>
+const { start, settled, ...helpers } = inSession(() => session)
 
 async function run(sql: string, tabId = 'tab', database?: string): Promise<{ end: RunEnd; events: RunEvent[] }> {
-  const events: RunEvent[] = []
-  await session.run({ type: 'run', tabId, runId: `run-${++runCounter}`, sql, database }, (event) => events.push(event))
-  return { end: events.at(-1) as RunEnd, events }
+  const events = await helpers.run(sql, tabId, { database })
+  return { end: end(events), events }
 }
 
-const texts = (events: RunEvent[]): string[] =>
-  events.flatMap((event) => (event.type === 'message' ? [event.text] : []))
 const file = (name: string): string => join(dir, name)
 const names = async (): Promise<string[]> => (await session.catalog()).map((database) => database.name)
 
@@ -29,13 +25,9 @@ const names = async (): Promise<string[]> => (await session.catalog()).map((data
  * The run's own promise is wrapped, because an async function would wait for it.
  */
 async function startSlowQuery(tabId: string): Promise<{ done: Promise<unknown> }> {
-  const running = session.run(
-    { type: 'run', tabId, runId: 'slow', sql: 'select count(*) from range(10000000000) t(i) where i % 7 = 3' },
-    () => undefined
-  )
-  slowQueries.push(running)
-  await new Promise((resolve) => setTimeout(resolve, 150))
-  return { done: running }
+  const { events, done } = start(tabId, SLOW, 'slow')
+  await untilReading(events)
+  return { done }
 }
 
 beforeEach(async () => {
@@ -46,7 +38,7 @@ beforeEach(async () => {
 afterEach(async () => {
   // Closing a session blocks until its queries end, so a test that failed midway must not leave one running.
   session.cancelAll()
-  await Promise.all(slowQueries.splice(0))
+  await settled()
   session.close()
   rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
 })
@@ -482,18 +474,8 @@ describe('detach', () => {
   })
 
   it('refuses while any query is running, even one that started in another database', async () => {
-    const events: RunEvent[] = []
-    const running = session.run(
-      {
-        type: 'run',
-        tabId: 'roamer',
-        runId: 'roamer',
-        sql: 'use sales; select count(*) from range(10000000000) t(i) where i % 7 = 3'
-      },
-      (event) => events.push(event)
-    )
-    slowQueries.push(running)
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    const { events } = start('roamer', `use sales; ${SLOW}`, 'roamer')
+    await untilReading(events)
     await expect(session.detach('sales')).rejects.toThrow(/query is running/)
     await expect(session.setReadOnly('sales', true)).rejects.toThrow(/query is running/)
   })
@@ -578,9 +560,8 @@ describe('setReadOnly', () => {
   })
 
   it('refuses a database attached with a key or options it cannot repeat, and leaves it attached', async () => {
-    const quoted = (name: string): string => `'${file(name).replaceAll('\\', '/')}'`
-    await run(`attach ${quoted('enc.db')} as enc (encryption_key 'abc'); create table enc.t as select 42 as a`, 'setup')
-    await run(`attach ${quoted('small.db')} as small (block_size 16384); create table small.t as select 43 as a`, 'setup')
+    await run(`attach ${quoted(file('enc.db'))} as enc (encryption_key 'abc'); create table enc.t as select 42 as a`, 'setup')
+    await run(`attach ${quoted(file('small.db'))} as small (block_size 16384); create table small.t as select 43 as a`, 'setup')
     await run('use enc', 'enc')
     await run('use small', 'small')
     await expect(session.setReadOnly('enc', true)).rejects.toThrow(/"enc" was attached with an encryption key.*left as it is/)
@@ -615,7 +596,7 @@ describe('setReadOnly', () => {
 describe('a database with macros named like the functions Query Workshop asks with', () => {
   const saved = (name: string): Parameters<EngineSession['exportParquet']>[0] => ({
     tabId: 'tab',
-    runId: `export-${++runCounter}`,
+    runId: `export-${name}`,
     source: { sql: "select nextval('sq') as v", context: 'hostile.main' },
     path: file(name),
     part: file(`${name}.part`),

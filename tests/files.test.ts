@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
 import {
   MAX_RECENT_DATA_FILES,
@@ -21,7 +21,7 @@ import {
   withRecent
 } from '../src/shared/files'
 import type { RunEvent } from '../src/shared/protocol'
-import { rows, runIn } from './helpers/runEvents'
+import { eachInMemory, inSession, rowsOf } from './helpers/engineSession'
 
 describe('fileKind', () => {
   it('goes by the extension, whatever its case', () => {
@@ -93,11 +93,7 @@ describe('preview queries against real files', () => {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
   })
 
-  async function run(sql: string): Promise<RunEvent[]> {
-    const events: RunEvent[] = []
-    await session.run({ type: 'run', tabId: 'tab', runId: crypto.randomUUID(), sql }, (event) => events.push(event))
-    return events
-  }
+  const { run } = inSession(() => session)
 
   const rowCounts = (events: RunEvent[]): number[] =>
     events.flatMap((event) => (event.type === 'resultEnd' ? [event.rowCount] : []))
@@ -128,7 +124,7 @@ describe('preview queries against real files', () => {
     expect(rowCounts(await run(script))).toEqual([1000])
     const create = /^-- (CREATE TABLE .*)$/m.exec(script)![1]
     expect((await run(create)).at(-1)).toMatchObject({ type: 'runEnd', status: 'ok' })
-    expect(rows(await run('select count(*), min(name) from "big orders"'))).toEqual([['1200', 'n0']])
+    expect(rowsOf(await run('select count(*), min(name) from "big orders"'))).toEqual([['1200', 'n0']])
   })
 
   it('tells a file with rows of different lengths, which DuckDB does not split, and has a query that does', async () => {
@@ -138,14 +134,14 @@ describe('preview queries against real files', () => {
     const told = async (name: string, text: string): Promise<boolean> => {
       writeFileSync(join(dir, name), text)
       const events = await run(previewScript([join(dir, name)]))
-      return oneColumnOnly(columns(events)[0], rows(events))
+      return oneColumnOnly(columns(events)[0], rowsOf(events))
     }
     for (const [name, separator] of [['comma.csv', ','], ['semicolon.csv', ';'], ['tab.tsv', '\t'], ['bar.txt', '|']]) {
       const lines = ['id,name,city', '1,Ann,Oslo', '2,Bob,Rome,extra', '3,Cy,Paris']
       expect(await told(name, lines.join('\n').replaceAll(',', separator))).toBe(true)
       const events = await run(previewStatement(join(dir, name), ['null_padding = true'])!)
       expect(columns(events)[0].slice(0, 3)).toEqual(['id', 'name', 'city'])
-      expect(rows(events)).toHaveLength(3)
+      expect(rowsOf(events)).toHaveLength(3)
     }
     expect(await told('short.csv', 'id,name,city\n1,Ann,Oslo\n2,Bob\n3,Cy,Paris\n')).toBe(true)
     // The row in the way can be one the preview does not have.
@@ -166,8 +162,7 @@ describe('preview queries against real files', () => {
     writeFileSync(join(dir, 'a1.csv'), 'who\nplain\n')
     writeFileSync(join(dir, 'alone[2].csv'), 'who\nalone\n')
     const events = await run(previewScript([join(dir, 'a[1].csv'), join(dir, 'alone[2].csv')]))
-    const rows = events.flatMap((event) => (event.type === 'rows' ? event.rows : []))
-    expect(rows).toEqual([['bracketed'], ['alone']])
+    expect(rowsOf(events)).toEqual([['bracketed'], ['alone']])
   })
 
   it('writes a statement for each known data file only', () => {
@@ -190,7 +185,7 @@ describe('preview queries against real files', () => {
     const pattern = /read_csv\('\/home\/u\/([^']*)'\)/.exec(previewStatement('/home/u/a\\b [1]*.csv') ?? '')?.[1]
     expect(pattern).toBe('a?b [[]1][*].csv')
     const events = await run(`select 'a\\b [1]*.csv' glob '${pattern}' as matched`)
-    expect(events.flatMap((event) => (event.type === 'rows' ? event.rows : []))).toEqual([[true]])
+    expect(rowsOf(events)).toEqual([[true]])
   })
 
   it('reads a file through a part where a ? stands in for one character', async () => {
@@ -199,7 +194,7 @@ describe('preview queries against real files', () => {
     const pattern = /read_csv\('([^']*)'\)/.exec(previewStatement('/x/q\\r [3].csv') ?? '')?.[1]
     expect(pattern).toBe('/x/q?r [[]3].csv')
     const events = await run(`SELECT * FROM system.main.read_csv('${join(dir, pattern?.slice(3) ?? '').replaceAll("'", "''")}');`)
-    expect(events.flatMap((event) => (event.type === 'rows' ? event.rows : []))).toEqual([['stood in']])
+    expect(rowsOf(events)).toEqual([['stood in']])
   })
 })
 
@@ -207,17 +202,9 @@ describe('the preview of a dropped file', () => {
   let dir: string
   let session: EngineSession
 
-  beforeEach(async () => {
-    dir = mkdtempSync(join(tmpdir(), 'queryworkshop-preview-'))
-    session = await EngineSession.open(':memory:')
-  })
+  eachInMemory('preview', (opened, folder) => ([session, dir] = [opened, folder]), () => session)
 
-  afterEach(() => {
-    session.close()
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
-  })
-
-  const run = (sql: string): Promise<RunEvent[]> => runIn(session, sql)
+  const { run } = inSession(() => session)
   const quoted = (path: string): string => path.replaceAll("'", "''")
 
   it('reads the file itself, even in a database with macros named after the readers', async () => {
@@ -243,11 +230,11 @@ describe('the preview of a dropped file', () => {
        use evil`
     )
     // Unqualified, the macro answers: the preview must not be written that way.
-    expect(rows(await run(`select * from read_csv('${quoted(csv)}')`))).toEqual([['hijacked']])
+    expect(rowsOf(await run(`select * from read_csv('${quoted(csv)}')`))).toEqual([['hijacked']])
 
     const events = await run(previewScript([csv, tsv, json, jsonl, gz, parquet]))
     expect(events.at(-1)).toMatchObject({ type: 'runEnd', status: 'ok' })
-    expect(rows(events)).toEqual([['csv'], ['tsv'], ['json'], ['jsonl'], ['gz'], ['parquet']])
+    expect(rowsOf(events)).toEqual([['csv'], ['tsv'], ['json'], ['jsonl'], ['gz'], ['parquet']])
   })
 })
 

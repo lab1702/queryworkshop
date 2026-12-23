@@ -1,11 +1,10 @@
 /** A query that changes data in a WITH and has rows of its own: the rows are shown and the change is made once. */
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
 import type { CellValue, RunEvent } from '../src/shared/protocol'
-import { end, inSession, messages, rowsOf, sourceOf } from './helpers/engineSession'
+import { eachInMemory, end, inSession, messages, rowsOf, sourceOf } from './helpers/engineSession'
 
 let dir: string
 let session: EngineSession
@@ -15,15 +14,7 @@ async function open(rowLimit?: number): Promise<void> {
   session = await EngineSession.open(':memory:', { rowLimit })
 }
 
-beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-changing-queries-'))
-  await open()
-})
-
-afterEach(() => {
-  session.close()
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
-})
+eachInMemory('changing-queries', (opened, folder) => ([session, dir] = [opened, folder]), () => session)
 
 describe('a query that also changes data, without RETURNING', () => {
   const rows = async (): Promise<CellValue[][]> => rowsOf(await run('select a from t order by a', 'other'))

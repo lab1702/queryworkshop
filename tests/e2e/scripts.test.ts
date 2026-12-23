@@ -1,42 +1,21 @@
 /** Opening and saving .sql files in the real app. The native dialogs are replaced by stubs. */
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { answersIn, closeAndRemove, closeForRelaunch, END_OF_SCRIPT, launchApp, succeeded } from './app'
-
-const root = resolve(__dirname, '../..')
+import { answersIn, closeAndRemove, closeForRelaunch, END_OF_SCRIPT, inPage, openApp, pick, succeeded } from './app'
 
 let app: ElectronApplication
 let page: Page
 let userData: string
 let dir: string
 
+const { status, editorText, tabTitles, activeTitle } = inPage(() => page)
 const file = (name: string): string => join(dir, name)
-const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
-const tabTitles = (): Promise<string[]> => page.locator('.doc-tabs [role="tab"]').allInnerTexts()
-const activeTitle = (): Promise<string> => page.locator('.doc-tabs [role="tab"][aria-selected="true"]').innerText()
-const editorText = async (): Promise<string> =>
-  (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
 
 async function launch(): Promise<void> {
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await status('DuckDB v')
-}
-
-/** The next Open dialog "picks" these files; the next Save As dialog, the first of them. */
-async function pick(...paths: string[]): Promise<void> {
-  await app.evaluate(({ dialog }, filePaths) => {
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths })
-    dialog.showSaveDialog = async () => ({ canceled: false, filePath: filePaths[0] })
-  }, paths)
+  ({ app, page } = await openApp(userData))
 }
 
 /** The "Save changes?" question is answered with this button: 0 Save, 1 Don't Save, 2 Cancel. */
@@ -81,7 +60,7 @@ afterAll(() => closeAndRemove(app, userData, dir))
 
 describe('script files', () => {
   it('opens a .sql file in a query window named after it, with Ctrl+O', async () => {
-    await pick(file('report.sql'))
+    await pick(app, file('report.sql'))
     await page.keyboard.press('ControlOrMeta+O')
     await expect.poll(activeTitle).toBe('report.sql')
     await expect.poll(editorText).toContain('select 1 as one;')
@@ -137,7 +116,7 @@ describe('script files', () => {
   })
 
   it('saves under a new name with Ctrl+Shift+S and carries on in that file', async () => {
-    await pick(file('copy.sql'))
+    await pick(app, file('copy.sql'))
     await page.keyboard.press('ControlOrMeta+Shift+S')
     await expect.poll(activeTitle).toBe('copy.sql')
     expect(readFileSync(file('copy.sql'), 'utf8')).toBe('select 1 as one;\nselect 2 as two;')
@@ -151,7 +130,7 @@ describe('script files', () => {
   })
 
   it('will not save one window over the file another window is on', async () => {
-    await pick(file('report.sql'))
+    await pick(app, file('report.sql'))
     await page.keyboard.press('ControlOrMeta+O')
     await expect.poll(activeTitle).toBe('report.sql')
     await page.locator('.doc-tabs [role="tab"]', { hasText: 'copy.sql' }).click()
@@ -167,7 +146,7 @@ describe('script files', () => {
   it('opens a large script', async () => {
     const big = '-- ' + 'x'.repeat(99) + '\n'
     writeFileSync(file('big.sql'), big.repeat(130_000) + 'select 7 as seven;\n')
-    await pick(file('big.sql'))
+    await pick(app, file('big.sql'))
     await page.keyboard.press('ControlOrMeta+O')
     await expect.poll(activeTitle).toBe('big.sql')
     // The tab is there before the editor has the script, and the key is for the script.
@@ -181,7 +160,7 @@ describe('script files', () => {
   it('asks for a file the first time a new query is saved', async () => {
     await page.keyboard.press('ControlOrMeta+N')
     await type('select 3;')
-    await pick(file('fresh.sql'))
+    await pick(app, file('fresh.sql'))
     await page.keyboard.press('ControlOrMeta+S')
     await expect.poll(activeTitle).toBe('fresh.sql')
     expect(readFileSync(file('fresh.sql'), 'utf8')).toBe('select 3;')
@@ -189,7 +168,7 @@ describe('script files', () => {
 
   it('says so when the file cannot be written, and keeps the window marked', async () => {
     await type(' -- x')
-    await pick(join(dir, 'no-such-folder', 'a.sql'))
+    await pick(app, join(dir, 'no-such-folder', 'a.sql'))
     await page.keyboard.press('ControlOrMeta+Shift+S')
     await status('Could not save')
     expect(await activeTitle()).toBe('fresh.sql*')
@@ -228,7 +207,7 @@ describe('script files', () => {
     await expect.poll(async () => (await tabTitles()).some((title) => title.startsWith('copy.sql'))).toBe(false)
     expect(readFileSync(file('copy.sql'), 'utf8')).toBe('select 1 as one;\nselect 2 as two;\n-- later\n-- last')
 
-    await pick(file('report.sql'))
+    await pick(app, file('report.sql'))
     await page.keyboard.press('ControlOrMeta+O')
     await expect.poll(activeTitle).toBe('report.sql')
     await answer(2)
@@ -240,7 +219,7 @@ describe('script files', () => {
   it('keeps a file in the encoding and line endings it came in', async () => {
     const original = Buffer.from('\uFEFFselect \'åäö\' as name;\r\nselect 2;\r\n', 'utf16le')
     writeFileSync(file('old.sql'), original)
-    await pick(file('old.sql'))
+    await pick(app, file('old.sql'))
     await page.keyboard.press('ControlOrMeta+O')
     await expect.poll(activeTitle).toBe('old.sql')
     await expect.poll(editorText).toContain('åäö')
@@ -263,7 +242,7 @@ describe('script files', () => {
     ]
     for (const [name, original, saved] of cases) {
       writeFileSync(file(name), original)
-      await pick(file(name))
+      await pick(app, file(name))
       await page.keyboard.press('ControlOrMeta+O')
       await expect.poll(activeTitle).toBe(name)
       await expect.poll(editorText).toContain('select 1;')
@@ -290,7 +269,7 @@ describe('script files', () => {
     ]
     for (const [name, original, saved] of cases) {
       writeFileSync(file(name), original)
-      await pick(file(name))
+      await pick(app, file(name))
       await page.keyboard.press('ControlOrMeta+O')
       await expect.poll(activeTitle).toBe(name)
       await expect.poll(editorText).toContain('åäö €')
@@ -309,7 +288,7 @@ describe('script files', () => {
   it('reports a file that is not text, and opens the others picked with it', async () => {
     writeFileSync(file('binary.sql'), Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00, 0x01]))
     writeFileSync(file('second.sql'), 'select 22;')
-    await pick(file('binary.sql'), file('second.sql'))
+    await pick(app, file('binary.sql'), file('second.sql'))
     await page.keyboard.press('ControlOrMeta+O')
     await status('Could not open "binary.sql"')
     expect(await activeTitle()).toBe('second.sql')
@@ -336,7 +315,7 @@ describe('script files', () => {
 
   it('asks before saving over a file another program has changed, and Cancel leaves the file alone', async () => {
     writeFileSync(file('shared.sql'), 'select 5;\n')
-    await pick(file('shared.sql'))
+    await pick(app, file('shared.sql'))
     await page.keyboard.press('ControlOrMeta+O')
     await expect.poll(activeTitle).toBe('shared.sql')
     await expect.poll(editorText).toContain('select 5;')
@@ -424,7 +403,7 @@ describe('script files', () => {
     await expect.poll(editorText).toContain('select 41 as kept;')
     expect(await tabTitles()).toHaveLength(before.length + 1)
     // It is still a query without a file: saving it asks where to.
-    await pick(file('kept.sql'))
+    await pick(app, file('kept.sql'))
     await page.keyboard.press('ControlOrMeta+S')
     await expect.poll(activeTitle).toBe('kept.sql')
     expect(readFileSync(file('kept.sql'), 'utf8')).toBe('select 41 as kept;')
@@ -440,7 +419,7 @@ describe('script files', () => {
     writeFileSync(file('other.sql'), lines(200))
     const tops: Record<string, number> = {}
     for (const [name, line] of [['long.sql', '250:3'], ['other.sql', '120:5']] as const) {
-      await pick(file(name))
+      await pick(app, file(name))
       await page.keyboard.press('ControlOrMeta+O')
       await expect.poll(activeTitle).toBe(name)
       await expect.poll(editorText).toContain('select 1;')
@@ -495,7 +474,7 @@ describe('script files', () => {
 
   it('says beside a file found empty after a restart that another one is not UTF-8', async () => {
     writeFileSync(file('latin.sql'), 'select 1;\n')
-    await pick(file('latin.sql'))
+    await pick(app, file('latin.sql'))
     await page.keyboard.press('ControlOrMeta+O')
     await expect.poll(activeTitle).toBe('latin.sql')
     await expectKept('select 1;')

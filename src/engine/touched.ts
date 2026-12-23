@@ -1,5 +1,6 @@
 /** Which databases a run has shown to be readable again, after they were left alone for having failed. */
 import { splitBatches } from '../shared/batches'
+import { foldName, unquotedName } from '../shared/names'
 import { LINE_BLANKS, scanSql } from '../shared/tokens'
 import type { AttachedDatabase } from './databases'
 import type { FilesRead } from './filesRead'
@@ -226,7 +227,7 @@ function readFailed(sql: string, error: string, found: Names): void {
   // a type or a referenced table it cannot find is looked for in what it already holds, without reading the file.
   const aboutTable = /^(?:Catalog Error: Table with name |Binder Error: Table ")/.test(line)
   for (const [, quoted, bare] of aboutTable ? line.matchAll(/"([^"]*)"|with name ([^\s!"]+)/g) : []) {
-    for (const part of (quoted ?? bare ?? '').split('.')) said.add(part.toLowerCase())
+    for (const part of (quoted ?? bare ?? '').split('.')) said.add(foldName(part))
   }
   const fromClause = /^Binder Error: Referenced column .* not found in FROM clause/.test(line)
   // The database each name inside one is named with, or null where it is named without one, or with two.
@@ -262,20 +263,20 @@ function readFailed(sql: string, error: string, found: Names): void {
 
 /** The name a token is, lower-cased as DuckDB matches names, or null for a string, a number or a sign. */
 function nameOf(token: string): string | null {
-  if (token.startsWith('"')) return token.slice(1, -1).replaceAll('""', '"').toLowerCase()
+  if (/^["`]/.test(token)) return foldName(unquotedName(token))
   // Words come lower-cased, and start with a letter or `_`: any letter outside ASCII is one to the scanner.
   return /^[a-z_]/.test(token) || token.charCodeAt(0) > 0x7f ? token : null
 }
 
 /** Whether `found` has `database` in a place where it stands for that database. */
 function names(found: Names, database: Pick<AttachedDatabase, 'name' | 'options'>): boolean {
-  const name = database.name.toLowerCase()
+  const name = foldName(database.name)
   return found.all || found.databases.has(name) || (found.tables.has(name) && database.options.includes('default_table'))
 }
 
 /** What the statements of `trace` read, in the order they ran, and what the one it stopped on, held up by a lock, may have. */
 function readTrace(trace: RunTrace): { read: Names; held: Names } {
-  const context: Context = { place: trace.database?.toLowerCase(), temporary: new Set() }
+  const context: Context = { place: trace.database === undefined ? undefined : foldName(trace.database), temporary: new Set() }
   const read = noNames()
   for (const text of trace.done) readText(text, context, read)
   if (trace.failed !== undefined) readFailed(trace.failed.sql, trace.failed.error, read)

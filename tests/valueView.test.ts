@@ -1,15 +1,10 @@
 // How the value viewer shows a value, kept from one launch to the next: its size, and whether long lines are wrapped.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { keyedViewerSize, viewerSizeWithin } from '../src/renderer/src/valueView'
+import { stored, stubStorage } from './helpers/storage'
 
-const stored = new Map<string, string>()
-beforeEach(() => {
-  stored.clear()
-  vi.stubGlobal('localStorage', {
-    getItem: (key: string) => stored.get(key) ?? null,
-    setItem: (key: string, value: string) => void stored.set(key, value)
-  })
-})
+beforeEach(() => stubStorage())
+
 /** The module as at a new launch, with what is stored. */
 async function launch(): Promise<typeof import('../src/renderer/src/valueView')> {
   vi.resetModules()

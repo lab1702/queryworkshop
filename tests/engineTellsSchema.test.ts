@@ -1,6 +1,6 @@
 /** What the engine tells the page of a query window's schema once its database has been picked. */
 import { afterEach, expect, it, vi } from 'vitest'
-import { startEngine, stopEngine } from './engineProcess'
+import { startEngine, stopEngine } from './helpers/engineProcess'
 
 afterEach(stopEngine)
 

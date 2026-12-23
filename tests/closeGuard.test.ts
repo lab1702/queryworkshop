@@ -8,6 +8,7 @@ import { reducer } from '../src/renderer/src/state/reducer'
 import { forgetSql, initialState, saveSql } from '../src/renderer/src/state/storage'
 import type { AppState, QueryTab } from '../src/renderer/src/state/model'
 import { ENGINE_SHUTDOWN, ENGINE_SHUTDOWN_DONE } from '../src/shared/protocol'
+import { stubStorage } from './helpers/storage'
 
 /** An engine process that does what the test tells it to. */
 class FakeProcess implements StoppableProcess {
@@ -155,20 +156,11 @@ describe('the Query menu\'s item to cancel', () => {
 })
 
 describe('closeRisks', () => {
-  /** Storage that takes only so many characters per query. */
-  const stored = new Map<string, string>()
+  /** How many characters storage takes per query. */
   const ROOM = 20
 
   beforeEach(() => {
-    stored.clear()
-    vi.stubGlobal('localStorage', {
-      getItem: (key: string) => stored.get(key) ?? null,
-      setItem: (key: string, value: string) => {
-        if (value.length > ROOM) throw new Error('QuotaExceededError')
-        stored.set(key, value)
-      },
-      removeItem: (key: string) => void stored.delete(key)
-    })
+    stubStorage((_key, value) => value.length <= ROOM)
     vi.stubGlobal('crypto', { randomUUID: () => 'first' })
   })
   afterEach(() => void vi.unstubAllGlobals())

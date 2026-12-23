@@ -25,6 +25,7 @@ import { queryRuns } from './runs'
 import { scriptFiles } from './scriptFiles'
 import { MIN_EXPLORER_WIDTH, MIN_RESULTS_HEIGHT, Splitter } from './splitter'
 import { keptConnections, pageCloseRisks, strayTabs } from './state/closing'
+import { isBusy } from './state/model'
 import type { AppState } from './state/model'
 import { STORAGE_FULL, formattedNotice, notCopiedNotice } from './state/notices'
 import { reducer } from './state/reducer'
@@ -134,7 +135,7 @@ export function App() {
   const activeTab = state.tabs.find((tab) => tab.id === state.activeId) ?? state.tabs[0]
   useWindowTitle(state.tabs, activeTab)
   // Also while a result is being saved as Parquet: the engine is running its query again.
-  const running = activeTab.status === 'running' || activeTab.exporting !== null
+  const running = isBusy(activeTab)
 
   // Engine events: rows go to the row store, everything goes through the reducer.
   useEffect(() => {
@@ -167,7 +168,7 @@ export function App() {
   useEffect(() => forgetStraySql(stateRef.current.tabs.map((tab) => tab.id)), [])
 
   const tabsSignature = state.tabs
-    .map((tab) => `${tab.id}\n${tab.title}\n${tab.database}\n${tab.databaseFile}\n${tab.file?.path}\n${tab.file?.encoding}\n${tab.file?.stamp?.mtimeMs}\n${tab.file?.stamp?.size}\n${tab.file?.cr}\n${tab.file?.incomplete}\n${tab.file?.unfinished}\n${tab.file?.gone}\n${tab.file?.emptied}\n${tab.dirty}`)
+    .map((tab) => `${tab.id}\n${tab.title}\n${tab.database}\n${tab.databaseFile}\n${tab.file?.path}\n${tab.file?.encoding}\n${tab.file?.stamp?.mtimeMs}\n${tab.file?.stamp?.size}\n${tab.file?.cr}\n${tab.file?.incomplete}\n${tab.file?.unfinished}\n${tab.file?.lost}\n${tab.dirty}`)
     .join('\n')
   useEffect(() => {
     saveTabs(stateRef.current)

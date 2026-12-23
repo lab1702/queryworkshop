@@ -2,8 +2,9 @@
 import type { DuckDBConnection } from '@duckdb/node-api'
 import { quotedName as ident } from '../shared/names'
 import type { CellValue, MacroParameter, MacroScriptAction } from '../shared/protocol'
-import { errorText } from './errors'
+import { errorText } from '../shared/text'
 import { commentsAgain, orReplace } from './replacing'
+import { rowsOf } from './rows'
 import { formatted, placeholderName, placeholderType, quoter, schemaIsDatabase, separatorsQuoted } from './scripting'
 
 /**
@@ -17,13 +18,12 @@ export async function scriptMacro(
 ): Promise<string> {
   const { action, database, schema, name, table } = request
   // DuckDB's own functions are named in full, for the reason `readVocabulary` gives.
-  const found = (
-    await connection.runAndReadAll(
-      `SELECT parameters, parameter_types, macro_definition, comment FROM system.main.duckdb_functions()
-       WHERE database_name = $1 AND schema_name = $2 AND function_name = $3 AND function_type = $4 AND NOT internal`,
-      [database, schema, name, table ? 'table_macro' : 'macro']
-    )
-  ).getRowsJson() as CellValue[][]
+  const found = await rowsOf(
+    connection,
+    `SELECT parameters, parameter_types, macro_definition, comment FROM system.main.duckdb_functions()
+     WHERE database_name = $1 AND schema_name = $2 AND function_name = $3 AND function_type = $4 AND NOT internal`,
+    [database, schema, name, table ? 'table_macro' : 'macro']
+  )
   if (found.length === 0) {
     throw new Error(`"${schema}.${name}" no longer exists in "${database}". Refresh Object Explorer.`)
   }

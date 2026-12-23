@@ -2,18 +2,13 @@
 /// <reference path="../src/renderer/src/env.d.ts" />
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { noteDatabase, noteRecent, recentFiles, recentKind, recentReadOnly } from '../src/renderer/src/recent'
+import { stored, stubStorage } from './helpers/storage'
 
-const stored = new Map<string, string>()
 const setRecentFiles = vi.fn()
 
 beforeEach(() => {
-  stored.clear()
   setRecentFiles.mockClear()
-  vi.stubGlobal('localStorage', {
-    getItem: (key: string) => stored.get(key) ?? null,
-    setItem: (key: string, value: string) => void stored.set(key, value),
-    removeItem: (key: string) => void stored.delete(key)
-  })
+  stubStorage()
   vi.stubGlobal('window', { queryWorkshop: { platform: 'win32', setRecentFiles } })
 })
 afterEach(() => void vi.unstubAllGlobals())

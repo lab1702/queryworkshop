@@ -2,7 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { StatementType } from '@duckdb/node-api'
 import { planFromProfile } from '../shared/plans'
-import { errorText } from './errors'
+import { errorText } from '../shared/text'
 import type { ConnectionProfiling } from './profiling'
 import type { ScriptRun } from './runs'
 import { mayChangeProfiling } from './statements'
