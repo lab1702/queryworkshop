@@ -351,6 +351,8 @@ export interface FileReading {
   whole: boolean
   /** What is selected of it in place of `*`, where columns are turned into what they are in the file. */
   select?: string
+  /** The same for the statement that keeps it as a table, where that is another. */
+  keptSelect?: string
   /** What there is to know of the rows and values it then has, each a line of a comment. */
   notes?: string[]
 }

@@ -702,14 +702,18 @@ differences met first:
   part of a sheet, as where a title is above the table. `stop_at_empty = false` is there because
   DuckDB would otherwise end at the first empty row; an empty row is one of NULLs. A column gets its
   type from the first row, so where a cell further down does not fit, as `n/a` among numbers, the
-  status bar has a query that reads every column as text. DuckDB then gives dates as numbers, the
-  days since 1899-12-30, and so it does where the first row has no date in their column: the query
-  turns them into dates again, with `REPLACE`, where all numbers of the column are dates, and else a
-  comment says so. DuckDB also reads no more columns than the first row has. Where there are cells
-  beside those, as under a title or in a column without a heading, the status bar says that they
-  were left out and has a query with the `range` of all of them, and so has the `CREATE TABLE`.
-  DuckDB downloads its extension for workbooks the first time, and where it cannot, the status bar
-  says so. Old Excel workbooks (`.xls`) cannot be read: save them as `.xlsx` or `.csv`
+  status bar has a query that reads every column as text. So it has where a column that begins
+  with a number has texts that are no longer the same as numbers, such as the code `00456`. DuckDB
+  then gives dates as numbers, the days since 1899-12-30, and so it does where the first row has
+  no date in their column: the query turns them into dates again, with `REPLACE`, where all
+  numbers of the column are dates, and else a comment says so. A workbook that counts its days
+  from 1904, as those of Excel for Mac once did, has its dates put right in the same way. Where
+  the first row has only a time of day, a comment says that the dates further down are left out.
+  DuckDB also reads no more columns than the first row has. Where there are cells beside those, as
+  under a title or in a column without a heading, the status bar says that they were left out and
+  has a query with the `range` of all of them, and so has the `CREATE TABLE`. DuckDB downloads its
+  extension for workbooks the first time, and where it cannot, the status bar says so. Old Excel
+  workbooks (`.xls`) cannot be read: save them as `.xlsx` or `.csv`
 - For a file of another kind, click what the status bar says for a query to try
 - `.sql`, data and database files given on the command line, or through "Open with", are opened,
   also when Query Workshop is already running; the rows of a data file are shown as when you drop it

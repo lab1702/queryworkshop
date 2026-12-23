@@ -4,14 +4,19 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { DuckDBInstance } from '@duckdb/node-api'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { findKeeping } from '../src/engine/fileReading'
 import { EngineSession } from '../src/engine/session'
+import { readCells } from '../src/engine/workbookCells'
 import { previewScript } from '../src/shared/files'
 import type { FileKeeping, FileReading } from '../src/shared/protocol'
 import { errors, inSession, rowsOf } from './helpers/engineSession'
+import { opened } from './helpers/openedFiles'
 import { workbook } from './helpers/workbook'
 import type { Cell } from './helpers/workbook'
+
+// The recent files are kept by the window, which is not there.
+vi.mock('../src/renderer/src/recent', () => ({ noteRecent: () => undefined }))
 
 let session: EngineSession
 let dir: string
@@ -301,6 +306,89 @@ describe('an Excel workbook', () => {
     }
     expect((await shown('numbers.xlsx', [['shipped'], [day], [5]])).keeping?.notes).toEqual([expect.stringContaining('Numbers in column shipped are given as dates')])
   })
+
+  /** What there is to know of a workbook, and the rows of its preview and of its table, as they are offered. */
+  const offeredOf = async (name: string, content: Buffer): Promise<{ keeping: FileKeeping | null; script: string; shown: unknown[][]; table: unknown[][] }> => {
+    const path = made(name, content)
+    const keeping = await session.fileKeeping(path)
+    const { options = [], select, keptSelect } = keeping?.reading ?? {}
+    const script = previewScript([path], null, new Map([[path, { shown: options, kept: options, selected: { shown: select, kept: keptSelect ?? select } }]]))
+    const events = await run(script)
+    expect(errors(events), name).toEqual([])
+    await kept(path, script)
+    return { keeping, script, shown: rowsOf(events), table: rowsOf(await run('SELECT * FROM kept')) }
+  }
+
+  it('has texts that look like numbers as they are, where the first row has a number', async ({ skip }) => {
+    if (!there) return skip()
+    for (const code of ['00456', '12345678901234567890', '1.10', '1E5', '+5']) {
+      const { keeping, shown, table } = await offeredOf('codes.xlsx', workbook({ S: [['id', 'code'], [1, 123], [2, code]] }))
+      expect(keeping, code).toMatchObject({ notes: [expect.stringContaining('texts in column code as numbers')], lacks: 'texts in it were read as numbers', reading: { options: ['all_varchar = true'] } })
+      expect(shown, code).toEqual([['1', '123'], ['2', code]])
+      expect(table, code).toEqual(shown)
+    }
+    // A number that is written so is none of them, and nor is a text that is the number.
+    expect(await session.fileKeeping(made('plain codes.xlsx', workbook({ S: [['id', 'code'], [1, 1e21], [2, '456'], [3, '']] })))).toBeNull()
+    // Beside dates, which of the numbers are dates is then only said.
+    const days = await offeredOf('day code.xlsx', workbook({ S: [['d'], [{ day: 45292 }], ['5']] }))
+    expect(days.table).toEqual([['45292'], ['5']])
+    expect(days.keeping?.reading?.notes).toContainEqual(expect.stringContaining('Dates or times in column d are given as numbers'))
+    expect(await session.fileKeeping(made('empty text.xlsx', workbook({ S: [[{ day: 45292 }, 1], [{ day: 45293 }, 2], ['', 3]] })))).toBeNull()
+  })
+
+  it('has the dates of one that counts them from 1904, also where DuckDB gives them as numbers', async ({ skip }) => {
+    if (!there) return skip()
+    const facts = '<workbookPr date1904="1"/>'
+    const rows: Cell[][] = [['d', 'm', 'late'], [{ day: 43001 }, { day: 43001.5, as: 'moment' }, null], [{ day: 30 }, { day: 30.5, as: 'moment' }, { day: 43001 }]]
+    const { keeping, shown, table } = await offeredOf('mac.xlsx', workbook({ S: rows }, facts))
+    expect(shown).toEqual([['2021-09-24', '2021-09-24 12:00:00', null], ['1904-01-31', '1904-01-31 12:00:00', '2021-09-24']])
+    expect(table).toEqual(shown)
+    expect(keeping?.reading?.notes).toEqual([expect.stringContaining('the days since 1904-01-01'), expect.stringContaining('makes the dates in columns d, m four years later')])
+    const { keeping: early } = await offeredOf('mac dates.xlsx', workbook({ S: [['d'], [{ day: 43001 }]] }, facts))
+    expect(early?.lacks).toBe('dates in it were read four years too early')
+    expect(await session.fileKeeping(made('not mac.xlsx', workbook({ S: [['d'], [{ day: 43001 }]] }, '<workbookPr date1904="0"/>')))).toBeNull()
+  })
+
+  it('is said to lack the dates where the first row has only a time of day', async ({ skip }) => {
+    if (!there) return skip()
+    const { keeping, table } = await offeredOf('times.xlsx', workbook({ S: [['t'], [{ day: 0.5, as: 'time' }], [{ day: 45000.5, as: 'moment' }]] }))
+    expect(table).toEqual([['12:00:00'], ['12:00:00']])
+    expect(keeping).toEqual({ notes: ['The dates in column t are left out, as the first row has only a time of day there.'] })
+  })
+
+  it('is kept with its dates where their name has a line break in it', async ({ skip }) => {
+    if (!there) return skip()
+    const { keeping, script, shown, table } = await offeredOf('broken name.xlsx', workbook({ S: [['id', 'a\nb', 'c'], [1, null, null], [2, { day: 45292 }, { day: 45293 }]] }))
+    expect(shown).toEqual([[1, null, null], [2, '2024-01-01', '2024-01-02']])
+    expect(table).toEqual(shown)
+    expect(script).toContain('-- CREATE TABLE')
+    expect(keeping?.reading?.notes).toContainEqual(expect.stringContaining('they are spaces there'))
+    expect(rowsOf(await run('SELECT "a b", c FROM kept WHERE id = 2'))).toEqual([['2024-01-01', '2024-01-02']])
+    // As the page has it too.
+    expect((await opened(session, [join(dir, 'broken name.xlsx')])).text).toContain(/^-- CREATE TABLE .*$/m.exec(script)![0])
+  })
+
+  it('does not hold up anything with parts that are made to be slow to read', async () => {
+    const size = 8_000_000
+    const styles = (inside: string): Record<string, string> => ({ 'xl/styles.xml': `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${inside}</styleSheet>` })
+    const formats = `<cellXfs>${'<xf numFmtId="0"/>'.repeat(4)}</cellXfs>`
+    const slow: Record<string, Record<string, string>> = {
+      'open brackets': styles(`<numFmts><numFmt numFmtId="164" formatCode="${'['.repeat(size)}"/></numFmts><cellXfs>${'<xf numFmtId="164"/>'.repeat(1000)}</cellXfs>`),
+      'a long name': styles(`<numFmts><numFmt ${'a'.repeat(size)}/></numFmts>${formats}`),
+      'elements without an end': styles(`${'<numFmt '.repeat(size / 8)}${formats}`),
+      'lists without an end': styles('<cellXfs '.repeat(size / 8)),
+      'cells without an end': { 'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row>${'<c '.repeat(size / 3)}` },
+      'one long cell': { 'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row><c><v>${'1'.repeat(size * 4)}</v></c></row></sheetData></worksheet>` },
+      'too many columns': { 'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row>${'<c><v>1</v></c>'.repeat(size / 15)}</row></sheetData></worksheet>` }
+    }
+    for (const [name, parts] of Object.entries(slow)) {
+      const path = made(`${name}.xlsx`, workbook({ S: [['a'], [1]] }, '', parts))
+      const before = performance.now()
+      await readCells(path, () => false).catch(() => null)
+      // Hours, or minutes, where it looks to the end from each place.
+      expect(performance.now() - before, name).toBeLessThan(20_000)
+    }
+  }, 150_000)
 
   it('says what is wrong with one without rows, or that is none', async ({ skip }) => {
     if (!there) return skip()

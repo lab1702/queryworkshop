@@ -9,7 +9,7 @@ import { NOT_LATIN1, NOT_SNIFFED, NOT_UTF8, SNIFFED_FILE, UNKNOWN_ENCODING, UNRE
 import { firstRowNote, ofLines, readSkippedRows, sniff } from './skippedRows'
 import type { Sniffed } from './skippedRows'
 import { literal, plural } from './text'
-import { columnName, readCells } from './workbookCells'
+import { ODD_NUMBER, columnName, readCells } from './workbookCells'
 import type { ColumnCells, SheetCells } from './workbookCells'
 
 /** How often a file is tried again with one more option. No file needs all of them, but one with ever longer rows could go on. */
@@ -371,19 +371,63 @@ function allCells({ head, left, right, lastRow }: SheetCells): { range: string; 
   return { range: `${columnName(left)}${row}:${columnName(right)}${lastRow}`, from: row, header: [...cells.values()].every((kind) => kind === 'text') && (start > 0 || lastRow > row), above: start }
 }
 
+/** The day that Excel counts the days from, and the one it does in a workbook that has them from 1904, as those of Excel for Mac once did. */
+const FIRST_DAY = '1899-12-30'
+const FIRST_DAY_1904 = '1904-01-01'
+/** How many days are between them. */
+const DAYS_TO_1904 = 1462
+
 /**
  * What a column is turned into that has dates which DuckDB gives as numbers, where all numbers in it are dates, or one with
- * nothing but TRUE and FALSE. Null where there is nothing to turn, or that would turn something else too.
+ * nothing but TRUE and FALSE, or one of dates that DuckDB counts from the wrong day. Null where there is nothing to turn, or
+ * that would turn something else too. `column` is how SQL calls it.
  */
-function turned(name: string, type: string, cells: ColumnCells): string | null {
+function turned(column: string, type: string, cells: ColumnCells, from1904: boolean): string | null {
   const { number, day, moment, other, text, boolean } = cells
-  const column = quotedName(name)
-  if (day + moment > 0 && number + other + boolean === 0) {
+  if (type === 'DATE') return from1904 ? `${column} + ${DAYS_TO_1904}` : null
+  if (type.startsWith('TIMESTAMP')) return from1904 ? `${column} + to_days(${DAYS_TO_1904})` : null
+  if (day + moment > 0 && number + other + boolean === 0 && type !== 'TIME') {
+    const first = from1904 ? FIRST_DAY_1904 : FIRST_DAY
     const value = type === 'VARCHAR' ? `TRY_CAST(${column} AS DOUBLE)` : column
-    const date = moment > 0 ? `TIMESTAMP '1899-12-30' + to_seconds(round(${value} * 86400))` : `DATE '1899-12-30' + ${value}::INTEGER`
-    return text > 0 ? `coalesce((${date})::VARCHAR, ${column}) AS ${column}` : `${date} AS ${column}`
+    const date = moment > 0 ? `TIMESTAMP '${first}' + to_seconds(round(${value} * 86400))` : `DATE '${first}' + ${value}::INTEGER`
+    return text > 0 ? `coalesce((${date})::VARCHAR, ${column})` : date
   }
-  return boolean > 0 && number + day + moment + other + text === 0 && type !== 'BOOLEAN' ? `${column}::INTEGER = 1 AS ${column}` : null
+  return boolean > 0 && number + day + moment + other + text === 0 && type !== 'BOOLEAN' ? `${column}::INTEGER = 1` : null
+}
+
+/** A column of a workbook by its place among those that are read, and its cells below the first row. */
+interface Counted {
+  place: number
+  column: number
+  count: ColumnCells
+}
+
+/**
+ * The columns of a workbook with texts that DuckDB makes numbers or dates of, as the first row has one there, which are not
+ * what they were: `00123`, or more digits than a number has. They are told from the numbers beside them by how many there are.
+ */
+async function textsAsNumbers(
+  connection: DuckDBConnection,
+  path: string,
+  options: Options,
+  columns: { name: string; type: string }[],
+  counts: Counted[],
+  { oddNumbers, columnsFrom }: SheetCells,
+  from: number
+): Promise<string[]> {
+  const all = columnsFrom(from)
+  const checks = counts.flatMap(({ place, column, count }) => {
+    const { name, type } = columns[place]
+    if (count.text === 0 || !/^(?:DOUBLE|DATE|TIME)/.test(type)) return []
+    if (type === 'DOUBLE') return [{ name, sql: `regexp_matches(${quotedName(name)}, ${literal(ODD_NUMBER.source)})`, numbers: oddNumbers.get(column) ?? 0 }]
+    const { number, day, moment, other, boolean } = all.get(column)!
+    return [{ name, sql: `TRY_CAST(${quotedName(name)} AS DOUBLE) IS NOT NULL`, numbers: number + day + moment + other + boolean }]
+  })
+  if (checks.length === 0) return []
+  const texts = new Map([...options].filter(([name]) => name !== 'empty_as_varchar')).set('all_varchar', 'true')
+  const reader = await connection.runAndReadAll(`SELECT ${checks.map(({ sql }) => `count(*) FILTER (${sql})`).join(', ')} FROM ${readerCall(path, written(texts))}`)
+  const [row] = reader.getRows()
+  return checks.filter(({ numbers }, at) => Number(row[at]) > numbers).map(({ name }) => name)
 }
 
 /** What is in the first sheet of a workbook that DuckDB does not read as it is: see `FileKeeping`. */
@@ -418,22 +462,40 @@ async function findInWorkbook(connection: DuckDBConnection, path: string, stoppe
   // A hint is in the error where nothing is known that reads it.
   if (read === null && !stopped()) return about.length === 0 ? null : { notes: about, ...(lacks === undefined ? {} : { lacks, reading: null }) }
   if (stopped()) return about.length === 0 ? null : { notes: about, ...(lacks === undefined ? {} : { lacks, reading: { options: written(options), whole: true, notes } }) }
-  const columns = await described(options)
-  const select: string[] = []
+  let columns = await described(options)
+  const counts: Counted[] = [...(cells?.columnsFrom(from + 1) ?? [])].flatMap(([column, count]) => {
+    const place = column - first
+    return columns[place] === undefined ? [] : [{ place, column, count }]
+  })
+  if (cells && !options.has('all_varchar')) {
+    const asNumbers = await textsAsNumbers(connection, path, options, columns, counts, cells, from).catch(() => [])
+    if (asNumbers.length > 0) {
+      options.delete('empty_as_varchar')
+      options.set('all_varchar', 'true')
+      columns = await described(options)
+      about.push(`DuckDB reads texts in ${inColumns(asNumbers)} as numbers or dates, as the first row has one there, and so without the zeros they begin with or their last digits.`)
+      lacks ??= 'texts in it were read as numbers'
+      notes.push('With all_varchar = true, every column is read as text, as it is in the workbook.')
+    }
+  }
+  const from1904 = cells?.from1904 ?? false
+  const select = new Map<number, string>()
   const numbers: string[] = []
   const turnedDates: string[] = []
   const switches: string[] = []
   const days: string[] = []
   const times: string[] = []
-  for (const [column, count] of cells?.columnsFrom(from + 1) ?? []) {
-    const { name, type } = columns[column - first] ?? {}
-    if (name === undefined || type === undefined) continue
+  const timesOnly: string[] = []
+  const early: string[] = []
+  for (const { place, count } of counts) {
+    const { name, type } = columns[place]
     const dated = /^(?:DATE|TIME)/.test(type)
     const dates = count.day + count.moment > 0 && !dated
     if (dated && count.number > 0) days.push(name)
     if (type === 'DATE' && count.moment + count.other > 0) times.push(name)
-    let change = turned(name, type, count)
-    if (!dates && count.boolean === 0) change = null
+    if (type === 'TIME' && count.day + count.moment > 0) timesOnly.push(name)
+    let change = turned(quotedName(name), type, count, from1904)
+    if (change !== null && dated) early.push(name)
     // A text that looks like a number would be turned too.
     if (change !== null && dates && count.text > 0) {
       const like = await connection
@@ -441,34 +503,50 @@ async function findInWorkbook(connection: DuckDBConnection, path: string, stoppe
         .then((reader) => reader.getRows()[0][0], () => null)
       if (like !== count.day + count.moment) change = null
     }
-    if (change !== null) select.push(change)
+    if (change !== null) select.set(place, change)
     if (dates) (change === null ? numbers : turnedDates).push(name)
     else if (count.other > 0 && !dated) numbers.push(name)
     if (count.boolean > 0 && type !== 'BOOLEAN' && change === null) switches.push(name)
   }
-  const inColumns = (names: string[]): string => `${names.length === 1 ? 'column' : 'columns'} ${names.join(', ')}`
+  const firstDay = from1904 ? FIRST_DAY_1904 : FIRST_DAY
+  // The line with CREATE TABLE is a comment, in which a name cannot have a line break: there the columns are listed instead.
+  const broken = [...select.keys()].filter((place) => onOneLine(columns[place].name) !== columns[place].name)
+  const inComment = (name: string): string => quotedName(onOneLine(name))
+  const listed = columns.map(({ name, type }, place) => {
+    const change = select.get(place)
+    if (onOneLine(name) === name) return change === undefined ? quotedName(name) : `${change} AS ${quotedName(name)}`
+    // By its place, as its name cannot be written.
+    const count = counts.find((each) => each.place === place)?.count
+    return `${change === undefined ? `#${place + 1}` : turned(`#${place + 1}`, type, count!, from1904)} AS ${inComment(name)}`
+  })
   const nowRead = [
-    ...(turnedDates.length > 0 ? [`DuckDB gives the dates in ${inColumns(turnedDates)} as numbers, the days since 1899-12-30: REPLACE makes dates of them again.`] : []),
+    ...(turnedDates.length > 0 ? [`DuckDB gives the dates in ${inColumns(turnedDates)} as numbers, the days since ${firstDay}: REPLACE makes dates of them again.`] : []),
     ...(numbers.length > 0
-      ? [`Dates or times in ${inColumns(numbers)} are given as numbers, the days since 1899-12-30: DATE '1899-12-30' + n::INTEGER is the date of n.`]
+      ? [`Dates or times in ${inColumns(numbers)} are given as numbers, the days since ${firstDay}: DATE '${firstDay}' + n::INTEGER is the date of n.`]
       : []),
+    ...(early.length > 0 ? [`This workbook counts its days from 1904, which DuckDB does not know: REPLACE makes the dates in ${inColumns(early)} four years later, as they are in Excel.`] : []),
+    ...(broken.length > 0 ? ['The line with CREATE TABLE lists the columns in place of REPLACE, as a comment cannot have the line breaks that are in names of them: they are spaces there.'] : []),
     ...(days.length > 0 ? [`Numbers in ${inColumns(days)} are given as dates, as the first row has a date there.`] : []),
     ...(times.length > 0 ? [`The times of day in ${inColumns(times)} are left out, as the first row has a date without one there.`] : []),
+    ...(timesOnly.length > 0 ? [`The dates in ${inColumns(timesOnly)} are left out, as the first row has only a time of day there.`] : []),
     ...(switches.length > 0 ? [`TRUE and FALSE in ${inColumns(switches)} are given as 1 and 0.`] : [])
   ]
-  if (options.size === 0 && cells && nowRead.length === 0 && select.length === 0) {
+  if (options.size === 0 && cells && nowRead.length === 0 && select.size === 0) {
     const names = firstRowNote({ header: cells.head[0].cells.size === plain.length && hasNames(cells.head[0].cells) && plain[0].name !== `${columnName(first)}${from}`, columns: plain })
     return names.length === 0 ? null : { notes: names }
   }
   const reading: FileReading = {
     options: written(options),
     whole: true,
-    ...(select.length > 0 ? { select: `* REPLACE (${select.join(', ')})` } : {}),
+    ...(select.size > 0 ? { select: `* REPLACE (${[...select].map(([place, change]) => `${change} AS ${quotedName(columns[place].name)}`).join(', ')})` } : {}),
+    ...(broken.length > 0 ? { keptSelect: listed.join(', ') } : {}),
     ...(notes.length + nowRead.length > 0 ? { notes: [...notes, ...nowRead] } : {})
   }
-  if (lacks === undefined && select.length > 0) lacks = turnedDates.length > 0 ? 'dates in it were read as numbers' : 'TRUE and FALSE in it were read as 1 and 0'
+  if (lacks === undefined && select.size > 0) {
+    lacks = turnedDates.length > 0 ? 'dates in it were read as numbers' : early.length > 0 ? 'dates in it were read four years too early' : 'TRUE and FALSE in it were read as 1 and 0'
+  }
   // Without anything that is better, there is only what to know of it.
-  if (options.size === 0 && select.length === 0) return { notes: [...about, ...nowRead] }
+  if (options.size === 0 && select.size === 0) return { notes: [...about, ...nowRead] }
   return { notes: about, ...(lacks === undefined ? {} : { lacks }), reading }
 }
 
