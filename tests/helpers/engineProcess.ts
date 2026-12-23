@@ -1,10 +1,11 @@
 /** Starts the engine's entry point as the main process would, over a session that a test makes up. */
 import { vi } from 'vitest'
-import type { EngineEvent, EngineRequest } from '../src/shared/protocol'
+import type { EngineEvent, EngineRequest } from '../../src/shared/protocol'
 
 /** The page's end of a port, as the engine sees it. */
 class Page {
   readonly posted: EngineEvent[] = []
+  closed = false
   private listener: (event: { data: unknown }) => void = () => undefined
 
   postMessage(event: EngineEvent): void {
@@ -14,7 +15,9 @@ class Page {
     this.listener = listener
   }
   start(): void {}
-  close(): void {}
+  close(): void {
+    this.closed = true
+  }
 
   /** Sends the engine a request, as the page does. */
   ask(request: EngineRequest): void {
@@ -28,11 +31,19 @@ class Page {
 
 const parent = process as unknown as { parentPort?: unknown }
 
+/** Whether a page is told its transactions as it connects. Not so while the session leaves the question unanswered. */
+interface Connecting {
+  answered?: boolean
+}
+
 /** The engine, with a page connected to it. Call `stopEngine` after the test. */
-export async function startEngine(session: Record<string, unknown>): Promise<{
+export async function startEngine(
+  session: Record<string, unknown>,
+  first: Connecting = {}
+): Promise<{
   page: Page
   /** Connects another page, as after a reload. */
-  connect: () => Promise<Page>
+  connect: (connecting?: Connecting) => Promise<Page>
   /** Sends what the main process sends. */
   send: (data: unknown) => void
   /** What the main process was sent. */
@@ -59,22 +70,23 @@ export async function startEngine(session: Record<string, unknown>): Promise<{
     ...session
   }
   vi.resetModules()
-  vi.doMock('../src/engine/session', () => ({ EngineSession: { open: async () => whole } }))
-  await import('../src/engine/index')
-  const connect = async (): Promise<Page> => {
+  vi.doMock('../../src/engine/session', () => ({ EngineSession: { open: async () => whole } }))
+  await import('../../src/engine/index')
+  const connect = async ({ answered = true }: Connecting = {}): Promise<Page> => {
     const page = new Page()
     onMessage({ data: null, ports: [page] })
-    // The last thing a page that connects is told.
+    // The last thing a page that connects is told, and the last before it.
+    const last = answered ? 'transactions' : 'vocabulary'
     await vi.waitFor(() => {
-      if (page.told('transactions').length === 0) throw new Error('not connected yet')
-    })
+      if (page.told(last).length === 0) throw new Error('not connected yet')
+    }, { timeout: 10_000 })
     return page
   }
-  return { page: await connect(), connect, send: (data) => onMessage({ data, ports: [] }), toMain }
+  return { page: await connect(first), connect, send: (data) => onMessage({ data, ports: [] }), toMain }
 }
 
 export function stopEngine(): void {
   delete parent.parentPort
-  vi.doUnmock('../src/engine/session')
+  vi.doUnmock('../../src/engine/session')
   vi.resetModules()
 }

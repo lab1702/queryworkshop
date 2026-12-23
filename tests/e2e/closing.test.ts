@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { closeApp, launchApp, removeFolders, runToEnd } from './app'
+import { chooseFrom, closeApp, launchApp, pick, removeFolders, replaceScript, runScript, runToEnd } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -82,18 +82,8 @@ async function start(buttons: number[], profile: string, asksAboutMemory: boolea
 const frontTitle = (): Promise<string> => page.locator('.doc-tab.is-active .doc-tab-name').innerText()
 const asked = (): Promise<{ message: string; detail: string }[]> => app.evaluate(() => (globalThis as Asked).asked ?? [])
 
-async function typeScript(sql: string): Promise<void> {
-  await page.locator('.monaco-editor').first().click()
-  await page.keyboard.press('ControlOrMeta+A')
-  await page.keyboard.press('Delete')
-  await page.keyboard.insertText(sql)
-}
-
-async function runScript(sql: string): Promise<void> {
-  await typeScript(sql)
-  await runToEnd(page)
-  await page.locator('.status-bar', { hasText: /Query (executed|completed)/ }).waitFor()
-}
+const type = (sql: string): Promise<void> => replaceScript(page, sql)
+const run = (sql: string): Promise<void> => runScript(page, sql, /Query (executed|completed)/)
 
 /** What the window's close button does. */
 const closeWindow = (): Promise<void> => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
@@ -148,10 +138,8 @@ describe('closing the app with tables in memory', () => {
     const databases = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-data-'))
     try {
       await start([1], profile, true)
-      await app.evaluate(({ dialog }, path) => {
-        dialog.showSaveDialog = async () => ({ canceled: false, filePath: path })
-      }, join(databases, 'kept.duckdb'))
-      await runScript('create table precious as select 1 as i')
+      await pick(app, join(databases, 'kept.duckdb'))
+      await run('create table precious as select 1 as i')
       // Listed once the engine has read what is in memory, which is what it goes by.
       await page.locator('.tree-row', { hasText: 'main.precious' }).waitFor()
       await closeWindow()
@@ -178,12 +166,11 @@ describe('closing the app with tables in memory', () => {
 describe('closing the app', () => {
   it('quits without a question when nothing is at risk, and leaves no .wal file behind', async () => {
     await launch(1)
-    await page.locator('.tree-row', { hasText: 'Local' }).first().click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'New Database…', exact: true }).click()
+    await chooseFrom(page, page.locator('.tree-row', { hasText: 'Local' }).first(), 'New Database…')
     await page.locator('.status-bar', { hasText: 'Opened "ledger".' }).waitFor()
-    await runScript('create table entries as select * from range(1000) r(id); insert into entries values (-1);')
+    await run('create table entries as select * from range(1000) r(id); insert into entries values (-1);')
     // Unsaved query text is no reason to ask: it is there again at the next launch.
-    await typeScript('select count(*) as n from entries')
+    await type('select count(*) as n from entries')
     expect(existsSync(`${databaseFile}.wal`)).toBe(true)
 
     // The stub answers Cancel, so the app only ends if the question is never asked.
@@ -205,7 +192,7 @@ describe('closing the app', () => {
   it('asks once before closing with a transaction open, and stays open on Cancel', async () => {
     await launch(1)
     await page.locator('.tree-label', { hasText: /^ledger$/ }).waitFor()
-    await runScript('begin; insert into entries values (-2);')
+    await run('begin; insert into entries values (-2);')
     await closeWindow()
     await expect.poll(async () => (await asked()).length).toBe(1)
     const [question] = await asked()
@@ -214,14 +201,14 @@ describe('closing the app', () => {
     expect(await windowCount()).toBe(1)
 
     // The transaction is still there to be committed.
-    await runScript('commit; select count(*) as n from entries;')
+    await run('commit; select count(*) as n from entries;')
     await expect.poll(() => page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['1002'])
   })
 
   it('closes without a question once the transaction has ended', async () => {
     await launch(1)
     await page.locator('.tree-label', { hasText: /^ledger$/ }).waitFor()
-    await runScript('begin; delete from entries where id = -2; rollback;')
+    await run('begin; delete from entries where id = -2; rollback;')
     // The stub answers Cancel, so the app only ends if the question is never asked.
     quit()
     await exited
@@ -234,7 +221,7 @@ describe('closing the app', () => {
     // is under way is asked about too: this question is only about the running query.
     await page.locator('.tree-label', { hasText: /^ledger$/ }).waitFor()
     // Long enough to be running still at the last question, however long the steps up to it take.
-    await typeScript('select count(*) from range(10000000000000) t(i) where i % 7 = 3')
+    await type('select count(*) from range(10000000000000) t(i) where i % 7 = 3')
     await page.keyboard.press('F5')
     await page.locator('.status-bar', { hasText: 'Executing query…' }).waitFor()
     const question = { message: 'Close Query Workshop?', detail: `1 query window is running a query: ${await frontTitle()}. It will be cancelled.` }
@@ -261,7 +248,7 @@ describe('closing the app', () => {
 
   it('is not held up by a results file on a drive that has stopped answering', async () => {
     await launch(0)
-    await runScript('select 1 as a')
+    await run('select 1 as a')
     // From here a write to a file has no answer until the test gives one, as on a network drive that is gone.
     await app.evaluate(async ({ dialog }, path) => {
       dialog.showSaveDialog = async () => ({ canceled: false, filePath: path })

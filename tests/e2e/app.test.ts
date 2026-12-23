@@ -7,12 +7,10 @@
 import type { ChildProcess } from 'node:child_process'
 import { existsSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterEach, describe, expect, it } from 'vitest'
-import { closeAndRemove, closeApp, closeForRelaunch, launchApp } from './app'
-
-const root = resolve(__dirname, '../..')
+import { closeAndRemove, closeApp, closeForRelaunch, openApp } from './app'
 
 let app: ElectronApplication | undefined
 let userData: string | undefined
@@ -21,16 +19,9 @@ const hasEnded = (child: ChildProcess): boolean => child.exitCode !== null || ch
 
 async function launch(): Promise<{ page: Page; child: ChildProcess }> {
   userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  const child = app.process()
-  const page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await page.locator('.status-bar', { hasText: 'DuckDB v' }).waitFor()
-  return { page, child }
+  const opened = await openApp(userData)
+  app = opened.app
+  return { page: opened.page, child: app.process() }
 }
 
 // For a test that failed before it ended the app itself.

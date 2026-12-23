@@ -1,14 +1,9 @@
-// The right-click menu, as far as it can be tried without a page: when it closes, what a press inside it does, and
-// where the keyboard goes once it is closed.
+// The right-click menu, as far as it can be tried without a page: when it closes, and what is done where there is no
+// element. A press inside the menu and the keyboard once it is closed are tried on the page, in menuKeyboard.test.ts.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { giveKeyboardBack, leavesMenu, movesUnder, offItems } from '../src/renderer/src/components/ContextMenu'
 
 afterEach(() => void vi.unstubAllGlobals())
-
-/** Something pressed on, with `item` as what it is in: a menu item, or nothing but the menu. */
-const pressedOn = (item: object | null): { closest(selector: string): object | null } => ({
-  closest: (selector) => (selector === '[role="menuitem"]' ? item : null)
-})
 
 describe('leavesMenu', () => {
   // A menu holding one item; anything else is outside it.
@@ -51,15 +46,6 @@ describe('movesUnder', () => {
 })
 
 describe('a press inside the right-click menu', () => {
-  it('is kept from moving the keyboard when it lands on the edge or a separator', () => {
-    expect(offItems(pressedOn(null))).toBe(true)
-  })
-
-  it('takes the keyboard to an item as usual', () => {
-    const item = {}
-    expect(offItems(pressedOn(item))).toBe(false)
-  })
-
   it('is kept from moving the keyboard when it lands on something that is not an element', () => {
     expect(offItems(null)).toBe(true)
     expect(offItems({})).toBe(true)
@@ -67,16 +53,6 @@ describe('a press inside the right-click menu', () => {
 })
 
 describe('closing the right-click menu', () => {
-  it('gives the keyboard back without bringing what had it into view', () => {
-    class FakeElement {
-      focus = vi.fn()
-    }
-    vi.stubGlobal('HTMLElement', FakeElement)
-    const grid = new FakeElement()
-    giveKeyboardBack(grid as unknown as Element)
-    expect(grid.focus).toHaveBeenCalledWith({ preventScroll: true })
-  })
-
   it('gives it nowhere when nothing had it', () => {
     vi.stubGlobal('HTMLElement', class {})
     expect(() => giveKeyboardBack(null)).not.toThrow()

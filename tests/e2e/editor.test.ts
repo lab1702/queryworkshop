@@ -1,13 +1,11 @@
 /** The editor in the real app: suggestions and Enter, text dropped in it, its menus and commands, its colours, and a newer text of its file. */
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { CDPSession, ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { EditorHandle } from '../../src/renderer/src/components/Editor'
-import { clickInScript, closeAndRemove, END_OF_SCRIPT, launchApp, runToEnd, START_OF_SCRIPT, succeeded } from './app'
-
-const root = resolve(__dirname, '../..')
+import { clickMenu, closeAndRemove, END_OF_SCRIPT, inPage, menuTicked, openApp, replaceScript, runScript, runToEnd, START_OF_SCRIPT, succeeded } from './app'
 
 let app: ElectronApplication
 let page: Page
@@ -16,9 +14,8 @@ let userData: string
 let dir: string
 const problems: string[] = []
 
-const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const { status, editorText, activeTitle, keyboardIn } = inPage(() => page)
 const widget = () => page.locator('.suggest-widget.visible')
-const activeTitle = (): Promise<string> => page.locator('.doc-tabs [role="tab"][aria-selected="true"]').innerText()
 
 /** Calls what the page has the editor do, on the handle React gave the page. */
 async function editor<K extends keyof EditorHandle>(method: K, ...args: Parameters<EditorHandle[K]>): Promise<ReturnType<EditorHandle[K]>> {
@@ -44,12 +41,7 @@ const inEditor = async (): Promise<string> => (await editor('getRunText')).scrip
 const pageWaits = (ms: number): Promise<void> => page.evaluate((wait) => new Promise<void>((done) => setTimeout(done, wait)), ms)
 
 /** Puts a script in the editor at once, without the list of suggestions. */
-async function put(sql: string): Promise<void> {
-  await clickInScript(page)
-  await page.keyboard.press('ControlOrMeta+A')
-  await page.keyboard.press('Delete')
-  if (sql !== '') await page.keyboard.insertText(sql)
-}
+const put = (sql: string): Promise<void> => replaceScript(page, sql)
 /** Types it, as a user would. */
 async function type(sql: string): Promise<void> {
   await put('')
@@ -66,9 +58,7 @@ const highlighted = (): Promise<string> => widget().locator('.monaco-list-row.fo
 /** Where a piece of the script is on screen: the middle of its line, at its start or its end. */
 async function pointAt(text: string, end = false): Promise<{ x: number; y: number }> {
   // The text is in the editor before it has drawn it.
-  await expect
-    .poll(async () => (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' '))
-    .toContain(text)
+  await expect.poll(editorText).toContain(text)
   return page.evaluate(
     ([wanted, atEnd]) => {
       const lines = [...document.querySelectorAll('.monaco-editor .view-line')]
@@ -97,22 +87,16 @@ async function dropText(text: string, at: { x: number; y: number }, letGo = true
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
   dir = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-editor-'))
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  page.on('pageerror', (error) => problems.push(String(error)))
-  page.on('console', (message) => {
-    if (message.type() === 'error') problems.push(message.text())
-  })
+  ;({ app, page } = await openApp(userData, {
+    watch: (opened) => {
+      opened.on('pageerror', (error) => problems.push(String(error)))
+      opened.on('console', (message) => {
+        if (message.type() === 'error') problems.push(message.text())
+      })
+    }
+  }))
   cdp = await page.context().newCDPSession(page)
-  await page.locator('.monaco-editor').first().waitFor()
-  await status('DuckDB v')
-  await put('create table orders(id integer, total integer); create table orgs(id integer, name varchar)')
-  await page.keyboard.press('F5')
-  await succeeded(page)
+  await runScript(page, 'create table orders(id integer, total integer); create table orgs(id integer, name varchar)')
   await page.locator('.tree-row', { hasText: 'main.orgs' }).waitFor()
 })
 
@@ -786,8 +770,6 @@ describe('the keys the menus show for the editor', () => {
   const TAB_FOCUS = 'Control+Shift+M'
   const UPPER = 'ControlOrMeta+Shift+U'
   const LOWER = 'ControlOrMeta+Shift+L'
-  const keyboardIn = (selector: string): Promise<boolean> =>
-    page.evaluate((within) => document.activeElement?.closest(within) != null, selector)
   const tabMoves = (): Promise<boolean> => page.locator('.status-bar .status-item', { hasText: 'Tab moves focus' }).isVisible()
 
   it('work from a grid, a tab of the results, Object Explorer and a splitter, as the menu items do', async () => {
@@ -892,28 +874,14 @@ describe('the keys the menus show for the editor', () => {
 })
 
 describe('View > Tab Moves Focus', () => {
-  /** Whether the item is ticked. */
-  const ticked = (): Promise<boolean> =>
-    app.evaluate(({ Menu }) => {
-      const view = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === 'View')!
-      return view.submenu!.items.find((item) => item.label.replace('&', '') === 'Tab Moves Focus')!.checked
-    })
-  /** Clicks an item of a menu of the app, as the mouse does. */
-  const choose = (menu: string, label: string): Promise<void> =>
-    app.evaluate(
-      ({ Menu, BrowserWindow }, [menuLabel, itemLabel]) => {
-        const items = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === menuLabel)!.submenu!.items
-        items.find((item) => item.label.replace('&', '') === itemLabel)!.click(undefined, BrowserWindow.getAllWindows()[0], undefined)
-      },
-      [menu, label]
-    )
+  const ticked = (): Promise<boolean> => menuTicked(app, 'View', 'Tab Moves Focus')
   const shown = (): Promise<boolean> => page.locator('.status-bar .status-item', { hasText: 'Tab moves focus' }).isVisible()
 
   it('is ticked as Tab is, also when it is chosen while a dialog is in front', async () => {
     expect([await ticked(), await shown()]).toEqual([false, false])
-    await choose('Help', 'Keyboard Shortcuts')
+    await clickMenu(app, 'Help', 'Keyboard Shortcuts')
     await page.locator('dialog.shortcuts').waitFor()
-    await choose('View', 'Tab Moves Focus')
+    await clickMenu(app, 'View', 'Tab Moves Focus')
     // Before Escape, which goes to the page by another way and could close the dialog first.
     await expect.poll(shown).toBe(true)
     await page.keyboard.press('Escape')
@@ -924,7 +892,7 @@ describe('View > Tab Moves Focus', () => {
     await page.keyboard.press('Tab')
     expect(await page.evaluate(() => document.activeElement!.closest('.monaco-editor') === null)).toBe(true)
 
-    await choose('View', 'Tab Moves Focus')
+    await clickMenu(app, 'View', 'Tab Moves Focus')
     await expect.poll(shown).toBe(false)
     expect(await ticked()).toBe(false)
   })

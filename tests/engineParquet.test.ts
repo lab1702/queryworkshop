@@ -1,25 +1,16 @@
 /** Saving a result as Parquet: the types its columns get, and a window that is moved, asked or closed meanwhile. */
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { EngineSession } from '../src/engine/session'
 import type { CellValue, ResultSource } from '../src/shared/protocol'
-import { end, inSession, quoted, rowsOf, sourcesOf } from './helpers/engineSession'
+import { eachInMemory, end, inSession, quoted, rowsOf, sourcesOf } from './helpers/engineSession'
 
 let dir: string
 let session: EngineSession
 const { run, save } = inSession(() => session)
 
-beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-parquet-'))
-  session = await EngineSession.open(':memory:')
-})
-
-afterEach(() => {
-  session.close()
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
-})
+eachInMemory('parquet', (opened, folder) => ([session, dir] = [opened, folder]), () => session)
 
 describe('saving a result as Parquet', () => {
   it('takes a database named in another case for the same one', async () => {

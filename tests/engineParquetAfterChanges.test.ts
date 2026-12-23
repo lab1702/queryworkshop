@@ -1,11 +1,10 @@
 /** Saving as Parquet runs the query again: it is refused once something the query depended on has changed. */
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { EngineSession } from '../src/engine/session'
 import type { CellValue, ResultSource, RunEvent } from '../src/shared/protocol'
-import { end, errors, inSession, profiled, rowsOf, sourcesOf, pathInSql as sql, texts } from './helpers/engineSession'
+import { eachInMemory, end, errors, inSession, profiled, rowsOf, sourcesOf, pathInSql as sql, texts } from './helpers/engineSession'
 
 let dir: string
 let session: EngineSession
@@ -23,15 +22,7 @@ const save = (source: ResultSource, name: string, tabId = 'tab'): ReturnType<Eng
   })
 const parquets = (): string[] => readdirSync(dir).filter((name) => name.includes('parquet'))
 
-beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-parquet-after-changes-'))
-  session = await EngineSession.open(':memory:')
-})
-
-afterEach(() => {
-  session.close()
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
-})
+eachInMemory('parquet-after-changes', (opened, folder) => ([session, dir] = [opened, folder]), () => session)
 
 describe('saving a result as Parquet after the time zone has changed', () => {
   const query =

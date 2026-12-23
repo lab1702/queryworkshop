@@ -16,26 +16,14 @@ import {
   stageSql
 } from '../src/renderer/src/state/storage'
 import type { CatalogDatabase } from '../src/shared/protocol'
+import { stored, stubStorage } from './helpers/storage'
 
-const stored = new Map<string, string>()
 /** Keys that storage has no room for. */
 let full: (key: string) => boolean = () => false
 
 beforeEach(() => {
-  stored.clear()
   full = () => false
-  vi.stubGlobal('localStorage', {
-    get length() {
-      return stored.size
-    },
-    key: (index: number) => [...stored.keys()][index] ?? null,
-    getItem: (key: string) => stored.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      if (full(key)) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError')
-      stored.set(key, value)
-    },
-    removeItem: (key: string) => void stored.delete(key)
-  })
+  stubStorage((key) => !full(key))
   vi.stubGlobal('crypto', { randomUUID: () => 'first' })
   vi.stubGlobal('window', { queryWorkshop: { platform: 'win32' } })
 })

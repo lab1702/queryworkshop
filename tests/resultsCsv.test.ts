@@ -6,17 +6,18 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { EngineSession } from '../src/engine/session'
 import type { CellValue, ColumnInfo } from '../src/shared/protocol'
 import { exportEnd, exportRows, exportStart } from '../src/shared/results'
-import { columns as columnsOf, rows as rowsOf, runIn } from './helpers/runEvents'
+import { columnsOf, inSession, rowsOf } from './helpers/engineSession'
 
 const BOM = '\uFEFF'
 const FORMATS = ['csv', 'tsv'] as const
 
 let session: EngineSession
 let dir: string
+const helpers = inSession(() => session)
 
 /** Runs `sql` and gives its columns and rows; it must not fail. */
 async function run(sql: string): Promise<{ columns: ColumnInfo[]; rows: CellValue[][] }> {
-  const events = await runIn(session, sql)
+  const events = await helpers.run(sql)
   expect(events.filter((event) => event.type === 'message' && event.severity === 'error')).toEqual([])
   return { columns: columnsOf(events), rows: rowsOf(events) }
 }

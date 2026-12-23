@@ -1,38 +1,25 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { EngineSession } from '../src/engine/session'
+import { beforeAll, describe, expect, it } from 'vitest'
 import { complete, sortText } from '../src/shared/completion'
 import type { CompletionContext, CompletionItem } from '../src/shared/completion'
+import { completionOver } from './helpers/completionOver'
 
-let session: EngineSession
+const { opened } = completionOver(`
+  create table orders(id integer, customer_id integer, total decimal(10,2), "order date" date);
+  create table customers(id integer, name varchar, "select" varchar);
+  create view big_orders as select * from orders where total > 100;
+  create schema staging;
+  create table staging.raw_orders(line varchar, loaded_at timestamp);
+  attach ':memory:' as archive;
+  create table archive.main.old_orders(id integer, closed boolean);
+  create schema archive.y2020;
+  create table archive.y2020.totals(month integer, amount double);
+  attach ':memory:' as "my db";
+  create table "my db".main."odd table"(x integer);
+`)
 let context: CompletionContext
-
-beforeAll(async () => {
-  session = await EngineSession.open(':memory:')
-  await session.run(
-    {
-      type: 'run',
-      tabId: 'setup',
-      runId: 'setup',
-      sql: `
-        create table orders(id integer, customer_id integer, total decimal(10,2), "order date" date);
-        create table customers(id integer, name varchar, "select" varchar);
-        create view big_orders as select * from orders where total > 100;
-        create schema staging;
-        create table staging.raw_orders(line varchar, loaded_at timestamp);
-        attach ':memory:' as archive;
-        create table archive.main.old_orders(id integer, closed boolean);
-        create schema archive.y2020;
-        create table archive.y2020.totals(month integer, amount double);
-        attach ':memory:' as "my db";
-        create table "my db".main."odd table"(x integer);
-      `
-    },
-    () => undefined
-  )
-  context = { catalog: await session.catalog(), database: 'memory', vocabulary: await session.vocabulary() }
+beforeAll(() => {
+  context = opened().context
 })
-
-afterAll(() => session.close())
 
 /** Completes at the `|` in `sql`. */
 function at(sql: string, overrides: Partial<CompletionContext> = {}): { items: CompletionItem[]; replaced: string } {

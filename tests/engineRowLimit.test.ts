@@ -1,11 +1,9 @@
 /** A result cut off at the row limit: what of the rest of its query is run, and what becomes of its changes. */
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
 import type { RunEvent } from '../src/shared/protocol'
-import { end, inSession, messages, quoted, rowsOf } from './helpers/engineSession'
+import { eachInMemory, end, inSession, messages, quoted, rowsOf } from './helpers/engineSession'
 
 let dir: string
 let session: EngineSession
@@ -15,15 +13,7 @@ async function open(rowLimit?: number): Promise<void> {
   session = await EngineSession.open(':memory:', { rowLimit })
 }
 
-beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-row-limit-'))
-  await open()
-})
-
-afterEach(() => {
-  session.close()
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
-})
+eachInMemory('row-limit', (opened, folder) => ([session, dir] = [opened, folder]), () => session)
 
 describe('a result cut off at the row limit', () => {
   /** Work for many seconds, on every processor there is, of which none of the first rows needs any. */

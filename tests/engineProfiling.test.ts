@@ -1,11 +1,10 @@
 /** What Query Workshop asks DuckDB for itself is in no actual plan, and not in the profile file the user has set. */
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
 import type { QueryPlan, ResultSource, RunEvent } from '../src/shared/protocol'
-import { end, inSession, profiled, rowsOf, sourceOf, pathInSql as sql } from './helpers/engineSession'
+import { eachInMemory, end, inSession, profiled, rowsOf, sourceOf, pathInSql as sql } from './helpers/engineSession'
 
 let dir: string
 let session: EngineSession
@@ -13,15 +12,7 @@ let runCounter = 0
 const helpers = inSession(() => session)
 const { run } = helpers
 
-beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-profiling-'))
-  session = await EngineSession.open(':memory:')
-})
-
-afterEach(() => {
-  session.close()
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
-})
+eachInMemory('profiling', (opened, folder) => ([session, dir] = [opened, folder]), () => session)
 
 describe('an ATTACH with an option DuckDB does not list', () => {
   const plansOf = (events: RunEvent[]): QueryPlan[] => events.flatMap((event) => (event.type === 'plan' ? [event.plan] : []))

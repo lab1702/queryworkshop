@@ -1,12 +1,10 @@
 /** The toolbar in a window with little room, and what the mouse takes hold of at and beside the smallest things in the window. */
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { closeAndRemove, launchApp, runToEnd, succeeded } from './app'
-
-const root = resolve(__dirname, '../..')
+import { closeAndRemove, openApp, runToEnd, succeeded } from './app'
 
 let app: ElectronApplication
 let page: Page
@@ -14,14 +12,7 @@ let userData: string
 
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'queryworkshop-small-'))
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await page.locator('.status-bar', { hasText: 'DuckDB v' }).waitFor()
+  ;({ app, page } = await openApp(userData))
 })
 
 afterAll(() => closeAndRemove(app, userData))

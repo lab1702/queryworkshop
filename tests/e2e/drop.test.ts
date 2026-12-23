@@ -4,12 +4,10 @@
  */
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { CDPSession, ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { clickInScript, closeAndRemove, END_OF_SCRIPT, launchApp, runToEnd, succeeded } from './app'
-
-const root = resolve(__dirname, '../..')
+import { clickInScript, closeAndRemove, END_OF_SCRIPT, inPage, openApp, runToEnd, succeeded } from './app'
 
 let app: ElectronApplication
 let page: Page
@@ -17,6 +15,7 @@ let cdp: CDPSession
 let userData: string
 let dataDir: string
 
+const { status, editorText, tabTitles, tabCount, activeTitle } = inPage(() => page)
 const file = (name: string): string => join(dataDir, name)
 
 async function drag(type: 'dragEnter' | 'dragOver' | 'drop', files: string[], x: number, y: number): Promise<void> {
@@ -50,13 +49,6 @@ async function runCreate(): Promise<void> {
   await page.keyboard.press('F5')
 }
 
-const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
-const tabCount = (): Promise<number> => page.locator('.doc-tabs [role="tab"]').count()
-const tabTitles = (): Promise<string[]> => page.locator('.doc-tabs [role="tab"]').allInnerTexts()
-const activeTitle = (): Promise<string> => page.locator('.doc-tabs [role="tab"][aria-selected="true"]').innerText()
-const editorText = async (): Promise<string> =>
-  (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
-
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
   dataDir = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-drop-'))
@@ -68,15 +60,8 @@ beforeAll(async () => {
   writeFileSync(file('notes.log'), 'not data')
   writeFileSync(file('report.sql'), 'select 1 as one;\n')
   writeFileSync(file('other.sql'), 'select 3 as three;\n')
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
+  ;({ app, page } = await openApp(userData))
   cdp = await page.context().newCDPSession(page)
-  await page.locator('.monaco-editor').first().waitFor()
-  await status('DuckDB v')
 })
 
 afterAll(() => closeAndRemove(app, userData, dataDir))

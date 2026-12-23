@@ -1,23 +1,20 @@
 /** What the editor of the real app tells of functions, tables and columns, and what Tab writes where only one thing fits. */
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp, runToEnd } from './app'
-
-const root = resolve(__dirname, '../..')
+import { closeAndRemove, inPage, openApp, runScript } from './app'
 
 let app: ElectronApplication
 let page: Page
 let userData: string
 
+const { editorText } = inPage(() => page)
 const list = (): Locator => page.locator('.suggest-widget.visible')
 const hint = (): Locator => page.locator('.parameter-hints-widget.visible')
 /** The box a hover shows; the editor has one more for its margin, which stays empty. */
 const hover = (): Locator => page.locator('.monaco-hover:not(.hidden)', { hasText: / in |Column of/ })
-const editorText = async (): Promise<string> =>
-  (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
 
 /** Replaces the script by typing it, as a user would. */
 async function type(sql: string): Promise<void> {
@@ -34,20 +31,12 @@ async function type(sql: string): Promise<void> {
 
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await page.locator('.status-bar', { hasText: 'DuckDB v' }).waitFor()
-  await page.locator('.monaco-editor').first().click()
-  await page.keyboard.insertText(
+  ;({ app, page } = await openApp(userData))
+  await runScript(
+    page,
     'create table customers(customer_id integer, city varchar); create table orders(order_id integer, customer_id integer, ' +
       'order_date date); create schema sales; create table sales.regions(id integer);'
   )
-  await runToEnd(page)
   await page.locator('.tree-row', { hasText: 'sales.regions' }).waitFor()
 })
 

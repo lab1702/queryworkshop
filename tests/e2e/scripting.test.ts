@@ -1,21 +1,16 @@
 /** Object Explorer's right-click scripts for tables, views and macros, in the real app. */
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, expectMenuUnder, launchApp, MENU_KEYS, runToEnd, succeeded } from './app'
-
-const root = resolve(__dirname, '../..')
+import { chooseFrom, closeAndRemove, expectMenuUnder, inPage, MENU_KEYS, openApp, runScript, runToEnd, succeeded } from './app'
 
 let app: ElectronApplication
 let page: Page
 let userData: string
 
-const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
-const tabCount = (): Promise<number> => page.locator('.doc-tabs [role="tab"]').count()
-const editorText = async (): Promise<string> =>
-  (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
+const { status, editorText, tabCount, focusedRow: focused } = inPage(() => page)
 
 /**
  * Passes if the query window in front has not been run. A window is running
@@ -27,28 +22,18 @@ async function neverRan(): Promise<void> {
 }
 
 async function choose(rowText: string, item: string): Promise<void> {
-  await page.locator('.tree-row', { hasText: rowText }).first().click({ button: 'right' })
-  await page.getByRole('menuitem', { name: item, exact: true }).click()
+  await chooseFrom(page, page.locator('.tree-row', { hasText: rowText }).first(), item)
 }
 
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await status('DuckDB v')
-  await page.locator('.monaco-editor').first().click()
-  await page.keyboard.insertText(
+  ;({ app, page } = await openApp(userData))
+  await runScript(
+    page,
     'create table people(id integer, name varchar); insert into people values (1, $$ann$$), (2, $$bob$$); ' +
       'create view adults as select * from people where id > 1; ' +
       'create macro add_tax(x, rate := 0.2) as x * (1 + rate); create macro first_n(n) as table select * from people limit n;'
   )
-  await page.keyboard.press('F5')
-  await succeeded(page)
   await page.locator('.tree-row', { hasText: 'main.people' }).waitFor()
 })
 
@@ -162,9 +147,6 @@ describe('right-click scripting', () => {
 
 describe('the keyboard in Object Explorer', () => {
   const row = (text: string): Locator => page.locator('.tree-row', { hasText: text }).first()
-  /** The name of the row that has the keyboard, or null when none has. */
-  const focused = (): Promise<string | null> =>
-    page.evaluate(() => document.activeElement?.closest('.tree-row')?.querySelector('.tree-label')?.textContent ?? null)
 
   it('goes to the row in place of one that Detach takes away', async () => {
     const file = join(userData, 'one.duckdb').replaceAll('\\', '/')

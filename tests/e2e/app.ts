@@ -9,7 +9,7 @@
 import { spawnSync } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { _electron as electron } from 'playwright-core'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { expect, vi } from 'vitest'
@@ -69,6 +69,14 @@ export async function clickInScript(page: Page): Promise<void> {
   )
 }
 
+/** Puts `sql` in the editor in place of what it had, all at once. */
+export async function replaceScript(page: Page, sql: string): Promise<void> {
+  await clickInScript(page)
+  await page.keyboard.press('ControlOrMeta+A')
+  await page.keyboard.press('Delete')
+  if (sql !== '') await page.keyboard.insertText(sql)
+}
+
 /** How long a run, or whatever else the engine is asked, gets on a slow machine, in milliseconds. */
 const RUN_MS = 30_000
 
@@ -124,6 +132,101 @@ export async function succeeded(page: Page): Promise<void> {
   }
 }
 
+/** Runs `sql` in place of the script there was, to its end, and waits until the status bar has `outcome`: that it was executed, unless told otherwise. */
+export async function runScript(page: Page, sql: string, outcome?: string | RegExp): Promise<void> {
+  await replaceScript(page, sql)
+  await runToEnd(page)
+  if (outcome === undefined) await succeeded(page)
+  else await page.locator('.status-bar', { hasText: outcome }).waitFor()
+}
+
+/** What the tests of a file read of the page. `current` gives the page, which is another one after the app was started again. */
+export function inPage(current: () => Page) {
+  const tabs = () => current().locator('.doc-tabs [role="tab"]')
+  return {
+    /** Waits until the status bar has this text. */
+    status: (text: string | RegExp): Promise<void> => current().locator('.status-bar', { hasText: text }).waitFor(),
+    statusText: (): Promise<string> => current().locator('.status-bar .status-text').innerText(),
+    /** The lines of the script that are drawn. */
+    editorText: async (): Promise<string> =>
+      (await current().locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' '),
+    /** The names in the tabs, with the star of a script that is not saved. */
+    tabTitles: (): Promise<string[]> => tabs().allInnerTexts(),
+    tabCount: (): Promise<number> => tabs().count(),
+    activeTitle: (): Promise<string> => current().locator('.doc-tabs [role="tab"][aria-selected="true"]').innerText(),
+    cells: (): Promise<string[]> => current().locator('.grid-row .grid-cell').allInnerTexts(),
+    currentDatabase: (): Promise<string> => current().getByLabel('Current database').inputValue(),
+    /** Whether what has the keyboard is, or is in, an element that matches. */
+    keyboardIn: (selector: string): Promise<boolean> =>
+      current().evaluate((within) => document.activeElement?.closest(within) != null, selector),
+    /** The name of the row of Object Explorer that has the keyboard, or null when none has. */
+    focusedRow: (): Promise<string | null> =>
+      current().evaluate(() => document.activeElement?.closest('.tree-row')?.querySelector('.tree-label')?.textContent ?? null)
+  }
+}
+
+/** Right-clicks `target` and chooses an item of the menu that opens. */
+export async function chooseFrom(page: Page, target: Locator, item: string): Promise<void> {
+  await target.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: item, exact: true }).click()
+}
+
+/** Finds an item of the application menu, clicks it if `click` says so, and gives whether it was ticked before. `path` is the labels on the way to it. */
+const menuItem = (app: ElectronApplication, path: string[], click: boolean): Promise<boolean> =>
+  app.evaluate(
+    ({ Menu, BrowserWindow }, { path, click }) => {
+      let items = Menu.getApplicationMenu()!.items
+      let item: (typeof items)[number] | undefined
+      for (const label of path) {
+        item = items.find((entry) => entry.label.replace('&', '') === label)
+        if (!item) throw new Error(`No menu item ${path.join(' > ')}`)
+        items = item.submenu?.items ?? []
+      }
+      const { checked } = item!
+      if (click) item!.click(undefined, BrowserWindow.getAllWindows()[0], undefined)
+      return checked
+    },
+    { path, click }
+  )
+
+/** Picks an item of the application menu, as the user's click does, by the labels on the way to it, without the & in them. */
+export async function clickMenu(app: ElectronApplication, ...path: string[]): Promise<void> {
+  await menuItem(app, path, true)
+}
+
+/** Whether an item of the application menu is ticked. */
+export const menuTicked = (app: ElectronApplication, ...path: string[]): Promise<boolean> => menuItem(app, path, false)
+
+/** The Open dialog "picks" these files from now on, and the Save dialog the first of them. */
+export async function pick(app: ElectronApplication, ...paths: string[]): Promise<void> {
+  await app.evaluate(({ dialog }, filePaths) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths })
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: filePaths[0] })
+  }, paths)
+}
+
+/** Has what the app puts on the clipboard noted from now on, for `copied`, and the real clipboard left alone. */
+export async function noteCopies(app: ElectronApplication): Promise<void> {
+  await app.evaluate(({ clipboard }) => {
+    // Read back by the app on Windows, to see that it got there. Kept apart, as `expectCopied` takes the other away.
+    let last = ''
+    clipboard.readText = async () => last
+    clipboard.writeText = ((text: string) => {
+      ;(globalThis as { copiedText?: string }).copiedText = last = text
+    }) as typeof clipboard.writeText
+  })
+}
+
+/** What the app last put on the clipboard, or null for nothing since `expectCopied`. */
+export const copied = (app: ElectronApplication): Promise<string | null> =>
+  app.evaluate(() => (globalThis as { copiedText?: string }).copiedText ?? null)
+
+/** Waits until the app has put `text` on the clipboard, and forgets it, so that the next copy is not taken for this one. */
+export async function expectCopied(app: ElectronApplication, text: string): Promise<void> {
+  await expect.poll(() => copied(app)).toBe(text)
+  await app.evaluate(() => delete (globalThis as { copiedText?: string }).copiedText)
+}
+
 /**
  * Waits until the page has acted on the answer to a question that has been counted as asked, before it is checked that
  * nothing came of it. What the page asks is answered in turn: the first question here is answered after that one, and
@@ -152,6 +255,35 @@ export async function launchApp(options: LaunchOptions, asksAboutMemory = false)
   const app = await electron.launch({ colorScheme: null, ...options })
   processes.set(app, app.process())
   return app
+}
+
+/**
+ * Starts the built app with a profile and waits until it can be used: until its editor is there, and the engine has
+ * said which DuckDB it is. `files` are given to it on its command line. `stub` replaces what the app has of the system,
+ * before there is a page to ask for it, and `watch` listens to the page from the first on.
+ */
+export async function openApp(
+  profile: string,
+  { files = [], stub, watch }: { files?: string[]; stub?: (app: ElectronApplication) => Promise<unknown>; watch?: (page: Page) => void } = {}
+): Promise<{ app: ElectronApplication; page: Page }> {
+  const root = resolve(__dirname, '../..')
+  const app = await launchApp({
+    args: [root, ...files],
+    cwd: root,
+    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: profile }
+  })
+  try {
+    await stub?.(app)
+    const page = await app.firstWindow()
+    watch?.(page)
+    await page.locator('.monaco-editor').first().waitFor()
+    await page.locator('.status-bar', { hasText: 'DuckDB v' }).waitFor()
+    return { app, page }
+  } catch (error) {
+    // The test file has not been given the app yet, and cannot close it.
+    await closeApp(app)
+    throw error
+  }
 }
 
 const hasEnded = (child: ChildProcess): boolean => child.exitCode !== null || child.signalCode !== null

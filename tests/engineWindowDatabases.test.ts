@@ -1,24 +1,14 @@
 /** Which database a query window is moved to by the dropdown or a USE, and which names are the same database. */
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
-import { end, inSession, rowsOf } from './helpers/engineSession'
+import { eachInMemory, end, inSession, rowsOf } from './helpers/engineSession'
 
 let dir: string
 let session: EngineSession
 const { run, count, holdAdmin } = inSession(() => session)
 
-beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-window-databases-'))
-  session = await EngineSession.open(':memory:')
-})
-
-afterEach(() => {
-  session.close()
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
-})
+eachInMemory('window-databases', (opened, folder) => ([session, dir] = [opened, folder]), () => session)
 
 describe('a USE that waits for another admin task', () => {
   it('gives no connection to a window closed while it waited', async () => {

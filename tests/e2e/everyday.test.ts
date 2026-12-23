@@ -1,20 +1,19 @@
 /** What makes writing and running queries smooth, in the real app: going to an error, the Edit menu, grids and tabs. */
 import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { EDIT_EVENT } from '../../src/renderer/src/keys'
-import { closeAndRemove, launchApp, runToEnd, START_OF_SCRIPT, succeeded } from './app'
-
-const root = resolve(__dirname, '../..')
+import { closeAndRemove, inPage, openApp, replaceScript, runScript, START_OF_SCRIPT, succeeded } from './app'
 
 let app: ElectronApplication
 let page: Page
 let userData: string
 let dir: string
 
-const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const { status, cells } = inPage(() => page)
+
 /** The lines of the script from the top, which is not the order the editor has them in the page in. */
 const editorText = async (): Promise<string> => {
   const lines = await page
@@ -27,18 +26,8 @@ const editorText = async (): Promise<string> => {
 }
 const messages = () => page.getByTestId('messages')
 
-async function type(sql: string): Promise<void> {
-  await page.locator('.monaco-editor').first().click()
-  await page.keyboard.press('ControlOrMeta+A')
-  await page.keyboard.press('Delete')
-  await page.keyboard.insertText(sql)
-}
-
-async function run(sql: string, outcome = 'Query executed successfully.'): Promise<void> {
-  await type(sql)
-  await runToEnd(page)
-  await status(outcome)
-}
+const type = (sql: string): Promise<void> => replaceScript(page, sql)
+const run = (sql: string, outcome?: string): Promise<void> => runScript(page, sql, outcome)
 
 /**
  * Picks Undo, Redo or Delete of the Edit menu, as the user's click does, and waits until the page has done it. It gets
@@ -69,20 +58,12 @@ beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
   // By its full name, as the app shows it: the temporary folder can be a link, or a short name on Windows.
   dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-everyday-')))
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await status('DuckDB v')
+  ;({ app, page } = await openApp(userData))
 })
 
 afterAll(() => closeAndRemove(app, userData, dir))
 
 describe('F5 after a comment was made', () => {
-  const cells = (): Promise<string[]> => page.locator('.grid-row .grid-cell').allInnerTexts()
   const succeeded = 'Query executed successfully.'
   /** How many scripts `shows` has run: each shows its own number, so that no result of an earlier one is taken for it. */
   let shown = 0

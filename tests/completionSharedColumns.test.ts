@@ -1,8 +1,8 @@
 /** Which of the columns of one name that several tables of a query have Tab writes, and when their tables' names bring them. */
 import { describe, expect, it } from 'vitest'
 import { completionOver } from './helpers/completionOver'
+import { end, inSession } from './helpers/engineSession'
 import { afterTab, shownItems } from './helpers/firstChoice'
-import { end, runIn } from './helpers/runEvents'
 
 const { opened } = completionOver(`
   create table customers(customer_id integer, name varchar, city varchar, status varchar);
@@ -10,6 +10,7 @@ const { opened } = completionOver(`
   create table products(product_id integer, name varchar, price double);
   create table order_items(order_id integer, product_id integer, price double);
 `)
+const { run } = inSession(() => opened().session)
 
 const tab = (sql: string): string | null => afterTab(sql, opened().context)
 /** What the word at the end of the script, or at the `|` in it, becomes. */
@@ -74,7 +75,7 @@ describe('ORDER BY and the select list', () => {
     [`select o.status::varchar ${JOIN} order by sta`, 'c.status']
   ])('gives the column the query has chosen: %s', async (sql, wanted) => {
     expect(word(sql)).toBe(wanted)
-    expect(end(await runIn(opened().session, tab(sql)!)).status).toBe('ok')
+    expect(end(await run(tab(sql)!)).status).toBe('ok')
   })
 
   it('keeps those of each table in the list', () => {
@@ -90,7 +91,7 @@ describe('a grouped query', () => {
     `select o.status, row_number() over (order by sta|) ${JOIN} group by o.status`
   ])('has the column it is grouped by before the others of that name: %s', async (sql) => {
     expect(word(sql)).toBe('o.status')
-    expect(end(await runIn(opened().session, tab(sql)!)).status).toBe('ok')
+    expect(end(await run(tab(sql)!)).status).toBe('ok')
   })
 })
 
@@ -104,7 +105,7 @@ describe('ORDER BY after a UNION', () => {
   ])('has the plain names, as it sorts what all of the queries give: %s', async (sql) => {
     expect(word(sql)).toBe('status')
     expect(list(sql).filter((label) => label.endsWith('.status'))).toEqual([])
-    expect(end(await runIn(opened().session, tab(sql)!)).status).toBe('ok')
+    expect(end(await run(tab(sql)!)).status).toBe('ok')
   })
 
   it('leaves the queries themselves as they are', () => {

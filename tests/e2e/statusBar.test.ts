@@ -1,12 +1,10 @@
 /** What the status bar of the real app says of a failure and of an open transaction, and F6 between the panes above it. */
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, END_OF_SCRIPT, launchApp, runToEnd, succeeded } from './app'
-
-const root = resolve(__dirname, '../..')
+import { closeAndRemove, inPage, openApp, pick, runScript, runToEnd } from './app'
 
 let app: ElectronApplication
 let page: Page
@@ -15,22 +13,11 @@ let dir: string
 /** A file with the name of a database that is none, in folders whose names alone are longer than the bar has room for. */
 let broken: string
 
+const { status, keyboardIn } = inPage(() => page)
 const said = () => page.locator('.status-bar .status-text')
-const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
 const transaction = () => page.locator('.status-bar .status-item', { hasText: 'Open transaction' })
 
-/** Whether what has the keyboard is, or is in, an element that matches. */
-const keyboardIn = (selector: string): Promise<boolean> =>
-  page.evaluate((within) => document.activeElement?.closest(within) != null, selector)
-
-async function run(sql: string): Promise<void> {
-  await page.locator('.monaco-editor').first().click()
-  await page.keyboard.press(END_OF_SCRIPT)
-  await page.keyboard.press('ControlOrMeta+A')
-  await page.keyboard.insertText(sql)
-  await runToEnd(page)
-  await succeeded(page)
-}
+const run = (sql: string): Promise<void> => runScript(page, sql)
 
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
@@ -39,14 +26,7 @@ beforeAll(async () => {
   mkdirSync(deep, { recursive: true })
   broken = join(deep, 'broken.duckdb')
   writeFileSync(broken, 'This is a text and not a database, and it is long enough to be looked at as one. '.repeat(100))
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await status('DuckDB v')
+  ;({ app, page } = await openApp(userData))
 })
 
 afterAll(() => closeAndRemove(app, userData, dir))
@@ -73,9 +53,7 @@ describe('a file that is not a database, in a folder with a long path', () => {
   afterAll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1)))
 
   it('is said with why, all of it in view, and not with where it is', async () => {
-    await app.evaluate(({ dialog }, path) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
-    }, broken)
+    await pick(app, broken)
     await page.keyboard.press('ControlOrMeta+O')
     await status('Could not open "broken.duckdb"')
     const text = await said().innerText()
@@ -185,9 +163,7 @@ describe('a status bar with little room', () => {
     await run('begin; select * from range(300000);')
     await page.locator('.status-bar .status-item.is-cut-off').waitFor()
     await transaction().waitFor()
-    await app.evaluate(({ dialog }, path) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
-    }, broken)
+    await pick(app, broken)
     await page.keyboard.press('ControlOrMeta+O')
     await status('Could not open "broken.duckdb"')
 

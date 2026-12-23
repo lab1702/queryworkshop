@@ -1,12 +1,10 @@
 /** Finding one's way in a large plan in the real app: to the slowest operator, and by zooming and dragging. */
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp, runToEnd } from './app'
-
-const root = resolve(__dirname, '../..')
+import { closeAndRemove, copied, noteCopies, openApp, runScript, runToEnd } from './app'
 
 let app: ElectronApplication
 let page: Page
@@ -30,24 +28,11 @@ const scrolled = (): Promise<{ left: number; top: number; more: boolean }> =>
     more: box.scrollWidth > box.clientWidth || box.scrollHeight > box.clientHeight
   }))
 
-async function run(sql: string): Promise<void> {
-  await page.locator('.monaco-editor').first().click()
-  await page.keyboard.press('ControlOrMeta+A')
-  await page.keyboard.insertText(sql)
-  await runToEnd(page)
-  await page.locator('.status-bar', { hasText: /Query executed successfully|Query completed with errors/ }).waitFor()
-}
+const run = (sql: string): Promise<void> => runScript(page, sql, /Query executed successfully|Query completed with errors/)
 
 beforeAll(async () => {
   userData = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-')))
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await page.locator('.status-bar', { hasText: 'DuckDB v' }).waitFor()
+  ;({ app, page } = await openApp(userData))
   await page.getByRole('button', { name: 'Actual Plan' }).click()
   // Seven joins, which make a plan several times as wide as the window.
   const part = (n: number): string => `join (select g, sum(id) as s${n} from big where id % 7 <> ${n} group by g) j${n} using (g)`
@@ -182,25 +167,17 @@ describe('A large execution plan', () => {
   })
 
   it('is copied as text from its right-click menu, by the keyboard too', async () => {
-    await app.evaluate(({ clipboard }) => {
-      const kept = globalThis as { copiedText?: string }
-      clipboard.writeText = ((text: string) => {
-        kept.copiedText = text
-      }) as typeof clipboard.writeText
-      // Read back by the app on Windows, to see that it got there.
-      clipboard.readText = async () => kept.copiedText ?? ''
-    })
-    const copied = (): Promise<string | undefined> => app.evaluate(() => (globalThis as { copiedText?: string }).copiedText)
+    await noteCopies(app)
     await run('select count(*) as n from big where id > 5 group by g')
     await page.getByRole('tab', { name: 'Execution Plan' }).click()
     const scan = page.locator('.plan-node', { hasText: 'Seq Scan' })
     await scan.click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Copy Plan as Text' }).click()
-    await expect.poll(copied).toMatch(/^Query 1: actual plan, .+\r?\nselect count\(\*\) as n from big where id > 5 group by g\r?\n[^]*-> Seq Scan: /)
+    await expect.poll(() => copied(app)).toMatch(/^Query 1: actual plan, .+\r?\nselect count\(\*\) as n from big where id > 5 group by g\r?\n[^]*-> Seq Scan: /)
     await expect.poll(() => scan.evaluate((node) => node === document.activeElement)).toBe(true)
     await page.keyboard.press('Shift+F10')
     await page.getByRole('menuitem', { name: 'Copy Operator Details' }).click()
-    await expect.poll(copied).toMatch(/^Seq Scan\r?\nActual rows: /)
+    await expect.poll(() => copied(app)).toMatch(/^Seq Scan\r?\nActual rows: /)
   })
 
   it('keeps the place among several plans from run to run, with the keyboard on the operator that had it', async () => {

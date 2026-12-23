@@ -1,42 +1,29 @@
 /** Running a script in the real app: one statement of it, the list of suggestions, transactions that fail, and what is said of errors. */
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { clickInScript, closeAndRemove, END_OF_SCRIPT, launchApp, runToEnd, START_OF_SCRIPT } from './app'
-
-const root = resolve(__dirname, '../..')
+import { closeAndRemove, END_OF_SCRIPT, inPage, openApp, replaceScript, runToEnd, START_OF_SCRIPT } from './app'
 
 let app: ElectronApplication
 let page: Page
 let userData: string
 
-const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
+const { status, editorText } = inPage(() => page)
 const messages = () => page.getByTestId('messages')
 const cell = (text: string): Promise<void> => page.locator('.grid-cell', { hasText: text }).first().waitFor()
-const editorText = async (): Promise<string> =>
-  (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
 const runStatement = (): Promise<void> => runToEnd(page, () => page.keyboard.press('ControlOrMeta+Enter'))
 
 /** Puts a script in the editor, with the cursor at its end, and waits until it is there: `last` is on its last line. */
 async function put(sql: string, last: string): Promise<void> {
-  await clickInScript(page)
-  await page.keyboard.press('ControlOrMeta+A')
-  await page.keyboard.insertText(sql)
+  await replaceScript(page, sql)
   await expect.poll(editorText).toContain(last)
 }
 
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await status('DuckDB v')
+  ;({ app, page } = await openApp(userData))
 })
 
 afterAll(() => closeAndRemove(app, userData))

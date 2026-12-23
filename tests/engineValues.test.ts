@@ -1,11 +1,9 @@
 /** How the values of a result, and the types of its columns, are written: as DuckDB writes them. */
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
 import type { ColumnInfo, RunEvent } from '../src/shared/protocol'
-import { end, errors, inSession, rowsOf, sourcesOf } from './helpers/engineSession'
+import { eachInMemory, end, errors, inSession, rowsOf, sourcesOf } from './helpers/engineSession'
 
 let dir: string
 let session: EngineSession
@@ -14,15 +12,7 @@ const { run } = inSession(() => session)
 const columnsOf = (events: RunEvent[]): ColumnInfo[] =>
   events.flatMap((event) => (event.type === 'resultStart' ? event.columns : []))
 
-beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-values-'))
-  session = await EngineSession.open(':memory:')
-})
-
-afterEach(() => {
-  session.close()
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
-})
+eachInMemory('values', (opened, folder) => ([session, dir] = [opened, folder]), () => session)
 
 describe('a TIMESTAMPTZ inside an unnamed struct', () => {
   it('is sent in the time zone of the query window, alone and inside a list', async () => {

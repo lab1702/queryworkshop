@@ -49,7 +49,7 @@ describe('a cancel while actual plans are being set up', () => {
 
   it('is not reported as plans that are not available, as the run starts', async () => {
     cancelProfiling(1, 'A')
-    const { events, done } = start('tab', 'select 1', 'A', 'actual')
+    const { events, done } = start('tab', 'select 1', 'A', { plan: 'actual' })
     await done
     expect(end(events).status).toBe('cancelled')
     expect(texts(events).join('\n')).not.toMatch(/Actual plans are not available/)
@@ -57,7 +57,7 @@ describe('a cancel while actual plans are being set up', () => {
 
   it('is not reported as plans that are not available, after an EXPLAIN ANALYZE', async () => {
     cancelProfiling(2, 'A')
-    const { events, done } = start('tab', 'explain analyze select 1; select 2', 'A', 'actual')
+    const { events, done } = start('tab', 'explain analyze select 1; select 2', 'A', { plan: 'actual' })
     await done
     expect(end(events).status).toBe('cancelled')
     expect(texts(events).join('\n')).not.toMatch(/Actual plans are not available/)

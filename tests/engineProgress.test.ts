@@ -5,10 +5,11 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { percentSaid, PROGRESS_AFTER_MS, PROGRESS_EVERY_MS, watchProgress } from '../src/engine/progress'
 import { EngineSession } from '../src/engine/session'
-import type { RunEvent, RunRequest } from '../src/shared/protocol'
-import { end, sourceOf } from './helpers/engineSession'
+import type { RunEvent } from '../src/shared/protocol'
+import { end, inSession, sourceOf } from './helpers/engineSession'
 
 let session: EngineSession
+const { run } = inSession(() => session)
 beforeEach(async () => void (session = await EngineSession.open()))
 afterEach(() => {
   vi.useRealTimers()
@@ -20,15 +21,6 @@ const progressOf = (events: RunEvent[]): Progress[] => events.filter((event): ev
 
 /** A query that no machine is done with before the test has seen how far it is and cancelled it. */
 const ENDLESS = 'select sum(x.range * y.range) from range(400000) x, range(400000) y'
-
-const run = async (sql: string, more: Partial<RunRequest> = {}, onEvent?: (event: RunEvent) => void): Promise<RunEvent[]> => {
-  const events: RunEvent[] = []
-  await session.run({ type: 'run', tabId: 'tab', runId: 'run', sql, ...more }, (event) => {
-    events.push(event)
-    onEvent?.(event)
-  })
-  return events
-}
 
 describe('the percentage DuckDB gives', () => {
   it('is said where it tells something, and not at either end of the scale', () => {
@@ -61,7 +53,7 @@ describe('the progress of a run', () => {
   }
 
   it('is that of the only statement, without its line, and is taken back when it is stopped', async () => {
-    const events = await run(ENDLESS, {}, cancelled)
+    const events = await run(ENDLESS, 'tab', {}, cancelled)
     expect(end(events).status).toBe('cancelled')
     const [first, ...rest] = progressOf(events)
     expect(first.percent).toBeGreaterThan(0)
@@ -70,7 +62,7 @@ describe('the progress of a run', () => {
   }, 60_000)
 
   it('has the line of the statement in a script of several', async () => {
-    const events = await run(`select 1;\ngo\n-- slow\n${ENDLESS};\nselect 2`, {}, cancelled)
+    const events = await run(`select 1;\ngo\n-- slow\n${ENDLESS};\nselect 2`, 'tab', {}, cancelled)
     expect(progressOf(events)[0]).toMatchObject({ line: 4 })
   }, 60_000)
 
@@ -110,7 +102,7 @@ describe('the counts of a script', () => {
 
   it("have the script's own lines where selections are run", async () => {
     const pieces = [{ line: 1, script: 7, column: 5 }, { line: 2, script: 20 }]
-    expect(counted(await run('select 1;\nselect 2', { pieces }))).toEqual([['(1 row)', '7:5'], ['(1 row)', '20:1']])
+    expect(counted(await run('select 1;\nselect 2', 'tab', { pieces }))).toEqual([['(1 row)', '7:5'], ['(1 row)', '20:1']])
   })
 
   it('have none for the only statement', async () => {

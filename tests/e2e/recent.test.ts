@@ -1,32 +1,21 @@
 /** File > Open Recent in the real app. Menu items are clicked through Electron's menu, as the user's click does. */
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, closeForRelaunch, launchApp, runToEnd, succeeded } from './app'
-
-const root = resolve(__dirname, '../..')
+import { chooseFrom, clickMenu, closeAndRemove, closeForRelaunch, inPage, openApp, pick, runToEnd, succeeded } from './app'
 
 let app: ElectronApplication
 let page: Page
 let userData: string
 let dir: string
 
+const { status, tabTitles, activeTitle } = inPage(() => page)
 const file = (name: string): string => join(dir, name)
-const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
-const activeTitle = (): Promise<string> => page.locator('.doc-tabs [role="tab"][aria-selected="true"]').innerText()
-const tabTitles = (): Promise<string[]> => page.locator('.doc-tabs [role="tab"]').allInnerTexts()
 
 async function launch(): Promise<void> {
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await status('DuckDB v')
+  ({ app, page } = await openApp(userData))
 }
 
 /** The labels under File > Open Recent, without the number in front and with && read as &. */
@@ -49,34 +38,15 @@ async function clickRecent(label: string): Promise<void> {
   }, label)
 }
 
-/** Picks an item of the File menu itself, by its label without the & in it. */
-async function clickFileMenu(label: string): Promise<void> {
-  await app.evaluate(({ Menu, BrowserWindow }, wanted) => {
-    const fileMenu = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === 'File')!
-    const item = fileMenu.submenu!.items.find((entry) => entry.label.replace('&', '') === wanted)
-    if (!item) throw new Error(`No File menu item ${wanted}`)
-    item.click(undefined, BrowserWindow.getAllWindows()[0], undefined)
-  }, label)
-}
-
 /** Query > Include Actual Execution Plan, which the page acts on even while a dialog is open. */
-async function toggleActualPlan(): Promise<void> {
-  await app.evaluate(({ Menu, BrowserWindow }) => {
-    const query = Menu.getApplicationMenu()!.items.find((item) => item.label.replace('&', '') === 'Query')!
-    const item = query.submenu!.items.find((entry) => entry.label.replace('&', '') === 'Include Actual Execution Plan')!
-    item.click(undefined, BrowserWindow.getAllWindows()[0], undefined)
-  })
-}
+const toggleActualPlan = (): Promise<void> => clickMenu(app, 'Query', 'Include Actual Execution Plan')
 
 // By its class, not its role: while the viewer is open, the rest of the page is inert.
 const actualPlanPressed = (): Promise<string | null> =>
   page.locator('.toolbar .tool-button', { hasText: 'Actual Plan' }).getAttribute('aria-pressed')
 
 async function open(...paths: string[]): Promise<void> {
-  await app.evaluate(({ dialog }, filePaths) => {
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths })
-    dialog.showSaveDialog = async () => ({ canceled: false, filePath: filePaths[0] })
-  }, paths)
+  await pick(app, ...paths)
   await page.keyboard.press('ControlOrMeta+O')
 }
 
@@ -107,10 +77,8 @@ describe('Open Recent', () => {
     await open(file('made.duckdb'))
     // A database file that is not there is not opened by Open, so make one.
     await status('Could not open "made.duckdb"')
-    await app.evaluate(({ dialog }, filePath) => {
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
-    }, file('made.duckdb'))
-    await clickFileMenu('New Database…')
+    await pick(app, file('made.duckdb'))
+    await clickMenu(app, 'File', 'New Database…')
     await status('Opened "made"')
     await expect.poll(recent).toEqual([file('made.duckdb'), file('data.csv'), file('two & more.sql'), file('one.sql'), 'Clear Recent Files'])
   })
@@ -119,9 +87,7 @@ describe('Open Recent', () => {
     await open(file('one.sql'))
     await expect.poll(async () => (await recent())[0]).toBe(file('one.sql'))
     await expect.poll(activeTitle).toBe('one.sql')
-    await app.evaluate(({ dialog }, filePath) => {
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
-    }, file('three.sql'))
+    await pick(app, file('three.sql'))
     await page.keyboard.press('ControlOrMeta+Shift+S')
     await expect.poll(activeTitle).toBe('three.sql')
     // The menu is the main process's, which hears of the file from the page.
@@ -203,8 +169,7 @@ describe('Open Recent', () => {
 
   it('opens a database read-only again that was open read-only when it was last used', async () => {
     const detach = async (): Promise<void> => {
-      await page.locator('.tree-row', { hasText: 'made' }).first().click({ button: 'right' })
-      await page.getByRole('menuitem', { name: 'Detach (Release File)', exact: true }).click()
+      await chooseFrom(page, page.locator('.tree-row', { hasText: 'made' }).first(), 'Detach (Release File)')
       await status('Detached "made".')
       await page.locator('.explorer-tree .tree-label', { hasText: /^made$/ }).waitFor({ state: 'detached' })
     }
@@ -212,10 +177,8 @@ describe('Open Recent', () => {
 
     // Opened read-only from the File menu.
     await detach()
-    await app.evaluate(({ dialog }, filePath) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] })
-    }, file('made.duckdb'))
-    await clickFileMenu('Open Database Read-Only…')
+    await pick(app, file('made.duckdb'))
+    await clickMenu(app, 'File', 'Open Database Read-Only…')
     await status('Opened "made" read-only.')
     await detach()
     await clickRecent(file('made.duckdb'))
@@ -223,15 +186,13 @@ describe('Open Recent', () => {
     await readOnlyRow.waitFor()
 
     // Made read-write where it is open, it is read-write the next time; made read-only there, read-only.
-    await readOnlyRow.click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'Reopen Read-Write', exact: true }).click()
+    await chooseFrom(page, readOnlyRow, 'Reopen Read-Write')
     await status('"made" is now open read-write.')
     await detach()
     await clickRecent(file('made.duckdb'))
     await status('Opened "made".')
     expect(await readOnlyRow.count()).toBe(0)
-    await page.locator('.tree-row', { hasText: 'made' }).first().click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'Reopen Read-Only', exact: true }).click()
+    await chooseFrom(page, page.locator('.tree-row', { hasText: 'made' }).first(), 'Reopen Read-Only')
     await status('"made" is now open read-only.')
     await detach()
     await clickRecent(file('made.duckdb'))
@@ -239,17 +200,14 @@ describe('Open Recent', () => {
     await readOnlyRow.waitFor()
 
     // Read-write again, as the tests after this one found it before.
-    await readOnlyRow.click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'Reopen Read-Write', exact: true }).click()
+    await chooseFrom(page, readOnlyRow, 'Reopen Read-Write')
     await status('"made" is now open read-write.')
   })
 
   it('reopens a script saved under a name that does not end in .sql', async () => {
     await page.keyboard.press('ControlOrMeta+N')
     await page.keyboard.insertText('select 99 as odd_name;')
-    await app.evaluate(({ dialog }, filePath) => {
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
-    }, file('notes.txt'))
+    await pick(app, file('notes.txt'))
     await page.keyboard.press('ControlOrMeta+S')
     // The tab has the file's name a little before the save is over.
     await status(/^Saved .*notes\.txt/)

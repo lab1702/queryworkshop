@@ -5,21 +5,14 @@ import { DuckDBConnection, DuckDBPreparedStatement, StatementType } from '@duckd
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { shutDown } from '../src/engine/closing'
 import { EngineSession } from '../src/engine/session'
-import type { CellValue, RunEvent } from '../src/shared/protocol'
-import { quoted } from './helpers/engineSession'
+import type { RunEvent } from '../src/shared/protocol'
+import { end, inSession, quoted, rowsOf, SLOW, texts, untilReading } from './helpers/engineSession'
 
 let session: EngineSession
-let runCounter = 0
-const started: Promise<unknown>[] = []
+const { run, start, settled } = inSession(() => session)
 
-type RunEnd = Extract<RunEvent, { type: 'runEnd' }>
 type ResultEnd = Extract<RunEvent, { type: 'resultEnd' }>
 
-/**
- * Runs for half a minute or so, longer than a test may take, and sends no row before it ends. It does
- * end, so that a cancel that is lost fails its test instead of holding up every test after it.
- */
-const SLOW = 'select count(*) from range(10000000000) t(i) where i % 7 = 3'
 /**
  * Sends rows all the while, a million of them in half a second or so: far more than come before a test
  * cancels it. It does end, so that a cancel that is lost ends the run as finished, which fails its test,
@@ -27,30 +20,8 @@ const SLOW = 'select count(*) from range(10000000000) t(i) where i % 7 = 3'
  */
 const STREAMING = 'select * from range(1000000)'
 
-/** Starts a run without waiting for it. What it emits is in `events` once `done` resolves. */
-function start(tabId: string, runId: string, sql: string, emit?: (event: RunEvent) => void): { events: RunEvent[]; done: Promise<unknown> } {
-  const events: RunEvent[] = []
-  const done = session.run({ type: 'run', tabId, runId, sql }, (event) => {
-    events.push(event)
-    emit?.(event)
-  })
-  started.push(done)
-  return { events, done }
-}
-
-async function run(sql: string, tabId = 'tab'): Promise<RunEvent[]> {
-  const { events, done } = start(tabId, `run-${++runCounter}`, sql)
-  await done
-  return events
-}
-
-const texts = (events: RunEvent[]): string[] =>
-  events.flatMap((event) => (event.type === 'message' ? [event.text] : []))
-const end = (events: RunEvent[]): RunEnd => events.at(-1) as RunEnd
-const rows = (events: RunEvent[]): CellValue[][] => events.flatMap((event) => (event.type === 'rows' ? event.rows : []))
 const tables = async (): Promise<string[]> =>
   (await session.catalog()).flatMap((database) => database.objects.map((object) => object.name)).sort()
-const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 /**
  * For a run's events: cancels the run once the statement before the slow one has reported
  * `text`, and a moment later. However long the run takes to get that far, the cancel does not
@@ -75,14 +46,14 @@ beforeEach(async () => {
 afterEach(async () => {
   // Closing a session blocks until its queries end, so a test that failed midway must not leave one running.
   session.cancelAll()
-  await Promise.all(started.splice(0))
+  await settled()
   session.close()
 })
 
 describe('cancelling a query while its rows are arriving', () => {
   it('ends the result with the rows that came, reports the run as cancelled and leaves the tab usable', async () => {
     let seen = 0
-    const running = start('tab', 'stream', STREAMING, (event) => {
+    const running = start('tab', STREAMING, 'stream', {}, (event) => {
       // Only once rows are on their way: a cancel before that would test something else.
       if (event.type === 'rows' && (seen += event.rows.length) >= 10_000) session.cancel('tab', 'stream')
     })
@@ -92,13 +63,13 @@ describe('cancelling a query while its rows are arriving', () => {
     const ended = running.events.filter((event): event is ResultEnd => event.type === 'resultEnd')
     expect(ended).toHaveLength(1)
     // Every row sent is counted, and no row comes after the result has ended.
-    expect(ended[0].rowCount).toBe(rows(running.events).length)
+    expect(ended[0].rowCount).toBe(rowsOf(running.events).length)
     expect(ended[0].rowCount).toBeGreaterThanOrEqual(10_000)
     expect(running.events.at(-3)).toBe(ended[0])
     // Not cut off at the row limit, but short of rows all the same, and it says so.
     expect(ended[0].truncated).toBe(false)
     expect(ended[0].partial).toBe(true)
-    expect(rows(await run('select 1'))).toEqual([[1]])
+    expect(rowsOf(await run('select 1'))).toEqual([[1]])
   })
 })
 
@@ -106,7 +77,7 @@ describe('cancelling while the rows a change returns are arriving', () => {
   /** Starts a run that is cancelled as soon as rows of it have come: more of them are then still to come. */
   const cancelledAtItsRows = (runId: string, sql: string): { events: RunEvent[]; done: Promise<unknown> } => {
     let asked = false
-    return start('tab', runId, sql, (event) => {
+    return start('tab', sql, runId, {}, (event) => {
       if (event.type !== 'rows' || asked) return
       asked = true
       session.cancel('tab', runId)
@@ -124,7 +95,7 @@ describe('cancelling while the rows a change returns are arriving', () => {
       ['update t set i = -1 returning i', '150000'],
       ['delete from t returning i', '0']
     ]) {
-      const running = cancelledAtItsRows(`returning-${++runCounter}`, sql)
+      const running = cancelledAtItsRows(`returning ${sql}`, sql)
       await running.done
       // The statement was the last of its script, so the cancel stopped nothing.
       expect(end(running.events).status).toBe('ok')
@@ -132,11 +103,11 @@ describe('cancelling while the rows a change returns are arriving', () => {
       expect(texts(running.events)[0]).toMatch(/^Cancelled while the rows .* had already been made, and it is committed/)
       // The grid is short of rows, and says so.
       expect(resultEnds(running.events)[0]).toMatchObject({ partial: true, truncated: false })
-      expect(rows(running.events).length).toBeLessThan(50000)
+      expect(rowsOf(running.events).length).toBeLessThan(50000)
       expect(await session.openTransaction('tab')).toBe(false)
-      expect(rows(await run('select count(*) from t', 'other'))).toEqual([[left]])
+      expect(rowsOf(await run('select count(*) from t', 'other'))).toEqual([[left]])
     }
-    expect(rows(await run('select count(*) from t where i = -1', 'other'))).toEqual([['0']])
+    expect(rowsOf(await run('select count(*) from t where i = -1', 'other'))).toEqual([['0']])
   })
 
   it('reports the script as cancelled when more of it was left unrun, and still says the change was made', async () => {
@@ -149,8 +120,8 @@ describe('cancelling while the rows a change returns are arriving', () => {
     ])
     // The COMMIT was not run: the change is there for this window alone, to be committed or rolled back.
     expect(await session.openTransaction('tab')).toBe(true)
-    expect(rows(await run('select count(*) from t'))).toEqual([['150000']])
-    expect(rows(await run('select count(*) from t', 'other'))).toEqual([['50000']])
+    expect(rowsOf(await run('select count(*) from t'))).toEqual([['150000']])
+    expect(rowsOf(await run('select count(*) from t', 'other'))).toEqual([['50000']])
     await run('rollback')
   })
 
@@ -160,7 +131,7 @@ describe('cancelling while the rows a change returns are arriving', () => {
     await running.done
     expect(end(running.events).status).toBe('ok')
     expect(texts(running.events)).toEqual([expect.stringMatching(/If what it executes changes data, that change had already been made, and it is committed/)])
-    expect(rows(await run('select count(*) from t', 'other'))).toEqual([['150000']])
+    expect(rowsOf(await run('select count(*) from t', 'other'))).toEqual([['150000']])
   })
 
   it('still calls a query cancelled, which a cancel does stop', async () => {
@@ -178,19 +149,19 @@ describe('cancelling a script with more statements to come', () => {
 
   it('runs none of the statements after the one that was cancelled', async () => {
     const sql = `delete from staging; ${SLOW}; drop table staging; create table after_cancel(a int)`
-    const running = start('tab', 'script', sql, cancelAfter('tab', 'script', '(1 row affected)'))
+    const running = start('tab', sql, 'script', {}, cancelAfter('tab', 'script', '(1 row affected)'))
     await running.done
     expect(end(running.events).status).toBe('cancelled')
     // What ran before the cancel is kept, as after an error.
     // The cancel meets the slow statement as it runs or, on a slow machine, before DuckDB has begun it.
     expect(texts(running.events)).toEqual(['(1 row affected)', expect.stringMatching(/^Query was cancelled by user, (?:in|before) the statement at line 1\.$/)])
     expect(await tables()).toEqual(['staging'])
-    expect(rows(await run('select count(*) from staging'))).toEqual([['0']])
+    expect(rowsOf(await run('select count(*) from staging'))).toEqual([['0']])
   })
 
   it('runs none of the batches after it either', async () => {
-    const running = start('tab', 'batches', `${SLOW}\nGO\ndrop table staging\nGO\ncreate table after_cancel(a int)`)
-    await pause(150)
+    const running = start('tab', `${SLOW}\nGO\ndrop table staging\nGO\ncreate table after_cancel(a int)`, 'batches')
+    await untilReading(running.events)
     session.cancel('tab', 'batches')
     await running.done
     expect(end(running.events).status).toBe('cancelled')
@@ -199,7 +170,7 @@ describe('cancelling a script with more statements to come', () => {
   })
 
   it('runs nothing at all when the cancel comes before the script has reached DuckDB', async () => {
-    const running = start('tab', 'early', 'drop table staging; create table after_cancel(a int)')
+    const running = start('tab', 'drop table staging; create table after_cancel(a int)', 'early')
     session.cancel('tab', 'early')
     await running.done
     expect(end(running.events).status).toBe('cancelled')
@@ -215,7 +186,7 @@ describe('cancelling a query inside a transaction', () => {
     const sql = `begin; insert into t values (2); ${SLOW}; commit`
     // Interrupted as it runs, the query fails the transaction. A cancel that came before DuckDB had
     // begun it would stop the script and leave the transaction as the INSERT left it, still usable.
-    const running = start('tab', 'inside', sql, cancelWhileReading('tab', 'inside'))
+    const running = start('tab', sql, 'inside', {}, cancelWhileReading('tab', 'inside'))
     await running.done
     expect(end(running.events).status).toBe('cancelled')
     expect(await session.openTransaction('tab')).toBe(true)
@@ -223,7 +194,7 @@ describe('cancelling a query inside a transaction', () => {
     const refused = await run('select count(*) from t')
     expect(end(refused).status).toBe('error')
     expect(texts(refused).join('\n')).toMatch(/transaction is aborted/i)
-    expect(rows(await run('rollback; select count(*) from t'))).toEqual([['1']])
+    expect(rowsOf(await run('rollback; select count(*) from t'))).toEqual([['1']])
     expect(await session.openTransaction('tab')).toBe(false)
   })
 })
@@ -260,11 +231,11 @@ describe('cancelling a COMMIT', () => {
     })
     return () => interrupt.mock.calls.length
   }
-  const kept = async (): Promise<unknown> => rows(await run('select count(*) from f.t', 'other'))[0][0]
+  const kept = async (): Promise<unknown> => rowsOf(await run('select count(*) from f.t', 'other'))[0][0]
 
   it('that is under way lets it go through, and says so: DuckDB would keep the changes, and might say it was interrupted', async () => {
     const interrupts = onceCommitting(() => session.cancel('tab', 'commit'))
-    const { events, done } = start('tab', 'commit', 'COMMIT;')
+    const { events, done } = start('tab', 'COMMIT;', 'commit')
     await done
     expect(interrupts()).toBe(0)
     expect([end(events).status, texts(events)]).toEqual(['ok', [CAME_LATE]])
@@ -274,7 +245,7 @@ describe('cancelling a COMMIT', () => {
 
   it('stops the script after it, whose end says that it was committed', async () => {
     onceCommitting(() => session.cancel('tab', 'script'))
-    const { events, done } = start('tab', 'script', 'commit; drop table f.t')
+    const { events, done } = start('tab', 'commit; drop table f.t', 'script')
     await done
     expect([end(events).status, texts(events)]).toEqual(['cancelled', [CAME_LATE, 'Query was cancelled by user, before the statement at line 1.']])
     expect(await kept()).toBe(String(ROWS))
@@ -285,14 +256,14 @@ describe('cancelling a COMMIT', () => {
     await run('begin; insert into f.t values (7)', 'other')
     expect(end(await run('commit', 'other')).status).toBe('ok')
     onceCommitting(() => session.cancel('tab', 'fails'))
-    const { events, done } = start('tab', 'fails', 'commit')
+    const { events, done } = start('tab', 'commit', 'fails')
     await done
     expect([end(events).status, texts(events)]).toEqual(['error', [expect.stringMatching(/Failed to commit: .*duplicate key/)]])
     expect(await kept()).toBe('1')
   })
 
   it('that has not begun leaves the transaction open, with its changes', async () => {
-    const { events, done } = start('tab', 'early', 'commit')
+    const { events, done } = start('tab', 'commit', 'early')
     session.cancel('tab', 'early')
     await done
     expect([end(events).status, texts(events)]).toEqual(['cancelled', ['Query was cancelled by user.']])
@@ -304,7 +275,7 @@ describe('cancelling a COMMIT', () => {
 
   it('by closing its window lets it go through too', async () => {
     const interrupts = onceCommitting(() => session.closeTab('tab'))
-    await start('tab', 'closed', 'commit').done
+    await start('tab', 'commit', 'closed').done
     expect(interrupts()).toBe(0)
     expect(await kept()).toBe(String(ROWS))
   })
@@ -322,7 +293,7 @@ describe('cancelling a COMMIT', () => {
       }
       return stream.apply(this, args)
     })
-    const { done } = start('tab', 'quitting', 'commit')
+    const { done } = start('tab', 'commit', 'quitting')
     await committing
     const pending = new Set<Promise<unknown>>([done])
     void done.then(() => pending.delete(done))

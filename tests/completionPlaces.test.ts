@@ -1,26 +1,20 @@
 /** What completion puts first where the cursor is, and the columns it knows of the queries inside a statement. */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { EngineSession } from '../src/engine/session'
+import { beforeAll, describe, expect, it } from 'vitest'
 import { complete, sortText } from '../src/shared/completion'
 import type { CompletionContext, CompletionItem } from '../src/shared/completion'
 import { NOW, RANK, functionRank } from '../src/shared/completionRanks'
 import { SYNTAX_FUNCTIONS } from '../src/shared/functionHelp'
+import { completionOver } from './helpers/completionOver'
 
-let session: EngineSession
+const { opened } = completionOver(`
+  create table orders(order_id integer, customer_id integer, amount decimal(9,2));
+  create table customers(id integer, name varchar, city varchar);
+  create table sessions(sid integer)
+`)
 let context: CompletionContext
-
-beforeAll(async () => {
-  session = await EngineSession.open(':memory:')
-  const sql = `
-    create table orders(order_id integer, customer_id integer, amount decimal(9,2));
-    create table customers(id integer, name varchar, city varchar);
-    create table sessions(sid integer)
-  `
-  await session.run({ type: 'run', tabId: 'setup', runId: 'setup', sql }, () => undefined)
-  context = { catalog: await session.catalog(), database: 'memory', vocabulary: await session.vocabulary() }
+beforeAll(() => {
+  context = opened().context
 })
-
-afterAll(() => session.close())
 
 /** Completes at the `|` in `sql`. */
 function at(sql: string): { items: CompletionItem[]; typed: string } {

@@ -11,7 +11,7 @@ import { splitStatements } from '../src/shared/plans'
 import type { RunEvent } from '../src/shared/protocol'
 import { scanSql } from '../src/shared/tokens'
 import { completionOver } from './helpers/completionOver'
-import { end, runIn, texts } from './helpers/runEvents'
+import { end, inSession, texts } from './helpers/engineSession'
 
 type ResultStart = Extract<RunEvent, { type: 'resultStart' }>
 
@@ -22,7 +22,7 @@ beforeAll(() => {
   ;({ session, context } = opened())
 })
 
-const run = (sql: string, tabId?: string, plan?: 'estimated'): Promise<RunEvent[]> => runIn(session, sql, tabId, plan)
+const { run } = inSession(() => session)
 
 // A type is one of the names that can stand before a string, as in `äe 'x'`.
 const BATCH = "SELECT äe'x\\' AS v; SELECT 2 AS w; -- '"
@@ -77,7 +77,7 @@ describe('a batch with a string after äe', () => {
   })
 
   it('has an estimated plan for each statement', async () => {
-    const events = await run(BATCH, 'estimate', 'estimated')
+    const events = await run(BATCH, 'estimate', { plan: 'estimated' })
     expect(texts(events).join('\n')).not.toContain('could not be read as one statement')
     expect(events.filter((event) => event.type === 'plan')).toHaveLength(2)
     expect(end(events).status).toBe('ok')

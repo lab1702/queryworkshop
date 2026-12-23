@@ -17,7 +17,7 @@ import { checkReplaceable, endWhole, finishFile, wholeName } from '../src/main/f
 import { followLinks } from '../src/main/paths'
 import { writeTextFile } from '../src/main/textFiles'
 import { freshExports } from './helpers/exportFiles'
-import { handlePrototype } from './helpers/fileHandles'
+import { full, handlePrototype } from './helpers/fileHandles'
 import { links, temporaryFolders } from './helpers/mainFolders'
 
 /** While `held` is set, no file can be renamed. */
@@ -170,7 +170,7 @@ describe('Save Results As over a file that is there', () => {
       vi.spyOn(prototype, 'write').mockImplementation(function (this: unknown, ...args: unknown[]) {
         if (calls++ > 0) {
           drive.held = held
-          return Promise.reject(Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }))
+          return full()
         }
         return real.call(this, args[0], args[1], 2, args[3])
       })

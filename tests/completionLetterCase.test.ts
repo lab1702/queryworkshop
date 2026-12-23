@@ -3,9 +3,8 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import type { EngineSession } from '../src/engine/session'
 import { complete } from '../src/shared/completion'
 import type { CompletionContext } from '../src/shared/completion'
-import type { RunEvent } from '../src/shared/protocol'
 import { completionOver } from './helpers/completionOver'
-import { end, runIn } from './helpers/runEvents'
+import { end, inSession } from './helpers/engineSession'
 
 describe('names that differ only in the case of a letter outside A to Z', () => {
   const { labels } = completionOver(`
@@ -33,7 +32,7 @@ describe('completion in databases whose names differ only in a letter outside A 
     ;({ session, context } = opened())
   })
 
-  const run = (sql: string, tabId: string): Promise<RunEvent[]> => runIn(session, sql, tabId)
+  const { run } = inSession(() => session)
 
   it('offers the tables of the database the window is in, and not those of the other one', async () => {
     const made = await run(

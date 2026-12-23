@@ -1,7 +1,7 @@
 /** When the engine tells the page of the columns of files. */
 import { afterEach, expect, it, vi } from 'vitest'
 import type { FileColumns } from '../src/shared/fileSources'
-import { startEngine, stopEngine } from './engineProcess'
+import { startEngine, stopEngine } from './helpers/engineProcess'
 
 afterEach(stopEngine)
 

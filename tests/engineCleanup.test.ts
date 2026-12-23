@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EngineSession } from '../src/engine/session'
-import type { RunEvent } from '../src/shared/protocol'
+import { end, inSession } from './helpers/engineSession'
 
 /** While `held` is set every delete fails, as it does on Windows for a file another program has open. */
 const files = vi.hoisted(() => ({ held: false }))
@@ -18,20 +18,7 @@ vi.mock('node:fs', async (importOriginal) => {
 
 let dir: string
 let session: EngineSession
-let runCounter = 0
-
-type RunEnd = Extract<RunEvent, { type: 'runEnd' }>
-
-async function run(sql: string, plan?: 'actual', emit?: (event: RunEvent) => void): Promise<RunEvent[]> {
-  const events: RunEvent[] = []
-  await session.run({ type: 'run', tabId: 'tab', runId: `run-${++runCounter}`, sql, plan }, (event) => {
-    events.push(event)
-    emit?.(event)
-  })
-  return events
-}
-
-const end = (events: RunEvent[]): RunEnd => events.at(-1) as RunEnd
+const { run } = inSession(() => session)
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'queryworkshop-cleanup-'))
@@ -47,7 +34,7 @@ afterEach(() => {
 describe('a temporary file that cannot be deleted', () => {
   it('does not keep the query window busy after a run with actual plans', async () => {
     // Held from the moment the plan has been read, so that putting the settings back is what meets it.
-    const events = await run('select 1 as one', 'actual', (event) => {
+    const events = await run('select 1 as one', 'tab', { plan: 'actual' }, (event) => {
       if (event.type === 'plan') files.held = true
     })
     expect(events.filter((event) => event.type === 'plan')).toHaveLength(1)
@@ -63,7 +50,7 @@ describe('a temporary file that cannot be deleted', () => {
     // Held from the moment the first statement's plan has been read, as the second statement starts.
     // The second statement writes no profile of its own, so a file left where the first one's was
     // would be read again and shown as its plan.
-    const events = await run('select 1 as first_marker; create table made_here (i integer); select 3 as third_marker', 'actual', (event) => {
+    const events = await run('select 1 as first_marker; create table made_here (i integer); select 3 as third_marker', 'tab', { plan: 'actual' }, (event) => {
       if (event.type === 'plan') files.held = true
     })
     expect(end(events)).toMatchObject({ type: 'runEnd', status: 'ok' })
@@ -73,14 +60,14 @@ describe('a temporary file that cannot be deleted', () => {
     const plans = events.flatMap((event) => (event.type === 'plan' ? [event.plan.sql] : []))
     expect(plans).toEqual(['select 1 as first_marker', 'select 3 as third_marker'])
     files.held = false
-    expect(end(await run('select 4', 'actual')).status).toBe('ok')
+    expect(end(await run('select 4', 'tab', { plan: 'actual' })).status).toBe('ok')
   })
 
   it('does not keep the query window busy after its results were saved as Parquet', async () => {
     const save = (name: string, sql: string): ReturnType<EngineSession['exportParquet']> =>
       session.exportParquet({
         tabId: 'tab',
-        runId: `export-${++runCounter}`,
+        runId: `export-${name}`,
         source: { sql, context: 'memory.main' },
         path: join(dir, name),
         part: join(dir, `${name}.part`)

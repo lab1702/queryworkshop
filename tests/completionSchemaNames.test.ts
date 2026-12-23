@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { completionOver } from './helpers/completionOver'
-import { end, rows, runIn, texts } from './helpers/runEvents'
+import { end, inSession, rowsOf, texts } from './helpers/engineSession'
 
 /** Each table and macro gives the place it is in, to tell which one DuckDB found. */
 const { at, opened } = completionOver(`
@@ -23,11 +23,12 @@ const { at, opened } = completionOver(`
   create schema memory.plain;
   create table memory.plain.notes as select 'memory.plain' as place;
 `)
+const { run } = inSession(() => opened().session)
 
 /** What DuckDB gives for `sql` run in the database `database`, or the error it gives. */
 async function runs(sql: string, database: string): Promise<unknown> {
-  const events = await runIn(opened().session, `use ${database}.main; ${sql}`)
-  return end(events).status === 'ok' ? rows(events) : texts(events)
+  const events = await run(`use ${database}.main; ${sql}`)
+  return end(events).status === 'ok' ? rowsOf(events) : texts(events)
 }
 
 /** The text completion puts in for the table, view or macro called `object`, at the `|` of `sql`, with a call's brackets closed. */

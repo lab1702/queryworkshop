@@ -1,17 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
-import type { RunEvent, ScriptAction } from '../src/shared/protocol'
+import type { ScriptAction } from '../src/shared/protocol'
+import { end, inSession, rowsOf } from './helpers/engineSession'
 
 let session: EngineSession
 
-async function run(sql: string, tabId = 'tab'): Promise<RunEvent[]> {
-  const events: RunEvent[] = []
-  await session.run({ type: 'run', tabId, runId: crypto.randomUUID(), sql }, (event) => events.push(event))
-  return events
-}
+const { run } = inSession(() => session)
 
-const status = (events: RunEvent[]): string => (events.at(-1) as Extract<RunEvent, { type: 'runEnd' }>).status
-const rows = (events: RunEvent[]): unknown[][] => events.flatMap((event) => (event.type === 'rows' ? event.rows : []))
 
 const plain = { database: 'memory', schema: 'main', name: 'orders' }
 const awkward = { database: 'my db', schema: 's 1', name: 'Order "Lines"' }
@@ -30,7 +25,7 @@ beforeAll(async () => {
     create index by_qty on "my db"."s 1"."Order ""Lines"""(qty);
     insert into "my db"."s 1"."Order ""Lines""" (id, qty) values (1, 2.5);
   `)
-  expect(status(setup)).toBe('ok')
+  expect(end(setup).status).toBe('ok')
 })
 
 afterAll(() => session.close())
@@ -39,7 +34,7 @@ describe('scripts for a table with plain names', () => {
   it('selects the top 1000 rows, fully qualified', async () => {
     const sql = await script('selectTop')
     expect(sql).toBe('SELECT * FROM memory.main.orders LIMIT 1000;')
-    expect(rows(await run(sql))).toHaveLength(1000)
+    expect(rowsOf(await run(sql))).toHaveLength(1000)
   })
 
   it('summarizes', async () => {
@@ -47,13 +42,13 @@ describe('scripts for a table with plain names', () => {
     expect(sql).toMatch(/^-- What SUMMARIZE gives/)
     expect(sql).toContain('system.main.min(id)')
     expect(sql.endsWith('FROM memory.main.orders\n);')).toBe(true)
-    expect(rows(await run(sql)).map((row) => row[0])).toEqual(['id', 'customer', 'total'])
+    expect(rowsOf(await run(sql)).map((row) => row[0])).toEqual(['id', 'customer', 'total'])
   })
 
   it('scripts SELECT with every column on a line of its own', async () => {
     const sql = await script('select')
     expect(sql).toBe('SELECT id,\n       customer,\n       total\nFROM memory.main.orders;')
-    expect(rows(await run(sql))).toHaveLength(1500)
+    expect(rowsOf(await run(sql))).toHaveLength(1500)
   })
 
   it('scripts INSERT with a placeholder per column', async () => {
@@ -62,13 +57,13 @@ describe('scripts for a table with plain names', () => {
         'VALUES (<id, INTEGER>, <customer, VARCHAR>, <total, DECIMAL(10,2)>);'
     )
     // Asking for the script inserted nothing.
-    expect(rows(await run('select count(*) from orders'))).toEqual([['1500']])
+    expect(rowsOf(await run('select count(*) from orders'))).toEqual([['1500']])
   })
 
   it('scripts DROP without running it', async () => {
     expect(await script('drop')).toBe('DROP TABLE memory.main.orders;')
     expect(await script('drop', { ...plain, name: 'big_orders' })).toBe('DROP VIEW memory.main.big_orders;')
-    expect(status(await run('select 1 from orders limit 1'))).toBe('ok')
+    expect(end(await run('select 1 from orders limit 1')).status).toBe('ok')
   })
 
   it('scripts CREATE for a table and for a view', async () => {
@@ -90,13 +85,13 @@ describe('scripts for names that need quoting', () => {
   it('quotes what must be quoted and nothing else, and the scripts run', async () => {
     const top = await script('selectTop', awkward)
     expect(top).toBe('SELECT * FROM "my db"."s 1"."Order ""Lines""" LIMIT 1000;')
-    expect(rows(await run(top))).toHaveLength(1)
-    expect(status(await run(await script('summarize', awkward)))).toBe('ok')
+    expect(rowsOf(await run(top))).toHaveLength(1)
+    expect(end(await run(await script('summarize', awkward))).status).toBe('ok')
 
     const select = await script('select', awkward)
     // "select" is reserved; first is a word DuckDB accepts as a name unquoted.
     expect(select.replace(/\s+/g, ' ')).toContain('SELECT id, "select", qty, doubled, first FROM')
-    expect(rows(await run(select))).toEqual([[1, 'x', '2.50', '5.00', null]])
+    expect(rowsOf(await run(select))).toEqual([[1, 'x', '2.50', '5.00', null]])
   })
 
   it('leaves generated columns out of INSERT', async () => {
@@ -115,7 +110,7 @@ describe('scripts for names that need quoting', () => {
 
     // Run it in a fresh database with the same schema: it must produce the same table.
     const copy = await run(`attach ':memory:' as copy; use copy; create schema "s 1"; ${create}`, 'copy')
-    expect(status(copy)).toBe('ok')
+    expect(end(copy).status).toBe('ok')
     expect(await session.script({ action: 'create', ...awkward, database: 'copy' })).toBe(create)
   })
 
@@ -124,17 +119,17 @@ describe('scripts for names that need quoting', () => {
       `attach ':memory:' as amb; create schema amb.amb; create table amb.amb.t(a integer); create index ai on amb.amb.t(a);`,
       'amb'
     )
-    expect(status(setup)).toBe('ok')
+    expect(end(setup).status).toBe('ok')
     const create = await session.script({ action: 'create', database: 'amb', schema: 'amb', name: 't' })
     expect(create).toBe('CREATE TABLE amb.amb.t(a INTEGER);\n\nCREATE INDEX ai ON amb.amb.t(a);')
     // Without the database name DuckDB cannot tell schema from database, and refuses.
-    expect(status(await run(`drop table amb.amb.t; use amb; ${create}`, 'amb'))).toBe('ok')
+    expect(end(await run(`drop table amb.amb.t; use amb; ${create}`, 'amb')).status).toBe('ok')
   })
 
   it('scripts DROP that drops exactly that table', async () => {
     const drop = await script('drop', { ...awkward, database: 'copy' })
     expect(drop).toBe('DROP TABLE copy."s 1"."Order ""Lines""";')
-    expect(status(await run(drop, 'other'))).toBe('ok')
-    expect(rows(await run(await script('selectTop', awkward)))).toHaveLength(1)
+    expect(end(await run(drop, 'other')).status).toBe('ok')
+    expect(rowsOf(await run(await script('selectTop', awkward)))).toHaveLength(1)
   })
 })

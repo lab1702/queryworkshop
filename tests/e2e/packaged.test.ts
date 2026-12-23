@@ -8,7 +8,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp, runToEnd } from './app'
+import { closeAndRemove, launchApp, runScript } from './app'
 
 const executablePath = process.env.QUERY_WORKSHOP_PACKAGED
 
@@ -16,15 +16,6 @@ describe.skipIf(!executablePath)('the packaged app', () => {
   let app: ElectronApplication
   let page: Page
   let userData: string
-
-  async function run(sql: string): Promise<void> {
-    await page.locator('.monaco-editor').first().click()
-    await page.keyboard.press('ControlOrMeta+A')
-    await page.keyboard.press('Delete')
-    await page.keyboard.insertText(sql)
-    await runToEnd(page)
-    await page.locator('.status-bar', { hasText: 'Query executed successfully.' }).waitFor()
-  }
 
   beforeAll(async () => {
     userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
@@ -60,7 +51,7 @@ describe.skipIf(!executablePath)('the packaged app', () => {
     const name = `queryworkshop-test-${process.pid}-${Date.now()}.csv`
     try {
       await page.locator('.status-bar', { hasText: 'DuckDB v' }).waitFor()
-      await run(`copy (select 1 as a) to '${name}'`)
+      await runScript(page, `copy (select 1 as a) to '${name}'`)
       expect(existsSync(join(homedir(), name))).toBe(true)
       expect(existsSync(join(dirname(executablePath!), name))).toBe(false)
     } finally {
@@ -74,7 +65,7 @@ describe.skipIf(!executablePath)('the packaged app', () => {
     // The engine process and DuckDB's library both load from the packaged files.
     await page.locator('.status-bar', { hasText: 'DuckDB v' }).waitFor()
     const file = join(userData, 'packaged.parquet').replaceAll('\\', '/')
-    await run(`copy (select 42 as answer) to '${file}'; select answer + 1 as next from '${file}'`)
+    await runScript(page, `copy (select 42 as answer) to '${file}'; select answer + 1 as next from '${file}'`)
     expect(await page.locator('.grid-row .grid-cell').allInnerTexts()).toEqual(['43'])
   })
 })

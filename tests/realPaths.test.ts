@@ -8,6 +8,7 @@ import { readTextFile, writeTextFile } from '../src/main/textFiles'
 import { noteRecent, noteScript, recentFiles } from '../src/renderer/src/recent'
 import { handlePrototype } from './helpers/fileHandles'
 import { links, temporaryFolders } from './helpers/mainFolders'
+import { stubStorage } from './helpers/storage'
 
 /** While `link` is set, latest.csv is a link that says so: not everybody may make one on Windows. */
 const drive = vi.hoisted(() => ({ link: null as string | null }))
@@ -69,14 +70,8 @@ describe('the real path of a script', () => {
 })
 
 describe('a script on the recent list', () => {
-  const stored = new Map<string, string>()
   beforeEach(() => {
-    stored.clear()
-    vi.stubGlobal('localStorage', {
-      getItem: (key: string) => stored.get(key) ?? null,
-      setItem: (key: string, value: string) => void stored.set(key, value),
-      removeItem: (key: string) => void stored.delete(key)
-    })
+    stubStorage()
     vi.stubGlobal('window', { queryWorkshop: { platform: 'win32', setRecentFiles: () => undefined } })
   })
   afterEach(() => void vi.unstubAllGlobals())

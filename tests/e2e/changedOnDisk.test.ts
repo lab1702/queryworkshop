@@ -1,32 +1,24 @@
 /** Scripts another program changes while they are open in the real app, and what Undo and the save question make of it. */
 import { existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { answersIn, closeAndRemove, END_OF_SCRIPT, START_OF_SCRIPT, launchApp, runToEnd } from './app'
-
-const root = resolve(__dirname, '../..')
+import { answersIn, closeAndRemove, END_OF_SCRIPT, inPage, openApp, pick, runToEnd, START_OF_SCRIPT } from './app'
 
 let app: ElectronApplication
 let page: Page
 let userData: string
 let dir: string
 
+const { status, statusText, editorText, activeTitle, cells } = inPage(() => page)
 const file = (name: string): string => join(dir, name)
 const onDisk = (name: string): string => readFileSync(file(name), 'utf8')
-const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
-const statusText = (): Promise<string> => page.locator('.status-bar .status-text').innerText()
-const activeTitle = (): Promise<string> => page.locator('.doc-tabs [role="tab"][aria-selected="true"]').innerText()
-const editorText = async (): Promise<string> =>
-  (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
 /** What the window hears when the user comes back to it from another program. */
 const comeBack = (): Promise<void> => page.evaluate(() => void window.dispatchEvent(new Event('focus')))
 
 async function open(name: string): Promise<void> {
-  await app.evaluate(({ dialog }, path) => {
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
-  }, file(name))
+  await pick(app, file(name))
   await page.keyboard.press('ControlOrMeta+O')
 }
 
@@ -48,14 +40,7 @@ beforeAll(async () => {
   dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'queryworkshop-disk-')))
   writeFileSync(file('ours.sql'), 'select 1;\nselect 2;\n')
   writeFileSync(file('other.sql'), 'select 7;\n')
-  app = await launchApp({
-    args: [root],
-    cwd: root,
-    env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await status('DuckDB v')
+  ;({ app, page } = await openApp(userData))
 })
 
 afterAll(() => closeAndRemove(app, userData, dir))
@@ -203,8 +188,6 @@ describe('a script whose file is deleted, moved or renamed while it is open', ()
 })
 
 describe('what Undo, F5 and Save do with a script reloaded because another program changed it', () => {
-  /** The cells of the grids of the last run. */
-  const cells = (): Promise<string[]> => page.locator('.grid-row .grid-cell').allInnerTexts()
   /** Counts the times the question whether to save over a changed file is asked, and answers it with `button`. */
   async function counted(button: number): Promise<() => Promise<number>> {
     await app.evaluate(({ dialog }, response) => {

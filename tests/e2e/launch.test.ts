@@ -11,7 +11,7 @@ import { DuckDBInstance } from '@duckdb/node-api'
 import electronPath from 'electron'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp, succeeded } from './app'
+import { closeAndRemove, inPage, openApp, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -21,21 +21,15 @@ let userData: string
 let dir: string
 let second: ChildProcess | undefined
 
+const { status, editorText, tabTitles, activeTitle, currentDatabase } = inPage(() => page)
 const file = (name: string): string => join(dir, name)
-const env = (): Record<string, string> => ({ ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData })
-const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
-const activeTitle = (): Promise<string> => page.locator('.doc-tabs [role="tab"][aria-selected="true"]').innerText()
-const tabTitles = (): Promise<string[]> => page.locator('.doc-tabs [role="tab"]').allInnerTexts()
-const currentDatabase = (): Promise<string> => page.getByLabel('Current database').inputValue()
-const editorText = async (): Promise<string> =>
-  (await page.locator('.monaco-editor .view-lines').first().innerText()).replaceAll('\u00a0', ' ')
 
 /**
  * Starts the app a second time with a file, by a name relative to the folder it is started in, which is not the one the
  * app is in. It ends once it has handed the file over, and only starting it may take a slow machine a long while.
  */
 async function startAgain(name: string): Promise<void> {
-  const child = spawn(electronPath as unknown as string, [root, name], { cwd: dir, env: env(), stdio: 'ignore' })
+  const child = spawn(electronPath as unknown as string, [root, name], { cwd: dir, env: { ...process.env, QUERY_WORKSHOP_USER_DATA: userData }, stdio: 'ignore' })
   second = child
   const ended = new Promise<number | null>((done) => child.once('exit', (code) => done(code)))
   expect(await Promise.race([ended, new Promise((done) => setTimeout(() => done('still running'), 30_000))])).toBe(0)
@@ -66,15 +60,10 @@ beforeAll(async () => {
   connection.closeSync()
   instance.closeSync()
 
-  app = await launchApp({
-    // The script before the databases, and a data file among them.
-    args: [root, file('report.sql'), file('data.csv'), file('broken.duckdb'), file('shop.duckdb')],
-    cwd: root,
-    env: env()
-  })
-  page = await app.firstWindow()
-  await page.locator('.monaco-editor').first().waitFor()
-  await status('DuckDB v')
+  // The script before the databases, and a data file among them.
+  ;({ app, page } = await openApp(userData, {
+    files: [file('report.sql'), file('data.csv'), file('broken.duckdb'), file('shop.duckdb')]
+  }))
 })
 
 afterAll(async () => {
