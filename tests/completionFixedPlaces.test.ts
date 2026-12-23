@@ -90,6 +90,13 @@ describe('the word that belongs in a fixed place', () => {
     ["select date '2024-01-01' - interval 2 ye", 'year']
   ])('is the unit of an interval: %s', (sql, wanted) => expect(word(sql)).toBe(wanted))
 
+  it.each(['w', 'wh', 'whe'])('is the WHERE of the FILTER after an aggregate: %s', (typed) => {
+    for (const rest of ['', ' from orders', ') from orders']) {
+      expect(word(`select sum(total) filter (${typed}|${rest}`), rest).toBe(`(where${rest}`)
+      expect(word(`select sum(total) filter (where total > 1), count(*) filter (${typed}|${rest}`), rest).toBe(`(where${rest}`)
+    }
+  })
+
   it.each([
     [`${MERGE} when ma`, 'matched'],
     [`${MERGE} when n`, 'not'],
@@ -113,6 +120,10 @@ describe('the word that belongs in a fixed place', () => {
     expect(word(`${MERGE} when matched and case when ma`)).toBe('max()')
     expect(word('select * from orders o join customers c o')).toBe('on')
     expect(word('insert into orders select o.* from orders o join customers c on co')).not.toBe('conflict')
+    // FILTER can do without its WHERE, a CASE in it has a WHEN, and the function of that name filters a list.
+    expect(word('select sum(total) filter (to| > 1) from orders')).toBe('(total > 1) from orders')
+    expect(word('select sum(total) filter (case wh| from orders')).toBe('when from orders')
+    expect(word('select filter(wh| from orders')).not.toBe('filter(where from orders')
     // A column named as a word of the frame, and one before there is any.
     expect(shown('select sum(total) over (order by |) from orders', true)[0]).toBe('customer_id')
   })
