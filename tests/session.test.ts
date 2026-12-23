@@ -641,7 +641,8 @@ describe('EngineSession.run', () => {
       { type: 'run', tabId: 'tab', runId: 'slow', sql: 'use other; select count(*) from range(10000000000) t(i) where i % 7 = 3', database: 'memory' },
       (event) => events.push(event)
     )
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    // Known as soon as the USE has run, so the query after it is what the cancel stops.
+    await expect.poll(() => target.schemaOf('tab')?.database, { timeout: 30_000 }).toBe('other')
     target.cancelAll()
     await running
     // What a page that connects now is told, so that its next run is sent for the database the window is in.
@@ -649,7 +650,7 @@ describe('EngineSession.run', () => {
     const next: RunEvent[] = []
     await target.run({ type: 'run', tabId: 'tab', runId: 'next', sql: 'select 1', database: 'other' }, (event) => next.push(event))
     expect(end(next)).toMatchObject({ status: 'ok', database: 'other' })
-  })
+  }, 60_000)
 
   it('ignores a cancel meant for another run', async () => {
     const target = await open()
