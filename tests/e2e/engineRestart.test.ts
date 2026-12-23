@@ -57,7 +57,7 @@ describe('a database whose .wal file is of another copy of it', () => {
     await inExplorer('healthy').first().waitFor()
     await inExplorer('not available').first().waitFor()
     await runScript(page, 'select a from healthy.t')
-    expect(await cells()).toEqual(['7'])
+    await expect.poll(cells).toEqual(['7'])
     expect(bytesOf(shop)).toEqual(before)
   })
 
@@ -69,7 +69,7 @@ describe('a database whose .wal file is of another copy of it', () => {
     expect(await transactions()).toBe(0)
     // The engine tries the one that cannot be opened again, and the page says so once more.
     await runScript(page, 'select a + 1 from healthy.t', 'Could not reopen "shop"')
-    expect(await cells()).toEqual(['8'])
+    await expect.poll(cells).toEqual(['8'])
     expect(await transactions()).toBe(0)
     await chooseFrom(page, inExplorer('not available').first(), 'Forget')
     await inExplorer('not available').waitFor({ state: 'detached' })
@@ -110,7 +110,7 @@ describe('a query that does not stop when it is cancelled', () => {
     // Opened again by itself, before anything is run.
     await inExplorer('healthy').first().waitFor()
     await runScript(page, 'select a + 2 from healthy.t')
-    expect(await cells()).toEqual(['9'])
+    await expect.poll(cells).toEqual(['9'])
   })
 })
 
