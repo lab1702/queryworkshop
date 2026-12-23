@@ -37,7 +37,8 @@ export function withLastRead(catalog: CatalogDatabase[], last: CatalogDatabase[]
   return catalog.map((database) => {
     if (database.problem === undefined) return database
     const before = last.find(({ name, path }) => name === database.name && path === database.path)
-    return before ? { ...database, objects: before.objects, macros: before.macros } : database
+    // All but how it is attached now, so that whatever else is listed of a database is kept too.
+    return before ? { ...before, readOnly: database.readOnly, reopenable: database.reopenable, problem: database.problem } : database
   })
 }
 

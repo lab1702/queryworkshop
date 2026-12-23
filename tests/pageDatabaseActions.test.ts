@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 // Detaching a database that query windows are in, and saving the one in memory to a file, from the menus of Object Explorer.
+import { join } from 'node:path'
 import { act } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { attached, listed, pathOf, startPage, stopPage } from './helpers/page'
@@ -227,6 +228,22 @@ describe('Save to Database File', () => {
       detail: path,
       error: false
     })
+  })
+
+  it('tells two query windows of one name apart where what they changed is not committed', async () => {
+    const window = (id: string, folder: string) => ({ id, title: 'load.sql', database: 'memory', previewOf: join(pathOf(folder), 'load.sql') })
+    const app = await startPage({
+      stored: { 'queryworkshop.tabs': JSON.stringify({ tabs: [window('one', 'a'), window('two', 'b')], activeId: 'one', nextNumber: 1 }) },
+      transactions: ['one', 'two'],
+      main: { chooseMemoryFile: async () => path }
+    })
+    await app.explorer('memory', 'Save to Database File…')
+    await app.catalog('saved')
+    await app.answer('attach', attached('saved'))
+    const { sql } = app.runs().at(-1)!
+    const [, names] = /open transaction of (.*)\.\n/.exec(sql)!
+    expect(names).toMatch(/^load\.sql.+, load\.sql.+$/)
+    expect(new Set(names.split(', ')).size).toBe(2)
   })
 
   it('says which triggers could not be made again in the file, and why', async () => {

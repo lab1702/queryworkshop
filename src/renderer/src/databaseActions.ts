@@ -56,7 +56,7 @@ export function databaseActions(
       if (path === null) return
       // What a transaction has not committed no other connection sees, and so neither does the copy.
       // Of one that has failed there is nothing left to commit.
-      const open = state().tabs.filter((tab) => tab.transaction && !tab.transactionFailed).map((tab) => tab.title.replace(/[\r\n]/g, ' '))
+      const open = uncommittedNames(state().tabs)
       try {
         const result = await engine.request<AttachResult>(() => ({
           type: 'attach',
