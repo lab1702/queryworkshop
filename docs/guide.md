@@ -203,8 +203,10 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - Brackets and quotes are closed as you open them, but not inside a string, a comment or a name in
   quotes, where they are characters like any other. Type the closing one yourself if you like: it
   takes the place of the one that is there, also when that has moved to a later line, and a bracket
-  alone on its line goes under the line it was opened on. After Tab has written `count()`, a `(`
-  typed next is the one that is there already
+  alone on its line goes under the line it was opened on. That is so until the cursor leaves the
+  brackets or quotes, from when on what you type is added; Undo takes you back into them. After Tab
+  has written `count()`, a `(` typed next is the one that is there already, and so is a `"` typed
+  after Tab has completed a name you began with one
 - Drag with Alt held (Option on macOS) to select a column block, as in SSMS. Ctrl+click (Cmd+click on
   macOS) adds a cursor, and Alt+click (Option+click on macOS) on a web address in a script opens it in
   the browser. A double-click selects the word under the mouse

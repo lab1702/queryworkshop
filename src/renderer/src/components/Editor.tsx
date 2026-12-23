@@ -204,8 +204,14 @@ const FORMAT_COMMAND = 'queryworkshop.format'
 /** Tells what the name at the cursor is, as Monaco's own command does, once the list of suggestions is out of its way. */
 const HOVER_COMMAND = 'queryworkshop.showHover'
 
-/** What follows a suggestion that wrote the brackets of a function: what goes in them is shown as if they had been typed. */
-const BRACKETS_COMMAND = 'queryworkshop.bracketsWritten'
+/**
+ * What follows a suggestion that wrote the brackets of a function, or a name whose first quote the user typed, given
+ * which of the two characters `(` and `"` that is: what goes in brackets is shown as if they had been typed.
+ */
+const WRITTEN_COMMAND = 'queryworkshop.suggestionWritten'
+const whenTaken = (written: string): monaco.languages.Command | undefined =>
+  written === '' ? undefined : { id: WRITTEN_COMMAND, title: '', arguments: [written] }
+
 /** Goes to the database dropdown. */
 const DATABASE_COMMAND = 'queryworkshop.goToDatabase'
 
@@ -908,7 +914,7 @@ export function Editor(props: Props) {
             insertTextRules: item.snippet ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
             detail: item.detail,
             documentation: documented(item),
-            command: item.snippet ? { id: BRACKETS_COMMAND, title: '' } : undefined,
+            command: whenTaken((result.quoted ? '"' : '') + (item.snippet ? '(' : '')),
             filterText: lower ? filterText(item, typed, giving).toLowerCase() : filterText(item, typed, giving).toUpperCase(),
             // What fits the place best first: see `RANK`.
             sortText: sortText(item),
@@ -922,9 +928,9 @@ export function Editor(props: Props) {
     const formatters: monaco.IDisposable[] = [
       suggesting,
       brackets,
-      monaco.editor.registerCommand(BRACKETS_COMMAND, () => {
-        brackets.wrote()
-        editor.trigger('keyboard', 'editor.action.triggerParameterHints', null)
+      monaco.editor.registerCommand(WRITTEN_COMMAND, (_accessor, written: string) => {
+        brackets.wrote(written)
+        if (written.endsWith('(')) editor.trigger('keyboard', 'editor.action.triggerParameterHints', null)
       }),
       completion,
       ...registerSqlHelp(editor, () => completionRef.current),
