@@ -49,7 +49,7 @@ export function pairAfter(
 interface Known {
   /** The version of the text the pairs are in. */
   version: number
-  /** Those the cursor is in, the last one made first. */
+  /** Those a cursor is in, the last one made first. */
   pairs: Pair[]
   /** By version of the text, the pairs there were when it was made, and those that were left at the end: for Redo and Undo. */
   versions: Map<number, { made: Pair[]; left: Pair[] }>
@@ -65,8 +65,9 @@ const MONACO_CLOSED = 'auto-closed-character'
  * Takes what is typed in the editor. A closing bracket or quote takes the place of the one the editor made, also where
  * Enter has moved that to a later line; alone on its line it is put under the line its bracket was opened on.
  *
- * As Monaco does with its own, a pair is forgotten once the cursor goes outside it, or a second cursor is made: what
- * is typed there later is for something else. Unlike there, Undo and Redo bring back the pairs that the text they go to had.
+ * As Monaco does with its own, a pair is forgotten once no cursor is in it any more, and with several cursors each has to
+ * be at one of its own: what is typed there otherwise is for something else. Unlike there, Undo and Redo bring back the
+ * pairs that the text they go to had.
  */
 export function typedBrackets(editor: monaco.editor.IStandaloneCodeEditor): {
   /**
@@ -89,12 +90,13 @@ export function typedBrackets(editor: monaco.editor.IStandaloneCodeEditor): {
     if (versions.size > MOST_VERSIONS) versions.delete(versions.keys().next().value!)
   }
 
-  /** Forgets the pairs the cursor is not in. */
+  /** Forgets the pairs no cursor is in. */
   const leave = (model: monaco.editor.ITextModel, known: Known): void => {
-    const selections = editor.getSelections() ?? []
-    const from = selections.length === 1 ? model.getOffsetAt(selections[0].getStartPosition()) : 0
-    const to = selections.length === 1 ? model.getOffsetAt(selections[0].getEndPosition()) : Infinity
-    known.pairs = known.pairs.filter(([opener, closer]) => opener < from && to <= closer)
+    const selected = (editor.getSelections() ?? []).map((selection) => [
+      model.getOffsetAt(selection.getStartPosition()),
+      model.getOffsetAt(selection.getEndPosition())
+    ])
+    known.pairs = known.pairs.filter(([opener, closer]) => selected.some(([from, to]) => opener < from && to <= closer))
     keep(known)
   }
 
@@ -133,31 +135,39 @@ export function typedBrackets(editor: monaco.editor.IStandaloneCodeEditor): {
     const text = model.getValueInRange(new monaco.Range(lineNumber, column - 1, lineNumber, column + 1))
     return text.length === 2 && CLOSED_BY[text[0]] === text[1]
   }
-  /** Remembers the pair around the cursor, of which the second was not typed. */
+  /** Remembers the pair around each cursor, of which the second was not typed. */
   const note = (model: monaco.editor.ITextModel): void => {
-    const at = editor.getPosition()!
-    if (!isInPair(model, at)) return
+    const places = (editor.getSelections() ?? []).map((selection) => selection.getPosition()).filter((at) => isInPair(model, at))
+    if (places.length === 0) return
     const known = knownOf(model)
-    const offset = model.getOffsetAt(at)
-    known.pairs = [[offset - 1, offset], ...known.pairs]
+    const made = places.map((at) => model.getOffsetAt(at)).map((offset): Pair => [offset - 1, offset])
+    known.pairs = [...made, ...known.pairs]
     keep(known, true)
   }
 
-  /** Whether Monaco types over the one at `made` by itself, which it does not after a backslash: that is no escape in SQL. */
+  /**
+   * Whether Monaco types over the one at a place by itself, which it does not after a backslash: that is no escape in SQL.
+   * Its mark has to start there. A suggestion that wrote the closing one anew leaves the mark behind that, with nothing
+   * in it, also after an Undo.
+   */
   const isMonacos = (model: monaco.editor.ITextModel, { lineNumber, column }: monaco.Position, text: string): boolean => {
     if (!CLOSES.has(text) && model.getLineContent(lineNumber)[column - 2] === '\\') return false
     const closer = new monaco.Range(lineNumber, column, lineNumber, column + 1)
-    return model.getDecorationsInRange(closer).some(({ options }) => options.inlineClassName === MONACO_CLOSED)
+    return model.getDecorationsInRange(closer).some(({ range, options }) => options.inlineClassName === MONACO_CLOSED && range.startColumn === column)
   }
 
-  /** Has what is typed at `at` take the place of the one the editor made, where Monaco does not do that by itself. */
-  const closed = (model: monaco.editor.ITextModel, at: monaco.Position, text: string): boolean => {
+  /** What `text`, typed at `at`, has to replace to take the place of the one the editor made; null where it closes none. */
+  const closing = (
+    model: monaco.editor.ITextModel,
+    at: monaco.Position,
+    text: string
+  ): { range: monaco.Range; text: string; oneLine: boolean } | null => {
     for (const [opener, closer] of knownOf(model).pairs) {
       const [start, made, end] = [opener, closer, closer + 1].map((offset) => model.getPositionAt(offset))
       if (model.getValueInRange(monaco.Range.fromPositions(made, end)) !== text) continue
       const oneLine = start.lineNumber === made.lineNumber
       // As Monaco has it, only right before it, where it is on the line of its opener.
-      if (oneLine && (!made.equals(at) || isMonacos(model, made, text))) continue
+      if (oneLine && !made.equals(at)) continue
       // Blanks in a string are a part of it.
       const between = model.getValueInRange(monaco.Range.fromPositions(at, made))
       if ((CLOSES.has(text) ? trimBlanks(between) : between) !== '') continue
@@ -165,32 +175,37 @@ export function typedBrackets(editor: monaco.editor.IStandaloneCodeEditor): {
       const alone = CLOSES.has(text) && at.lineNumber > start.lineNumber && at.column <= firstColumn(model, at.lineNumber)
       const indent = alone ? model.getLineContent(start.lineNumber).slice(0, firstColumn(model, start.lineNumber) - 1) : ''
       const from = alone ? new monaco.Position(at.lineNumber, 1) : at
-      const after = new monaco.Position(from.lineNumber, from.column + indent.length + text.length)
-      // On one line nothing changes to be seen, and Undo has no step for it.
-      if (!oneLine) editor.pushUndoStop()
-      editor.executeEdits(
-        'keyboard',
-        [{ range: monaco.Range.fromPositions(from, end), text: indent + text }],
-        [monaco.Selection.fromPositions(after)]
-      )
-      editor.revealPosition(after)
-      return true
+      return { range: monaco.Range.fromPositions(from, end), text: indent + text, oneLine }
     }
-    return false
+    return null
+  }
+
+  /** Has what is typed at each cursor take the place of the one the editor made, where Monaco does not do that by itself. */
+  const closed = (model: monaco.editor.ITextModel, cursors: monaco.Position[], text: string): boolean => {
+    const edits = cursors.map((at) => closing(model, at, text)).filter((edit) => edit !== null)
+    // Two cursors before the same one are not both at one of their own.
+    const ends = new Set(edits.map(({ range }) => range.getEndPosition().toString()))
+    if (ends.size < cursors.length || cursors.every((at) => isMonacos(model, at, text))) return false
+    // On one line nothing changes to be seen, and Undo has no step for it.
+    if (!edits.every(({ oneLine }) => oneLine)) editor.pushUndoStop()
+    editor.executeEdits('keyboard', edits, (undone) => undone.map(({ range }) => monaco.Selection.fromPositions(range.getEndPosition())))
+    editor.revealPosition(editor.getPosition()!)
+    return true
   }
 
   const type = (text: string): void => {
     const model = editor.getModel()
     const selections = editor.getSelections() ?? []
-    const at = selections.length === 1 && selections[0].isEmpty() ? selections[0].getPosition() : null
+    const cursors = selections.every((selection) => selection.isEmpty()) ? selections.map((selection) => selection.getPosition()) : []
     if (text.length === 1 && written.includes(text)) {
       written = written.slice(written.indexOf(text) + 1)
       return
     }
-    if (model && at && (CLOSES.has(text) || CLOSED_BY[text] === text) && closed(model, at, text)) return
+    if (model && cursors.length > 0 && (CLOSES.has(text) || CLOSED_BY[text] === text) && closed(model, cursors, text)) return
     const before = model?.getValueLength()
     editor.trigger('keyboard', 'type', { text })
-    if (model && at && before !== undefined && CLOSED_BY[text] !== undefined && model.getValueLength() === before + 2) note(model)
+    if (!model || cursors.length === 0 || before === undefined || CLOSED_BY[text] === undefined) return
+    if (model.getValueLength() === before + 2 * cursors.length) note(model)
   }
 
   const parts = [
@@ -214,7 +229,7 @@ export function typedBrackets(editor: monaco.editor.IStandaloneCodeEditor): {
           ? isInPair(model!, at)
           : at.column > 1 && model!.getLineContent(at.lineNumber)[at.column - 2] === characters.at(-1)
       if (!model || !selections.every((selection) => selection.isEmpty() && isThere(selection.getPosition()))) return
-      if (selections.length === 1 && characters.endsWith('(')) note(model)
+      if (characters.endsWith('(')) note(model)
       written = characters
     },
     dispose() {

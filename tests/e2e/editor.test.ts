@@ -348,13 +348,23 @@ describe('brackets and quotes', () => {
   })
 
   /** Does each step, a key in <> or something to type, or waits where it is a script for the editor to have come to it. */
-  async function steps(...all: (string | { script: string })[]): Promise<void> {
-    await type('')
+  async function go(...all: (string | { script: string })[]): Promise<void> {
     for (const step of all) {
       if (typeof step !== 'string') await expect.poll(script).toBe(step.script)
       else if (step.startsWith('<')) await page.keyboard.press(step.slice(1, -1))
       else await page.keyboard.type(step, { delay: 15 })
     }
+  }
+  /** The same in an empty script. */
+  async function steps(...all: (string | { script: string })[]): Promise<void> {
+    await put('')
+    await go(...all)
+  }
+  /** Leaves two empty lines with a cursor on each. */
+  async function twoCursors(): Promise<void> {
+    await put('\n')
+    await page.keyboard.press(START_OF_SCRIPT)
+    await page.keyboard.press(process.platform === 'linux' ? 'Shift+Alt+ArrowDown' : 'ControlOrMeta+Alt+ArrowDown')
   }
   const undo = '<ControlOrMeta+Z>'
   const redo = '<ControlOrMeta+Shift+Z>'
@@ -430,6 +440,40 @@ describe('brackets and quotes', () => {
     await page.keyboard.press('ArrowRight')
     await page.keyboard.type('"')
     await expect.poll(script).toBe('select * from "my tab""')
+  })
+
+  it('are not doubled by the quote typed after an Undo of the suggestion that wrote it', async () => {
+    await put('create or replace table "my tab" ("my col" int);')
+    await runToEnd(page)
+    await page.locator('.tree-row', { hasText: 'my tab' }).waitFor()
+    const taken = async (take: () => Promise<void>): Promise<void> => {
+      await page.keyboard.type('select * from "my', { delay: 15 })
+      await expect.poll(highlighted).toBe('my tab')
+      await take()
+    }
+    const tab = (): Promise<void> => page.keyboard.press('Tab')
+    for (const take of [tab, () => widget().locator('.monaco-list-row.focused').click()]) {
+      await put('')
+      await taken(take)
+      await go({ script: 'select * from "my tab"' }, undo, { script: 'select * from "my"' }, ' tab" t;', { script: 'select * from "my tab" t;' })
+    }
+    // Once more, by Redo.
+    await put('')
+    await taken(tab)
+    const [whole, begun] = [{ script: 'select * from "my tab"' }, { script: 'select * from "my"' }]
+    await go(whole, undo, begun, redo, whole, undo, begun, '";', { script: 'select * from "my";' })
+    // At two cursors, one on each line.
+    await twoCursors()
+    await taken(tab)
+    await go({ script: 'select * from "my tab"\nselect * from "my tab"' }, undo, { script: 'select * from "my"\nselect * from "my"' }, ' tab" t;', {
+      script: 'select * from "my tab" t;\nselect * from "my tab" t;'
+    })
+  })
+
+  it('take the place of those the editor made at each of several cursors, over several lines', async () => {
+    await twoCursors()
+    const twice = (text: string) => ({ script: `${text}\n${text}` })
+    await go('select (', '<Enter>', '1', '<Enter>', ')', twice('select (\n    1\n)'), undo, twice('select (\n    1\n    \n)'), ') t;', twice('select (\n    1\n) t;'))
   })
 
   it('are not doubled by the bracket typed after a suggestion that wrote them, but are by a second one', async () => {
