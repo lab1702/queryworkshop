@@ -4,11 +4,11 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { CellValue, ColumnInfo, NumberShape } from '../src/shared/protocol'
-import { ValueViewer, closesViewer, memberShape, parseJsonTree, readJsonMember, sizeText } from '../src/renderer/src/components/ValueViewer'
+import { ValueViewer, closesViewer, memberShape, parseJsonTree, readJsonMember, sizeText, wayOf } from '../src/renderer/src/components/ValueViewer'
 
 /** The texts in `html` that are shown as that kind of value. */
 const spans = (html: string, kind: string): string[] =>
-  [...html.matchAll(new RegExp(`<span class="${kind}">([^<]*)</span>`, 'g'))].map((match) => match[1].replaceAll('&quot;', '"'))
+  [...html.matchAll(new RegExp(`<span class="${kind}"[^>]*>([^<]*)</span>`, 'g'))].map((match) => match[1].replaceAll('&quot;', '"'))
 
 describe('the value viewer', () => {
   const scalars = (value: CellValue): string[] => {
@@ -109,6 +109,32 @@ describe('the size of a value, and one that is empty', () => {
     expect(view('', 'BLOB')).toContain('>(empty)<')
     expect(view('  ', 'VARCHAR')).toContain('<pre class="value-text">  </pre>')
     expect(view(1, 'INTEGER')).toContain('>INTEGER<')
+  })
+})
+
+describe('which way a text in the value viewer goes', () => {
+  it('is by line where some of it is read from the right, and else from the left', () => {
+    expect(wayOf('plain\ntext, 42 é 中 😀')).toBe('ltr')
+    expect(wayOf('')).toBe('ltr')
+    expect(wayOf('שלום\nplain')).toBe('by line')
+    expect(wayOf('plain\nنص')).toBe('by line')
+    // Letters that take two places in a JavaScript string: Adlam, and Phoenician.
+    expect(wayOf('\u{1e900}')).toBe('by line')
+    expect(wayOf('\u{10900}')).toBe('by line')
+  })
+
+  it('is one way for a text with a very long line, which would take seconds to draw by line: that of its first letter', () => {
+    const long = 'word '.repeat(4000)
+    expect(wayOf(long + 'שלום')).toBe('ltr')
+    expect(wayOf('42: "שלום" ' + long)).toBe('rtl')
+    expect(wayOf('שלום\n' + 'word '.repeat(1000))).toBe('by line')
+    expect(wayOf('שלום\nplain\n' + long)).toBe('ltr')
+  })
+
+  it('is that of most lines for a text with very many', () => {
+    expect(wayOf('plain\n'.repeat(30_000) + 'שלום')).toBe('ltr')
+    expect(wayOf('plain\n42\n' + '- שלום\n'.repeat(30_000))).toBe('rtl')
+    expect(wayOf('plain\n'.repeat(1000) + 'שלום')).toBe('by line')
   })
 })
 

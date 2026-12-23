@@ -71,7 +71,48 @@ const leafText = (value: CellValue, shape: NumberShape | undefined): string => (
 
 function Leaf({ value, shape }: { value: CellValue; shape: NumberShape | undefined }) {
   const kind = value === null ? 'value-null' : isText(value, shape) ? 'value-string' : 'value-scalar'
-  return <span className={kind}>{leafText(value, shape)}</span>
+  // Text goes the way it is read, as Arabic and Hebrew do from the right. In quotes it is all on one line.
+  return (
+    <span className={kind} dir={kind === 'value-string' ? 'auto' : undefined}>
+      {leafText(value, shape)}
+    </span>
+  )
+}
+
+/** A letter read from the right, as those of Hebrew, Arabic and their kin are, or a mark that has text read so. */
+const FROM_RIGHT = '[\\u0590-\\u08ff\\ufb1d-\\ufdff\\ufe70-\\ufefc\\u200f\\u{10800}-\\u{10fff}\\u{1e800}-\\u{1efff}]'
+const HAS_FROM_RIGHT = new RegExp(FROM_RIGHT, 'u')
+/** The first letter of each line, and in the group whether it is one of those. */
+const FIRST_LETTERS = new RegExp(`^[^\\p{L}\\n]*?(?:(${FROM_RIGHT})|\\p{L})`, 'gmu')
+
+/** The longest line, and the most lines, of a text that is drawn fast with each line going its own way. */
+const LONGEST_LINE = 10_000
+const MOST_LINES = 20_000
+
+/** Whether a text has lines no longer than that, and no more of them. */
+function hasFewShortLines(text: string): boolean {
+  let start = 0
+  for (let lines = 1; lines <= MOST_LINES; lines++) {
+    const end = text.indexOf('\n', start)
+    if ((end === -1 ? text.length : end) - start > LONGEST_LINE) return false
+    if (end === -1) return true
+    start = end + 1
+  }
+  return false
+}
+
+/**
+ * Which way a text goes: 'by line' is each line the way that line is read, by its first letter. The time that takes to
+ * draw grows with the square of the length of a line and of the number of lines, up to half a minute, and is taken
+ * again each time the text is wrapped anew: so a text with a very long line, or very many, goes all one way, that of
+ * most of its lines. Text that is all read from the left has nothing to choose.
+ */
+export function wayOf(text: string): 'ltr' | 'rtl' | 'by line' {
+  if (!HAS_FROM_RIGHT.test(text)) return 'ltr'
+  if (hasFewShortLines(text)) return 'by line'
+  let fromRight = 0
+  for (const [, right] of text.matchAll(FIRST_LETTERS)) fromRight += right === undefined ? -1 : 1
+  return fromRight > 0 ? 'rtl' : 'ltr'
 }
 
 /**
@@ -442,6 +483,9 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
   const copy = (): void =>
     window.queryWorkshop.copyText(pasteText(isNested(value) ? indentedJson(value, column.numbers) : cellText(value, column.numbers)))
 
+  const text = useMemo(() => (isNested(value) ? '' : cellText(value, column.numbers)), [value, column.numbers])
+  const goes = useMemo(() => wayOf(text), [text])
+
   const length = useMemo(() => sizeText(value, column.type), [value, column.type])
 
   const typeText = length === null ? column.type : `${column.type}, ${length}`
@@ -454,11 +498,12 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
       // Kept as it was chosen: a smaller window shows it smaller, and a larger one has it back.
       style={size ? { width: `min(${size.width}px, 96vw)`, height: `min(${size.height}px, 96vh)` } : undefined}
       // For the key and for Edit > Copy. A part that is selected is copied as it is, and all of the value, or nothing, as by
-      // the button: what is drawn of a tree is not the value, and has nothing of what is closed.
+      // the button: what is drawn of a tree is not the value, and has nothing of what is closed. What the viewer says of an
+      // empty text is no part of it, and selected it leaves nothing to copy.
       onCopy={(event) => {
         const selection = window.getSelection()
         const body = bodyRef.current
-        const hasPart = selection && body && !selection.isCollapsed && body.contains(selection.anchorNode) && !isAllSelected(body, selection)
+        const hasPart = selection && body && !selection.isCollapsed && body.contains(selection.anchorNode) && !isAllSelected(body, selection) && selection.toString() !== ''
         if (hasPart) return
         event.preventDefault()
         copy()
@@ -496,7 +541,12 @@ export function ValueViewer({ viewed, onClose }: { viewed: ViewedValue; onClose(
           // Not the value, so it is not selected with it: there is nothing to copy.
           <div className="value-text value-empty">{column.type === 'BLOB' ? '(empty)' : '(empty text)'}</div>
         ) : (
-          <pre className={'value-text' + (wrap ? '' : ' is-unwrapped')}>{cellText(value, column.numbers)}</pre>
+          <pre
+            className={'value-text' + (goes === 'by line' ? ' is-by-line' : '') + (wrap ? '' : ' is-unwrapped')}
+            dir={goes === 'rtl' ? 'rtl' : undefined}
+          >
+            {text}
+          </pre>
         )}
       </div>
       <div className="value-viewer-foot">
