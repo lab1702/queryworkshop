@@ -1,4 +1,6 @@
 /** What the tests of databases that cannot be read run scripts with, read the catalog with and lock a file with. */
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -30,6 +32,28 @@ async function hasSqlite(): Promise<boolean> {
 }
 /** Whether a SQLite file can be made and attached here. */
 export const attachesSqlite = sqlite !== null && (await hasSqlite())
+
+/**
+ * Has another program lock a SQLite file, and gives what lets go of it. It has to be another: on Linux and macOS a lock
+ * keeps out other processes only, and DuckDB would read a file that this one has locked.
+ */
+export async function lockElsewhere(path: string): Promise<() => Promise<void>> {
+  // It lets go once it is told no more, so also when the tests end without saying so.
+  const program = `
+    const { DatabaseSync } = require('node:sqlite')
+    const file = new DatabaseSync(process.argv[1])
+    file.exec('BEGIN EXCLUSIVE')
+    process.stdin.on('end', () => { file.exec('COMMIT'); file.close() }).resume()
+    process.stdout.write('locked')`
+  const child = spawn(process.execPath, ['--no-warnings', '-e', program, path], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true })
+  const ended = once(child, 'exit')
+  const said = await Promise.race([once(child.stdout, 'data'), ended.then(([code]) => [`ended with ${code}`])])
+  expect(String(said[0])).toBe('locked')
+  return async () => {
+    child.stdin.end()
+    expect((await ended)[0]).toBe(0)
+  }
+}
 
 export interface UnreadableHelpers {
   ran: (sql: string, cancelAfter?: number) => Promise<{ problems: string[]; trace: RunTrace; status?: string }>

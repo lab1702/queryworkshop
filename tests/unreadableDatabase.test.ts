@@ -5,7 +5,7 @@ import { touchedBy } from '../src/engine/touched'
 import type { RunTrace } from '../src/engine/touched'
 import type { CatalogDatabase, RunEvent } from '../src/shared/protocol'
 import { startEngine, stopEngine } from './helpers/engineProcess'
-import { attachesSqlite, eachUnreadable, shown, sqlite } from './helpers/unreadable'
+import { attachesSqlite, eachUnreadable, lockElsewhere, shown } from './helpers/unreadable'
 
 let session: EngineSession
 let logged: ReturnType<typeof vi.spyOn>
@@ -21,9 +21,8 @@ describe.skipIf(!attachesSqlite)('a SQLite file that cannot be read', () => {
     const keyed = async (): Promise<unknown> => (await session.catalog())[0].objects.find(({ name }) => name === 'keyed')?.columns
     expect(await keyed()).toEqual([{ name: 'id', type: 'INTEGER', nullable: false, primaryKey: true }])
     expect(shown(await session.catalog())).toEqual({ memory: ['keyed'], lite: ['one'] })
-    const other = new sqlite!.DatabaseSync(path)
+    const letGo = await lockElsewhere(path)
     try {
-      other.exec('BEGIN EXCLUSIVE')
       await run('create table two (a int); create macro twice(a) as a * 2')
       const [memory, lite] = await session.catalog()
       expect(shown([memory])).toEqual({ memory: ['keyed', 'two', 'twice'] })
@@ -38,8 +37,7 @@ describe.skipIf(!attachesSqlite)('a SQLite file that cannot be read', () => {
       // DuckDB would wait for it to list the keys of the others too, which are as they were instead.
       expect(await keyed()).toEqual([{ name: 'id', type: 'INTEGER', nullable: false, primaryKey: true }])
     } finally {
-      other.exec('COMMIT')
-      other.close()
+      await letGo()
     }
     // Asked for by the user, it is read again at once.
     const [, lite] = await session.catalog(true)

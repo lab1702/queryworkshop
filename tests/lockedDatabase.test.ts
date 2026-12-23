@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import type { EngineSession } from '../src/engine/session'
 import { touchedBy } from '../src/engine/touched'
-import { attachesSqlite, eachUnreadable, shown, sqlite } from './helpers/unreadable'
+import { attachesSqlite, eachUnreadable, lockElsewhere, shown } from './helpers/unreadable'
 
 let session: EngineSession
 const { ran, run, attached } = eachUnreadable((opened) => {
@@ -27,9 +27,8 @@ describe.skipIf(!attachesSqlite)('a SQLite file that cannot be read', () => {
         throw error
       }
     }
-    const other = new sqlite!.DatabaseSync(path)
+    const letGo = await lockElsewhere(path)
     try {
-      other.exec('BEGIN EXCLUSIVE')
       await run('create table two (a int)')
       const asked = performance.now()
       expect(shown(await session.catalog())).toEqual({ memory: ['two'], lite: expect.stringMatching(/locked/) })
@@ -57,8 +56,7 @@ describe.skipIf(!attachesSqlite)('a SQLite file that cannot be read', () => {
       expect(performance.now() - afterCancel).toBeLessThan(2_000)
       expect(failures).toBe(1)
     } finally {
-      other.exec('COMMIT')
-      other.close()
+      await letGo()
     }
     // A run that leaves it alone does not have it asked again, also where a column is called by its name...
     expect(shown(await session.catalog({ touched: touchedBy(await run('create table three (a int); select 0 as lite')) }))).toMatchObject({
