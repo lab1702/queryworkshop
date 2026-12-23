@@ -49,6 +49,8 @@ export function fixedWords(
       return inCase || awaitsAnd(tokens, inside, open, before) ? null : also('as')
     }
     if (caller === 'extract' && before === open) return also(UNITS)
+    // count(*) FILTER (WHERE ...), which can do without the word, and not the function filter(list, ...).
+    if (caller === 'filter' && before === open && isPunct(tokens[open - 2], ')')) return also('where')
     if (caller === 'extract' && before === open + 1) return only('from')
   }
   // FROM a JOIN b ON, before the OFFSET and ORDER that can follow a table elsewhere.
