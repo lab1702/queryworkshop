@@ -29,7 +29,11 @@ it('is zoomed with the keys of browsers: + without Shift, and the number pad', a
   const press = (keyCode: string): Promise<void> =>
     app.evaluate(
       ({ BrowserWindow }, [key, held]) => {
-        const { webContents } = BrowserWindow.getAllWindows()[0]
+        const [window] = BrowserWindow.getAllWindows()
+        const { webContents } = window
+        // The menu hears of keys only in the window in front, which another program may have become meanwhile.
+        window.focus()
+        webContents.focus()
         for (const type of ['keyDown', 'keyUp'] as const) webContents.sendInputEvent({ type, keyCode: key, modifiers: [held as 'meta' | 'control'] })
       },
       [keyCode, process.platform === 'darwin' ? 'meta' : 'control']
