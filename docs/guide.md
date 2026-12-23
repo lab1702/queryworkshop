@@ -595,6 +595,8 @@ differences met first:
   and Format, then the two plan buttons, and Execute last. Each still has its name in its tooltip.
   The plan button with the small triangle is Include Actual Execution Plan, which has a blue edge
   while it is on
+- The window opens where it was when you closed it, as large as it was, and maximized if it was. Where
+  the screen it was on is not there any more, it opens on the main one, no larger than fits
 - The title of the window, which the taskbar and Alt+Tab show, is the query tab in front and its
   database, as in `report.sql* - sales - Query Workshop`, with the `*` of unsaved changes
 - What went wrong is said in the status bar, with the reason first. Click it to read all of it, and

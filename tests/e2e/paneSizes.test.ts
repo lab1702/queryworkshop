@@ -80,6 +80,8 @@ it('has the sizes the user gave at the next launch, also after a window too smal
   await closeForRelaunch(app)
   await launch()
   await expect.poll(() => said('Object Explorer width')).toBe(width + 10)
+  // The window is as small as it was too, until there is room again.
+  await windowIs(700)
   await expect.poll(() => said('Results height')).toBe(height + 60)
   expect((await heights()).results).toBeCloseTo(height + 60, 0)
 })

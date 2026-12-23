@@ -7,7 +7,7 @@ import { mkdir } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, MessageChannelMain, nativeTheme, session, shell, utilityProcess } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, MessageChannelMain, nativeTheme, screen, session, shell, utilityProcess } from 'electron'
 import type { UtilityProcess } from 'electron'
 import { MAX_RECENT_DATA_FILES, MAX_RECENT_FILES } from '../shared/files'
 import type { Theme } from '../shared/protocol'
@@ -31,6 +31,7 @@ import { createRelaunch } from './relaunch'
 import { savesBusy, savesEnded } from './textFiles'
 import { isTheme, readTheme, WINDOW_BACKGROUND, writeTheme } from './theme'
 import { watchWindow } from './windowEvents'
+import { keepWindowPlace, placeOnScreens, readWindowPlace, WINDOW_PLACE_FILE } from './windowPlace'
 
 // Lets tests run against a throwaway profile. Its log is kept in it too, and not with the user's own.
 const testProfile = process.env.QUERY_WORKSHOP_USER_DATA
@@ -193,10 +194,17 @@ function setTabMovesFocus(on: boolean): void {
 
 // --- The window ---
 
+/** The parts of the screens that windows can be on, the main screen first. */
+function screenAreas(): Electron.Rectangle[] {
+  const main = screen.getPrimaryDisplay()
+  return [main, ...screen.getAllDisplays().filter(({ id }) => id !== main.id)].map(({ workArea }) => workArea)
+}
+
 function createWindow(): void {
+  const placePath = join(app.getPath('userData'), WINDOW_PLACE_FILE)
+  const { bounds, maximized } = placeOnScreens(readWindowPlace(placePath), screenAreas())
   const window = new BrowserWindow({
-    width: 1280,
-    height: 800,
+    ...bounds,
     // Wide enough for the whole toolbar on one line, Dark Mode at its end included.
     minWidth: 720,
     minHeight: 400,
@@ -218,6 +226,9 @@ function createWindow(): void {
   mainWindow = window
   flow.windowMade()
   queue.pageIsGone()
+  // Not before it is to be shown, which maximizing it does.
+  if (maximized) window.once('ready-to-show', () => window.maximize())
+  keepWindowPlace(window, placePath)
 
   watchWindow(window, {
     flow,
