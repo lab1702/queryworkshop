@@ -1,5 +1,5 @@
 import type { CellValue, ColumnInfo } from '../../shared/protocol'
-import { shownText } from './components/Grid'
+import { wholeText } from './components/Grid'
 
 /** Where a text was found: a cell, or with row -1 the name of a column, which is above the first row. */
 export interface FoundPlace {
@@ -31,8 +31,8 @@ export interface ResultSearch {
 }
 
 /**
- * Searches the column names and the cells of a result for `text`, as the grid shows them and whatever the case. There
- * can be millions of cells, so it goes over them in pieces, and `onProgress` is told after each. It begins at row
+ * Searches the column names and the cells of a result for `text`, as the grid shows them, but all of a long value, and
+ * whatever the case. There can be millions of cells, so it goes over them in pieces, and `onProgress` is told after each. It begins at row
  * `from`, so that what is nearest to the active cell is found first, and goes round. Only how many cells of a row match
  * is kept: which ones is quickly found again. `narrows` is a search of the same rows for a part of `text`: the rows it
  * found nothing in are not looked at again.
@@ -60,7 +60,7 @@ export function searchResult(
   const matchesIn = (row: number): number[] => {
     const found: number[] = []
     for (let c = 0; c < columns.length; c++) {
-      if (has(row < 0 ? columns[c].name : shownText(rows[row][c], columns[c].numbers))) found.push(c)
+      if (has(row < 0 ? columns[c].name : wholeText(rows[row][c], columns[c].numbers))) found.push(c)
     }
     return found
   }

@@ -1,19 +1,22 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent, UIEvent as ReactUIEvent } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, UIEvent as ReactUIEvent } from 'react'
 import { flushSync } from 'react-dom'
-import { FIND_EVENT, GO_TO_CELL_EVENT, SELECT_ALL_EVENT, keyHint, letterOf } from '../keys'
+import { FIND_EVENT, GO_TO_CELL_EVENT, SELECT_ALL_EVENT, asksForMenu, keyHint, letterOf } from '../keys'
 import type { ScriptPlace } from '../../../shared/protocol'
-import { resultText } from '../../../shared/results'
+import { pasteText, resultText } from '../../../shared/results'
 import type { LogMessage, QueryTab, ResultPane, ResultSet } from '../state/model'
 import type { GridCell } from '../state/rows'
-import { activeGrid, gridViews, rowStore } from '../state/rows'
+import { gridViews, hasUsedGrid, rowStore, keepUsedGrid, usedResult } from '../state/rows'
 import { aroundLine, linkedLines } from '../places'
 import { findTextOf, keepFindText } from '../findTexts'
+import { ContextMenu } from './ContextMenu'
+import type { MenuItem, MenuState } from './ContextMenu'
 import { FindBar, goesToMatch } from './FindBar'
 import type { FindRequest } from './FindBar'
 import { resultNumber } from '../resultNames'
 import { timeTaken } from '../runSummary'
 import { Grid, naturalGridHeight } from './Grid'
+import { textIsSelected } from './ObjectExplorer'
 import { PlaceLink } from './PlaceLink'
 import { PlanView } from './PlanView'
 import { ValueViewer } from './ValueViewer'
@@ -57,8 +60,9 @@ export function tabTarget(count: number, index: number, key: string): number {
 export type FocusPlace = 'pane' | 'none' | 'elsewhere'
 
 /**
- * Where to put focus after the pane has changed: in the first grid, on the tab that is
- * showing, or nowhere (null) to leave it be.
+ * Where to put focus after the pane has changed: in the grid it belongs in, on the tab that is
+ * showing, or nowhere (null) to leave it be. `hasGrid` says whether that grid is there: the one in
+ * the place of the grid used last, which a script may bring only after others, or else the first.
  *
  * A run empties the results, and the grid that had focus goes with them: focus then falls to
  * the page, where the arrows and Ctrl+C do nothing. `lost` says that this has just happened;
@@ -282,10 +286,12 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
   // The grids are memoised, so what they call must stay the same from one render to the next.
   const latest = useRef({ tab, onSave, onProblem, onPlace })
   latest.current = { tab, onSave, onProblem, onPlace }
+  const searching = useRef<{ key: string; text: string } | null>(null)
   const view = useCallback((key: string, { row, column }: GridCell) => {
+    const wanted = searching.current?.key === key ? searching.current.text : undefined
     const result = latest.current.tab.results.find((candidate) => candidate.key === key)
     const value = rowStore.get(key)?.[row]?.[column]
-    if (result && value !== undefined) setViewed({ column: result.columns[column], row, value })
+    if (result && value !== undefined) setViewed({ column: result.columns[column], row, value, wanted })
   }, [])
   const save = useCallback((key: string) => {
     const result = latest.current.tab.results.find((candidate) => candidate.key === key)
@@ -352,10 +358,32 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
     return () => messages?.removeEventListener(SELECT_ALL_EVENT, selectMessages)
   }, [pane])
 
+  const [messagesMenu, setMessagesMenu] = useState<MenuState | null>(null)
+  /** Opens the menu of the messages. `on` is what it is opened on, and going to a line is there for a message that names one. */
+  const openMessagesMenu = (on: Element, x: number, y: number): void => {
+    const body = messagesRef.current!
+    const eol = window.queryWorkshop.platform === 'win32' ? '\r\n' : '\n'
+    const copyItem = (label: string, text: string, shortcut?: string): MenuItem => ({
+      label,
+      shortcut,
+      run: () => window.queryWorkshop.copyText(pasteText(text.replace(/\r?\n/g, eol)))
+    })
+    const items: MenuItem[] = []
+    if (textIsSelected() && body.contains(window.getSelection()!.anchorNode)) items.push(copyItem('Copy', window.getSelection()!.toString(), keyHint('Mod+C')))
+    items.push(copyItem('Copy All', [...body.children].map((message) => message.textContent).join('\n')))
+    items.push({ label: 'Select All', shortcut: keyHint('Mod+A'), run: () => selectMessages({ preventDefault: () => undefined }) })
+    const element = on.closest('.message')
+    const message = element ? tab.messages[[...body.children].indexOf(element)] : undefined
+    const place = message && (counts.length > 1 || !isCountWithPlace(message)) ? message.place : undefined
+    if (place && onPlace) items.push('separator', { label: `Go to Line ${place.line}`, run: () => goToPlace(place) })
+    setMessagesMenu({ x, y, items })
+  }
+
   /** Find in Results, while it is open: the result it is for, and what it was last asked for. */
   const [finding, setFinding] = useState<{ key: string; asked: FindRequest } | null>(null)
   const [findText, setFindText] = useState(() => findTextOf(tab.id))
   const found = pane === 'results' && finding ? tab.results.find((result) => result.key === finding.key) : undefined
+  searching.current = found ? { key: found.key, text: findText } : null
   /** The grid that shows a result. */
   const gridOf = (key: string): HTMLElement | null => {
     const slots = [...(rootRef.current?.querySelectorAll<HTMLElement>('.result-slot') ?? [])]
@@ -369,7 +397,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
     const element = target as Element | null
     if (element?.closest('.find-bar')) return finding?.key
     if (element?.closest('.pane-tabs')) {
-      return pane === 'results' ? (tab.results.find(({ key }) => key === activeGrid.key) ?? tab.results[0])?.key : undefined
+      return pane === 'results' ? (usedResult(tab) ?? tab.results[0])?.key : undefined
     }
     return element?.closest('.grid')?.closest<HTMLElement>('.result-slot')?.dataset.result
   }
@@ -427,7 +455,10 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
     const now: FocusPlace = root.contains(active) ? 'pane' : !active || active === document.body ? 'none' : 'elsewhere'
     // Only focus that is still on the tab it was put on is waiting: one the user moved is theirs.
     const waiting = holding.current !== null && (now === 'none' || active === holding.current)
-    const grid = root.querySelector<HTMLElement>('[role="grid"]')
+    // The one in the place of the grid used last. A run that is over without a result there leaves the first.
+    const used = usedResult(tab)
+    const waits = !used && hasUsedGrid(tab.id) && tab.status === 'running'
+    const grid = used ? gridOf(used.key) : waits ? null : root.querySelector<HTMLElement>('[role="grid"]')
     const target = regainedFocus(hadFocus.current && now === 'none', waiting, now, grid !== null)
     holding.current = null
     if (target === 'grid') grid?.focus()
@@ -489,6 +520,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
               className={'result-slot' + (result === found ? ' is-searched' : '')}
               key={result.key}
               data-result={result.key}
+              onFocus={() => keepUsedGrid(tab.id, result.resultId)}
               style={single ? undefined : { height: heights[index] }}
             >
               <Grid
@@ -497,6 +529,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
                 columns={result.columns}
                 rows={rowStore.get(result.key) ?? NO_ROWS}
                 rowCount={result.rowCount}
+                wanted={result === found ? findText : ''}
                 onView={view}
                 onSave={save}
                 onProblem={problem}
@@ -517,7 +550,18 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
           data-testid="messages"
           tabIndex={0}
           ref={messagesRef}
+          onContextMenu={(event: ReactMouseEvent<HTMLDivElement>) => {
+            event.preventDefault()
+            openMessagesMenu(event.target as Element, event.clientX, event.clientY)
+          }}
           onKeyDown={(event) => {
+            if (asksForMenu(event)) {
+              event.preventDefault()
+              // At the line that has the keyboard, or at the top of the messages.
+              const box = (event.target as Element).getBoundingClientRect()
+              openMessagesMenu(event.target as Element, box.left, event.target === event.currentTarget ? box.top : box.bottom)
+              return
+            }
             const all = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && letterOf(event.nativeEvent) === 'a'
             if (all) selectMessages(event)
           }}
@@ -537,6 +581,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
           )}
         </div>
       )}
+      {messagesMenu && <ContextMenu menu={messagesMenu} onClose={() => setMessagesMenu(null)} />}
       {viewed && <ValueViewer viewed={viewed} onClose={() => setViewed(null)} />}
     </div>
   )

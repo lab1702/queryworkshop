@@ -26,7 +26,7 @@ import { scriptFiles } from './scriptFiles'
 import { MIN_EXPLORER_WIDTH, MIN_RESULTS_HEIGHT, Splitter } from './splitter'
 import { keptConnections, pageCloseRisks, strayTabs } from './state/closing'
 import type { AppState } from './state/model'
-import { STORAGE_FULL, formattedNotice } from './state/notices'
+import { STORAGE_FULL, formattedNotice, notCopiedNotice } from './state/notices'
 import { reducer } from './state/reducer'
 import { keepRows } from './state/rows'
 import { forgetStraySql, initialState, loadSql, saveTabs, sqlStorage } from './state/storage'
@@ -182,6 +182,15 @@ export function App() {
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [scripts])
+
+  useEffect(
+    () =>
+      window.queryWorkshop.onCopyProblem((why) => {
+        if (why !== null) dispatch({ type: 'notice', notice: notCopiedNotice(why) })
+        else if (stateRef.current.notice?.notCopied) dispatch({ type: 'notice', notice: null })
+      }),
+    []
+  )
 
   const onDropped = useCallback((paths: string[]) => void files.openFiles(paths, stateRef.current.activeId), [files])
   const onNothingDropped = useCallback(

@@ -275,6 +275,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   scrolled it yourself. The last line is the time the run took. The status bar has that time too: it
   counts in seconds while a query runs, and then says `28 ms`, `1.96 s` or, from a minute on,
   `00:01:05`
+- Right-click in Messages to copy what is selected or all of it, to select all, and on a message that
+  names a line to go there
 - Running, or asking for a plan, closes the list of suggestions
 - Under an error that a habit from SQL Server makes, such as `TOP 10`, `[name]`, `GETDATE()` or no
   semicolon between two statements, a line that starts with "Hint:" says how DuckDB has it, or may
@@ -370,7 +372,8 @@ differences met first:
   number, or the corner for everything. Drag along the headers or the row numbers for several
   columns or rows. Ctrl+C copies, Ctrl+Shift+C copies with the column names; both are on the
   right-click menu too. Right-clicking a column header selects that column, unless it is in the
-  selection already. With nothing selected nothing is copied, and the status bar says so. A NUL
+  selection already. With nothing selected nothing is copied, and the status bar says so, as it does
+  when another program keeps the clipboard to itself. A NUL
   character is copied as `␀`, since on Windows a paste would stop at it. Edit > Select All selects
   all of what has the keyboard: the cells of a grid, the script in the editor, the messages, the
   value in the value viewer
@@ -381,6 +384,11 @@ differences met first:
   the rows you took away include the rows that are still to arrive. A selection is of rows or of
   columns: Ctrl+click on a column header with rows selected starts a new one. Cells are selected as
   one block, so Ctrl+click on a cell selects only that cell
+- With the keyboard, Shift+Space selects the whole row and Ctrl+Space the whole column of the active
+  cell, or all those a block of cells reaches; one after the other they select everything. Shift with
+  an arrow key then adds the next row or column. The keys are the same on macOS, where the system may
+  keep Ctrl+Space for switching between keyboards. Rows or columns apart from each other are picked
+  with the mouse only
 - A column starts as wide as its name and first values need, and grows, up to 456 pixels (about 60
   characters), when longer values arrive or are scrolled into view. The name of a column of numbers
   is on the right, over the numbers. Rest the pointer on a value that is cut short to see it. Drag
@@ -398,17 +406,25 @@ differences met first:
   match and the one before, and open it again; on macOS so do Cmd+G and Cmd+Shift+G. Each query
   window keeps what you looked for in it last. The count beside it is of the whole grid, with which
   match you are at until you go to another cell; for a result that was cut off it says so by naming
-  how many rows were searched. Of a very long value only the first 1,000 characters are searched,
-  which is what the grid has of it
+  how many rows were searched. All of a long value is searched, and not only what the grid shows of
+  it. In the active cell the match is marked, and where it is further into the value than the cell is
+  wide, the cell shows that part of it, between dots, until you go on
 - Double-click a cell (or press Enter) to see its whole value: lists, structs, maps and JSON as a
   tree you can open and close, with the text in them in quotes, long text in full. The items of a
   list are numbered as SQL counts them, from 1, so the one marked 2 is `l[2]`; those of a JSON array
-  count from 0, as in `j->0`. Beside the type is how long a text is, in characters as `length()`
-  counts them, and how many bytes a BLOB has; a text with nothing in it shows as `(empty text)`.
-  Ctrl+A there selects the value and nothing else
+  count from 0, as in `j->0`; the entries of a map have their keys, so the one marked `"k1"` is
+  `m['k1']`. Opened from Find in Results, it marks the first match and scrolls to it. Beside the
+  type is how long a text is, in characters as `length()` counts them, and how many bytes a BLOB
+  has; a text with nothing in it shows as `(empty text)`. Ctrl+A there selects the value and nothing
+  else, and Ctrl+C copies the part of it you selected, or all of it as Copy does. Drag the lower
+  right corner to size the viewer, or press the arrow keys on it; a double click gives it its usual
+  size again. Wrap, below a text, breaks its long lines. Both are kept for the next launch, but a
+  plan in `explain_value` is never wrapped until you say so
 - When a script gives several results, the status bar has the row count of the one whose grid you used
   last beside that of all of them: `Result 2: 7 rows, 260 in all`. Where it is narrow it shows only
-  the count of all, and its tooltip has both
+  the count of all, and its tooltip has both. Run the script again and the result in the same place
+  is the one in use, with the keyboard in its grid if it was there before; each query window keeps
+  its own
 - Results are capped at 200,000 rows per result set for now; a line under the grid, the row count in
   the status bar (a + after the number, which is all the bar shows where it is narrowest) and the
   Messages tab say so when a result is cut off. The rest of a query is then
@@ -430,16 +446,16 @@ differences met first:
 - Save Results As (right-click a grid, or the File menu) writes the grid to CSV, tab-separated text
   or JSON, going by the file name you give: `.json` is one array of objects, `.jsonl` or `.ndjson`
   one object per line, `.tsv`, `.tab` or `.txt` tab-separated, and any other name CSV.
-- Of several results the one whose grid you used last is saved, or the first. The title of the dialog
-  says which, as in "Save Results As - result 2 of 3" (on macOS, a line in the dialog), and so does
-  the status bar once it is saved
+- Of several results the one whose grid you used last in the query window is saved, or the first. The
+  title of the dialog says which, as in "Save Results As - result 2 of 3" (on macOS, a line in the
+  dialog), and so does the status bar once it is saved
 - The dialog suggests the name of the query window, as `monthly.csv` for `monthly.sql`, and the
   number of the result where there are several, as `monthly (result 2).csv`. For a window without a
   name of its own, such as `SQLQuery1.sql`, it is `results.csv`
-- A CSV file starts with the mark that tells Excel it is UTF-8, except where the name of its first
-  column has to be in quotes, as `round(x, 2)` has, since DuckDB would then read the columns wrong.
-  A name or value with a `#` in it is put in quotes, as DuckDB does, so that it is not read as a
-  comment.
+- A CSV file, and one of tab-separated text, starts with the mark that tells Excel it is UTF-8,
+  except where the name of its first column has to be in quotes, as `round(x, 2)` has in a CSV file,
+  since DuckDB would then read the columns wrong. A name or value with a `#` in it is put in quotes,
+  as DuckDB does, so that it is not read as a comment.
 - In JSON, a FLOAT or DOUBLE that is infinite or not a number is written as `Infinity`, `-Infinity`
   or `NaN` without quotes, as DuckDB writes it, so DuckDB reads the column back as numbers; so is
   one inside a JSON value, however DuckDB had it spelled (`nan`, `inf`, `-NaN` and the like). Strict
@@ -674,11 +690,11 @@ differences met first:
   height, whatever the size of the window. In a grid, Alt+Right and Alt+Left widen and narrow the
   column of the active cell, and Alt+Enter fits it to its values. Shift+F10 or the Menu key opens
   the right-click menu of the row the keyboard is on in Object Explorer, of the active cell in a
-  grid, or of the query tab the keyboard is on, on macOS too. When that row goes, as after Detach,
-  the keyboard moves to the row next to it, or the one it was under.
+  grid, of the messages, or of the query tab the keyboard is on, on macOS too. When that row goes, as
+  after Detach, the keyboard moves to the row next to it, or the one it was under.
 - On macOS the shortcuts above are pressed with Cmd where they say Ctrl (Cmd+O, Cmd+L, Cmd+K Cmd+D
   and so on), and with Option where they say Alt, with these exceptions: Ctrl+Tab and Ctrl+Shift+Tab
-  stay as they are, and so do Ctrl+Shift+M and Ctrl+Space, which is Cmd+I too; Include Actual
+  stay as they are, and so do Ctrl+Shift+M and Ctrl+Space (or Cmd+I in a script); Include Actual
   Execution Plan is Cmd+Shift+M, because Cmd+M minimizes the window; Close Query is Cmd+W; Word Wrap
   has no key; on the query tabs the key labelled delete closes the one that has the keyboard, as
   Delete does; and since a Mac keyboard has no Break key, a query is cancelled from the toolbar or

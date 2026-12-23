@@ -11,7 +11,7 @@ import { clearRecent } from './recent'
 import type { QueryRuns } from './runs'
 import type { ScriptFiles } from './scriptFiles'
 import type { ResultSet } from './state/model'
-import { activeGrid } from './state/rows'
+import { usedResult } from './state/rows'
 
 /** Where a command comes from. */
 export type CommandSource = 'key' | 'menu' | 'button'
@@ -197,7 +197,7 @@ export function pageCommands(page: Page, parts: CommandParts) {
         databases.open('create')
         break
       case 'saveResults':
-        void exports.save(tab.results.find((result) => result.key === activeGrid.key) ?? tab.results[0])
+        void exports.save(usedResult(tab) ?? tab.results[0])
         break
     }
   }

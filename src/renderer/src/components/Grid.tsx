@@ -12,11 +12,13 @@ import { MAX_AUTO_WIDTH, MAX_FIT_WIDTH, MIN_AUTO_WIDTH, fittingWidth, gridCharac
 import { FIND_EVENT, GO_TO_CELL_EVENT, SELECT_ALL_EVENT, asksForMenu, keyHint, letterOf } from '../keys'
 import { mergedSpans, toggledLine } from '../lineSpans'
 import type { LineSpan } from '../lineSpans'
+import { matchIn, onOneLine } from '../foundText'
 import { isMac } from '../platform'
-import { activeGrid, gridViews, keepSelection } from '../state/rows'
+import { gridViews, keepSelection } from '../state/rows'
 import type { GridCell, GridSelection, GridView } from '../state/rows'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem, MenuState } from './ContextMenu'
+import { MarkedText } from './MarkedText'
 
 const ROW_HEIGHT = 22
 const HEADER_HEIGHT = 24
@@ -46,6 +48,8 @@ interface Props {
   /** Appended to in place as rows arrive; `rowCount` is what triggers a re-render. */
   rows: CellValue[][]
   rowCount: number
+  /** What Find in Results looks for in this grid: marked in the active cell, where that has it. */
+  wanted?: string
   /** Opens a cell's whole value in the viewer. */
   onView(viewKey: string, cell: GridCell): void
   /** Save Results As, for this result. */
@@ -144,10 +148,11 @@ export function shownText(value: CellValue, shape?: NumberShape): string {
   // Text worked out for another shape, or for none, is not this one's.
   if (known !== undefined && known.shape === shape) return known.text
   const text = cellText(value, shape)
-  const capped = text.length > MAX_CELL_CHARS ? text.slice(0, MAX_CELL_CHARS) + '…' : text
-  // A row is one line high: show line breaks as a mark rather than hiding what follows them.
-  return capped.replace(/\r\n|\r|\n/g, '↵')
+  return onOneLine(text.length > MAX_CELL_CHARS ? text.slice(0, MAX_CELL_CHARS) + '…' : text)
 }
+
+/** All of a value as its cell would show it if it were wide enough, which is what is searched. */
+export const wholeText = (value: CellValue, shape?: NumberShape): string => onOneLine(cellText(value, shape))
 
 /**
  * The columns that reach into the pixels from `left` to `right`, as the first
@@ -227,6 +232,18 @@ export function toggledSelection(selection: GridSelection | null, way: 'row' | '
 export function withOthers(next: GridSelection, selection: GridSelection | null): GridSelection {
   // The others are columns when all rows are selected, and rows when not.
   return selection?.also && next.active && Boolean(next.allRows) === Boolean(selection.allRows) ? { ...next, also: selection.also } : next
+}
+
+/**
+ * The selection after Shift+Space (`way` is row) or Ctrl+Space (column), as in a spreadsheet: every row, or column, that
+ * what is selected reaches, whole. Of whole columns that is every row, and the other way round, so then it is everything.
+ * With nothing selected it is the first. `last` is the last cell there is.
+ */
+export function wholeLinesOf(selection: GridSelection | null, way: 'row' | 'column', last: GridCell): GridSelection {
+  const { anchor, focus, active, allRows } = selection ?? { anchor: { row: 0, column: 0 }, focus: { row: 0, column: 0 } }
+  // Rows or columns that are whole have a cell for the keyboard, and a block of cells has none.
+  if (selection && active) return Boolean(allRows) === (way === 'column') ? selection : wholeSelection(last.row, last.column)
+  return way === 'row' ? rowSelection(anchor.row, focus.row, last.column) : columnSelection(anchor.column, focus.column, last.row)
 }
 
 /** The cell the keyboard is on: the one Enter opens and the arrow keys move from. */
@@ -438,6 +455,8 @@ interface RowProps {
   picked: ReadonlySet<number> | null
   /** The column of the cell the keyboard is on, when that is in this row; -1 otherwise. */
   focusColumn: number
+  /** What is marked in that cell, if it is in it; nothing in a row without that cell. */
+  wanted: string
   /** The id of the cell the keyboard is on, which is how the grid names it to a screen reader. */
   focusId: string
 }
@@ -451,7 +470,7 @@ interface RowProps {
 /** One row. Memoised, so scrolling and selecting only render the rows they change. */
 const GridRow = memo(function GridRow(props: RowProps) {
   const { index, row, columns, widths, firstColumn, endColumn, before, width } = props
-  const { selectedFrom, selectedTo, picked, focusColumn, focusId } = props
+  const { selectedFrom, selectedTo, picked, focusColumn, wanted, focusId } = props
   const cells = []
   for (let c = firstColumn; c < endColumn; c++) {
     const value = row[c]
@@ -470,9 +489,15 @@ const GridRow = memo(function GridRow(props: RowProps) {
         aria-colindex={c + 2}
         aria-selected={selected}
         data-column={c}
+        // Text in Arabic or Hebrew begins on the right, and is cut short at its end like any other. Not JSON, whose signs are read from the left.
+        dir={typeof value === 'string' && columns[c].type !== 'JSON' ? 'auto' : undefined}
         style={{ width: widths[c] }}
       >
-        {formatCell(value, columns[c].numbers)}
+        {c === focusColumn && wanted !== '' && matchIn(wholeText(value, columns[c].numbers), wanted) ? (
+          <MarkedText text={wholeText(value, columns[c].numbers)} wanted={wanted} width={widths[c]} />
+        ) : (
+          formatCell(value, columns[c].numbers)
+        )}
       </div>
     )
   }
@@ -502,9 +527,10 @@ const GridRow = memo(function GridRow(props: RowProps) {
  * Read-only result grid. Only the rows in view are in the DOM, and of a very
  * wide result only the columns in and near the view. Cells are selected as in
  * a spreadsheet: click, drag, Shift+click, the arrow keys, a column header or
- * a row number, a drag along either, and Ctrl+click for more of those two.
+ * a row number, a drag along either, and Ctrl+click for more of those two,
+ * or Shift+Space and Ctrl+Space for whole rows and columns.
  */
-export const Grid = memo(function Grid({ viewKey, label = 'Query result', columns, rows, rowCount, onView, onSave, onProblem }: Props) {
+export const Grid = memo(function Grid({ viewKey, label = 'Query result', columns, rows, rowCount, wanted = '', onView, onSave, onProblem }: Props) {
   const scrollerRef = useRef<HTMLDivElement>(null)
   // The scroll position is kept as the row at the top and a step sideways, so the grid
   // renders when what is in view changes and not for every pixel scrolled.
@@ -917,6 +943,10 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
     if (asksForMenu(event)) openMenuFromKeyboard(event.currentTarget)
     else if (letter === 'c') copy(event.shiftKey)
     else if (letter === 'a' && !event.shiftKey) selectAll()
+    else if (key === ' ' && event.shiftKey !== event.ctrlKey && !event.metaKey && !event.altKey && rowCount > 0) {
+      // Ctrl on macOS too, where the system has Cmd+Space. The grid stays where it was scrolled, as for a click on a header.
+      select(wholeLinesOf(upToDate(selection, lastRow), event.shiftKey ? 'row' : 'column', { row: lastRow, column: lastColumn }))
+    }
     else if (key === 'Enter' && !mod && !event.altKey && selection && hasSelection) {
       // A key held down opens the viewer once.
       if (!event.repeat) onView(viewKey, activeCell(selection))
@@ -1024,6 +1054,7 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
         selectedTo={inRows ? ranges[ranges.length - 1].right : -1}
         picked={inRows ? picked : null}
         focusColumn={active && active.row === r ? active.column : -1}
+        wanted={active && active.row === r && !selection?.allRows ? wanted : ''}
         focusId={focusId}
       />
     )
@@ -1052,7 +1083,14 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
         title={`${columns[c].name} (${columns[c].type})`}
         onMouseDown={(e) => onHeaderMouseDown(e, c)}
       >
-        <span className="grid-hcell-text">{columns[c].name}</span>
+        <span className="grid-hcell-text" dir="auto">
+          {/* A match in a name has all of the column selected. */}
+          {wanted !== '' && selection?.allRows && active?.column === c ? (
+            <MarkedText text={columns[c].name} wanted={wanted} width={widths[c]} />
+          ) : (
+            columns[c].name
+          )}
+        </span>
         <span className="grid-resizer" aria-hidden="true" onPointerDown={(e) => startResize(e, c)} onDoubleClick={() => fit(c)} />
       </div>
     )
@@ -1071,7 +1109,6 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
         aria-rowcount={rowCount + 1}
         aria-colcount={columns.length + 1}
         aria-activedescendant={focusShown ? focusId : undefined}
-        onFocus={() => (activeGrid.key = viewKey)}
         onKeyDown={onKeyDown}
         onCopy={onCopy}
         onContextMenu={onContextMenu}
@@ -1108,7 +1145,11 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
             // A value that is cut short has all of it as its tooltip. Only the browser knows which are, so it is asked when it matters.
             const cell = (event.target as HTMLElement).closest<HTMLElement>('.grid-cell')
             if (!cell) return
-            if (cell.scrollWidth > cell.clientWidth) cell.title = cell.textContent ?? ''
+            if (cell.querySelector('mark')) {
+              // Shown from where the match is.
+              const { row, column } = targetOf(event)!
+              cell.title = shownText(rows[row]?.[column!] ?? null, columns[column!].numbers)
+            } else if (cell.scrollWidth > cell.clientWidth) cell.title = cell.textContent ?? ''
             else cell.removeAttribute('title')
           }}
           onDoubleClick={(event) => {

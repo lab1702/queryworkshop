@@ -59,6 +59,8 @@ describe('what is found', () => {
     // A nested value as JSON, and a line break as the mark that stands for it.
     expect(all(searched('"k":1', [[1, { k: 1 }]]))).toEqual(['0:1'])
     expect(all(searched('a↵b', [[1, 'a\nb']]))).toEqual(['0:1'])
+    // Far into a long value too, where the grid has long stopped showing it.
+    expect(all(searched('error 4711', [[1, `${'lorem ipsum '.repeat(200)}error 4711`], [2, { log: `${'x'.repeat(2000)}Error 4711` }]]))).toEqual(['0:1', '1:1'])
   })
 
   it('is gone through both ways, and round', () => {

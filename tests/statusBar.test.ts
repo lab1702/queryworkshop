@@ -59,6 +59,35 @@ describe('a problem with more to say than the bar has room for', () => {
   })
 })
 
+describe('text that could not be put on the clipboard', () => {
+  it('is said, and no longer once text could', async () => {
+    const app = await startPage()
+    const tell = async (why: string | null): Promise<void> => {
+      for (const call of app.told.copyProblem) call(why)
+      await settle()
+    }
+    await tell('another program is using the clipboard')
+    const text = 'Nothing was copied: another program is using the clipboard. The clipboard is as it was. Try again.'
+    expect(app.notice()).toEqual({ text, error: true })
+    await tell(null)
+    expect(app.notice()).toBeNull()
+    // In the value viewer too, which the status bar is behind.
+    await app.result([['ann']])
+    app.one('.grid-cell').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    await settle()
+    await tell('another program is using the clipboard')
+    expect(app.one('.value-viewer [role="status"]').textContent).toBe('Nothing was copied: another program is using the clipboard.')
+    await tell(null)
+    expect(app.one('.value-viewer [role="status"]').textContent).toBe('')
+    app.host.querySelectorAll<HTMLElement>('.value-viewer .dialog-button')[1].click()
+    await settle()
+    // Other news is left where it is.
+    await app.command('reopenQuery')
+    await tell(null)
+    expect(app.notice()?.text).toBe('There is no closed query to reopen.')
+  })
+})
+
 describe('a failed save of results', () => {
   it('names the file without its folders and says why', async () => {
     const path = 'C:\\Users\\anna\\out\\r.csv'

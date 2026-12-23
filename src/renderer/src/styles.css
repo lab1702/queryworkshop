@@ -43,6 +43,8 @@
   --plan-heat-color: light-dark(#ff9a3c, #b35400);
   /* Text in a tree, as the editor colours a string. */
   --value-string: light-dark(#a31515, #ce9178);
+  /* Behind the text that was looked for, in a selected cell too. */
+  --found: light-dark(#ffd75e, #7a5c00);
   /* Behind text in the editor's colours, and unlike its selection. */
   --ran-statement: light-dark(#fff0a6, #57501f);
   --close-hover: light-dark(rgb(0 0 0 / 0.12), rgb(255 255 255 / 0.14));
@@ -1716,7 +1718,14 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: pre;
+  /* Whichever way the text itself is read. */
+  text-align: left;
   border-right: 1px solid var(--grid-line);
+}
+
+.found {
+  background: var(--found);
+  color: var(--text);
 }
 
 .grid:focus {
@@ -1786,9 +1795,14 @@ button {
 
 /* --- value viewer --- */
 .value-viewer {
-  width: min(760px, 84vw);
-  height: min(560px, 76vh);
+  /* More of a large window, and the most the user can give it. */
+  width: min(max(760px, 60vw), 84vw);
+  height: min(max(560px, 70vh), 76vh);
+  max-width: 96vw;
+  max-height: 96vh;
+  box-sizing: border-box;
   padding: 0;
+  overflow: hidden;
   color: var(--text);
   background: var(--surface);
   border: 1px solid var(--border);
@@ -1815,21 +1829,30 @@ button {
   user-select: none;
 }
 
-.value-viewer-name {
-  font-weight: 600;
+/* The type of a struct can be as long as its value, so it is the one that gives way. */
+.value-viewer-name,
+.value-viewer-type {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.value-viewer-type,
-.value-viewer-row {
+.value-viewer-name {
   flex: none;
+  max-width: 50%;
+  font-weight: 600;
+}
+
+.value-viewer-type {
+  flex: 0 1 auto;
   color: var(--text-dim);
 }
 
 .value-viewer-row {
+  flex: none;
   margin-left: auto;
+  color: var(--text-dim);
 }
 
 .value-viewer-body {
@@ -1852,6 +1875,19 @@ button {
   font: inherit;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  /* Each line the way its own text is read, as Arabic and Hebrew are from the right. */
+  unicode-bidi: plaintext;
+}
+
+.value-text.is-unwrapped {
+  width: max-content;
+  min-width: 100%;
+  white-space: pre;
+}
+
+::highlight(value-found) {
+  background-color: var(--found);
+  color: var(--text);
 }
 
 .value-node {
@@ -1886,7 +1922,11 @@ button {
 }
 
 .value-key {
+  /* The key of a map can be a long text. */
   flex: none;
+  max-width: 60%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   color: var(--accent);
 }
 
@@ -1900,6 +1940,7 @@ button {
   color: var(--value-string);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
 }
 
 .value-summary,
@@ -1931,11 +1972,60 @@ button {
 .value-viewer-foot {
   flex: none;
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
   gap: 8px;
-  padding: 8px 12px;
+  /* Clear of the corner. */
+  padding: 8px 20px 8px 12px;
   border-top: 1px solid var(--border);
   user-select: none;
+}
+
+.value-viewer-wrap {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.value-viewer-wrap input {
+  margin: 0;
+}
+
+.value-viewer-wrap input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.value-viewer-said {
+  flex: 1;
+  min-width: 0;
+  color: var(--error);
+}
+
+/* Two slanted lines, as in the corner of a window that can be sized. */
+.value-viewer-corner {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+.value-viewer-corner::after {
+  content: '';
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 10px;
+  height: 10px;
+  background: linear-gradient(135deg, transparent 49%, var(--glyph) 49% 58%, transparent 58% 74%, var(--glyph) 74% 83%, transparent 83%);
+}
+
+.value-viewer-corner:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 /* --- keyboard shortcuts --- */
@@ -2346,6 +2436,22 @@ button {
   .doc-tab.is-active .doc-tab-close:hover {
     background: transparent;
     outline: 1px solid HighlightText;
+  }
+
+  /* Also in a selected cell, which keeps the colours it is given. */
+  .found {
+    background: Mark;
+    color: MarkText;
+  }
+
+  ::highlight(value-found) {
+    background-color: Mark;
+    color: MarkText;
+  }
+
+  .value-viewer-corner::after {
+    forced-color-adjust: none;
+    --glyph: CanvasText;
   }
 
   /* Drawn with their borders, of which the theme would show the clear ones too. */

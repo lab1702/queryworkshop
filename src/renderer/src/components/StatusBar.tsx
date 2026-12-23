@@ -4,7 +4,7 @@ import type { EngineInfo, Notice, QueryTab } from '../state/model'
 import { resultNumber } from '../resultNames'
 import { clock, runSummary, timeTaken } from '../runSummary'
 import { isBusy, isCancelling } from '../state/model'
-import { activeGrid, watchActiveGrid } from '../state/rows'
+import { usedResult, watchUsedGrids } from '../state/rows'
 import { NoticeDetail } from './NoticeDetail'
 
 interface Props {
@@ -68,8 +68,6 @@ function progressText(tab: QueryTab): string {
 const rowsWord = (count: number, cutOff: boolean): string => (count === 1 && !cutOff ? 'row' : 'rows')
 const figure = (count: number, cutOff: boolean): string => `${count.toLocaleString('en-US')}${cutOff ? '+' : ''}`
 
-const usedGrid = (): string => activeGrid.key
-
 /** What the bar says after a message that has a query to try. The panel it opens has a button for that, and not these words. */
 const QUERY_OFFER = ' Click here for a query to try.'
 
@@ -95,8 +93,8 @@ export function StatusBar({ engine, tab, databaseMissing, notice, tabMovesFocus,
   const count = figure(rows, cutOff)
   const rowWord = rowsWord(rows, cutOff)
   // Of several results, the one whose grid was used last has its own count said too, which no grid shows.
-  const usedKey = useSyncExternalStore(watchActiveGrid, usedGrid, usedGrid)
-  const usedIndex = tab.results.findIndex((result) => result.key === usedKey)
+  const usedIndexNow = (): number => tab.results.indexOf(usedResult(tab)!)
+  const usedIndex = useSyncExternalStore(watchUsedGrids, usedIndexNow, usedIndexNow)
   const used = resultNumber(usedIndex, tab.results.length, false) && tab.results[usedIndex]
   const own = used && `Result ${usedIndex + 1}: ${figure(used.rowCount, used.truncated)} ${rowsWord(used.rowCount, used.truncated)}`
   const rowCount = own ? `${own}, ${count} in all` : `${count} ${rowWord}`

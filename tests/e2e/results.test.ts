@@ -84,12 +84,21 @@ beforeAll(async () => {
     env: { ...(process.env as Record<string, string>), QUERY_WORKSHOP_USER_DATA: userData }
   })
   await app.evaluate(({ clipboard }) => {
-    const state = globalThis as { copiedText?: string; copies?: number; realWriteText?: (text: string) => void }
+    const state = globalThis as {
+      copiedText?: string
+      copies?: number
+      realWriteText?: (text: string) => void
+      realReadText?: () => Promise<string>
+    }
     // Kept for the one test that touches the real clipboard, to put back what was on it.
-    const realWriteText = clipboard.writeText
-    state.realWriteText = (text) => void realWriteText.call(clipboard, text)
+    const { writeText, readText } = clipboard
+    state.realWriteText = (text) => void writeText.call(clipboard, text)
+    state.realReadText = () => readText.call(clipboard)
+    // Read back by the app on Windows, to see that it got there. Kept apart, as a test takes the other away once it has seen it.
+    let last = ''
+    clipboard.readText = async () => last
     clipboard.writeText = ((text: string) => {
-      state.copiedText = text
+      state.copiedText = last = text
       state.copies = (state.copies ?? 0) + 1
     }) as typeof clipboard.writeText
   })
@@ -399,6 +408,17 @@ describe('copying from the grid', () => {
     expect(await page.locator('.grid-cell.is-selected').count()).toBe(9)
   })
 
+  it('selects the row and the column of the active cell with Shift+Space and Ctrl+Space', async () => {
+    await cell(1, 1).click()
+    await page.keyboard.press('Shift+Space')
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied(`2\tbob\tx`)
+    await cell(1, 1).click()
+    await page.keyboard.press('Control+Space')
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied(`ann${eol}bob${eol}cy`)
+  })
+
   it('copies from the right-click menu, keeping a selection that was clicked inside', async () => {
     await cell(0, 0).click()
     await cell(1, 1).click({ modifiers: ['Shift'] })
@@ -452,7 +472,9 @@ describe('copying from the grid', () => {
   it('still copies text from the editor the usual way', async () => {
     await page.locator('.monaco-editor').first().click()
     // The editor uses the real clipboard, so what was on it is put back afterwards.
-    const before = await app.evaluate(({ clipboard }) => clipboard.readText())
+    const onClipboard = (): Promise<string> =>
+      app.evaluate(() => (globalThis as unknown as { realReadText(): Promise<string> }).realReadText())
+    const before = await onClipboard()
     const copies = await copyCount()
     // Text that cannot already be on the clipboard, so that finding it there shows the editor copied it.
     const text = `select ${Date.now()} as copied_from_the_editor`
@@ -461,7 +483,7 @@ describe('copying from the grid', () => {
       await page.keyboard.insertText(text)
       await page.keyboard.press('ControlOrMeta+A')
       await page.keyboard.press('ControlOrMeta+C')
-      await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toBe(text)
+      await expect.poll(onClipboard).toBe(text)
       // Nothing may have come through the grid's path. A copy from the grid after it is
       // the only one counted, which shows that the editor's went another way.
       await cell(2, 1).click()
@@ -508,6 +530,27 @@ describe('a grid with nothing selected', () => {
     await expectCopied(`id\tname${eol}2\tbob`)
     await menu(page.locator('.grid-corner'), 'Copy')
     await expectCopied('2\tbob')
+  })
+})
+
+describe('a copy that fails', () => {
+  it('is said in the status bar, until one gets through', async () => {
+    await run("select 'ann' as name")
+    // The clipboard refuses, as where the system does; what was there is put back below.
+    await app.evaluate(({ clipboard }) => {
+      const state = globalThis as unknown as { workingWriteText: typeof clipboard.writeText }
+      state.workingWriteText = clipboard.writeText
+      clipboard.writeText = () => Promise.reject(new Error('it is held'))
+    })
+    await cell(0, 0).click()
+    await page.keyboard.press('ControlOrMeta+C')
+    await status('Nothing was copied: it is held. The clipboard is as it was. Try again.')
+    await app.evaluate(({ clipboard }) => {
+      clipboard.writeText = (globalThis as unknown as { workingWriteText: typeof clipboard.writeText }).workingWriteText
+    })
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied('ann')
+    await status('Query executed successfully.')
   })
 })
 
@@ -684,6 +727,106 @@ describe('the value viewer', () => {
     expect(await page.locator('.doc-tabs [role="tab"]').count()).toBe(tabs)
   })
 
+  const closed = async (): Promise<void> => {
+    await page.keyboard.press('Escape')
+    await dialog().waitFor({ state: 'detached' })
+  }
+  const size = async (): Promise<{ width: number; height: number }> => {
+    const { width, height } = (await dialog().boundingBox())!
+    return { width: Math.round(width), height: Math.round(height) }
+  }
+
+  it('copies the value with the key as with the button, and only a part when a part is selected', async () => {
+    const person = '{"name":"ann","tags":["a","b","c"],"home":{"city":"Oslo"}}'
+    await cell(0, 0).dblclick()
+    await dialog().waitFor()
+    const all = async (): Promise<void> => {
+      await expect.poll(async () => JSON.stringify(JSON.parse((await copied()) ?? 'null'))).toBe(person)
+      await app.evaluate(() => delete (globalThis as { copiedText?: string }).copiedText)
+    }
+    await page.keyboard.press('ControlOrMeta+C')
+    await all()
+    // What is closed is in it too.
+    await dialog().getByRole('button', { name: 'Collapse tags' }).click()
+    await page.keyboard.press('ControlOrMeta+A')
+    await page.keyboard.press('ControlOrMeta+C')
+    await all()
+    // The browser copies a part, as it is drawn: nothing keeps it from that.
+    const kept = await dialog().evaluate((element) => {
+      window.getSelection()!.selectAllChildren(element.querySelector('.value-string')!)
+      return document.activeElement!.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true }))
+    })
+    expect(kept).toBe(true)
+    await closed()
+  })
+
+  it('has room for the name and the row beside a long type', async () => {
+    await run(`select {${Array.from({ length: 30 }, (_, i) => `'field_${i}': ${i}`).join(', ')}} as wide`)
+    await cell(0, 0).dblclick()
+    await dialog().waitFor()
+    const row = dialog().locator('.value-viewer-row')
+    expect(await dialog().evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0)
+    const [box, all] = [(await row.boundingBox())!, (await dialog().boundingBox())!]
+    expect(box.x + box.width).toBeLessThanOrEqual(all.x + all.width)
+    expect(await dialog().locator('.value-viewer-name').innerText()).toBe('wide')
+    expect(await dialog().locator('.value-viewer-type').getAttribute('title')).toContain('"field_29" INTEGER')
+    await closed()
+    await run(sql)
+  })
+
+  it('is sized by its corner, with the pointer and with the keys, and is as large the next time', async () => {
+    await cell(0, 1).dblclick()
+    await dialog().waitFor()
+    const usual = await size()
+    const corner = dialog().getByRole('separator', { name: 'Size of the value viewer' })
+    const at = (await corner.boundingBox())!
+    await page.mouse.move(at.x + 8, at.y + 8)
+    await page.mouse.down()
+    await page.mouse.move(at.x - 42, at.y - 22)
+    await page.mouse.up()
+    // It stays in the middle, so it is smaller by as much on the other side.
+    const near = (value: number, wanted: number): boolean => Math.abs(value - wanted) <= 3
+    await expect.poll(async () => near((await size()).width, usual.width - 100) && near((await size()).height, usual.height - 60)).toBe(true)
+    const dragged = await size()
+    await corner.press('ArrowRight')
+    await expect.poll(async () => near((await size()).width, dragged.width + 40)).toBe(true)
+    const keyed = await size()
+    await closed()
+    await cell(0, 0).dblclick()
+    await dialog().waitFor()
+    await expect.poll(size).toEqual(keyed)
+    await corner.dblclick()
+    await expect.poll(size).toEqual(usual)
+    await closed()
+  })
+
+  it('wraps long lines or not, as it was last asked to, and never those of a plan to begin with', async () => {
+    const wrap = dialog().getByRole('checkbox', { name: 'Wrap' })
+    const goesOn = (): Promise<boolean> => dialog().locator('.value-viewer-body').evaluate((element) => element.scrollWidth > element.clientWidth)
+    await cell(0, 1).dblclick()
+    await dialog().waitFor()
+    expect([await wrap.isChecked(), await goesOn()]).toEqual([true, false])
+    await wrap.uncheck()
+    await expect.poll(goesOn).toBe(true)
+    await closed()
+    await cell(0, 1).dblclick()
+    await dialog().waitFor()
+    expect(await wrap.isChecked()).toBe(false)
+    await wrap.check()
+    await closed()
+    // A tree has nothing to choose.
+    await cell(0, 0).dblclick()
+    await dialog().waitFor()
+    expect(await wrap.count()).toBe(0)
+    await closed()
+    await run('explain select 1')
+    await cell(0, 1).dblclick()
+    await dialog().waitFor()
+    expect(await wrap.isChecked()).toBe(false)
+    await closed()
+    await run(sql)
+  })
+
   it('shows a long list a page at a time', async () => {
     await cell(0, 4).dblclick()
     await dialog().waitFor()
@@ -743,7 +886,7 @@ describe('Save Results As', () => {
     await status('Saved result 2 of 2 (12,000 rows) to')
     expect(await app.evaluate(() => (globalThis as { savedTitle?: string }).savedTitle)).toBe('Save Results As - result 2 of 2')
     const lines = readFileSync(path, 'utf8').split('\n')
-    expect(lines.slice(0, 3)).toEqual(['second_result', '0', '1'])
+    expect(lines.slice(0, 3)).toEqual(['\uFEFFsecond_result', '0', '1'])
     expect(lines).toHaveLength(12002)
     expect(lines.at(-2)).toBe('11999')
   })

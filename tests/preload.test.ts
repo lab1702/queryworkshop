@@ -98,6 +98,16 @@ describe('what the page is told', () => {
     expect(heard).toHaveLength(2)
   })
 
+  it('has why text did not get on the clipboard, and that it then did', () => {
+    const heard: (string | null)[] = []
+    const stop = api.onCopyProblem((why) => void heard.push(why))
+    tell('clipboard:problem', 'held')
+    tell('clipboard:problem', null)
+    stop()
+    tell('clipboard:problem', 'held')
+    expect(heard).toEqual(['held', null])
+  })
+
   it('has the commands of the menu, until it stops listening', () => {
     const heard: string[] = []
     const stop = api.onCommand((command) => void heard.push(command))

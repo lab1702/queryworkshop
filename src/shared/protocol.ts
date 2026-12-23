@@ -728,8 +728,13 @@ export interface QueryWorkshopApi {
   fileIsMissing(path: string): Promise<boolean>
   /** Shows a file in its folder, in the system's file manager. Fails, saying why, when the folder cannot be shown. */
   showInFolder(path: string): Promise<void>
-  /** Puts text on the clipboard. */
+  /** Puts text on the clipboard. `onCopyProblem` tells when that could not be done. */
   copyText(text: string): void
+  /**
+   * Calls `callback` with the reason when text could not be put on the clipboard, and with null once that has been done
+   * after all. Returns a function that stops it.
+   */
+  onCopyProblem(callback: (why: string | null) => void): () => void
   /**
    * Asks where to save results and opens that file for writing. Resolves to
    * null if the user cancelled. The file appears under its name only once

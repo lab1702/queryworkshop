@@ -11,6 +11,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, MessageChannelMain, nat
 import type { UtilityProcess } from 'electron'
 import { MAX_RECENT_DATA_FILES, MAX_RECENT_FILES } from '../shared/files'
 import type { Theme } from '../shared/protocol'
+import { clipboardWriter } from './clipboard'
 import { createCloseFlow, drivesHoldTheEnd } from './closeFlow'
 import { engineForkOptions } from './engineEnv'
 import { createEngineHost, exitReason } from './engineHost'
@@ -297,8 +298,20 @@ page.on('menu:wordWrap', (_window, on) => {
   showMenu()
 })
 
-page.on('clipboard:write', (_window, text) => {
-  if (typeof text === 'string') void clipboard.writeText(text)
+const writeClipboard = clipboardWriter(clipboard, process.platform)
+/** Whether the page was last told that nothing was copied, which it is to take back once something is. */
+let copyFailed = false
+page.on('clipboard:write', (window, text) => {
+  if (typeof text !== 'string') return
+  const tell = (why: string | null): void => {
+    if ((why === null && !copyFailed) || window.isDestroyed()) return
+    copyFailed = why !== null
+    window.webContents.send('clipboard:problem', why)
+  }
+  writeClipboard(text).then(
+    () => tell(null),
+    (error: unknown) => tell(error instanceof Error ? error.message : String(error))
+  )
 })
 
 // --- What happens to the app ---

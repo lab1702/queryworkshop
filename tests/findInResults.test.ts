@@ -53,6 +53,30 @@ describe('Find in Results', () => {
     expect(count()).toBe('')
   })
 
+  it('marks the match in the active cell, with what is around it where it is far into a long value', async () => {
+    const { app, find, type, active } = await start()
+    const marks = (): (string | null)[] => [...app.host.querySelectorAll('.grid mark')].map((mark) => mark.textContent)
+    const long = `${'abc '.repeat(500)}Needle1 and more`
+    await app.result([['needle0'], [long]])
+    app.one('.grid').focus()
+    await find()
+    await type('needle')
+    // Only in the one that was gone to.
+    expect(marks()).toEqual(['needle'])
+    expect(active()).toBe('needle0')
+    await app.press('Enter')
+    expect(marks()).toEqual(['Needle'])
+    expect(active()).toMatch(/^….*abc abc Needle1 and more$/)
+    // A screen reader is told of that part of it too.
+    expect(app.one('.find-where').textContent).toMatch(/^, row 2, a: ….*abc Needle1 and more$/)
+    // The pointer has the value from its start, as in any cell.
+    app.one('.grid-cell.is-focus').dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    expect(app.one('.grid-cell.is-focus').title).toMatch(/^abc abc /)
+    await app.press('Escape')
+    expect(marks()).toEqual([])
+    expect(active()).toMatch(/^abc abc /)
+  })
+
   it('goes on from the grid with F3, and gives it the keyboard back with Escape', async () => {
     const { app, find, box, type, active, grid } = await start()
     // Nothing while there is no text to go on with.
@@ -165,6 +189,14 @@ describe('Find in Results', () => {
     expect(await app.press('F3')).toBe(false)
     expect(searched()).toBe(1)
     expect(app.editor.handle.command).not.toHaveBeenCalled()
+  })
+
+  it('marks what is found in the name of a column', async () => {
+    const { app, find, type } = await start()
+    await find()
+    await type('A')
+    expect(app.one('.grid-hcell mark').textContent).toBe('a')
+    expect(app.host.querySelector('.grid-cell mark')).toBeNull()
   })
 
   it('finds the name of a column, and selects the column', async () => {

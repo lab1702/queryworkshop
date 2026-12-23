@@ -366,10 +366,10 @@ export function exportStart(format: TextFormat, columns: ColumnInfo[]): string {
   if (format === 'ndjson') return ''
   const delimiter = format === 'csv' ? ',' : '\t'
   const names = columns.map((column) => delimited(column.name, delimiter)).join(delimiter)
-  // The mark at the start tells Excel the file is UTF-8; without it, accented letters come out wrong.
+  // The mark at the start tells Excel the file is UTF-8; without it, accented letters come out wrong, in tab-separated text too.
   // Not before a name in quotes: DuckDB then does not see that the quotes open a field, and reads
   // the file with its columns run together or broken up.
-  const mark = format === 'csv' && !names.startsWith('"') ? '\uFEFF' : ''
+  const mark = !names.startsWith('"') ? '\uFEFF' : ''
   return mark + names + '\n'
 }
 

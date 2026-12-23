@@ -273,7 +273,8 @@ export async function startPage({ stored = {}, session = {}, room, main = {}, tr
     open?: (path: string, launched: boolean) => void
     exited?: (why: string) => void
     close?: () => unknown
-  } = {}
+    copyProblem: Set<(why: string | null) => void>
+  } = { copyProblem: new Set() }
   const sent: EngineRequest[] = []
   const port = {
     onmessage: null as ((message: { data: EngineEvent }) => void) | null,
@@ -311,6 +312,10 @@ export async function startPage({ stored = {}, session = {}, room, main = {}, tr
     fileIsMissing: async () => false,
     showInFolder: async () => undefined,
     copyText: vi.fn(),
+    onCopyProblem: (call) => {
+      told.copyProblem.add(call)
+      return () => told.copyProblem.delete(call)
+    },
     startExport: async () => null,
     parquetDone: vi.fn(),
     writeExport: async () => undefined,

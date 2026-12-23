@@ -37,7 +37,7 @@ describe('the value viewer', () => {
     expect(spans(shaped(['1', '2'], { list: 'number' }, 'BIGINT[]'), 'value-scalar')).toEqual(['1', '2'])
     const map = shaped([{ key: 'a', value: '10' }], { map: { value: 'number' } }, 'MAP(VARCHAR, HUGEINT)')
     expect(spans(map, 'value-scalar')).toEqual(['10'])
-    expect(spans(map, 'value-string')).toEqual(['"a"'])
+    expect(spans(map, 'value-key')).toEqual(['v', '"a"'])
     const union = shaped({ tag: 'n', value: '5' }, { union: { n: 'number' } }, 'UNION(n BIGINT, s VARCHAR)')
     expect(spans(union, 'value-scalar')).toEqual(['5'])
     expect(spans(union, 'value-string')).toEqual(['"n"'])
@@ -62,7 +62,7 @@ describe('the value viewer, for text', () => {
     expect(spans(view(['42', ''], 'VARCHAR[]'), 'value-string')).toEqual(['"42"', '""'])
     expect(spans(view({ s: 'true', b: true }, 'STRUCT(s VARCHAR, b BOOLEAN)'), 'value-string')).toEqual(['"true"'])
     const map = view([{ key: 'k', value: '' }], 'MAP(VARCHAR, VARCHAR)')
-    expect(spans(map, 'value-string')).toEqual(['"k"', '""'])
+    expect([spans(map, 'value-key'), spans(map, 'value-string')]).toEqual([['v', '"k"'], ['""']])
   })
 
   it('writes a quote or a line break in text as JSON does', () => {
@@ -161,10 +161,9 @@ describe('the numbers of the items in the value viewer', () => {
     return spans(renderToStaticMarkup(createElement(ValueViewer, { viewed: { column, row: 0, value }, onClose: () => {} })), 'value-key')
   }
 
-  it('are from 1 in a list, a tuple and a map, as SQL counts them', () => {
+  it('are from 1 in a list and a tuple, as SQL counts them', () => {
     expect(labels(['a', 'b', 'c'], 'VARCHAR[]')).toEqual(['v', '1', '2', '3'])
     expect(labels({ items: ['a', 'b'] }, 'STRUCT(items VARCHAR[])')).toEqual(['v', 'items', '1', '2'])
-    expect(labels([{ key: 'k', value: 5 }], 'MAP(VARCHAR, INTEGER)')).toEqual(['v', '1', 'key', 'value'])
     // The numbers are still those of their own place.
     const html = renderToStaticMarkup(
       createElement(ValueViewer, {
@@ -179,6 +178,43 @@ describe('the numbers of the items in the value viewer', () => {
     expect(labels('["a","b"]', 'JSON')).toEqual(['v', '0', '1'])
     expect(labels('{"k":[1,2]}', 'JSON')).toEqual(['v', 'k', '0', '1'])
     expect(labels(['["a","b"]', '["c"]'], 'JSON[]', { list: 'json' })).toEqual(['v', '1', '0', '1', '2', '0'])
+  })
+})
+
+describe('a map in the value viewer', () => {
+  const lines = (value: CellValue, type: string, numbers?: NumberShape): string[] => {
+    const column: ColumnInfo = { name: 'v', type, align: 'left', numbers }
+    const html = renderToStaticMarkup(createElement(ValueViewer, { viewed: { column, row: 0, value }, onClose: () => {} }))
+    return [...html.matchAll(/<div class="value-node[^"]*"[^>]*>(.*?)<\/div>/g)].map(([, line]) =>
+      line.replace(/<\/span><span/g, '</span> <span').replace(/<[^>]*>/g, '').replaceAll('&quot;', '"')
+    )
+  }
+
+  it('has a line for each entry, called by its key', () => {
+    const value = [{ key: 'k1', value: { a: [1, 2] } }, { key: 'k2', value: { a: [3] } }]
+    expect(lines(value, 'MAP(VARCHAR, STRUCT("a" INTEGER[]))', { map: { value: { struct: { a: { list: 'number' } } } } })).toEqual([
+      '▾v { 2 entries }',
+      '▾"k1" { 1 field }',
+      '▸a [ 2 items ]',
+      '▾"k2" { 1 field }',
+      '▸a [ 1 item ]'
+    ])
+    // A key that is a number, or has values inside it.
+    expect(lines([{ key: '12345678901234567890', value: 'x' }], 'MAP(HUGEINT, VARCHAR)', { map: { key: 'number' } })).toEqual(['▾v { 1 entry }', '12345678901234567890 "x"'])
+    expect(lines([{ key: ['1', '2'], value: null }], 'MAP(BIGINT[], INTEGER)', { map: { key: { list: 'number' }, value: 'number' } })[1]).toBe('[1,2] NULL')
+  })
+
+  it('is known by its type inside any other value, and a list of structs with those fields is still a list', () => {
+    const entries = [{ key: 'k', value: 'x' }]
+    const map = 'MAP(VARCHAR, VARCHAR)'
+    expect(lines({ 'a "b", (': entries }, `STRUCT("n" DECIMAL(10,2), "a ""b"", (" ${map})`)[1]).toBe('▾a "b", ( { 1 entry }')
+    expect(lines([entries], `${map}[]`)[1]).toBe('▾1 { 1 entry }')
+    expect(lines([entries], `${map}[1]`)[1]).toBe('▾1 { 1 entry }')
+    expect(lines([5, entries], `TUPLE(ENUM('),', ''''), ${map})`)[2]).toBe('▾2 { 1 entry }')
+    expect(lines([{ key: 'o', value: entries }], `MAP(VARCHAR, ${map})`)[1]).toBe('▾"o" { 1 entry }')
+    expect(lines({ tag: 'm', value: entries }, `UNION("n" INTEGER, "m" ${map})`)[2]).toBe('▾value { 1 entry }')
+    expect(lines(entries, 'STRUCT("key" VARCHAR, "value" VARCHAR)[]')[1]).toBe('▾1 { 2 fields }')
+    expect(lines('[{"key":1,"value":2}]', 'JSON')[1]).toBe('▾0 { 2 fields }')
   })
 })
 

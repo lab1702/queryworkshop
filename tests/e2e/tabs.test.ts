@@ -332,6 +332,8 @@ describe('the right-click menu of a tab', () => {
     await app.evaluate(({ clipboard, shell }) => {
       const noted = globalThis as { copied?: string; shown?: string }
       clipboard.writeText = ((text: string) => void (noted.copied = text)) as never
+      // Read back by the app on Windows, to see that it got there.
+      clipboard.readText = async () => noted.copied ?? ''
       shell.showItemInFolder = (path) => void (noted.shown = path)
     })
     const noted = (key: 'copied' | 'shown'): Promise<string | undefined> =>
