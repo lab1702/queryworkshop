@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // Query text there is no room to keep for the next launch: what the page says of it, and that it is kept once it fits.
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { settle, startPage, stopPage } from './helpers/page'
 
 /** What the page keeps, as the page last started has it. */
@@ -47,5 +47,19 @@ describe('query text that did not fit', () => {
     // As the editor has it now, it fits.
     keepUnkeptSql(() => 'b')
     expect(closeRisks(shown).unsaved).toEqual([])
+  })
+})
+
+describe('query text that is kept', () => {
+  it('is said to the main process, which sends it to disk, and so is the list of the windows', async () => {
+    const app = await startPage()
+    const said = vi.mocked(app.api.storageChanged)
+    expect(said).toHaveBeenCalled()
+    said.mockClear()
+    const { saveSql } = await storage()
+    saveSql(app.active(), 'select 1')
+    expect(said).toHaveBeenCalledTimes(1)
+    await app.command('newQuery')
+    expect(said).toHaveBeenCalledTimes(2)
   })
 })

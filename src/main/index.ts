@@ -28,6 +28,7 @@ import { MEMORY_QUESTION_FILE, readAsksAboutMemory, stopAskingAboutMemory } from
 import { createPageQueue } from './pageQueue'
 import { systemName } from './problemReport'
 import { createRelaunch } from './relaunch'
+import { storageFlush } from './storageFlush'
 import { savesBusy, savesEnded } from './textFiles'
 import { isTheme, readTheme, WINDOW_BACKGROUND, writeTheme } from './theme'
 import { watchWindow } from './windowEvents'
@@ -276,6 +277,9 @@ page.on('engine:connect', (window) => {
     contents.postMessage('engine:port', null, [port2])
   })
 })
+
+// The page has stored query text, or the list of its windows. Sent to disk soon after, it is there also after a crash.
+page.on('storage:changed', storageFlush(() => session.defaultSession.flushStorageData()))
 
 page.on('theme:set', (_window, theme) => {
   if (isTheme(theme)) setDark(theme === 'dark')

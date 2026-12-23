@@ -198,8 +198,13 @@ export function App() {
 
   useEffect(() => {
     sqlStorage.onFull = () => dispatch({ type: 'notice', notice: STORAGE_FULL })
+    // The browser may keep it to itself for a minute, and a crash would take that with it.
+    sqlStorage.onStored = window.queryWorkshop.storageChanged
+    // What was stored as the page started, before this.
+    window.queryWorkshop.storageChanged()
     return () => {
       sqlStorage.onFull = null
+      sqlStorage.onStored = null
     }
   }, [])
 

@@ -18,8 +18,11 @@ const sqlKey = (tabId: string): string => `${SQL_PREFIX}${tabId}`
  */
 const stagedSql = new Map<string, string>()
 
-/** What happens when a query's text does not fit in storage. Set by the app, to tell the user. */
-export const sqlStorage: { onFull: (() => void) | null } = { onFull: null }
+/**
+ * What happens when a query's text does not fit in storage, to tell the user, and once something has been stored, to
+ * have it sent to disk. Set by the app.
+ */
+export const sqlStorage: { onFull: (() => void) | null; onStored: (() => void) | null } = { onFull: null, onStored: null }
 
 /** What did not fit in storage, which is all that the next launch will not have. Closing asks about it. */
 export const unkept = {
@@ -41,6 +44,7 @@ export const unkept = {
 function keep(key: string, value: string): boolean {
   try {
     localStorage.setItem(key, value)
+    sqlStorage.onStored?.()
     return true
   } catch {
     sqlStorage.onFull?.()
@@ -64,6 +68,7 @@ function hasSavedSql(tabId: string): boolean {
 export function saveSql(tabId: string, sql: string, quiet = false): boolean {
   try {
     localStorage.setItem(sqlKey(tabId), sql)
+    sqlStorage.onStored?.()
     unkept.sql.delete(tabId)
     return true
   } catch {
