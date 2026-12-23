@@ -7,6 +7,7 @@ import { checkReplaceable, finishFile } from '../main/finishFile'
 import type { Batch } from '../shared/batches'
 import { splitBatches } from '../shared/batches'
 import type { MemoryTables } from '../shared/closing'
+import type { FileColumns } from '../shared/fileSources'
 import { foldName, quotedName as ident, sameName, unquotedName } from '../shared/names'
 import { firstWord, statementPieces } from '../shared/plans'
 import type {
@@ -54,6 +55,8 @@ import { errorInScript, markedPlace, whereabouts } from './errorPlaces'
 import { errorText, inTransactions, isConflict, logFailure, mayBeOwn, movedMeanwhile, notAttached, replacedMeanwhile, untouched } from './errors'
 import { estimatePlans } from './estimates'
 import { findReading, isBlank } from './fileReading'
+import { MOST_FILES, FileColumnsReader, filesIn, nameMade } from './filesRead'
+import type { FilesRead } from './filesRead'
 import { formatScript } from './formatting'
 import { databaseCopy, MemorySaved } from './homeSaved'
 import { scriptMacro } from './macros'
@@ -238,6 +241,14 @@ export class EngineSession {
   private readonly memorySaved = new MemorySaved()
   private tablesInMemory: MemoryTables[] = []
   private readonly zonedCells = new ZonedCells(() => this.instance.connect())
+  private readonly fileColumns: FileColumnsReader
+  /** What is in the databases, as last read. */
+  private catalogRead: CatalogDatabase[] = []
+  /**
+   * The names of the tables, views and macros made on a connection by the run under way, or in the transaction that is
+   * open there, in which the catalog does not show them.
+   */
+  private readonly namesMade = new WeakMap<DuckDBConnection, string[]>()
   /**
    * The options a script attached a database with that DuckDB does not list for it, by the database's
    * number, as seen in the text of the ATTACH that attached it. Without them that database is not
@@ -252,6 +263,7 @@ export class EngineSession {
     private readonly rowLimit: number
   ) {
     this.memorySaved.watch([database])
+    this.fileColumns = new FileColumnsReader(instance)
   }
 
   static async open(database = ':memory:', options: SessionOptions = {}): Promise<EngineSession> {
@@ -318,8 +330,11 @@ export class EngineSession {
         nextPlanId: 0,
         position: 0,
         missing: new MissingPlans(),
-        done: []
+        done: [],
+        files: []
       }
+      if (this.namesMade.has(connection) && !(await this.inTransaction(connection))) this.namesMade.delete(connection)
+      await this.fileColumns.release(sql)
       if (request.plan === 'estimated') status = await this.estimate(script, batches)
       else await this.runBatches(script, batches)
     } catch (error) {
@@ -389,7 +404,10 @@ export class EngineSession {
       ...(nothing === undefined ? {} : { nothing })
     }
     emit({ ...scope, type: 'runEnd', status, elapsedMs: Math.round(performance.now() - started), ...place, ...more })
-    const database = startedIn === undefined ? {} : { database: startedIn }
+    const database = {
+      ...(startedIn === undefined ? {} : { database: startedIn }),
+      ...(script && script.files.length > 0 ? { files: script.files } : {})
+    }
     // Where the run went to its end without error, all of it did, also a script whose plans were only estimated:
     // those are of what its statements name as it is.
     if (status === 'ok') return { done: [sql], ...database }
@@ -612,6 +630,7 @@ export class EngineSession {
       // put under the window's name is recorded now, and not as the run ends: by then another window may
       // have attached another database under it.
       if ((type === StatementType.SET || entering) && !run.cancelled) await this.syncDatabase(tabId, connection, entering)
+      if (text !== undefined && !run.cancelled) await this.noteFiles(script, text)
       return 'next'
     } catch (error) {
       throw asStatementError(statements.placed(index, error), type)
@@ -635,6 +654,36 @@ export class EngineSession {
       const { shown, place } = markedPlace(batch, piece.start + at, length, request.pieces)
       info(text + shown, place)
     }
+  }
+
+  /**
+   * Notes the files that a statement has read, with what decides which files its names mean, which the next statement
+   * may change. Their columns are learnt once the run is over: see `learnFiles`.
+   */
+  private async noteFiles({ connection, files }: ScriptRun, text: string): Promise<void> {
+    const name = nameMade(text)
+    if (name !== null) this.namesMade.set(connection, [...(this.namesMade.get(connection) ?? []), name])
+    const before = new Set(files.flatMap(({ sources }) => sources.map(({ sql }) => sql)))
+    const sources = filesIn(text).filter(({ sql }) => !before.has(sql)).slice(0, MOST_FILES - before.size)
+    if (sources.length === 0) return
+    try {
+      const temporary = await this.temporaryObjects(connection)
+      if (temporary === null) return
+      const reader = await this.profiling.unprofiled(connection, () =>
+        connection.runAndReadAll("VALUES (system.main.current_setting('file_search_path'), system.main.current_setting('home_directory'))")
+      )
+      const [searchPath, home] = reader.getRows()[0]
+      const own = temporary === '' ? [] : (JSON.parse(temporary) as string[]).map((row) => String((JSON.parse(row) as Json[])[2]))
+      const taken = [...own, ...(this.namesMade.get(connection) ?? [])]
+      files.push({ sources, taken, searchPath: String(searchPath ?? ''), home: String(home ?? '') })
+    } catch {
+      // A cancel landed on it.
+    }
+  }
+
+  /** The columns of the files a run has read, once the catalog has been read after it: see `FileColumnsReader`. */
+  learnFiles(files: FilesRead[]): Promise<FileColumns> {
+    return this.fileColumns.learn(files, this.catalogRead)
   }
 
   /**
@@ -1321,6 +1370,7 @@ export class EngineSession {
 
   /** Cancels every running query but keeps the tabs' connections. */
   cancelAll(): void {
+    this.fileColumns.stop()
     for (const waiting of this.waiting.keys()) waiting.cancelled = true
     for (const run of this.runs.values()) this.stopRun(run)
   }
@@ -1372,6 +1422,7 @@ export class EngineSession {
       const isHome = ({ name }: { name: string }): boolean => name === this.database
       const homeFirst = [...attached.filter(isHome), ...attached.filter((database) => !isHome(database))]
       const catalog = await this.catalogReader.read(connection, homeFirst, asking)
+      this.catalogRead = catalog
       const names = inMemory(homeFirst)
       this.memorySaved.watch(names)
       const before = this.tablesInMemory

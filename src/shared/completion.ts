@@ -6,11 +6,16 @@
  * and their aliases, and what kind of thing is expected at the cursor. Half
  * written SQL is the normal case, so nothing here may fail on it.
  */
-import { NOW, RANK, constrains, definesNext, finishes, functionRank, keywordRank, tableFunctionRank } from './completionRanks'
+import { AGGREGATES, NOW, RANK, constrains, definesNext, finishes, functionRank, keywordRank, tableFunctionRank } from './completionRanks'
 import type { Place, Position } from './completionRanks'
-import { describeFunction, helpOf, macroSignatures, parametersShort, plainText, signaturesFor } from './functionHelp'
+import { fileSourceAt } from './fileSources'
+import type { FileColumns, FileSource } from './fileSources'
+import { SYNTAX_FUNCTIONS, describeFunction, helpOf, macroSignatures, optionsOf, parametersShort, plainText, signaturesFor } from './functionHelp'
+import { COMMON_OPTIONS, COPY_SWITCHES, COPY_TO_OPTIONS, columnListAt, copyOptionAt, copyValues, fixedWords } from './fixedPlaces'
 import { foldName, objectNameParts, sameName } from './names'
 import type { CatalogColumn, CatalogDatabase, CatalogMacro, CatalogObject, FunctionHelp, Vocabulary } from './protocol'
+import { fieldsAlong } from './structFields'
+import { cursorBracket, isName, isPunct, openingBracket } from './tokenTests'
 import { LINE_BLANKS, dollarTagAt, isBlank, lineCommentEnd, wordAt } from './tokens'
 
 export type CompletionKind = 'column' | 'table' | 'view' | 'schema' | 'database' | 'function' | 'keyword' | 'alias' | 'setting'
@@ -33,7 +38,8 @@ export interface CompletionItem {
   rank: number
   /**
    * Which comes first of those of one rank, as DuckDB looks for a bare name in the query window: 0 for its temporary
-   * tables, 1 for what is in its current schema where that is not main. Left out for the others, which come after.
+   * tables, 1 for what is in its current schema where that is not main. Left out for the others, which come after. Of
+   * keywords and options it is 0 for those the very place is for or that are written most, and of functions 1 for the aggregates written most.
    */
   near?: 0 | 1
 }
@@ -62,6 +68,8 @@ export interface Completion {
   startsOnly?: true
   /** Set there when what is typed is the whole name of a column of some table. See `offeredUnasked`. */
   isColumn?: true
+  /** Set in a name in double quotes, which is all there is to choose from there: `from` and `to` are around the quotes too. */
+  quoted?: true
 }
 
 export interface CompletionContext {
@@ -72,6 +80,8 @@ export interface CompletionContext {
   schema?: string
   /** Its temporary tables and views, which are in none of the databases of the catalog. */
   temporary?: CatalogObject[]
+  /** The columns of the files it has read, which are in no catalog. */
+  files?: FileColumns
   vocabulary: Vocabulary
 }
 
@@ -311,11 +321,6 @@ function makesTableMacro(tokens: Token[], start: number, index: number): boolean
   return tokens[start]?.word === 'create' && tokens.slice(start, index).some((token) => token.word === 'macro' || token.word === 'function')
 }
 
-/** The index of the open bracket that the closing bracket at `close` closes. */
-function openingBracket(tokens: Token[], inside: Int32Array, close: number): number {
-  return isPunct(tokens[close - 1], '(') ? close - 1 : inside[close - 1]
-}
-
 /**
  * Whether the FROM at token `index` is the statement's own FROM of COPY or
  * INSTALL, which names a file or a repository rather than a table: COPY t
@@ -418,6 +423,14 @@ export interface TableReference {
   at: number
   /** The index of its first token where it is written, also in a join in brackets. */
   written: number
+  /** The file it is, or that a function reads, where it may be one. A table of that name in quotes comes first. */
+  source?: FileSource
+}
+
+/** Whether `name` in front of a dot means the table of a reference that has no alias, by the name DuckDB gives it. */
+export function isCalled({ alias, parts, source }: TableReference, name: string): boolean {
+  if (alias !== null) return false
+  return (parts !== null && sameName(parts.at(-1)!, name)) || (source?.name != null && sameName(source.name, name))
 }
 
 /** Words that start a query in brackets after FROM or JOIN, as opposed to a join in brackets. */
@@ -444,9 +457,6 @@ const OPENERS = new Map([
   [']', '['],
   ['}', '{']
 ])
-
-export const isName = (token: Token | undefined): token is Token => token?.kind === 'word' || token?.kind === 'quoted'
-export const isPunct = (token: Token | undefined, value: string): boolean => token?.kind === 'punct' && token.value === value
 
 /** The index of the bracket that closes the one at `open`; `end` if it is never closed. */
 function closingBracket(tokens: Token[], open: number, end: number): number {
@@ -565,6 +575,7 @@ export function readStatement(
     const at = i
     const bracket = isPunct(tokens[i], '(') ? { bracket: i } : {}
     let parts: string[] | null = null
+    let source: FileSource | null = null
     // COPY (SELECT ...) TO: a query, whose own FROM names its tables.
     if (NAMES_ONLY.has(introducer) && !isName(tokens[i])) return i
     if (isPunct(tokens[i], '(')) {
@@ -581,10 +592,12 @@ export function readStatement(
       }
       i = skipBrackets(tokens, i, end)
     } else if (tokens[i]?.kind === 'string' && i < end) {
-      // FROM 'orders.csv' AS o: a file DuckDB reads as a table. Its columns are not known here,
-      // but its alias hides a table of the same name.
+      // FROM 'orders.csv' AS o: a file DuckDB reads as a table. Its columns are known only once it has
+      // been read, but its alias hides a table of the same name.
+      source = fileSourceAt(tokens, i)
       i++
     } else if (isName(tokens[i]) && i < end) {
+      source = fileSourceAt(tokens, i)
       parts = [tokens[i].value]
       i++
       while (isPunct(tokens[i], '.') && isName(tokens[i + 1]) && i + 1 < end) {
@@ -602,7 +615,7 @@ export function readStatement(
           references.push({ parts, alias: null, columnAliases: [], at, written: at })
           return skipBrackets(tokens, i, end)
         }
-        // A table function such as read_csv(...): its columns are not known here.
+        // A table function such as read_csv(...): its columns are not in the catalog.
         parts = null
         i = skipBrackets(tokens, i, end)
       }
@@ -631,7 +644,7 @@ export function readStatement(
         i = after === -1 ? skipBrackets(tokens, i, end) : after
       }
     }
-    references.push({ parts, alias, columnAliases, ...bracket, at, written: at })
+    references.push({ parts, alias, columnAliases, ...bracket, at, written: at, ...(source ? { source } : {}) })
     return i
   }
 
@@ -822,7 +835,9 @@ export class Suggestions {
 
   constructor(
     private readonly context: CompletionContext,
-    private readonly prefix: string
+    private readonly prefix: string,
+    /** Whether the name is typed in quotes, which it then keeps whether it needs them or not. */
+    private readonly quoted = false
   ) {
     this.reserved = new Set(context.vocabulary.keywords.filter((keyword) => keyword.reserved).map((k) => k.name))
     this.current = this.database(context.database)
@@ -840,7 +855,7 @@ export class Suggestions {
 
   private quote(name: string): string {
     // GO is not a keyword to DuckDB, but a name GO left alone on its line would separate batches.
-    return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !this.reserved.has(name.toLowerCase()) && !/^go$/i.test(name)
+    return !this.quoted && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !this.reserved.has(name.toLowerCase()) && !/^go$/i.test(name)
       ? name
       : `"${name.replaceAll('"', '""')}"`
   }
@@ -895,14 +910,19 @@ export class Suggestions {
     return this.temporary.includes(object)
   }
 
-  /** Those without a name, as `count(*)` of a subquery is, are left out. */
-  columns(columns: CatalogColumn[], owner: string, rank: number): void {
+  /**
+   * Those without a name, as `count(*)` of a subquery is, are left out. `path` is what is written in front of each,
+   * where its name alone would not say which is meant.
+   */
+  columns(columns: CatalogColumn[], owner: string, rank: number, path: string[] = []): void {
     for (const column of columns) {
       if (column.name === '') continue
+      const name = [...path, column.name]
       this.add({
-        label: column.name,
+        label: name.join('.'),
         kind: 'column',
-        insertText: this.quote(column.name),
+        insertText: name.map((part) => this.quote(part)).join('.'),
+        ...(path.length > 0 ? { bare: column.name } : {}),
         // The type of what a query works out is not known here.
         detail: column.type === '' ? owner : `${column.type} · ${owner}`,
         rank
@@ -1008,9 +1028,21 @@ export class Suggestions {
 
   schemas(database: CatalogDatabase, rank: number): void {
     // A schema may hold nothing but macros.
-    const schemas = [...database.objects, ...database.macros].map((item) => item.schema)
+    const schemas = [...[...database.objects, ...database.macros].map((item) => item.schema), ...(database.schemas ?? [])]
     for (const schema of new Set(schemas)) {
       this.add({ label: schema, kind: 'schema', insertText: this.quote(schema), detail: `schema in ${database.name}`, rank })
+    }
+  }
+
+  /** The schemas USE can go into without their database, which is the window's own. One named as a database is written with it. */
+  schemasToUse(rank: number): void {
+    const current = this.current
+    if (!current) return
+    const [away, schemas] = [!same(this.schema, DEFAULT_SCHEMA), current.schemas ?? []]
+    for (const schema of [...(away ? [DEFAULT_SCHEMA] : []), ...schemas]) {
+      const path = this.database(schema) ? [current.name, schema] : [schema]
+      const insertText = path.map((part) => this.quote(part)).join('.')
+      this.add({ label: path.join('.'), kind: 'schema', insertText, ...(path.length > 1 ? { bare: schema } : {}), detail: `schema in ${current.name}`, rank })
     }
   }
 
@@ -1035,7 +1067,7 @@ export class Suggestions {
     called: boolean,
     detail: string,
     rank: number,
-    more: Pick<CompletionItem, 'help' | 'bare'> = {}
+    more: Pick<CompletionItem, 'help' | 'bare' | 'near'> = {}
   ): void {
     this.add(
       called
@@ -1068,8 +1100,9 @@ export class Suggestions {
    * database, while that is the window's current schema: see `objectNameParts`. So a
    * macro anywhere else is written with its schema, and one in another database, or
    * in a schema named as a database is, with its database and schema too. `rank` is for the macros, and `rankOf` gives that of a function of DuckDB's.
+   * `without` is one that is not to be offered.
    */
-  functions(asTable: boolean, called: boolean, rank: number, rankOf: (name: string) => number): void {
+  functions(asTable: boolean, called: boolean, rank: number, rankOf: (name: string) => number, without?: string): void {
     for (const database of this.context.catalog) {
       for (const macro of database.macros) {
         if (macro.table !== asTable) continue
@@ -1089,15 +1122,44 @@ export class Suggestions {
       const help = helpOf(this.context.vocabulary, fn.name)
       const parameters = help ? parametersShort(signaturesFor(help.signatures, asTable)) : ''
       const detail = parameters === '' ? kind : `${parameters} · ${kind}`
-      this.function(fn.name, fn.name, called, detail, rankOf(fn.name), help ? { help } : {})
+      this.function(fn.name, fn.name, called, detail, rankOf(fn.name), {
+        ...(help ? { help } : {}),
+        ...(asTable || !AGGREGATES.has(fn.name) ? {} : { near: 1 as const })
+      })
+    }
+    if (asTable) return
+    // What is called as a function is, and that DuckDB's parser takes care of: its list of functions has none of them.
+    for (const help of this.context.vocabulary.functions.length > 0 ? SYNTAX_FUNCTIONS : []) {
+      if (help.name === without) continue
+      this.function(help.name, help.name, called, `${parametersShort(help.signatures)} · function`, rankOf(help.name), { help })
     }
   }
 
-  /** `rankOf` gives the rank of a keyword, which it is told in lower case. All of them, or those `only` has. */
-  keywords(rankOf: (word: string) => number, only?: ReadonlySet<string>): void {
-    for (const keyword of this.context.vocabulary.keywords) {
-      if (!only || only.has(keyword.name.toLowerCase())) this.word(keyword.name, rankOf(keyword.name.toLowerCase()))
+  /**
+   * `rankOf` gives the rank of a keyword, which it is told in lower case. All of them, or those `only` has; those
+   * `first` has come before others of their rank. One that is a function offered here already is left out, as nullif
+   * is both, but where it is a keyword that is expected, as FIRST is after NULLS.
+   */
+  keywords(rankOf: (word: string) => number, only?: ReadonlySet<string>, first?: ReadonlySet<string>): void {
+    for (const { name } of this.context.vocabulary.keywords) {
+      const word = name.toLowerCase()
+      if (only && !only.has(word)) continue
+      const rank = rankOf(word)
+      if (rank !== RANK.expected && this.seen.has(`function\n${word}`)) continue
+      this.word(name, rank, first?.has(word) ? 0 : undefined)
     }
+  }
+
+  /** The options of a reader such as read_csv, but for those `given`, each written as name = value unless `assigned` already. */
+  options(name: string, given: ReadonlySet<string>, assigned: boolean): boolean {
+    const options = optionsOf(this.context.vocabulary, name).filter((option) => !given.has(option.name.toLowerCase()))
+    for (const option of options) {
+      const detail = [option.types.join(' | '), `option of ${name}`].filter((part) => part !== '').join(' · ')
+      const insertText = `${option.name}${assigned ? '' : ' = '}`
+      const common = COMMON_OPTIONS.has(option.name) ? { near: 0 as const } : {}
+      this.add({ label: option.name, kind: 'setting', insertText, detail, rank: RANK.expected, ...common })
+    }
+    return options.length > 0
   }
 
   /** DuckDB's settings, by the names SET, RESET and PRAGMA have for them. */
@@ -1128,11 +1190,11 @@ export class Suggestions {
   }
 
   /** One keyword. */
-  word(name: string, rank: number): void {
+  word(name: string, rank: number, near?: 0): void {
     // Follow the case the user is typing in; upper case when there is nothing to go by.
     const lower = this.prefix !== '' && this.prefix === this.prefix.toLowerCase()
     const text = lower ? name.toLowerCase() : name.toUpperCase()
-    this.add({ label: text, kind: 'keyword', insertText: text, rank })
+    this.add({ label: text, kind: 'keyword', insertText: text, rank, ...(near === undefined ? {} : { near }) })
   }
 }
 
@@ -1195,12 +1257,6 @@ function joinsQueries(tokens: Token[], index: number): boolean {
 const AFTER_QUERIES = new Set(['order', 'limit', 'offset', 'returning'])
 /** The branch of a token that is of all the queries of a UNION. */
 const EVERY_BRANCH = -1
-
-/** The open bracket a cursor after token `before` is directly inside, or -1 when it is inside none. */
-export function cursorBracket(tokens: Token[], inside: Int32Array, start: number, before: number): number {
-  if (before < start) return -1
-  return isPunct(tokens[before], '(') ? before : inside[before]
-}
 
 /** What the query at the cursor sees of the tables a statement names. */
 export interface Scope {
@@ -1357,7 +1413,8 @@ export class QueryColumns {
     private readonly end: number,
     private readonly references: TableReference[],
     ctes: CommonTable[],
-    private readonly resolve: (parts: string[]) => CatalogObject | undefined
+    private readonly resolve: (parts: string[]) => CatalogObject | undefined,
+    private readonly files: FileColumns = {}
   ) {
     for (const cte of ctes) {
       const key = foldName(cte.name)
@@ -1372,13 +1429,21 @@ export class QueryColumns {
     return ref.columnAliases.length === 0 ? known : { ...known, columns: renamed(known.columns, ref.columnAliases) }
   }
 
-  private source({ parts, bracket, at }: TableReference): KnownColumns {
+  private source({ parts, bracket, at, source }: TableReference): KnownColumns {
     if (bracket !== undefined) return this.output(bracket)
-    if (parts === null) return UNKNOWN
+    const read = source && Object.hasOwn(this.files, source.sql) ? this.files[source.sql] : undefined
+    const file = read ? { columns: read, complete: true, owner: source!.file } : UNKNOWN
+    if (parts === null) {
+      // WITH "a.csv" AS (...) SELECT * FROM 'a.csv' reads the query, and a table of that name comes before the file.
+      const named = source?.reader === null ? source.texts[0] : undefined
+      const table = named === undefined ? undefined : (this.defined(named, at) ?? this.resolve([named]))
+      if (table === undefined) return file
+      return 'complete' in table ? table : { columns: table.columns, complete: true, owner: table.name }
+    }
     const cte = parts.length === 1 ? this.defined(parts[0], at) : undefined
     if (cte) return cte
     const object = this.resolve(parts)
-    return object ? { columns: object.columns, complete: true, owner: object.name } : UNKNOWN
+    return object ? { columns: object.columns, complete: true, owner: object.name } : file
   }
 
   /** The columns of what a name defined in WITH means at token `index`; undefined when it means none of those there. */
@@ -1597,10 +1662,7 @@ export class QueryColumns {
 
   /** The tables a name in front of a dot can mean. */
   private owners(name: string, sources: TableReference[]): TableReference[] {
-    return sources.filter((ref) => {
-      const own = ref.alias ?? ref.parts?.at(-1)
-      return own !== undefined && same(own, name)
-    })
+    return sources.filter((ref) => (ref.alias === null ? isCalled(ref, name) : same(ref.alias, name)))
   }
 
   /** The column an item of a select list gives, by the name it has there; undefined when it has none one would write. */
@@ -1906,24 +1968,47 @@ function joinedAt(
 
 const NOTHING = (offset: number): Completion => ({ from: offset, to: offset, items: [] })
 
+/** What can be named in double quotes. */
+const QUOTABLE = new Set<CompletionKind>(['column', 'alias', 'table', 'view', 'schema', 'database'])
+
+/**
+ * The name in double quotes the cursor is in, with the tokens of the script. While its second quote is still to come it
+ * would run on to the next one there is, or to the end: it is then read as if it ended at the cursor.
+ */
+function quotedAt(sql: string, offset: number, tokens: Token[]): { tokens: Token[]; typed: Token; to: number } | null {
+  const around = (list: Token[]): Token | undefined => list.find(({ kind, start, end }) => kind === 'quoted' && start < offset && offset <= end)
+  const typed = around(tokens)
+  if (!typed) return null
+  // On a line that has another such name further on, the quote that comes next may be that one's first: then an even
+  // number of them is left, and what is between is not part of the name.
+  const rest = sql.slice(offset).split('\n', 1)[0]
+  const closed = typed.end > typed.start + 1 && typed.end > offset && typed.end <= offset + rest.length
+  if (closed && rest.split('"').length % 2 === 0) return { tokens, typed, to: typed.end }
+  const read = lex(`${sql.slice(0, offset)}"${sql.slice(offset)}`, -1).tokens
+  const ended = around(read)
+  return ended ? { tokens: read, typed: ended, to: offset } : null
+}
+
 /** What to suggest when the cursor is at `offset` in `sql`. */
 export function complete(sql: string, offset: number, context: CompletionContext): Completion {
-  const { tokens, blocked } = lex(sql, offset)
-  if (blocked) return NOTHING(offset)
+  const { tokens: all, blocked } = lex(sql, offset)
+  const inQuotes = blocked ? quotedAt(sql, offset, all) : null
+  if (blocked && !inQuotes) return NOTHING(offset)
+  const tokens = inQuotes?.tokens ?? all
   const inside = enclosingBrackets(tokens)
 
   // The word being typed, if the cursor is in or at the end of one.
   let from = offset
   let to = offset
   let before = tokens.findLastIndex((token) => token.end <= offset)
-  const typed = tokens.find((token) => token.kind === 'word' && token.start < offset && offset <= token.end)
+  const typed = inQuotes?.typed ?? tokens.find((token) => token.kind === 'word' && token.start < offset && offset <= token.end)
   if (typed) {
     from = typed.start
-    to = typed.end
+    to = inQuotes?.to ?? typed.end
     before = tokens.indexOf(typed) - 1
   }
-  const prefix = sql.slice(from, offset)
-  const suggestions = new Suggestions(context, prefix)
+  const prefix = inQuotes ? sql.slice(from + 1, offset).replaceAll('""', '"') : sql.slice(from, offset)
+  const suggestions = new Suggestions(context, prefix, inQuotes !== null)
 
   // Names before it, joined by dots: "db.schema." in "db.schema.tab".
   const qualifiers: string[] = []
@@ -1983,10 +2068,21 @@ export function complete(sql: string, offset: number, context: CompletionContext
   const callable = takesCall(tokens, before)
   const cteNames = ctes.map((cte) => cte.name)
   const scope = scopeAt(tokens, inside, start, before, new Set(ctes.map((cte) => cte.open)))
-  const queries = new QueryColumns(tokens, inside, start, end, references, ctes, (parts) => suggestions.resolve(parts))
+  const queries = new QueryColumns(tokens, inside, start, end, references, ctes, (parts) => suggestions.resolve(parts), context.files)
   const known = [...ctes.map((cte) => cte.open), ...references.flatMap(({ bracket }) => bracket ?? [])]
   const position = positionAt(tokens, inside, start, before, new Set(known))
   const joining = qualifiers.length === 0 ? joinedAt(tokens, inside, start, before, references) : null
+  const clause = clauseBefore(tokens, inside, start, before)
+  const fixed = fixedWords(tokens, inside, start, before, {
+    first: position.first,
+    follows: position.place === 'follows',
+    unit: unitFollows(tokens, inside, before)
+  })
+  const fixedRank = (word: string): number => {
+    if (fixed?.words.has(word)) return RANK.expected
+    const rank = keywordRank(word, position)
+    return fixed?.only && rank === RANK.expected ? RANK.keyword : rank
+  }
   // Whether the query the cursor is in reads a table, or anything else, whose columns are not known here, and whether
   // that is because it names none yet.
   let unknown = false
@@ -2018,14 +2114,17 @@ export function complete(sql: string, offset: number, context: CompletionContext
     suggestions.keywords((word) => (word === 'as' ? RANK.expected : RANK.keyword), AFTER_QUERY_NAME)
   } else if (wantsCall) {
     suggestions.functions(true, called, 0, () => 0)
+  } else if (qualifiers.length === 0 && offerOptions()) {
+    // What can stand there is in the list.
+  } else if (qualifiers.length === 0 && offerListed()) {
+    // The same.
   } else if (qualifiers.length > 0) {
     if (!wantsTable && !wantsDatabase) {
       // alias.column or table.column
       // An alias and an unaliased table's name compete by scope; at the same distance the
       // alias wins, as the nearest picks the first of equals and aliases come first.
       const aliased = (ref: TableReference): boolean => ref.alias !== null && same(ref.alias, qualifiers[0])
-      const unaliased = (ref: TableReference): boolean =>
-        ref.alias === null && ref.parts !== null && same(ref.parts.at(-1)!, qualifiers[0])
+      const unaliased = (ref: TableReference): boolean => isCalled(ref, qualifiers[0])
       const reference =
         qualifiers.length === 1
           ? scope.nearest([...references.filter(aliased), ...references.filter(unaliased)])
@@ -2039,6 +2138,7 @@ export function complete(sql: string, offset: number, context: CompletionContext
         const object = defined ? undefined : suggestions.resolve(qualifiers)
         if (defined) suggestions.columns(defined.columns, qualifiers[0], 0)
         else if (object) suggestions.columns(object.columns, object.name, 0)
+        else suggestions.columns(fieldsAt(references, queries, scope, qualifiers), qualifiers.at(-1)!, 0)
       }
     }
     // database.schema, database.table, schema.table, database.schema.table
@@ -2065,6 +2165,7 @@ export function complete(sql: string, offset: number, context: CompletionContext
     }
   } else if (wantsDatabase) {
     suggestions.databases(0)
+    suggestions.schemasToUse(1)
   } else if (wantsTable && previous?.word === 'using' && samplesAt(tokens, inside, start, before)) {
     // FROM t USING SAMPLE 10: no table can be named there.
     suggestions.keywords(() => RANK.expected, SAMPLING)
@@ -2078,9 +2179,14 @@ export function complete(sql: string, offset: number, context: CompletionContext
     const { words, first } = tableWords(tokens, start, position.previous, position.place, tableCommas.has(before))
     suggestions.keywords(() => (first ? RANK.expected : RANK.keyword), words)
   } else {
-    const offer = (from: TableReference[], rank: number): boolean => {
-      const known = from.map((reference) => ({ alias: reference.alias, ...queries.of(reference) }))
-      for (const { alias, owner, columns } of known) suggestions.columns(columns, alias ?? owner ?? 'subquery', rank)
+    const offer = (from: TableReference[], rank: number, shared?: SharedColumns): boolean => {
+      const known = from.map((reference) => ({ reference, alias: reference.alias, ...queries.of(reference) }))
+      for (const { reference, alias, owner, columns } of known) {
+        const label = alias ?? owner ?? 'subquery'
+        const { path, names, hidden } = shared?.get(reference) ?? {}
+        suggestions.columns(columns.filter(({ name }) => !names?.has(foldName(name)) && !hidden?.has(foldName(name))), label, rank)
+        if (names && path) suggestions.columns(columns.filter(({ name }) => names.has(foldName(name))), label, rank, path)
+      }
       return known.length > 0 && known.every(({ complete }) => complete)
     }
     const aliases = (from: TableReference[], rank: number): void =>
@@ -2101,7 +2207,13 @@ export function complete(sql: string, offset: number, context: CompletionContext
     const selects = tokens.findLastIndex((token, i) => i <= before && token.word === 'select' && inside[i] === query)
     // The table that INSERT INTO t SELECT ... fills is not one its query reads.
     const reads = seen.some(({ at }) => inside[at] === query && !(tokens[at - 1]?.word === 'into' && at < selects))
-    const complete = offer(seen, RANK.column)
+    // SELECT * EXCLUDE (a), or EXCLUDE a, is without a of all of them. After ON CONFLICT and RETURNING, an INSERT no longer sees what
+    // its query reads.
+    const opener = tokens[cursorBracket(tokens, inside, start, before) - 1]?.word ?? ''
+    const filled =
+      position.first === 'insert' && tokens.some(({ word }, i) => i > start && i <= before && inside[i] === -1 && (word === 'conflict' || word === 'returning'))
+    const alone = filled || STAR_WORDS.has(opener) || tokens[before]?.word === 'exclude'
+    const complete = offer(seen, RANK.column, alone ? undefined : sharedColumns(tokens, inside, seen, queries, tokens[clause]?.word === 'on'))
     unread = selects !== -1 && !reads
     unknown = unread || (selects !== -1 && !complete)
     // CREATE TABLE t (a integer CHECK (a > 0), PRIMARY KEY (a)): the columns it defines.
@@ -2122,7 +2234,9 @@ export function complete(sql: string, offset: number, context: CompletionContext
     aliases(others, RANK.clause)
     suggestions.names(cteNames, 'defined in WITH', RANK.alias)
     suggestions.currentObjects(RANK.object)
-    suggestions.functions(false, called, RANK.common, functionRank)
+    // GROUP BY GROUPING SETS (...), where the function of that name cannot stand.
+    const grouped = [tokens[clause]?.word, tokens[clause - 1]?.word].includes('group')
+    suggestions.functions(false, called, RANK.common, functionRank, grouped ? 'grouping' : undefined)
     // SELECT * EXCLUDE (a) REPLACE (...), which the star's alias would be in the way of, count(*) FILTER (WHERE ...),
     // and a value's COLLATE, though not a table's.
     const follows = position.place === 'follows'
@@ -2132,11 +2246,54 @@ export function complete(sql: string, offset: number, context: CompletionContext
     const copied = follows && tokens[start].word === 'copy' && cursorBracket(tokens, inside, start, before) === -1
     const expected = (word: string): boolean =>
       (copied && word === 'to') || (starred && STAR_WORDS.has(word)) || (aggregated && CALL_WORDS.has(word)) || (follows && !mayNameTable && word === 'collate')
-    suggestions.keywords((word) => (expected(word) ? RANK.expected : keywordRank(word, position)))
+    suggestions.keywords((word) => (expected(word) ? RANK.expected : fixedRank(word)), undefined, fixed?.words)
     // SHOW DATABASES, which is no keyword in DuckDB's own list.
     if (previous?.word === 'show' && before === start) suggestions.word('databases', RANK.expected)
     if (position.place === 'type') suggestions.types(RANK.column)
     suggestions.databases(RANK.database)
+  }
+
+  /** The options of a COPY, or of read_csv and its like, where one is to come, or what it can be set to. */
+  function offerOptions(): boolean {
+    const copy = copyOptionAt(tokens, inside, start, before)
+    if (copy) {
+      const values = copy.option === null ? null : copyValues(copy.option)
+      const from = optionsOf(context.vocabulary, 'read_csv')
+      const isSwitch = (name: string): boolean =>
+        copy.way === 'to' ? COPY_SWITCHES.has(name) : from.some((option) => option.name === name && option.types.includes('BOOLEAN'))
+      if (copy.option !== null && !values && !isSwitch(copy.option)) return false
+      const given = namesIn(tokens, inside, copy.open, before, typed)
+      const names = copy.way === 'to' ? COPY_TO_OPTIONS : ['format', ...from.map(({ name }) => name)]
+      const words = values ?? (copy.option === null ? names.filter((name) => !given.has(name)) : ['true', 'false'])
+      for (const word of words) suggestions.word(word, RANK.expected, COMMON_OPTIONS.has(word) ? 0 : undefined)
+      return true
+    }
+    const open = cursorBracket(tokens, inside, start, before)
+    if (open <= start || !isName(tokens[open - 1]) || inLiteral(tokens, inside, start, before)) return false
+    const reader = tokens[open - 1].value
+    if (isPunct(tokens[before], ',')) {
+      const next = tokens.find((token) => token.start >= to)
+      return suggestions.options(reader, namesIn(tokens, inside, open, before, typed), isPunct(next, '='))
+    }
+    if (!isPunct(tokens[before], '=') || !isPunct(tokens[before - 2], ',')) return false
+    const option = optionsOf(context.vocabulary, reader).find(({ name }) => same(name, tokens[before - 1].value))
+    if (!option?.types.includes('BOOLEAN')) return false
+    for (const word of ['true', 'false']) suggestions.word(word, RANK.expected)
+    return true
+  }
+
+  /** The columns of the one table that INSERT INTO t (a, b), SET a = 1 and the like name them of, but for those named already. */
+  function offerListed(): boolean {
+    const list = columnListAt(tokens, inside, start, before, position.first, clause)
+    if (!list) return false
+    const target = references.findLast(({ written, alias }) => written < list.from && alias !== 'excluded' && tokens[written - 1]?.word === list.of)
+    const known = target && queries.of(target)
+    if (!known || known.columns.length === 0) return false
+    const given = namesIn(tokens, inside, list.from, before, typed)
+    suggestions.columns(known.columns.filter(({ name }) => !given.has(foldName(name))), target.alias ?? known.owner ?? '', RANK.column)
+    // INSERT INTO t (SELECT ...).
+    if (list.mayBeQuery) suggestions.keywords(() => RANK.keyword, QUERY_FIRST)
+    return true
   }
 
   const mayBeAlias = mayNameTable && qualifiers.length === 0 ? 'table' : namesAlias(tokens, inside, start, before, qualifiers, position)
@@ -2146,15 +2303,117 @@ export function complete(sql: string, offset: number, context: CompletionContext
   const written = prefix.toLowerCase()
   const fits = ({ kind, label, bare }: CompletionItem): boolean =>
     kind === 'column' || kind === 'alias' || [label, bare].some((name) => name?.toLowerCase().startsWith(written))
+  const items = inQuotes ? suggestions.items.filter(({ kind }) => QUOTABLE.has(kind)) : suggestions.items
   return {
     from,
     to,
-    items: unknown ? suggestions.items.filter(fits) : suggestions.items,
+    items: unknown ? items.filter(fits) : items,
+    ...(inQuotes ? { quoted: true } : {}),
     ...(mayBeAlias ? { mayBeAlias } : {}),
     ...(mayBeNew ? { mayBeNew } : {}),
     ...(unknown ? { startsOnly: true } : {}),
     ...(unread && prefix !== '' && suggestions.isColumn(prefix) ? { isColumn: true } : {})
   }
+}
+
+/** Of a table: the columns to be written with `path` in front, and those another table's hide. By `foldName`. */
+type SharedColumns = Map<TableReference, { path: string[] | null; names: Set<string>; hidden: Set<string> }>
+
+/**
+ * Which columns of the tables a query sees have the name of a column of another of its tables, by which alone DuckDB
+ * would not know which is meant. A join with USING or a NATURAL one makes one column of the two. The columns of a
+ * query hide those of the same name of the query around it. `joining` says whether the cursor is in the condition of a
+ * join: only there does a SEMI or ANTI JOIN show the columns of the table it names.
+ */
+function sharedColumns(tokens: Token[], inside: Int32Array, seen: TableReference[], queries: QueryColumns, joining: boolean): SharedColumns {
+  const shared: SharedColumns = new Map()
+  const levels = new Map<number, TableReference[]>()
+  for (const reference of seen) {
+    const list = levels.get(inside[reference.at])
+    if (list) list.push(reference)
+    else levels.set(inside[reference.at], [reference])
+  }
+  const inner = new Set<string>()
+  // A bracket further in comes later in the script.
+  for (const [, level] of [...levels].sort(([a], [b]) => b - a)) {
+    const hidden = new Set(inner)
+    const holders = new Map<string, number>()
+    const found = level.map((reference) => {
+      const names = new Set(queries.of(reference).columns.map(({ name }) => foldName(name)))
+      // The row ON CONFLICT could not insert is known by its name alone, and INSERT INTO t SELECT does not read t.
+      const [before, first] = [tokens[reference.written - 1]?.word, tokens[reference.written - 2]?.word]
+      const apart = reference.alias === 'excluded' || (before === 'into' && first !== 'merge')
+      const path = apart ? null : pathTo(reference, level)
+      if (path) {
+        const joined = joinedBy(tokens, inside, reference, joining)
+        for (const name of names) if (joined !== 'all' && !joined.has(name)) holders.set(name, (holders.get(name) ?? 0) + 1)
+      }
+      return { reference, path, names }
+    })
+    for (const { reference, path, names } of found) {
+      const several = new Set([...names].filter((name) => (holders.get(name) ?? 0) > 1 && !hidden.has(name)))
+      shared.set(reference, path ? { path, names: several, hidden } : { path, names: new Set(), hidden: new Set([...hidden, ...several]) })
+      for (const name of names) inner.add(name)
+    }
+  }
+  return shared
+}
+
+/** What to write in front of a column of a table, so that it is no other's; null for one that has no name. */
+function pathTo(reference: TableReference, level: TableReference[]): string[] | null {
+  const { alias, parts, source } = reference
+  if (alias !== null) return [alias]
+  if (source?.name && (parts === null || source.reader === null)) return [source.name]
+  if (parts === null) return null
+  const alike = level.some((other) => other !== reference && isCalled(other, parts.at(-1)!))
+  return alike ? parts : parts.slice(-1)
+}
+
+/** The columns that the join a table is named in makes one with those before it: those of its USING, all of a NATURAL one, or none. */
+function joinedBy(tokens: Token[], inside: Int32Array, { written }: TableReference, joining: boolean): ReadonlySet<string> | 'all' {
+  if (tokens[written - 1]?.word !== 'join') return new Set()
+  for (let k = written - 2; JOIN_KINDS.has(tokens[k]?.word ?? '') || tokens[k]?.word === 'natural'; k--) {
+    if (tokens[k].word === 'natural' || (!joining && ['semi', 'anti'].includes(tokens[k].word))) return 'all'
+  }
+  for (let k = written; k < tokens.length && inside[k] >= inside[written] && !isPunct(tokens[k], ';'); k++) {
+    if (inside[k] !== inside[written]) continue
+    if (['join', 'on', 'where'].includes(tokens[k].word) || isPunct(tokens[k], ',')) break
+    if (tokens[k].word === 'using' && isPunct(tokens[k + 1], '(')) return namesIn(tokens, inside, k + 1, tokens.length - 1, undefined)
+  }
+  return new Set()
+}
+
+/**
+ * The names that start the items of a list after token `from`, which is its open bracket or the word before it, up to
+ * token `to`, by `foldName`. Not `typed`, the word being typed.
+ */
+function namesIn(tokens: Token[], inside: Int32Array, from: number, to: number, typed: Token | undefined): Set<string> {
+  const level = isPunct(tokens[from], '(') ? from : inside[from]
+  const names = new Set<string>()
+  for (let k = from + 1; k <= to && !isPunct(tokens[k], ';') && inside[k] >= level; k++) {
+    const starts = k === from + 1 || (inside[k] === level && isPunct(tokens[k - 1], ',') && inside[k - 1] === level)
+    if (starts && isName(tokens[k]) && tokens[k] !== typed) names.add(foldName(tokens[k].value))
+  }
+  return names
+}
+
+/**
+ * The fields of the struct that a path of names leads to: "info." and "e.info." with a column info of a table e, and
+ * "info.place." for a struct in a struct.
+ */
+export function fieldsAt(references: TableReference[], queries: QueryColumns, scope: Scope, path: string[]): CatalogColumn[] {
+  const column = (from: TableReference[], name: string): CatalogColumn | undefined => {
+    const holds = (reference: TableReference): CatalogColumn | undefined => queries.of(reference).columns.find((each) => same(each.name, name))
+    const nearest = scope.nearest(from.filter((reference) => scope.sees(reference) && holds(reference)))
+    return nearest && holds(nearest)
+  }
+  if (path.length > 1) {
+    const [owner, name, ...rest] = path
+    const of = references.filter((reference) => (reference.alias === null ? isCalled(reference, owner) : same(reference.alias, owner)))
+    const found = column(of, name)
+    if (found) return fieldsAlong(found.type, rest, same)
+  }
+  return fieldsAlong(column(references, path[0])?.type ?? '', path.slice(1), same)
 }
 
 /**
@@ -2165,6 +2424,8 @@ export function complete(sql: string, offset: number, context: CompletionContext
  * after its name, with which what is typed is never all of it.
  */
 export function filterText(item: CompletionItem, typed: string, giving?: ReadonlySet<CompletionItem>): string {
+  // In a name in quotes, what is typed begins with the quote.
+  if (typed.startsWith('"')) return `"${filterText(item, typed.slice(1), giving)}`
   const { label, bare } = item
   if (bare === undefined) return giving?.has(item) ? `${label} ` : label
   const start = typed.toLowerCase()
@@ -2215,8 +2476,10 @@ export function givingWay(items: readonly CompletionItem[]): ReadonlySet<Complet
 }
 
 /** What Monaco puts the suggestions in order by that match what is typed as well as each other: see `RANK`. */
-export function sortText({ rank, near, label }: CompletionItem): string {
-  return `${rank}${near ?? 2}${label.toLowerCase()}`
+export function sortText({ rank, near, label, kind, bare }: CompletionItem): string {
+  // A column that is written with its table stays where its own name has it.
+  const name = kind === 'column' && bare !== undefined ? `${bare} ${label}` : label
+  return `${rank}${near ?? 2}${name.toLowerCase()}`
 }
 
 /** What there is to say of a suggestion besides its detail, as Markdown; undefined when there is nothing. */
@@ -2522,8 +2785,9 @@ const RARE_JOINS = new Set(['semi', 'anti', 'positional', 'tablesample'])
  * could be of: Tab would put a function in its place. In a query that reads a file, whose columns are not known
  * either, it is no more likely to be one of those than the function.
  */
-export function offeredUnasked({ items, mayBeAlias, isColumn }: Completion, typed: string): CompletionItem[] {
-  if (isColumn) return []
+export function offeredUnasked({ items, mayBeAlias, mayBeNew, isColumn, quoted }: Completion, typed: string): CompletionItem[] {
+  // In quotes only names are offered, and where the name may be a new one all of them would be in the way.
+  if (isColumn || (quoted && mayBeNew)) return []
   if (!mayBeAlias) return items
   if (typed.length < 2) return []
   const start = typed.toLowerCase()
@@ -2541,6 +2805,7 @@ export function offeredUnasked({ items, mayBeAlias, isColumn }: Completion, type
  */
 export function enterTakes({ items, mayBeNew }: Completion, typed: string): boolean {
   if (mayBeNew) return false
-  const word = typed.toLowerCase()
-  return !items.some(({ label }) => label.toLowerCase() === word)
+  const word = typed.replace(/^"/, '').toLowerCase()
+  // A column written with its table is typed in full by its own name too.
+  return !items.some(({ label, kind, bare }) => label.toLowerCase() === word || (kind === 'column' && bare?.toLowerCase() === word))
 }

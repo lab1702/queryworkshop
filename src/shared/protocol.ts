@@ -5,6 +5,7 @@
  */
 
 import type { CloseRisks } from './closing'
+import type { FileColumns } from './fileSources'
 
 export type CellValue = null | boolean | number | string | CellValue[] | { [key: string]: CellValue }
 
@@ -488,6 +489,8 @@ export type EngineEvent =
    * main one, but for a window that was in the database already, or is back in it. Left out where it is main.
    */
   | { type: 'tabSchema'; tabId: string; database: string; schema?: string }
+  /** The columns of the files the last run of a query window read, some time after the end of that run. */
+  | { type: 'fileColumns'; tabId: string; files: FileColumns }
   /** `stopped` is set for an engine that had started, and took what was only in it along. */
   | { type: 'fatal'; text: string; stopped?: true }
   | { type: 'catalog'; catalog: CatalogDatabase[] }

@@ -1,4 +1,5 @@
 import { fileName } from '../../../shared/files'
+import type { FileColumns } from '../../../shared/fileSources'
 import { sameName } from '../../../shared/names'
 import type { CatalogDatabase, EngineEvent, WindowPlace } from '../../../shared/protocol'
 import { databaseFileOf, notAttached, withLastRead } from './databaseLists'
@@ -56,6 +57,15 @@ export type Action =
 function placedAt(tab: QueryTab, { database, file, schema, temporary, variables }: WindowPlace): QueryTab {
   const known = sameName(database, tab.database) ? tab.databaseFile : undefined
   return { ...tab, database, databaseFile: file === undefined ? known : file, schema, temporary, variables }
+}
+
+/** The most files a query window keeps the columns of: those its last runs read. */
+const MOST_FILES = 200
+
+/** The files a query window knows the columns of, with those just learnt last. */
+function withFiles(before: FileColumns = {}, learnt: FileColumns): FileColumns {
+  const older = Object.entries(before).filter(([file]) => !Object.hasOwn(learnt, file))
+  return Object.fromEntries([...older, ...Object.entries(learnt)].slice(-MOST_FILES))
 }
 
 /** Added to why the engine stopped, in a query window that had run BEGIN and not yet COMMIT or ROLLBACK. */
@@ -171,6 +181,8 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
     case 'tabSchema':
       // Of the database it names: the window may have been switched again since.
       return updateTab(state, event.tabId, (tab) => (sameName(tab.database, event.database) ? { ...tab, schema: event.schema } : tab))
+    case 'fileColumns':
+      return updateTab(state, event.tabId, (tab) => ({ ...tab, files: withFiles(tab.files, event.files) }))
     case 'fatal': {
       const inMemory = event.stopped ? lostInMemory(state.catalog, state.engine.database) : null
       return {

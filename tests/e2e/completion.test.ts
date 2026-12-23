@@ -1,5 +1,5 @@
 /** Suggestions while typing in the editor of the real app. */
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
@@ -119,7 +119,7 @@ describe('completion', () => {
     await expect.poll(editorText).toMatch(/^select upper\(full/)
   })
 
-  it('stays quiet inside a string, a comment and a quoted name, even after a dot', async () => {
+  it('stays quiet inside a string, a comment and a name in quotes that nothing has, even after a dot', async () => {
     // A dot always asks for suggestions: outside a string it lists the table's columns.
     await type('select people.')
     expect(await suggestions()).toContain('full_name')
@@ -133,6 +133,57 @@ describe('completion', () => {
       await rows.or(widget().getByText('No suggestions.')).first().waitFor()
       expect(await rows.count(), sql).toBe(0)
     }
+  })
+
+  it('lists the names that fit from the first quote of one, and puts the whole name in the quotes', async () => {
+    await type('select  from people')
+    for (let i = 0; i < 12; i++) await page.keyboard.press('ArrowLeft')
+    // The editor adds the second quote.
+    await page.keyboard.type('"')
+    expect((await suggestions()).slice(0, 3)).toEqual(['birth date', 'full_name', 'id'])
+    await page.keyboard.type('bi')
+    await expect.poll(async () => (await suggestions())[0]).toBe('birth date')
+    await page.keyboard.press('Tab')
+    await expect.poll(editorText).toBe('select "birth date" from people')
+  })
+
+  it('writes a column of two tables with the one it is of', async () => {
+    await type('select * from people p join places q on p.id = q.id where i')
+    await expect.poll(async () => (await suggestions()).slice(0, 2)).toEqual(['p.id', 'q.id'])
+    await page.keyboard.press('Tab')
+    await expect.poll(editorText).toBe('select * from people p join places q on p.id = q.id where p.id')
+  })
+
+  it('knows the columns of a file from the run that reads it', async () => {
+    const file = join(userData, 'visits.csv')
+    writeFileSync(file, 'visit_id,visited by\n1,Ada\n')
+    const source = `'${file.replaceAll('\\', '/').replaceAll("'", "''")}'`
+    const typeAtFile = async (): Promise<void> => {
+      await page.keyboard.press('Escape')
+      await page.locator('.monaco-editor').first().click()
+      await page.keyboard.press('ControlOrMeta+A')
+      await page.keyboard.insertText(`select * from ${source} v where v`)
+      await page.keyboard.type('.')
+      // The dot asks for a list by itself, and Ctrl+Space in a list shows its details: this one is asked for afresh.
+      await page.keyboard.press('Escape')
+      await page.keyboard.press('Control+Space')
+    }
+    await typeAtFile()
+    await widget().getByText('No suggestions.').waitFor()
+    await page.keyboard.press('Escape')
+    await page.locator('.monaco-editor').first().click()
+    await page.keyboard.press('ControlOrMeta+A')
+    await page.keyboard.insertText(`select * from ${source}`)
+    await runToEnd(page)
+    // They come a moment after the end of the run.
+    await expect
+      .poll(async () => {
+        await typeAtFile()
+        // The message of the list before may still be in the page, hidden.
+        await widget().locator('.monaco-list-row').or(widget().getByText('No suggestions.')).filter({ visible: true }).first().waitFor()
+        return await widget().locator('.monaco-list-row .label-name').allInnerTexts()
+      })
+      .toEqual(['visit_id', 'visited by'])
   })
 
   it('ranks a column above functions and keywords whatever case is typed', async () => {

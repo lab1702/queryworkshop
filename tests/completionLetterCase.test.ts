@@ -21,7 +21,7 @@ describe('names that differ only in the case of a letter outside A to Z', () => 
   })
 
   it('still offers a name once when the same name is found twice', () => {
-    expect(labels('select | from orders, orders o2', 'column').filter((name) => name === 'id')).toEqual(['id'])
+    expect(labels('select | from orders join orders o2 using (id)', 'column').filter((name) => name === 'id')).toEqual(['id'])
   })
 })
 

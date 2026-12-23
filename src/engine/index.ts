@@ -16,6 +16,7 @@ import type { EngineEvent, EngineRequest, RunEvent } from '../shared/protocol'
 import type { Asking } from './catalog'
 import { openTransaction, shutDown } from './closing'
 import { errorText, logFailure, takeLogMark, transactionsInTheWay, wasUntouched } from './errors'
+import type { FilesRead } from './filesRead'
 import { EngineSession } from './session'
 import { touchedBy } from './touched'
 
@@ -86,6 +87,17 @@ async function pushVocabulary(session: EngineSession, force: boolean): Promise<v
   } catch (error) {
     // The editor then suggests names from the catalog only.
     logFailure('Could not read keywords and functions', error)
+  }
+}
+
+/** Tells the page the columns of the files a run has read, for the editor to suggest in that query window. */
+async function pushFileColumns(session: EngineSession, tabId: string, read: FilesRead[]): Promise<void> {
+  try {
+    const files = await session.learnFiles(read)
+    if (Object.keys(files).length > 0) post({ type: 'fileColumns', tabId, files })
+  } catch (error) {
+    // The editor then suggests no columns of them.
+    logFailure('Could not read the columns of files', error)
   }
 }
 
@@ -183,6 +195,7 @@ async function handle(request: EngineRequest): Promise<void> {
       // show what the user has just done in it.
       await pushCatalog(session, false, { touched: touchedBy(trace) })
       track(pushVocabulary(session, false))
+      if (trace.files && !shuttingDown) track(pushFileColumns(session, request.tabId, trace.files))
       break
     }
     case 'cancel':

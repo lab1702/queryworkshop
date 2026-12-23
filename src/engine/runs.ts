@@ -3,6 +3,7 @@ import type { DuckDBConnection } from '@duckdb/node-api'
 import type { Batch } from '../shared/batches'
 import type { StatementPiece } from '../shared/plans'
 import type { RunEvent, RunRequest, ScriptPlace } from '../shared/protocol'
+import type { FilesRead } from './filesRead'
 import type { MissingPlans } from './missingPlans'
 
 export interface ActiveRun {
@@ -79,6 +80,8 @@ export interface ScriptRun {
   surroundings?: { context: string | null; temporary: string | null; variables: string | null }
   /** The text of each statement that has run to its end before any cancel came: see `RunTrace`. */
   readonly done: string[]
+  /** The files its statements have read so far. */
+  readonly files: FilesRead[]
   /** Set where an estimated plan was not made, as the window is inside a transaction. */
   refused?: true
   /** Set where a statement has no estimated plan, or was not come to, though none failed. */
