@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, closeForRelaunch, launchApp, runToEnd, succeeded } from './app'
+import { clickInScript, closeAndRemove, closeForRelaunch, launchApp, runToEnd, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -539,5 +539,60 @@ describe('what is open in the tree', () => {
     await run('create view again as select 1 as id')
     await expect.poll(views).toEqual(['false', 'true'])
     expect(await row('main.customers').getAttribute('aria-expanded')).toBe('true')
+  })
+})
+
+describe('a database that is opened', () => {
+  it('is brought into view and marked, with the keyboard left in the script', async () => {
+    await run(Array.from({ length: 40 }, (_each, index) => `create table filler_${index}(id int);`).join(' '))
+    await row('main.filler_39').waitFor()
+    await page.locator('.explorer-tree').evaluate((tree) => tree.scrollTo(0, 0))
+    const path = join(dataDir, 'fresh.duckdb')
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+    }, path)
+    await clickInScript(page)
+    await app.evaluate(({ Menu }) => {
+      const items = Menu.getApplicationMenu()!.items.flatMap((item) => item.submenu?.items ?? [])
+      items.find((item) => item.label.replaceAll('&', '').startsWith('New Database'))!.click()
+    })
+    await status('Opened "fresh".')
+    await expect.poll(() => row('fresh').getAttribute('aria-selected')).toBe('true')
+    const [tree, opened] = await Promise.all([page.locator('.explorer-tree').boundingBox(), row('fresh').boundingBox()])
+    expect(opened!.y).toBeGreaterThanOrEqual(tree!.y)
+    expect(opened!.y + opened!.height).toBeLessThanOrEqual(tree!.y + tree!.height)
+    expect(await page.evaluate(() => document.activeElement?.closest('.monaco-editor') !== null)).toBe(true)
+  })
+})
+
+describe('triggers, types and a database in memory', () => {
+  it('are in the tree with scripts, and the database asks before it is detached with its tables', async () => {
+    await run(
+      "attach ':memory:' as scratch; use scratch; create type mood as enum('sad', 'ok'); create table log(id int); create table notes(id int, m mood); " +
+        'create trigger noted after insert on notes for each statement insert into log select 1; use memory;'
+    )
+    await row('main.notes').click()
+    await row('noted').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Script as DROP' }).click()
+    await expect.poll(editorText).toContain('DROP TRIGGER noted ON scratch.main.notes;')
+    await row('main.mood').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Script as CREATE', exact: true }).click()
+    await expect.poll(editorText).toContain("CREATE TYPE mood AS ENUM('sad', 'ok');")
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = (async (_window: unknown, { message }: { message: string }) => {
+        const asked = ((globalThis as { asked?: string[] }).asked ??= [])
+        asked.push(message)
+        return { response: asked.length === 1 ? 1 : 0, checkboxChecked: false }
+      }) as unknown as typeof dialog.showMessageBox
+    })
+    const asked = (): Promise<string[]> => app.evaluate(() => (globalThis as { asked?: string[] }).asked ?? [])
+    await row('scratch').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Detach', exact: true }).click()
+    await expect.poll(asked).toEqual(['Detach scratch?'])
+    await row('scratch').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Detach', exact: true }).click()
+    await row('scratch').waitFor({ state: 'detached' })
+    await status('Detached "scratch".')
+    expect(await asked()).toHaveLength(2)
   })
 })

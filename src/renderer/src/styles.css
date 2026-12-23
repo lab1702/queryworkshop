@@ -238,6 +238,15 @@ button {
   border-radius: 0;
 }
 
+/* The database of the window is not there, and nothing runs in it. Its name says so too. */
+.database-box.is-missing {
+  color: var(--error);
+}
+
+.database-box option {
+  color: var(--text);
+}
+
 .database-box:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -1px;
@@ -793,6 +802,16 @@ button {
 .icon-sequence {
   background: #3d9a8b;
   clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+
+.icon-type {
+  background: #5b8f3a;
+  clip-path: polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%);
+}
+
+.icon-trigger {
+  background: #b5548e;
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
 }
 
 .icon-schema {

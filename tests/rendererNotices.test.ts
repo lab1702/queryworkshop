@@ -1,7 +1,7 @@
 // What the status bar says when several files are opened one after the other.
 /// <reference path="../src/renderer/src/env.d.ts" />
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { combinedNotice, misreadNotice, noticesInTurns } from '../src/renderer/src/state/notices'
+import { combinedNotice, misreadNotice, noticesInTurns, notReopenedNotice, refreshedNotice } from '../src/renderer/src/state/notices'
 import { reducer } from '../src/renderer/src/state/reducer'
 import { initialState } from '../src/renderer/src/state/storage'
 import type { AppState, Notice } from '../src/renderer/src/state/model'
@@ -34,6 +34,27 @@ describe('combinedNotice', () => {
       error: true
     })
   })
+})
+
+describe('databases that could not be opened again at launch', () => {
+  const failed = (name: string, error = 'IO Error: no'): Parameters<typeof notReopenedNotice>[0][number] => ({ name, path: `C:/data/${name}.duckdb`, readOnly: false, error })
+
+  it('are all named, up to three, with their reason where it is the same', () => {
+    expect(notReopenedNotice([failed('one')]).text).toBe('Could not reopen "one": no')
+    expect(notReopenedNotice([failed('one'), failed('two')]).text).toBe('Could not reopen "one" and "two": no')
+    expect(notReopenedNotice([failed('one'), failed('two'), failed('three')]).text).toBe('Could not reopen "one", "two" and "three": no')
+    expect(notReopenedNotice(['one', 'two', 'three', 'four'].map((name) => failed(name))).text).toBe('Could not reopen "one", "two" and 2 others: no')
+  })
+
+  it('have the reason of the first where they differ, and all in the detail', () => {
+    const { text, detail } = notReopenedNotice([failed('one'), failed('two', 'IO Error: why not')])
+    expect(text).toBe('Could not reopen "one" and "two". "one": no')
+    expect(detail).toBe('one (C:/data/one.duckdb)\nIO Error: no\n\ntwo (C:/data/two.duckdb)\nIO Error: why not')
+  })
+})
+
+it('Refresh names the windows with something that is not committed', () => {
+  expect(refreshedNotice(['a.sql', 'b.sql']).text).toBe('Object Explorer refreshed. What a.sql and b.sql have not committed is not shown.')
 })
 
 describe('files opened one after the other, as when several are given at launch', () => {

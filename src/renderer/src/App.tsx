@@ -34,7 +34,7 @@ import { databaseSwitches } from './switches'
 import { QueryTabs, tabKeysDone } from './tabStrip'
 import type { TabKeys } from './tabStrip'
 import type { TabActions } from './tabMenu'
-import { Toolbar, databaseChoices, runButtons } from './toolbar'
+import { Toolbar, databaseBox, runButtons } from './toolbar'
 import { useFileDrop } from './useFileDrop'
 import { usePaneSizes } from './usePaneSizes'
 import { windowClosing } from './windowClosing'
@@ -91,7 +91,7 @@ export function App() {
     })
     const closed = closedQueries()
     const runs = queryRuns(page, { isClosing: (tabId) => closing.isClosing(tabId), onWaiting: setWaitingTabs })
-    const databases = attachedDatabases(page, runs.waits)
+    const databases = attachedDatabases(page, runs.waits, (name) => explorerRef.current?.showDatabase(name))
     const scripts = scriptFiles(page, closed)
     const startingTabIds = new Set(state.tabs.map((tab) => tab.id))
     const closing = windowClosing(page, { closed, startingTabIds, runs, databases, scripts })
@@ -255,10 +255,7 @@ export function App() {
 
   // While a switch is pending the box shows the database chosen, where what is run next will run,
   // and not the one the window is leaving. It goes back if the switch fails.
-  const databaseBox = databaseChoices(
-    state.catalog.map((database) => database.name),
-    switching.get(activeTab.id) ?? activeTab.database
-  )
+  const box = databaseBox(state, switching.get(activeTab.id) ?? activeTab.database)
   // A run waiting for the window's switches can be called off from the toolbar too.
   const buttons = runButtons(activeTab, waitingTabs.has(activeTab.id))
   // Looked at as the window comes in front and as its text is first changed, or changed back: often enough to say how to
@@ -300,7 +297,7 @@ export function App() {
     <div className="app">
       <Toolbar
         ref={toolbarRef}
-        database={databaseBox}
+        database={box}
         running={running}
         buttons={buttons}
         actualPlan={actualPlan}
@@ -407,6 +404,7 @@ export function App() {
           <StatusBar
             engine={state.engine}
             tab={activeTab}
+            databaseMissing={databaseBox(state, activeTab.database).missing}
             notice={state.notice}
             tabMovesFocus={state.tabMovesFocus}
             waitingFor={waitingTabs.has(activeTab.id) ? switching.get(activeTab.id) : undefined}

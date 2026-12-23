@@ -10,6 +10,8 @@ import { NoticeDetail } from './NoticeDetail'
 interface Props {
   engine: EngineInfo
   tab: QueryTab
+  /** Set where the window's database is known not to be attached. */
+  databaseMissing?: boolean
   notice: Notice | null
   /** True while Tab moves out of the editor and does not indent. */
   tabMovesFocus: boolean
@@ -72,7 +74,7 @@ const usedGrid = (): string => activeGrid.key
 const QUERY_OFFER = ' Click here for a query to try.'
 
 /** The yellow SSMS-style bar under the query window. */
-export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKeyboardLost, onPlace, onOpenQuery, isOpen }: Props) {
+export function StatusBar({ engine, tab, databaseMissing, notice, tabMovesFocus, waitingFor, onKeyboardLost, onPlace, onOpenQuery, isOpen }: Props) {
   // A save as Parquet runs its query again, and has a time of its own; the last run's is there again after it.
   const running = isBusy(tab)
   const startedAt = tab.status === 'running' ? tab.startedAt : tab.exportStartedAt
@@ -202,6 +204,7 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
         title={`Current database of this query window: ${tab.database}${tab.schema === undefined ? '' : `, in its schema ${tab.schema}`}`}
       >
         {tab.schema === undefined ? tab.database : `${tab.database}.${tab.schema}`}
+        {databaseMissing && ' (not available)'}
       </span>
       {engine.version ? (
         <span className="status-item is-version" title={`DuckDB ${engine.version}`}>

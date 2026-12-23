@@ -37,6 +37,12 @@ export function withConflict(error: string, { tabIds, own }: Conflict, tabs: Que
   return withHint(error, `${start} ${windowNames(tabIds, tabs)} ${open}, and ${again}`)
 }
 
+/** The names of the query windows with changes in an open transaction, which no other connection sees, as the one that reads the catalog. */
+export function uncommittedNames(tabs: QueryTab[]): string[] {
+  const names = shownNames(tabs)
+  return tabs.filter((tab) => tab.transaction && !tab.transactionFailed).map((tab) => names.get(tab.id)!.replace(/[\r\n]/g, ' '))
+}
+
 /** What the query windows `inOne` are called, as the subject of a sentence. */
 function windowNames(inOne: readonly string[], tabs: QueryTab[]): string {
   const names = shownNames(tabs)

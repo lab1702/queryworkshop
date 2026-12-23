@@ -267,6 +267,13 @@ export interface AppState {
   vocabulary: Vocabulary
   /** Database files that should be open but could not be opened. */
   unavailable: UnavailableDatabase[]
+  /** Set while the database files of the last session are being opened again: one that is not in the catalog may still come. */
+  reopening?: true
+  /**
+   * The databases of query windows that the catalog did not have when it last came. One that a run has just put its window
+   * in is not among them: the catalog with it is still on its way.
+   */
+  absent?: string[]
   /**
    * Whether the engine has said which query windows are inside a transaction, which it does as
    * the page connects. After a reload the engine may have kept a transaction for a window, and

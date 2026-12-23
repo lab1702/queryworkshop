@@ -242,6 +242,12 @@ async function handle(request: EngineRequest): Promise<void> {
     case 'scriptMacro':
       await reply(request.requestId, () => session.scriptMacro(request))
       break
+    case 'scriptPart':
+      await reply(request.requestId, () => session.scriptPart(request))
+      break
+    case 'copyTriggers':
+      await openingOrClosing(reply(request.requestId, () => session.copyTriggers(request.from, request.to), session))
+      break
     case 'skippedRows':
       await reply(request.requestId, () => session.skippedRows(request.path))
       break

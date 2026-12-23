@@ -108,6 +108,93 @@ describe('Detach', () => {
   })
 })
 
+describe('Detach of a database in memory', () => {
+  const scratch = (tables: number): ReturnType<typeof listed> => ({
+    ...listed('scratch', ''),
+    path: null,
+    objects: Array.from({ length: tables }, (_each, index) => ({ kind: 'table', schema: 'main', name: `t${index}`, columns: [] }))
+  })
+
+  it('asks first where it has tables, which are lost with it', async () => {
+    const confirmDetach = vi.fn(async () => false)
+    const app = await startPage({ main: { confirmDetach } })
+    await app.catalog(scratch(2))
+    await app.explorer('scratch', 'Detach')
+    expect(confirmDetach.mock.calls).toEqual([['scratch', 2]])
+    expect(app.sent.filter(({ type }) => type === 'detach')).toEqual([])
+    confirmDetach.mockResolvedValue(true)
+    await app.explorer('scratch', 'Detach')
+    await app.answer('detach', null)
+    // It has no file to be released.
+    expect(app.notice()).toEqual({ text: 'Detached "scratch".', error: false })
+  })
+
+  it('does not ask where it has none, and says that the windows in it need another database', async () => {
+    const confirmDetach = vi.fn(async () => false)
+    const app = await startPage({ main: { confirmDetach } })
+    await app.catalog(scratch(0))
+    await app.pick('scratch')
+    await app.answer('useDatabase', 'scratch')
+    await app.explorer('scratch', 'Detach')
+    await app.answer('detach', null)
+    expect(confirmDetach).not.toHaveBeenCalled()
+    expect(app.notice()?.text).toBe('Detached "scratch". 1 query window is still in it and runs nothing until you pick another database there.')
+  })
+})
+
+describe('Refresh', () => {
+  it('says whose changes are not shown for not being committed', async () => {
+    const app = await startPage({ transactions: [] })
+    await app.explorer('memory', 'Refresh')
+    await app.answer('refreshCatalog', null)
+    expect(app.notice()).toEqual({ text: 'Object Explorer refreshed.', error: false })
+    await app.command('execute')
+    await app.end({ transaction: true })
+    await app.explorer('memory', 'Refresh')
+    await app.answer('refreshCatalog', null)
+    expect(app.notice()?.text).toBe('Object Explorer refreshed. What SQLQuery1.sql has not committed is not shown.')
+  })
+})
+
+describe('the database box', () => {
+  it('has the file of the database in its tooltip, and says where the database is not available', async () => {
+    const app = await startPage()
+    const box = (): HTMLSelectElement => app.one<HTMLSelectElement>('.database-box')
+    const says = (): string => box().selectedOptions[0].textContent!
+    expect(box().title).toBe('Current database of this query window: memory, in memory')
+    await app.catalog('shop')
+    await app.pick('shop')
+    await app.answer('useDatabase', 'shop')
+    expect([says(), box().title]).toEqual(['shop', `Current database of this query window: ${pathOf('shop')}`])
+    await app.explorer('shop', 'Detach (Release File)')
+    await app.answer('detach', null)
+    await app.catalog()
+    expect(says()).toBe('shop (not available)')
+    expect(box().title).toContain('"shop" is not available.')
+    expect(app.items()).toContain('shop (not available)')
+    // Its value is the name still, and it is as it was once the file is open again.
+    expect(app.box().value).toBe('shop')
+    await app.catalog('shop')
+    expect(says()).toBe('shop')
+    expect(app.items()).toContain('shop')
+  })
+
+  it('does not say so while the files of the last session are still being opened', async () => {
+    const path = pathOf('shop')
+    const tab = { id: 'kept', title: 'kept.sql', database: 'shop', databaseFile: path }
+    const app = await startPage({
+      stored: {
+        'queryworkshop.databases': JSON.stringify([{ name: 'shop', path, readOnly: false }]),
+        'queryworkshop.tabs': JSON.stringify({ tabs: [tab], activeId: 'kept', nextNumber: 2 })
+      }
+    })
+    const says = (): string => app.one<HTMLSelectElement>('.database-box').selectedOptions[0].textContent!
+    expect(says()).toBe('shop')
+    await app.answer('attach', 'IO Error: gone', false)
+    expect(says()).toBe('shop (not available)')
+  })
+})
+
 describe('Save to Database File', () => {
   const path = pathOf('saved')
   async function saving(): Promise<StartedPage> {
@@ -133,11 +220,32 @@ describe('Save to Database File', () => {
     const app = await saving()
     expect(app.notice()).toBeNull()
     await app.end()
+    expect(app.sent.at(-1)).toMatchObject({ type: 'copyTriggers', from: 'memory', to: 'saved' })
+    await app.answer('copyTriggers', [])
     expect(app.notice()).toEqual({
       text: 'Saved memory to "saved.duckdb". The new query window is in the file; 2 others are still in memory.',
       detail: path,
       error: false
     })
+  })
+
+  it('says which triggers could not be made again in the file, and why', async () => {
+    const app = await saving()
+    await app.end()
+    const why = 'Catalog Error: Table with name gone does not exist!'
+    await app.answer('copyTriggers', [{ name: 'on_insert', table: 'main.orders', why }])
+    expect(app.notice()).toEqual({
+      text: 'Saved memory to "saved.duckdb", but not the trigger on_insert on main.orders. The new query window is in the file; 2 others are still in memory.',
+      detail: `${path}\nTrigger on_insert on main.orders: ${why}`,
+      error: true
+    })
+  })
+
+  it('says so where none of the triggers could be made', async () => {
+    const app = await saving()
+    await app.end()
+    await app.answer('copyTriggers', 'IO Error: disk full', false)
+    expect(app.notice()).toMatchObject({ text: expect.stringContaining('"saved.duckdb", but not its triggers.'), error: true })
   })
 
   /** Longer than the status bar says news that is only for a moment. */
@@ -147,6 +255,7 @@ describe('Save to Database File', () => {
     const app = await saving()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     await app.end()
+    await app.answer('copyTriggers', [])
     aWhile()
     expect(app.notice()?.text).toContain('Saved memory to "saved.duckdb".')
   })
@@ -158,6 +267,7 @@ describe('Save to Database File', () => {
     await app.goTo(app.tabs()[0].id)
     await app.command('execute')
     await app.say({ type: 'runEnd', tabId: copying.tabId, runId: copying.runId, status: 'ok', elapsedMs: 1, database: 'saved', file: path })
+    await app.answer('copyTriggers', [])
     // Only for a moment, as any news that is not to stay.
     expect(app.notice()?.text).toContain('Saved memory to "saved.duckdb".')
     aWhile()

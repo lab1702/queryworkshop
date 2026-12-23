@@ -120,6 +120,7 @@ export const SHORTCUTS: Shortcut[] = [
     ['Refresh Object Explorer, when the keyboard is in it', ['F5']],
     ['In Object Explorer: go to a name', ['Type its first letters']],
     ['In Object Explorer: open or close a node', ['Enter', 'Right', 'Left']],
+    ['In Object Explorer: copy the name', ['Ctrl+C'], ['Cmd+C']],
     ['On a splitter: move it', ['Arrow keys', 'Home', 'End']],
     ['Larger or smaller text in the whole window', ['Ctrl+Plus', 'Ctrl+-'], ['Cmd+Plus', 'Cmd+-']],
     ['Text at its normal size', ['Ctrl+0'], ['Cmd+0']],
@@ -128,6 +129,7 @@ export const SHORTCUTS: Shortcut[] = [
   ...group('Plans', [
     ['Go to the operator beside, above or below', ['Arrow keys']],
     ['Go to the first or last operator', ['Home', 'End']],
+    ['Copy the details of the operator', ['Ctrl+C'], ['Cmd+C']],
     ['Zoom in or out', ['Ctrl+mouse wheel'], ['Cmd+mouse wheel']],
     ['Move the plan', ['Drag its background']]
   ])

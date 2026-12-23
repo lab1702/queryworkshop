@@ -38,7 +38,7 @@ blocked), then choose Open Anyway under System Settings > Privacy & Security.
 
 ## What it does
 
-- **Object Explorer** with databases, tables, views, columns, keys, indexes and macros, a filter, and scripts on the right-click menu
+- **Object Explorer** with databases, tables, views, columns, keys, indexes, triggers, types and macros, a filter, and scripts on the right-click menu
 - **Query windows** in tabs, each with its own connection and database, `USE` and `GO` as in SSMS
 - **Completion** that knows your tables, columns, macros and DuckDB's functions, help with a function's arguments, and a SQL formatter
 - **Errors** that give the line of the script, and go there when clicked
