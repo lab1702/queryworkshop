@@ -6,8 +6,10 @@ import { resolve } from 'node:path'
 import { StatementType } from '@duckdb/node-api'
 import type { DuckDBConnection } from '@duckdb/node-api'
 import { scanSql } from '../shared/tokens'
+import type { ConnectionProfiling } from './profiling'
 import { swallowedWord } from './missingSemicolons'
 import { isRelativePath } from './sqlServerHints'
+import { sameTable } from './sameTable'
 import { secondCopy } from './targetAgain'
 import { takenForVariables, variableHint } from './variableHints'
 
@@ -18,12 +20,12 @@ export interface RanHint {
   length: number
 }
 
-/** The hints on a statement that has run. `connection` is to read with, and runs nothing. */
-export async function ranHints(connection: DuckDBConnection, type: StatementType, text: string): Promise<RanHint[]> {
+/** The hints on a statement that has run. `connection` is that of its window, which is only asked where names lead. */
+export async function ranHints(connection: DuckDBConnection, profiling: ConnectionProfiling, type: StatementType, text: string): Promise<RanHint[]> {
   const hints: RanHint[] = []
   const variables = takenForVariables(text)
   if (variables.length > 0) hints.push({ text: variableHint(variables), at: variables[0].at, length: variables[0].name.length + 1 })
-  const copy = type === StatementType.UPDATE || type === StatementType.DELETE ? secondCopy(text) : null
+  const copy = type === StatementType.UPDATE || type === StatementType.DELETE ? await secondCopy(text, (one, other) => sameTable(connection, profiling, one, other)) : null
   if (copy) hints.push({ text: `Hint: ${copy.hint}`, at: copy.at, length: copy.length })
   const swallowed = await swallowedWord(connection, text)
   if (swallowed) {

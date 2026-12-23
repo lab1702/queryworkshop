@@ -657,7 +657,7 @@ export class EngineSession {
     }
     const path = writtenTo(type, piece.text)
     if (path !== null) info(`Written to ${path}`)
-    for (const { text, at, length } of await ranHints(connection, type, piece.text)) {
+    for (const { text, at, length } of await ranHints(connection, this.profiling, type, piece.text)) {
       const { shown, place } = markedPlace(batch, piece.start + at, length, request.pieces)
       info(text + shown, place)
     }
