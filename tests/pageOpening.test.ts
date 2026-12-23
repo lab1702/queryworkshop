@@ -127,9 +127,11 @@ describe('a query window kept from the last session', () => {
       // The file is not the one the window was on: a save that expects that one writes nothing.
       writeTextFile: async (_path, _text, _encoding, stamp) => (stamp?.mtimeMs === 2 ? { written: true, stamp } : { written: false })
     })
-    await vi.waitFor(() => expect(app.notice()).toMatchObject({ text: EMPTIED, error: false }), WHILE_EMPTY)
+    await vi.waitFor(() => {
+      expect(app.notice()).toMatchObject({ text: EMPTIED, error: false })
+      expect(app.tabs()[0]).toMatchObject({ dirty: true, file: { path, stamp: { mtimeMs: 1 } } })
+    }, WHILE_EMPTY)
     expect(app.editor.handle.snapshot('q').text).toBe('select 1')
-    expect(app.tabs()[0]).toMatchObject({ dirty: true, file: { path, stamp: { mtimeMs: 1 } } })
 
     await app.command('newQuery')
     await app.command('newQuery')
