@@ -629,6 +629,16 @@ describe('the list of commands', () => {
     return all
   }
 
+  /** Chooses one of the app’s own commands from the list. */
+  const choose = async (name: string): Promise<void> => {
+    await page.keyboard.press('F1')
+    await page.locator('.quick-input-widget').waitFor()
+    await page.keyboard.type(`Query Workshop: ${name}`)
+    await expect.poll(() => page.locator('.quick-input-widget .monaco-list-row.focused').innerText()).toContain(name)
+    await page.keyboard.press('Enter')
+    await page.locator('.quick-input-widget').waitFor({ state: 'hidden' })
+  }
+
   it('has the app’s own commands with their keys, and no key of Monaco’s that does something else', async () => {
     await put('select 1')
     const mod = process.platform === 'darwin' ? 'Command' : 'Control'
@@ -641,17 +651,32 @@ describe('the list of commands', () => {
     expect(format).toHaveLength(1)
   })
 
+  it('undoes, redoes and selects in the script, and opens what the Help menu does', async () => {
+    await put('')
+    await page.keyboard.insertText('select 1')
+    await expect.poll(script).toBe('select 1')
+    await choose('Undo')
+    // By words, as the key does.
+    await expect.poll(script).toBe('select')
+    await choose('Redo')
+    await expect.poll(script).toBe('select 1')
+    await choose('Select All')
+    await page.keyboard.insertText('select 2')
+    await expect.poll(script).toBe('select 2')
+    await app.evaluate(({ shell }) => {
+      const kept = globalThis as { opened?: string[] }
+      kept.opened = []
+      shell.openExternal = async (url) => void kept.opened!.push(url)
+    })
+    await choose('Documentation')
+    await expect.poll(() => app.evaluate(() => (globalThis as { opened?: string[] }).opened)).toEqual([
+      'https://github.com/lab1702/queryworkshop/blob/main/docs/guide.md'
+    ])
+  })
+
   it('makes the window larger, and its normal size again', async () => {
     const width = (): Promise<number> => page.evaluate(() => window.innerWidth)
     const before = await width()
-    const choose = async (name: string): Promise<void> => {
-      await page.keyboard.press('F1')
-      await page.locator('.quick-input-widget').waitFor()
-      await page.keyboard.type(`Query Workshop: ${name}`)
-      await expect.poll(() => page.locator('.quick-input-widget .monaco-list-row.focused').innerText()).toContain(name)
-      await page.keyboard.press('Enter')
-      await page.locator('.quick-input-widget').waitFor({ state: 'hidden' })
-    }
     await choose('Zoom Window In')
     await expect.poll(width).toBeLessThan(before)
     await choose('Reset Window Zoom')

@@ -23,7 +23,7 @@ import { fromPage } from './fromPage'
 import { createLaunches } from './launches'
 import { openLog } from './log'
 import { engineLineCleaner, errorText } from './logText'
-import { installMenu } from './menu'
+import { installMenu, openHelp } from './menu'
 import type { MenuState } from './menu'
 import { MEMORY_QUESTION_FILE, readAsksAboutMemory, stopAskingAboutMemory } from './memoryQuestion'
 import { createPageQueue } from './pageQueue'
@@ -317,6 +317,8 @@ page.on('menu:wordWrap', (_window, on) => {
 page.on('window:zoom', ({ webContents }, way) => {
   webContents.setZoomLevel(way === 'in' || way === 'out' ? webContents.getZoomLevel() + (way === 'in' ? 0.5 : -0.5) : 0)
 })
+
+page.on('help:open', (_window, item) => openHelp(item, () => void openLogFolder()))
 
 // Chromium notices a screen reader by itself, but the page cannot ask it: the editor has to be told before it says its text.
 page.on('screenReader:ask', (window) => window.webContents.send('app:screenReader', app.accessibilitySupportEnabled))

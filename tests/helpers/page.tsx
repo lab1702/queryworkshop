@@ -309,6 +309,7 @@ export async function startPage({ stored = {}, session = {}, room, main = {}, tr
     setWordWrap: vi.fn(),
     onScreenReader: () => () => undefined,
     zoomWindow: vi.fn(),
+    openHelp: vi.fn(),
     setTheme: vi.fn(),
     setRecentFiles: vi.fn(),
     onOpenRecent: (call) => {

@@ -227,8 +227,11 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - When something could not be formatted, the status bar names the line and the reason. Click it to
   read all of it, with the place marked under the line; its `LINE` goes there, also when another query
   window is in front by then
-- F1 lists all the commands of the editor and of the menus, each with its key: type a part of its name.
-  They are also where a command without a key can be found, such as Sort Lines Ascending
+- F1 lists the commands of the editor and those of the menus, each with its key: type a part of its name.
+  It is also where a command that is in no menu can be found, such as Sort Lines Ascending. Make
+  Uppercase and Make Lowercase are called Transform to Uppercase and Transform to Lowercase there. Of
+  the menus it leaves out Cut, Copy, Paste and Delete, the files of Open Recent, Toggle Full Screen,
+  Toggle Developer Tools and Exit, and what only the menus of macOS have
 - F8 and Shift+F8 go to the next and the previous error that is underlined in the script, and show what
   is wrong there
 - Alt+Z, or View > Word Wrap, wraps lines that are longer than the editor is wide, and shows them on

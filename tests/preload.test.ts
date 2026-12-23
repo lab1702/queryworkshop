@@ -78,6 +78,11 @@ it('the page asks for all of the window to be larger or smaller', () => {
   expect(electron.sent).toEqual([['window:zoom', 'in']])
 })
 
+it('the page asks for what the Help menu opens', () => {
+  api.openHelp('documentation')
+  expect(electron.sent).toEqual([['help:open', 'documentation']])
+})
+
 it('the page says whether the editor wraps long lines, for the tick in the menu', () => {
   api.setWordWrap(true)
   expect(electron.sent).toEqual([['menu:wordWrap', true]])

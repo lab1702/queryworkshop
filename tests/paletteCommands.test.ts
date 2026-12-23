@@ -18,31 +18,34 @@ interface Item {
   click?: () => void
 }
 
-/** The menu's items that send the page a command, by the command. */
-async function menuItems(): Promise<Map<string, Item>> {
+/** The menu's items that send the page a command, by the command, and those of the Help menu that open something. */
+async function menuItems(): Promise<{ items: Map<string, Item>; opens: string[] }> {
   let menu: Item[] = []
   vi.doMock('electron', () => ({
     app: { getVersion: () => '1.2.3' },
     BrowserWindow: { getFocusedWindow: () => ({}) },
     Menu: { buildFromTemplate: (template: Item[]) => template, setApplicationMenu: (built: Item[]) => (menu = built) },
-    shell: { openExternal: async () => undefined }
+    shell: { openExternal: async () => void (opened = true) }
   }))
   const { installMenu } = await import('../src/main/menu')
   const found = new Map<string, Item>()
+  const opens: string[] = []
   let sent: string | null = null
+  let opened = false
   const setDark = (): void => void (sent = 'toggleDarkMode')
-  installMenu((_channel, value) => void (sent = value), { recent: ['a.sql'], actualPlan: false, dark: false, tabMovesFocus: false, wordWrap: false }, setDark)
+  installMenu((_channel, value) => void (sent = value), { recent: ['a.sql'], actualPlan: false, dark: false, tabMovesFocus: false, wordWrap: false }, setDark, () => void (opened = true))
   const look = (items: Item[]): void => {
     for (const item of items) {
       if (item.submenu) look(item.submenu)
       sent = null
-      // The links of the Help menu open a page and send nothing.
+      opened = false
       ;(item.click as ((item: Item) => void) | undefined)?.(item)
       if (sent !== null && sent !== 'a.sql') found.set(sent, item)
+      if (opened) opens.push(item.label!.replace('&', ''))
     }
   }
   look(menu)
-  return found
+  return { items: found, opens }
 }
 
 const on = (platform: string): void => {
@@ -55,11 +58,11 @@ describe.each(platforms)('the list of commands, on %s', (platform) => {
 
   it('has every command of the menus, by the name and the key it has there', async () => {
     on(platform)
-    const items = await menuItems()
+    const { items, opens } = await menuItems()
     const { paletteCommands } = await import('../src/renderer/src/paletteCommands')
-    const listed = new Map(paletteCommands(mac).map((each) => [each.command as string, each]))
-    // Those of the Edit menu are Monaco's own, and the editor adds these three to the list itself.
-    const others = ['undo', 'redo', 'delete', 'selectAll', 'find', 'replace', 'goToLine', 'toggleComment', 'upperCase', 'lowerCase']
+    const listed = new Map(paletteCommands(platform).map((each) => [each.command as string, each]))
+    // Monaco has these of the Edit menu itself, but for Delete, and the editor adds the next three to the list.
+    const others = ['delete', 'find', 'replace', 'goToLine', 'toggleComment', 'upperCase', 'lowerCase']
     const added = ['execute', 'executeStatement', 'format']
     expect(items.size).toBeGreaterThan(25)
     for (const [command, item] of items) {
@@ -69,6 +72,8 @@ describe.each(platforms)('the list of commands, on %s', (platform) => {
       expect(label?.replace('Query Text Size: ', ''), command).toBe(name)
       expect(key, command).toBe(item.accelerator)
     }
+    expect(opens).toHaveLength(5)
+    expect([...listed.values()].map(({ label }) => label)).toEqual(expect.arrayContaining(opens))
   }, 60_000)
 
   it('shows for each of its keys what the page does with it, and has none of Monaco’s that the page takes', async () => {
@@ -89,9 +94,10 @@ describe.each(platforms)('the list of commands, on %s', (platform) => {
     }
     const chordsOf = (key: string): Pressed[] => decodeKeybinding(keyNumber(key, mac), mac ? 2 : 1).chords
 
-    // The menu takes these on a Mac, and Electron's own items take the two of the zoom. The editor itself has Ctrl+U.
-    const elsewhere = ['resetZoom', 'zoomOut', 'toggleTabFocus', mac ? 'closeQuery' : 'chooseDatabase']
-    for (const { command, key } of paletteCommands(mac)) {
+    // The menu takes these on a Mac, and Electron's own items take the two of the zoom. The editor itself has Ctrl+U, and
+    // the keys for Undo, Redo and Select All.
+    const elsewhere = ['undo', 'redo', 'selectAll', 'resetZoom', 'zoomOut', 'toggleTabFocus', mac ? 'closeQuery' : 'chooseDatabase']
+    for (const { command, key } of paletteCommands(platform)) {
       if (key && !elsewhere.includes(command)) expect(does(chordsOf(key)[0]), key).toBe(command)
     }
 

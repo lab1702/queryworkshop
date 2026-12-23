@@ -48,6 +48,7 @@ const api: QueryWorkshopApi = {
     return () => ipcRenderer.removeListener('app:screenReader', listener)
   },
   zoomWindow: (way) => ipcRenderer.send('window:zoom', way),
+  openHelp: (page) => ipcRenderer.send('help:open', page),
   setTheme: (theme) => ipcRenderer.send('theme:set', theme),
   setRecentFiles: (paths) => ipcRenderer.send('recent:set', paths),
   onOpenRecent: (callback) => {

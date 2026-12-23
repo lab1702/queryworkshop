@@ -248,6 +248,15 @@ describe('a problem report', () => {
   })
 })
 
+it('what the page asks the Help menu to open is one of its items, or nothing', async () => {
+  await menuOn('win32')
+  const { openHelp } = await import('../src/main/menu')
+  let logs = 0
+  for (const page of ['downloads', 'logFolder', 'https://example.com', 'toString', null, { page: 'downloads' }]) openHelp(page, () => void logs++)
+  expect(opened).toEqual(['https://github.com/lab1702/queryworkshop/releases'])
+  expect(logs).toBe(1)
+})
+
 describe('the letters items are found by', () => {
   /** What the items with a role are called, which Electron names. */
   const roles: Record<string, string> = {

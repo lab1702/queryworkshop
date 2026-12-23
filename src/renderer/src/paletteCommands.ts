@@ -1,9 +1,9 @@
 /** What the list of commands (F1) has, and the keys it shows: people look keys up there, so each must do what it says. */
 import * as monaco from 'monaco-editor/editor/editor.api.js'
-import type { AppCommand } from '../../shared/protocol'
+import type { AppCommand, HelpPage } from '../../shared/protocol'
 
-/** What the list has of the menus that is no command of the page's, and the errors marked in the script. */
-export type PaletteAction = 'toggleDarkMode' | 'zoomIn' | 'zoomOut' | 'resetZoom' | 'nextError' | 'previousError'
+/** What the list has of the menus that is no command of the page's or is for the script alone here, and the errors marked in it. */
+export type PaletteAction = HelpPage | 'undo' | 'redo' | 'selectAll' | 'toggleDarkMode' | 'zoomIn' | 'zoomOut' | 'resetZoom' | 'nextError' | 'previousError'
 
 export interface PaletteCommand {
   command: AppCommand | PaletteAction
@@ -14,10 +14,12 @@ export interface PaletteCommand {
 }
 
 /**
- * The commands of the menus, in their order, but for those of the Edit menu, which Monaco has itself, and those the
- * editor adds with a key of their own: Execute, Execute Statement, Format SQL and the ones for errors.
+ * The commands of the menus, in their order, but for those the editor adds with a key of their own: Execute, Execute
+ * Statement, Format SQL and the ones for errors. Of the Edit menu, Monaco has those from Find on itself. Cut, Copy and
+ * Paste are not there, nor is what Electron does by itself, as Exit.
  */
-export function paletteCommands(mac: boolean): PaletteCommand[] {
+export function paletteCommands(platform: string): PaletteCommand[] {
+  const mac = platform === 'darwin'
   return [
     { command: 'newQuery', label: 'New Query', key: 'CmdOrCtrl+N' },
     { command: 'openFile', label: 'Open…', key: 'CmdOrCtrl+O' },
@@ -31,6 +33,9 @@ export function paletteCommands(mac: boolean): PaletteCommand[] {
     { command: 'openDatabaseReadOnly', label: 'Open Database Read-Only…' },
     { command: 'newDatabase', label: 'New Database…' },
     { command: 'saveResults', label: 'Save Results As…' },
+    { command: 'undo', label: 'Undo', key: 'CmdOrCtrl+Z' },
+    { command: 'redo', label: 'Redo', key: platform === 'win32' ? 'Ctrl+Y' : 'CmdOrCtrl+Shift+Z' },
+    { command: 'selectAll', label: 'Select All', key: 'CmdOrCtrl+A' },
     { command: 'cancel', label: mac ? 'Cancel Executing Query' : 'Cancel Executing Query (Alt+Break)' },
     { command: 'estimatedPlan', label: 'Display Estimated Execution Plan', key: 'CmdOrCtrl+L' },
     { command: 'toggleActualPlan', label: 'Include Actual Execution Plan', key: mac ? 'Cmd+Shift+M' : 'Ctrl+M' },
@@ -50,7 +55,12 @@ export function paletteCommands(mac: boolean): PaletteCommand[] {
     { command: 'zoomIn', label: `Zoom Window In (${mac ? 'Cmd' : 'Ctrl'}+Plus)` },
     { command: 'zoomOut', label: 'Zoom Window Out', key: 'CmdOrCtrl+-' },
     { command: 'resetZoom', label: 'Reset Window Zoom', key: 'CmdOrCtrl+0' },
-    { command: 'showShortcuts', label: 'Keyboard Shortcuts' }
+    { command: 'showShortcuts', label: 'Keyboard Shortcuts' },
+    { command: 'documentation', label: 'Documentation' },
+    { command: 'comingFromSqlServer', label: 'Coming from SQL Server' },
+    { command: 'reportProblem', label: 'Report a Problem' },
+    { command: 'logFolder', label: 'Open Log Folder' },
+    { command: 'downloads', label: 'Downloads and Release Notes' }
   ]
 }
 

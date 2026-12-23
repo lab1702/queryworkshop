@@ -1027,7 +1027,19 @@ export function Editor(props: Props) {
     if (commandRef.current.onAppCommand) {
       const key = monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter
       addRun('queryworkshop.executeStatement', 'Execute Statement', key, 0.1, () => commandRef.current.onAppCommand?.('executeStatement'))
+      const inScript = (run: () => void) => (): void => {
+        editor.focus()
+        run()
+      }
       const actions: Record<PaletteAction, () => void> = {
+        undo: inScript(() => editor.trigger('menu', 'undo', null)),
+        redo: inScript(() => editor.trigger('menu', 'redo', null)),
+        selectAll: inScript(() => editor.setSelection(editor.getModel()!.getFullModelRange())),
+        documentation: () => window.queryWorkshop.openHelp('documentation'),
+        comingFromSqlServer: () => window.queryWorkshop.openHelp('comingFromSqlServer'),
+        reportProblem: () => window.queryWorkshop.openHelp('reportProblem'),
+        logFolder: () => window.queryWorkshop.openHelp('logFolder'),
+        downloads: () => window.queryWorkshop.openHelp('downloads'),
         toggleDarkMode: () => window.queryWorkshop.setTheme(currentTheme() === 'dark' ? 'light' : 'dark'),
         zoomIn: () => window.queryWorkshop.zoomWindow('in'),
         zoomOut: () => window.queryWorkshop.zoomWindow('out'),
@@ -1036,7 +1048,7 @@ export function Editor(props: Props) {
         previousError: () => goToError(editor, -1)
       }
       const isAction = (command: string): command is PaletteAction => command in actions
-      for (const { command, label, key: shown } of paletteCommands(mac)) {
+      for (const { command, label, key: shown } of paletteCommands(window.queryWorkshop.platform)) {
         formatters.push(
           editor.addAction({
             id: `queryworkshop.${command}`,
