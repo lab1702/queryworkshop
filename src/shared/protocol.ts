@@ -591,6 +591,12 @@ export type EngineEvent =
 /** How a script file is stored. The ones with a mark at the start of the file are kept that way. */
 export type TextEncoding = 'utf8' | 'utf8bom' | 'utf16le' | 'utf16be'
 
+const ENCODINGS: readonly TextEncoding[] = ['utf8', 'utf8bom', 'utf16le', 'utf16be']
+
+export function isTextEncoding(value: unknown): value is TextEncoding {
+  return ENCODINGS.includes(value as TextEncoding)
+}
+
 /**
  * How a file looked when it was last read or written: when it was last changed
  * and how long it is. A file that no longer looks like this has been changed by
@@ -603,6 +609,12 @@ export interface FileStamp {
 
 export function sameStamp(a: FileStamp, b: FileStamp): boolean {
   return a.mtimeMs === b.mtimeMs && a.size === b.size
+}
+
+/** A value from another process, or one that was kept, is a stamp only if it has both numbers. */
+export function isFileStamp(value: unknown): value is FileStamp {
+  const stamp = value as Partial<FileStamp> | null
+  return typeof stamp === 'object' && stamp !== null && Number.isFinite(stamp.mtimeMs) && Number.isFinite(stamp.size)
 }
 
 export interface TextFile {

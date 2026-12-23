@@ -11,6 +11,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, MessageChannelMain, nat
 import type { UtilityProcess } from 'electron'
 import { MAX_RECENT_DATA_FILES, MAX_RECENT_FILES } from '../shared/files'
 import type { Theme } from '../shared/protocol'
+import { errorText } from '../shared/text'
 import { clipboardWriter } from './clipboard'
 import { createCloseFlow, drivesHoldTheEnd } from './closeFlow'
 import { engineForkOptions } from './engineEnv'
@@ -22,7 +23,7 @@ import { answerFolderRequests } from './folderRequests'
 import { fromPage } from './fromPage'
 import { createLaunches } from './launches'
 import { openLog } from './log'
-import { engineLineCleaner, errorText } from './logText'
+import { engineLineCleaner, loggedError } from './logText'
 import { installMenu, openHelp } from './menu'
 import type { MenuState } from './menu'
 import { MEMORY_QUESTION_FILE, readAsksAboutMemory, stopAskingAboutMemory } from './memoryQuestion'
@@ -75,9 +76,9 @@ if (firstInstance) {
     `Query Workshop ${app.getVersion()} started on ${systemName()}, with Electron ${process.versions.electron} and DuckDB ${duckdbVersion()}.`
   )
   // Only looked on: Electron still shows its own message about such an error, and the app goes on.
-  process.on('uncaughtExceptionMonitor', (error) => log.writeNow(`Uncaught in the main process: ${errorText(error, homedir())}`))
+  process.on('uncaughtExceptionMonitor', (error) => log.writeNow(`Uncaught in the main process: ${loggedError(error, homedir())}`))
   process.on('unhandledRejection', (reason) => {
-    log.write(`Unhandled rejection in the main process: ${errorText(reason, homedir())}`)
+    log.write(`Unhandled rejection in the main process: ${loggedError(reason, homedir())}`)
     // Listened to, Node no longer says it itself.
     console.error('Unhandled rejection:', reason)
   })
@@ -338,7 +339,7 @@ page.on('clipboard:write', (window, text) => {
   }
   writeClipboard(text).then(
     () => tell(null),
-    (error: unknown) => tell(error instanceof Error ? error.message : String(error))
+    (error: unknown) => tell(errorText(error))
   )
 })
 

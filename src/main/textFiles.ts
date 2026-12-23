@@ -5,16 +5,12 @@ import { dirname, resolve } from 'node:path'
 import type { FileHandle } from 'node:fs/promises'
 import { sameStamp } from '../shared/protocol'
 import type { FileStamp, TextEncoding, TextFile, WriteOutcome } from '../shared/protocol'
+import { errorText } from '../shared/text'
+import { settledWithin } from '../shared/waits'
 import { followLinks } from './paths'
 
 /** A script larger than this is not opened: the editor is not made for it. */
 export const MAX_TEXT_FILE_BYTES = 64 * 1024 * 1024
-
-const ENCODINGS: readonly TextEncoding[] = ['utf8', 'utf8bom', 'utf16le', 'utf16be']
-
-export function isTextEncoding(value: unknown): value is TextEncoding {
-  return ENCODINGS.includes(value as TextEncoding)
-}
 
 /** What a file's bytes say, without what only the file itself can tell. */
 export type DecodedText = Omit<TextFile, 'stamp'>
@@ -66,12 +62,6 @@ export function encodeText(text: string, encoding: TextEncoding): Buffer {
 export function brokenCharacterAt(text: string): number {
   // Read by whole characters: a pair counts as one, so only a half on its own is found.
   return text.search(/[\uD800-\uDFFF]/u)
-}
-
-/** A value that came from the page is a stamp only if it has both numbers. */
-export function isFileStamp(value: unknown): value is FileStamp {
-  const stamp = value as Partial<FileStamp> | null
-  return typeof stamp === 'object' && stamp !== null && Number.isFinite(stamp.mtimeMs) && Number.isFinite(stamp.size)
 }
 
 /** How the file looks now, or null if it is not there or cannot be looked at. */
@@ -181,22 +171,6 @@ export async function writeAll(file: Pick<FileHandle, 'write'>, bytes: Uint8Arra
   }
 }
 
-/**
- * Says that a write failed part-way and that the file could not be put back as
- * it was either: it may hold the start of the new text and the rest of the old,
- * and the query window has the only whole copy of the text. The message is the
- * write's own. `stamp` is how the file looks now, or null if it cannot be looked at.
- */
-export class IncompleteFileError extends Error {
-  readonly stamp: FileStamp | null
-
-  constructor(cause: unknown, stamp: FileStamp | null) {
-    super(cause instanceof Error ? cause.message : String(cause), { cause })
-    this.name = 'IncompleteFileError'
-    this.stamp = stamp
-  }
-}
-
 /** Writes back what the file held before a write that failed. True if all of it is back. */
 async function restoreBytes(file: FileHandle, original: Uint8Array): Promise<boolean> {
   try {
@@ -267,18 +241,18 @@ const halfWritten = new Map<string, FileStamp>()
  * a link to it, it is made where the link leads, and the link stays.
  *
  * What the file held is kept while it is written. A write that fails part-way
- * puts it back, so the file is not left with the start of the new text and the
- * rest of the old; if that fails too, an IncompleteFileError says so, as it
- * does for a file larger than MAX_TEXT_FILE_BYTES, which is not kept. Either
- * way the file has been changed, by this app and nobody else. The next write
- * takes a file that still looks as the failed one left it for its own and
- * replaces it; one that has been changed again since is left alone like any
- * other. A file made by the write was not there before, and a write to it
+ * puts it back and rejects, so the file is not left with the start of the new
+ * text and the rest of the old; if that fails too, the answer says that the file
+ * is incomplete, as it does for a file larger than MAX_TEXT_FILE_BYTES, which is
+ * not kept. Either way the file has been changed, by this app and nobody else.
+ * The next write takes a file that still looks as the failed one left it for its
+ * own and replaces it; one that has been changed again since is left alone like
+ * any other. A file made by the write was not there before, and a write to it
  * that fails is put back by removing it: left behind, it would hold part of
  * the text, and the query window, which holds the only whole copy, would be
  * taken for saved and could later be refreshed from it. If it cannot be
- * removed, or its folder can no longer be reached to tell whether it was, an
- * IncompleteFileError says so.
+ * removed, or its folder can no longer be reached to tell whether it was, the
+ * answer says that it is incomplete.
  *
  * Text that cannot be written as it is, because it holds half of a character
  * pair, is refused, and the file is left as it was.
@@ -364,7 +338,9 @@ export async function writeTextFile(
       const left = await fileStamp(path)
       if (left) halfWritten.set(key, left)
       else halfWritten.delete(key)
-      if (!putBack) throw new IncompleteFileError(error, left)
+      // Answered with rather than thrown: an error that goes to the page arrives as its message alone, and
+      // the page has to know that its query window now holds the only whole copy of the text.
+      if (!putBack) return { written: false, incomplete: errorText(error), ...(left ? { stamp: left } : {}) }
     }
     throw error
   }
@@ -375,26 +351,6 @@ export async function writeTextFile(
   // someone else has written to it already, and the next save must find that out.
   const closed = await fileStamp(path)
   return { written: true, stamp: closed && closed.size === stamp.size ? closed : stamp }
-}
-
-/**
- * Saves as writeTextFile does, but answers a write that has left the file
- * incomplete with what became of it rather than with an error. An error that
- * goes to the page arrives as its message alone, and the page has to know that
- * its query window now holds the only whole copy of the text.
- */
-export async function saveTextFile(
-  path: string,
-  text: string,
-  encoding: TextEncoding,
-  expected?: FileStamp
-): Promise<WriteOutcome> {
-  try {
-    return await writeTextFile(path, text, encoding, expected)
-  } catch (error) {
-    if (!(error instanceof IncompleteFileError)) throw error
-    return { written: false, incomplete: error.message, ...(error.stamp ? { stamp: error.stamp } : {}) }
-  }
 }
 
 /**
@@ -457,13 +413,7 @@ let savesClosed = false
  * stores on disk only some seconds later, and later still in a busy session, which is long enough
  * for a save on a slow drive to be stopped before the note is there.
  */
-export function saveForPage(
-  storage: PageStorage,
-  path: string,
-  text: string,
-  encoding: TextEncoding,
-  expected?: FileStamp
-): Promise<WriteOutcome> {
+export function saveForPage(storage: PageStorage, ...file: Parameters<typeof writeTextFile>): Promise<WriteOutcome> {
   storage.flushStorageData()
   // The page saves a window's files one after another, and asks for the next save only once the
   // one before has ended: a wait for the saves under way could end in that moment, and the quit go
@@ -471,7 +421,7 @@ export function saveForPage(
   // the save before wrote it, whole. The window's text was kept before the page asked, and the
   // note that the save is under way has just been sent to disk, so the next launch keeps that text.
   if (savesClosed) return Promise.reject(new Error('Query Workshop is closing.'))
-  const saving = saveTextFile(path, text, encoding, expected)
+  const saving = writeTextFile(...file)
   // A file is written in place, so a save the app ends in the middle of leaves the start of the
   // new text and the rest of the old. Quitting waits for it (see savesEnded).
   savesUnderWay.add(saving)
@@ -496,12 +446,7 @@ export const SAVE_WAIT_LIMIT_MS = 30_000
  * For quitting: refuses every save the page asks for from now on, and resolves once none of
  * those under way is, or after `limitMs`, whichever comes first. Never rejects.
  */
-export async function savesEnded(limitMs = SAVE_WAIT_LIMIT_MS): Promise<void> {
+export function savesEnded(limitMs = SAVE_WAIT_LIMIT_MS): Promise<void> {
   savesClosed = true
-  if (savesUnderWay.size === 0) return
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const late = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, limitMs)
-  })
-  await Promise.race([Promise.allSettled([...savesUnderWay]), late]).finally(() => clearTimeout(timer))
+  return settledWithin([...savesUnderWay], limitMs)
 }

@@ -27,7 +27,6 @@ import {
   decodeText,
   encodeText,
   fileStamp,
-  isFileStamp,
   MAX_TEXT_FILE_BYTES,
   overwriteQuestion,
   readTextFile,
@@ -35,6 +34,7 @@ import {
   writeAll,
   writeTextFile
 } from '../src/main/textFiles'
+import { isFileStamp } from '../src/shared/protocol'
 import type { FileStamp, TextEncoding } from '../src/shared/protocol'
 import { handlePrototype } from './helpers/fileHandles'
 
@@ -395,7 +395,7 @@ describe('a save that fails part-way', () => {
       return real.call(this, bytes, offset, 5, position)
     })
     try {
-      await expect(writeTextFile(path, text, 'utf8', expected)).rejects.toThrow('ENOSPC')
+      expect(await writeTextFile(path, text, 'utf8', expected)).toMatchObject({ written: false, incomplete: expect.stringContaining('ENOSPC') })
     } finally {
       write.mockRestore()
     }
@@ -428,7 +428,7 @@ describe('a save that fails part-way', () => {
       return Promise.reject(Object.assign(new Error('EIO: i/o error, write'), { code: 'EIO' }))
     })
     try {
-      await expect(writeTextFile(path, 'mine', 'utf8', stamp)).rejects.toThrow('EIO')
+      expect(await writeTextFile(path, 'mine', 'utf8', stamp)).toEqual({ written: false, incomplete: expect.stringContaining('EIO') })
     } finally {
       write.mockRestore()
     }

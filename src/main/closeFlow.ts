@@ -4,7 +4,7 @@
  * What it works on is given to it, so that it can be tested without a window.
  */
 import type { BrowserWindow, IpcMainEvent, MessageBoxOptions } from 'electron'
-import { closeWarnings, isCloseAnswer, NO_RISKS, readCloseRisks, withDatabases, withEngineRisks } from '../shared/closing'
+import { closeWarnings, isCloseAnswer, NO_RISKS, readCloseRisks, withEngineRisks } from '../shared/closing'
 import type { CloseRisks } from '../shared/closing'
 import { askCloseRisks } from './engineStop'
 import type { AskableProcess } from './engineStop'
@@ -121,25 +121,17 @@ export function createCloseFlow(parts: CloseFlowParts): CloseFlow {
    * keeps the query windows' connections through a crash or a reload of the page,
    * with their transactions and the runs they started, until a new page connects.
    * Resolves to null, not known, if the engine does not answer in time.
+   *
+   * The `quick` question is how many database files it is opening or closing, which quitting waits
+   * for, and how many tables its databases in memory have. Only it knows, so that is asked every time,
+   * also when the page can say the rest. Answered without asking any query window anything.
    */
-  async function engineRisks(): Promise<CloseRisks | null> {
+  async function askEngine(quick = false): Promise<CloseRisks | null> {
     const child = engine.current()
     // One that is not running, or is already shutting down, holds nothing that closing could save.
     if (!child || engine.stopping()) return NO_RISKS
-    const answer = await askCloseRisks(child, CLOSE_ANSWER_MS)
+    const answer = await askCloseRisks(child, CLOSE_ANSWER_MS, quick)
     return answer === null ? null : readCloseRisks(answer)
-  }
-
-  /**
-   * Asks the engine how many database files it is opening or closing, which quitting waits for,
-   * and how many tables its databases in memory have. Only it knows, so it is asked every time, also
-   * when the page can say the rest. Answered without asking any query window anything; nothing
-   * when it does not answer.
-   */
-  async function askEngineQuickly(): Promise<CloseRisks> {
-    const child = engine.current()
-    if (!child || engine.stopping()) return NO_RISKS
-    return readCloseRisks(await askCloseRisks(child, CLOSE_ANSWER_MS, true))
   }
 
   /**
@@ -151,7 +143,7 @@ export function createCloseFlow(parts: CloseFlowParts): CloseFlow {
   function closeRisks(window: BrowserWindow): Promise<CloseRisks | null> {
     const contents = window.webContents
     // Nothing in a page that crashed or is loading would answer, but what it had open may still be.
-    if (contents.isCrashed() || contents.isLoadingMainFrame()) return engineRisks()
+    if (contents.isCrashed() || contents.isLoadingMainFrame()) return askEngine()
     return new Promise((resolve) => {
       const id = nextCloseQuestion++
       const done = (risks: CloseRisks | null | Promise<CloseRisks | null>): void => {
@@ -164,13 +156,13 @@ export function createCloseFlow(parts: CloseFlowParts): CloseFlow {
       const answered = (event: IpcMainEvent, question: unknown, risks: unknown): void => {
         if (event.sender !== contents || question !== id) return
         // A page that is still starting answers null: it has not been told what it has open.
-        if (!isCloseAnswer(risks)) return done(engineRisks())
+        if (!isCloseAnswer(risks)) return done(askEngine())
         const page = readCloseRisks(risks)
         // One that has not yet heard from the engine which of its windows are in a transaction, as
         // just after a reload, has its unsaved windows to tell of all the same: the engine adds the rest.
-        done(page.transactionsUnknown ? engineRisks().then((kept) => withEngineRisks(page, kept)) : page)
+        done(page.transactionsUnknown ? askEngine().then((kept) => withEngineRisks(page, kept)) : page)
       }
-      const gone = (): void => done(engineRisks())
+      const gone = (): void => done(askEngine())
       // Not the same as nothing at risk: the user is asked, and may close anyway.
       const timer = setTimeout(() => done(null), CLOSE_ANSWER_MS)
       answers.on('app:closeRisks', answered)
@@ -182,11 +174,13 @@ export function createCloseFlow(parts: CloseFlowParts): CloseFlow {
 
   async function askToClose(window: BrowserWindow): Promise<boolean> {
     try {
-      const [risks, { databases = 0, memoryTables = [] }] = await Promise.all([closeRisks(window), askEngineQuickly()])
+      const [risks, quickAnswer] = await Promise.all([closeRisks(window), askEngine(true)])
+      const { databases, memoryTables = [] } = quickAnswer ?? NO_RISKS
       const memory = parts.memoryQuestion.asks() ? memoryTables : []
       // Results the page is writing through this process are known here, not there.
       const warnings = closeWarnings({
-        ...withDatabases(risks ?? NO_RISKS, databases),
+        ...(risks ?? NO_RISKS),
+        databases,
         memoryTables: memory,
         exporting: (risks?.exporting ?? 0) + exports.exportsOpenCount()
       })

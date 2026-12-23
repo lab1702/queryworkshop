@@ -13,9 +13,11 @@ import {
   ENGINE_SHUTDOWN_PROGRESS
 } from '../shared/protocol'
 import type { EngineEvent, EngineRequest, RunEvent } from '../shared/protocol'
+import { errorText } from '../shared/text'
+import { settledWithin } from '../shared/waits'
 import type { Asking } from './catalog'
 import { openTransaction, shutDown } from './closing'
-import { errorText, logFailure, takeLogMark, transactionsInTheWay, wasUntouched } from './errors'
+import { logFailure, takeLogMark, transactionsInTheWay, wasUntouched } from './errors'
 import type { FilesRead } from './filesRead'
 import { EngineSession } from './session'
 import { touchedBy } from './touched'
@@ -341,7 +343,7 @@ const CATALOG_WAIT_MS = 1000
  * locked database can hold it up.
  */
 async function answerQuickly(id: unknown): Promise<void> {
-  if (reading.size > 0) await Promise.race([Promise.all(reading), new Promise((done) => setTimeout(done, CATALOG_WAIT_MS))])
+  if (reading.size > 0) await settledWithin([...reading], CATALOG_WAIT_MS)
   process.parentPort.postMessage({
     type: ENGINE_CLOSE_RISKS_ANSWER,
     id,

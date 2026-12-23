@@ -4,7 +4,7 @@ import { lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, w
 import { join, parse, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { followLinks, launchFiles, realPath } from '../src/main/paths'
-import { readTextFile, saveTextFile, writeTextFile } from '../src/main/textFiles'
+import { readTextFile, writeTextFile } from '../src/main/textFiles'
 import { noteRecent, noteScript, recentFiles } from '../src/renderer/src/recent'
 import { handlePrototype } from './helpers/fileHandles'
 import { links, temporaryFolders } from './helpers/mainFolders'
@@ -111,7 +111,7 @@ describe('saving a script under a name that is a link to a file that is gone', (
     rmSync(real)
     expect(realPath(link)).toBe(known)
     // A window can also have been left with the link's own name. This used to fail with EEXIST.
-    expect(await saveTextFile(link, 'select 1;', 'utf8')).toMatchObject({ written: true })
+    expect(await writeTextFile(link, 'select 1;', 'utf8')).toMatchObject({ written: true })
     expect(lstatSync(link).isSymbolicLink()).toBe(true)
     expect((await readTextFile(real)).text).toBe('select 1;')
   })

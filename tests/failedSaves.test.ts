@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { confirmSaveDetail, IncompleteFileError, MAX_TEXT_FILE_BYTES, readTextFile, saveTextFile, writeTextFile } from '../src/main/textFiles'
+import { confirmSaveDetail, MAX_TEXT_FILE_BYTES, readTextFile, writeTextFile } from '../src/main/textFiles'
 import type { FileStamp } from '../src/shared/protocol'
 import { full, handlePrototype } from './helpers/fileHandles'
 import { temporaryFolders } from './helpers/mainFolders'
@@ -87,7 +87,6 @@ describe('a save that fails part-way', () => {
     try {
       const failed = writeTextFile(path, 'SELECT 2; -- new', 'utf8', stamp)
       await expect(failed).rejects.toThrow('ENOSPC')
-      await expect(failed).rejects.not.toBeInstanceOf(IncompleteFileError)
     } finally {
       restore()
     }
@@ -132,7 +131,7 @@ describe('a save that fails part-way', () => {
     const restore = await disk(path, 5, false)
     let outcome
     try {
-      outcome = await saveTextFile(path, 'SELECT 2; -- new', 'utf8', stamp)
+      outcome = await writeTextFile(path, 'SELECT 2; -- new', 'utf8', stamp)
     } finally {
       restore()
     }
@@ -141,17 +140,17 @@ describe('a save that fails part-way', () => {
     // With how the file looks now, which the page saves against next, in a later session too.
     const left = (outcome as { stamp: FileStamp }).stamp
     expect(left.size).toBe(Buffer.byteLength('SELECt 1; -- the text as it was'))
-    expect(await saveTextFile(path, 'SELECT 2; -- new', 'utf8', left)).toMatchObject({ written: true })
+    expect(await writeTextFile(path, 'SELECT 2; -- new', 'utf8', left)).toMatchObject({ written: true })
     expect(readFileSync(path, 'utf8')).toBe('SELECT 2; -- new')
   })
 
   it('is still an error for the page when nothing was written, or what was is put back', async () => {
-    await expect(saveTextFile(join(dir, 'no-folder', 'x.sql'), 'select 1;', 'utf8')).rejects.toThrow()
+    await expect(writeTextFile(join(dir, 'no-folder', 'x.sql'), 'select 1;', 'utf8')).rejects.toThrow()
     const path = join(dir, 'still-error.sql')
     writeFileSync(path, 'select 1;')
     const restore = await disk(path, 3, true)
     try {
-      await expect(saveTextFile(path, 'SELECT 2;', 'utf8')).rejects.toThrow('ENOSPC')
+      await expect(writeTextFile(path, 'SELECT 2;', 'utf8')).rejects.toThrow('ENOSPC')
     } finally {
       restore()
     }
@@ -179,7 +178,7 @@ describe('a save that fails part-way', () => {
     const restore = await disk(path, 5, true)
     let outcome
     try {
-      outcome = await saveTextFile(path, 'SELECT 2; -- new', 'utf8')
+      outcome = await writeTextFile(path, 'SELECT 2; -- new', 'utf8')
     } finally {
       restore()
     }
@@ -202,9 +201,8 @@ describe('a save that fails part-way on a file that was gone and had to be made 
     unlinkSync(path)
     await fullDisk(5)
     const failed = writeTextFile(path, 'SELECT 2; -- the only whole copy is in the window', 'utf8', stamp)
-    await expect(failed).rejects.toThrow('ENOSPC')
     // An ordinary failure: the file is as it was, which is not there at all.
-    await expect(failed).rejects.not.toBeInstanceOf(IncompleteFileError)
+    await expect(failed).rejects.toThrow('ENOSPC')
     // It was left with the first five bytes, and the next launch took that for the file and
     // showed it in the query window, in place of the only whole copy of the text.
     expect(existsSync(path)).toBe(false)
@@ -218,7 +216,7 @@ describe('a save that fails part-way on a file that was gone and had to be made 
     const path = join(dir, 'kept.sql')
     await fullDisk(5)
     files.held = 'EIO'
-    const outcome = await saveTextFile(path, 'SELECT 2; -- the only whole copy is in the window', 'utf8')
+    const outcome = await writeTextFile(path, 'SELECT 2; -- the only whole copy is in the window', 'utf8')
     files.held = null
     vi.restoreAllMocks()
     // So the page marks the query window as unsaved, and it is not refreshed from the file at the next launch.
@@ -227,7 +225,7 @@ describe('a save that fails part-way on a file that was gone and had to be made 
     const left = (outcome as { stamp: FileStamp }).stamp
     expect(left.size).toBe(5)
     // What the failed save left is its own, and the next save writes over it.
-    expect(await saveTextFile(path, 'SELECT 2;', 'utf8', left)).toMatchObject({ written: true })
+    expect(await writeTextFile(path, 'SELECT 2;', 'utf8', left)).toMatchObject({ written: true })
     expect(readFileSync(path, 'utf8')).toBe('SELECT 2;')
   })
 
@@ -235,16 +233,15 @@ describe('a save that fails part-way on a file that was gone and had to be made 
     const path = join(dir, 'removed.sql')
     await fullDisk(5)
     files.beaten = true
-    const failed = saveTextFile(path, 'SELECT 2; -- the only whole copy is in the window', 'utf8')
+    const failed = writeTextFile(path, 'SELECT 2; -- the only whole copy is in the window', 'utf8')
     // The file is gone, as removing it was meant to leave it, so the save fails as any other does.
     // A file left incomplete would have been answered with, not thrown.
     await expect(failed).rejects.toThrow('ENOSPC')
-    await expect(failed).rejects.not.toBeInstanceOf(IncompleteFileError)
     expect(existsSync(path)).toBe(false)
     files.beaten = false
     vi.restoreAllMocks()
     // Nothing of the failed save is remembered as its own: the next save makes the file anew.
-    expect(await saveTextFile(path, 'SELECT 2;', 'utf8')).toMatchObject({ written: true })
+    expect(await writeTextFile(path, 'SELECT 2;', 'utf8')).toMatchObject({ written: true })
     expect(readFileSync(path, 'utf8')).toBe('SELECT 2;')
   })
 
@@ -256,7 +253,7 @@ describe('a save that fails part-way on a file that was gone and had to be made 
     // The drive is pulled out during the save: removing the file finds nothing there, as does
     // everything else, but the start of the text is still on the drive.
     files.lost = usb
-    const outcome = await saveTextFile(path, 'SELECT 2; -- the only whole copy is in the window', 'utf8')
+    const outcome = await writeTextFile(path, 'SELECT 2; -- the only whole copy is in the window', 'utf8')
     files.lost = null
     vi.restoreAllMocks()
     // It was taken for removed, and the query window for saved, to be refreshed from the five bytes
@@ -265,7 +262,7 @@ describe('a save that fails part-way on a file that was gone and had to be made 
     // How the file looks could not be found out either.
     expect(outcome).not.toHaveProperty('stamp')
     expect(readFileSync(path, 'utf8')).toBe('SELEC')
-    expect(await saveTextFile(path, 'SELECT 2;', 'utf8')).toMatchObject({ written: true })
+    expect(await writeTextFile(path, 'SELECT 2;', 'utf8')).toMatchObject({ written: true })
     expect(readFileSync(path, 'utf8')).toBe('SELECT 2;')
   })
 

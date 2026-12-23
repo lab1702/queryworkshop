@@ -9,7 +9,7 @@ import { openTransaction, shutDown } from '../src/engine/closing'
 import { EngineSession } from '../src/engine/session'
 import { askCloseRisks } from '../src/main/engineStop'
 import type { EngineEvent, RunEvent } from '../src/shared/protocol'
-import { closeWarnings, engineCloseRisks, NO_RISKS, readCloseRisks, withDatabases, withEngineRisks } from '../src/shared/closing'
+import { closeWarnings, engineCloseRisks, NO_RISKS, readCloseRisks, withEngineRisks } from '../src/shared/closing'
 import { ENGINE_CLOSE_RISKS, ENGINE_CLOSE_RISKS_ANSWER } from '../src/shared/protocol'
 import { FakeProcess } from './helpers/mainEngineProcess'
 
@@ -600,21 +600,13 @@ describe('the database files being opened or closed, as closing asks about them'
     expect(readCloseRisks(await answer)).toEqual({ ...NO_RISKS, databases: 1 })
   })
 
-  it('are put into what the page said, and named in the question', () => {
-    const risks = withDatabases({ ...NO_RISKS, running: 1 }, 1)
-    expect(risks).toEqual({ ...NO_RISKS, running: 1, databases: 1 })
-    expect(closeWarnings(risks)).toEqual([
+  it('are named in the question', () => {
+    expect(closeWarnings({ ...NO_RISKS, running: 1, databases: 1 })).toEqual([
       '1 query window is running a query. It will be cancelled.',
       'A database file is being opened or closed. Query Workshop cannot stop that part-way, so it finishes it before it quits, which can take a while.'
     ])
-    expect(closeWarnings(withDatabases(NO_RISKS, 2))[0]).toMatch(/^2 database files are being opened or closed\./)
-    // None being opened or closed adds nothing, and the page's answer stays as it was.
-    expect(withDatabases(NO_RISKS, 0)).toBe(NO_RISKS)
-    expect(closeWarnings(withDatabases(NO_RISKS, 0))).toEqual([])
-  })
-
-  it('are kept when the engine answers for a page that could not count its transactions', () => {
-    const page = { ...NO_RISKS, transactionsUnknown: true as const }
-    expect(withEngineRisks(page, { ...NO_RISKS, databases: 1 })).toEqual({ ...NO_RISKS, databases: 1 })
+    expect(closeWarnings({ ...NO_RISKS, databases: 2 })[0]).toMatch(/^2 database files are being opened or closed\./)
+    // None being opened or closed adds nothing.
+    expect(closeWarnings({ ...NO_RISKS, databases: 0 })).toEqual([])
   })
 })

@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { ENGINE_PORT_MESSAGE } from '../shared/protocol'
+import { errorText } from '../shared/text'
 import type { CloseRisks } from '../shared/closing'
 import type { AppCommand, QueryWorkshopApi } from '../shared/protocol'
 
@@ -11,8 +12,7 @@ async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
   try {
     return (await ipcRenderer.invoke(channel, ...args)) as T
   } catch (error) {
-    const text = error instanceof Error ? error.message : String(error)
-    throw new Error(text.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, ''))
+    throw new Error(errorText(error).replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, ''))
   }
 }
 

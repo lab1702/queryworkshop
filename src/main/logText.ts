@@ -106,7 +106,7 @@ export function engineLineCleaner(home: string, logMark: string): (line: string)
 }
 
 /** An error, or whatever else was thrown, as the log may have it. */
-export function errorText(error: unknown, home: string): string {
+export function loggedError(error: unknown, home: string): string {
   const text = error instanceof Error ? (error.stack ?? `${error.name}: ${error.message}`) : `${typeof error} thrown`
   const clean = lineCleaner(home, () => 0)
   return text

@@ -14,6 +14,7 @@ import { sameName } from '../shared/names'
 import { firstWord } from '../shared/plans'
 import type { CatalogColumn, CatalogDatabase, CellValue } from '../shared/protocol'
 import { createdKind, isPunct } from '../shared/tokenTests'
+import { settledWithin } from '../shared/waits'
 import { literal } from './text'
 
 /** The most files learnt of one run: a script that loads a folder may name hundreds. */
@@ -160,10 +161,7 @@ export class FileColumnsReader {
       learning.stop?.()
       wait = true
     }
-    if (!wait) return
-    let timer: ReturnType<typeof setTimeout> | undefined
-    await Promise.race([this.queue, new Promise((done) => (timer = setTimeout(done, RELEASE_MS)))])
-    clearTimeout(timer)
+    if (wait) await settledWithin([this.queue], RELEASE_MS)
   }
 
   private async columnsOf(learning: Learning): Promise<FileColumns> {

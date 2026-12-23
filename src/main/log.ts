@@ -10,6 +10,7 @@
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { appendFile, mkdir, rename, stat, truncate } from 'node:fs/promises'
 import { join } from 'node:path'
+import { settledWithin } from '../shared/waits'
 
 export const LOG_NAME = 'queryworkshop.log'
 /** The log before this one: what LOG_NAME held when it was full. */
@@ -124,14 +125,7 @@ export function openLog(folder: string, maxBytes = LOG_BYTES, now = (): Date => 
     },
     async flushed(limitMs = FLUSH_LIMIT_MS) {
       const limit = Date.now() + limitMs
-      while (writing !== null && Date.now() < limit) {
-        let timer: ReturnType<typeof setTimeout> | undefined
-        const late = new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, Math.max(0, limit - Date.now()))
-        })
-        await Promise.race([writing, late])
-        clearTimeout(timer)
-      }
+      while (writing !== null && Date.now() < limit) await settledWithin([writing], Math.max(0, limit - Date.now()))
     }
   }
 }
