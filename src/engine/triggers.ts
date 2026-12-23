@@ -2,7 +2,7 @@
 import type { DuckDBConnection } from '@duckdb/node-api'
 import { quotedName as ident, sameName, unquotedName } from '../shared/names'
 import type { LostTrigger } from '../shared/protocol'
-import { errorText } from './errors'
+import { errorText } from '../shared/text'
 import { scanPlaced } from './placedTokens'
 import { rowsOf } from './rows'
 

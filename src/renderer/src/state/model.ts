@@ -6,6 +6,7 @@ import type {
   CatalogObject,
   ColumnInfo,
   FileStamp,
+  LostFile,
   QueryPlan,
   ResultSource,
   ScriptPlace,
@@ -83,15 +84,11 @@ export interface TabFile {
    */
   unfinished?: true
   /**
-   * Set once the file was found to be gone although its folder is there, which the user is told once. The window has
-   * the only copy of the text then, and counts as changed until it is saved or the file is found to be back.
+   * Set once the file was found to be gone, or emptied while the window has text, which the user is told once. The
+   * window has the only copy of the text then, and counts as changed until it is saved or the file is found to have a
+   * text again. `stamp` is still from before that, so that saving over a file that was emptied asks.
    */
-  gone?: true
-  /**
-   * Set once another program was found to have emptied the file, while the window has text: the same holds as for one
-   * that is `gone`, until the file is found to have text again. `stamp` is still from before that, so that saving asks.
-   */
-  emptied?: true
+  lost?: LostFile
 }
 
 /** The file as a save that succeeded leaves it: as it is now, and whole again. */
@@ -105,7 +102,7 @@ export function savedTabFile(file: TabFile, stamp: FileStamp): TabFile {
  */
 export function incompleteTabFile(file: TabFile, stamp: FileStamp | undefined): TabFile {
   if (!stamp) return { ...file, incomplete: true, unfinished: true }
-  const { unfinished: _before, gone: _gone, emptied: _emptied, ...rest } = file
+  const { unfinished: _before, lost: _lost, ...rest } = file
   return { ...rest, stamp, incomplete: true }
 }
 

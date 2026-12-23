@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CellValue, ColumnInfo, NumberShape } from '../../../shared/protocol'
 import { cellText, indentedJson, isNested, pasteText, strictJson } from '../../../shared/results'
+import { plural } from '../../../shared/text'
 import { matchIn } from '../foundText'
 import { SELECT_ALL_EVENT, letterOf } from '../keys'
 import { selectAllIn, useModalDialog } from '../modalDialog'
@@ -25,10 +26,9 @@ const isMap = (value: CellValue, type: string, shape: NumberShape | undefined): 
   Array.isArray(value) && (mapTypes(type) !== null || (typeof shape === 'object' && 'map' in shape))
 
 function summary(value: CellValue[] | { [key: string]: CellValue }, map: boolean): string {
-  if (map) return value.length === 1 ? '1 entry' : `${Number(value.length).toLocaleString('en-US')} entries`
-  if (Array.isArray(value)) return value.length === 1 ? '1 item' : `${value.length.toLocaleString('en-US')} items`
-  const count = Object.keys(value).length
-  return count === 1 ? '1 field' : `${count.toLocaleString('en-US')} fields`
+  if (map) return plural(Number(value.length), 'entry', 'entries')
+  if (Array.isArray(value)) return plural(value.length, 'item')
+  return plural(Object.keys(value).length, 'field')
 }
 
 /**
@@ -310,8 +310,7 @@ export function sizeText(value: CellValue, type: string): string | null {
     // The first half of a character that takes two places in a JavaScript string.
     else if (code >= 0xd800 && code <= 0xdbff) count--
   }
-  const unit = type === 'BLOB' ? 'byte' : 'character'
-  return `${count.toLocaleString('en-US')} ${unit}${count === 1 ? '' : 's'}`
+  return plural(count, type === 'BLOB' ? 'byte' : 'character')
 }
 
 /** The texts of the value in the viewer, in their order: names, keys and what they hold, or the one text it is. */

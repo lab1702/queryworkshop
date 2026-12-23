@@ -1,5 +1,6 @@
 import { sameName } from '../../shared/names'
 import type { AttachResult, CatalogDatabase } from '../../shared/protocol'
+import { errorText } from '../../shared/text'
 import { refusedUntouched } from './engineErrors'
 import { keepQuietly, readKept } from './kept'
 import { reasonOf } from './problems'
@@ -147,5 +148,5 @@ export function recentAttachMode(launched: boolean, wasReadOnly: boolean): 'open
  */
 export function reopenFailure(before: CatalogDatabase | undefined, error: unknown): Action | null {
   if (!before || refusedUntouched(error)) return null
-  return { type: 'reopenFailed', database: before, error: error instanceof Error ? error.message : String(error) }
+  return { type: 'reopenFailed', database: before, error: errorText(error) }
 }

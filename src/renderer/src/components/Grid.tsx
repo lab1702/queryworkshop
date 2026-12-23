@@ -8,6 +8,7 @@ import type {
 import type { CellValue, ColumnInfo, NumberShape } from '../../../shared/protocol'
 import { cellText, clipboardText } from '../../../shared/results'
 import type { CellRange } from '../../../shared/results'
+import { errorText } from '../../../shared/text'
 import { MAX_AUTO_WIDTH, MAX_FIT_WIDTH, MIN_AUTO_WIDTH, fittingWidth, gridCharacterWidths } from '../columnFit'
 import { FIND_EVENT, GO_TO_CELL_EVENT, SELECT_ALL_EVENT, asksForMenu, keyHint, letterOf } from '../keys'
 import { mergedSpans, toggledLine } from '../lineSpans'
@@ -386,8 +387,7 @@ export function copyCells(
     write(clipboardText(columns, rows, range, headers, eol))
     return null
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error)
-    return `Nothing was copied: ${reason}. The clipboard is as it was. Save Results As can write a result of any size.`
+    return `Nothing was copied: ${errorText(error)}. The clipboard is as it was. Save Results As can write a result of any size.`
   }
 }
 

@@ -9,6 +9,7 @@ import { formatSeconds, layoutPlan, operatorSeconds, operatorSubject, operatorTi
 import type { PlacedNode, PlanLayout } from '../../../shared/plans'
 import { operatorAsText, operatorFacts, operatorTip, planAsText } from '../../../shared/planText'
 import type { PlanNode, ScriptPlace } from '../../../shared/protocol'
+import { plural } from '../../../shared/text'
 import { asksForMenu, keyHint, letterOf } from '../keys'
 import { clipboardEol } from '../platform'
 import { habitsOf, viewOf } from '../planViews'
@@ -38,7 +39,7 @@ const WHEEL_DOUBLES = 300
 /** How far the pointer moves with the button down before the plan goes with it. */
 const PAN_THRESHOLD = 4
 
-const rowsText = (rows: number): string => `${rows.toLocaleString('en-US')} ${rows === 1 ? 'row' : 'rows'}`
+const rowsText = (rows: number): string => plural(rows, 'row')
 
 /** The rows an operator passes on: what it really produced, or failing that what was expected. */
 const flow = (node: PlanNode): number | null => node.rows ?? node.estimatedRows

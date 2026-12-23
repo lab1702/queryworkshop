@@ -4,14 +4,14 @@ import type { DuckDBConnection } from '@duckdb/node-api'
 import type { Batch } from '../shared/batches'
 import { estimateOf, planFromExplain, statementPieces } from '../shared/plans'
 import type { CellValue } from '../shared/protocol'
+import { errorText, plural } from '../shared/text'
 import { errorInScript, lineEnds, placed, whereabouts } from './errorPlaces'
-import { errorText } from './errors'
 import type { ConnectionProfiling } from './profiling'
 import { MadeEarlier } from './madeEarlier'
 import type { Surroundings } from './madeEarlier'
 import type { ScriptRun } from './runs'
 import { StatementPlaces } from './statementPlaces'
-import { ESTIMATE_KEY, STATEMENT_KEY, plural } from './text'
+import { ESTIMATE_KEY, STATEMENT_KEY } from './text'
 
 /** Plans each statement. One that cannot be planned is reported, and the rest still are. Resolves to how that ended. */
 export async function estimatePlans(script: ScriptRun, batches: Batch[], profiling: ConnectionProfiling): Promise<'ok' | 'error'> {

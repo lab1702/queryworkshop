@@ -1,11 +1,12 @@
 /** What is in the databases, as Object Explorer shows it. */
 import type { DuckDBConnection } from '@duckdb/node-api'
 import type { CatalogDatabase, CatalogMacro, CatalogObject, CellValue } from '../shared/protocol'
+import { errorText } from '../shared/text'
 import { addKeys, commented, readKeys, readSchemas } from './catalogDetails'
 import type { KeyRows } from './catalogDetails'
 import { REOPENABLE_TYPES, unrepeatable } from './databases'
 import type { AttachedDatabase } from './databases'
-import { errorText, logFailure } from './errors'
+import { logFailure } from './errors'
 import { macroParameters } from './macros'
 import { rowsOf } from './rows'
 import { literal } from './text'

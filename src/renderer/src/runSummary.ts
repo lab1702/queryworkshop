@@ -1,4 +1,5 @@
 /** How a run that is over went, in few words: how long it took, and what a screen reader is told of it. */
+import { plural } from '../../shared/text'
 import type { QueryTab } from './state/model'
 
 /** The most of an error that is read out; the Messages tab has all of it. */
@@ -36,5 +37,5 @@ export function runSummary(tab: Pick<QueryTab, 'status' | 'messages' | 'results'
   if (tab.results.length === 0) return state
   const rows = tab.results.reduce((sum, { rowCount }) => sum + rowCount, 0)
   const cutOff = tab.results.some(({ truncated }) => truncated)
-  return `${state} ${rows.toLocaleString('en-US')} ${rows === 1 ? 'row' : 'rows'}${cutOff ? ', cut off' : ''}.`
+  return `${state} ${plural(rows, 'row')}${cutOff ? ', cut off' : ''}.`
 }

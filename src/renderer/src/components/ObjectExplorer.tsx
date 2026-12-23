@@ -11,6 +11,7 @@ import {
 } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode, Ref } from 'react'
 import { nameInSql, objectNameParts } from '../../../shared/names'
+import { plural } from '../../../shared/text'
 import type {
   CatalogColumn,
   CatalogDatabase,
@@ -1230,7 +1231,7 @@ export function ObjectExplorer(props: Props) {
 
   const count = found?.reduce((sum, each) => sum + countFound(each), missing.length)
   const foundText =
-    count === undefined ? '' : count === 0 ? '(no matches)' : `${inWords(count)} ${count === 1 ? 'match' : 'matches'}`
+    count === undefined ? '' : count === 0 ? '(no matches)' : plural(count, 'match', 'matches')
 
   return (
     <div

@@ -355,14 +355,14 @@ export async function writeTextFile(
 
 /**
  * What the question before a query window with changes closes says under it. After a save
- * that left the file incomplete, not saving leaves it so, and that is said. So is that the file
- * is `gone` or was `emptied`: the user may have changed nothing, and is asked because the text is nowhere else.
+ * that left the file incomplete, not saving leaves it so, and that is said. So is how the
+ * text of the file was lost, as the page has it in `lost`: the user may have changed nothing, and is asked because the text is nowhere else.
  */
-export function confirmSaveDetail(incomplete: boolean, gone = false, emptied = false): string {
-  if (gone) {
+export function confirmSaveDetail(incomplete: boolean, lost?: unknown): string {
+  if (lost === 'gone') {
     return 'The file was deleted, moved or renamed outside Query Workshop. Save writes it again. If you do not save, the text in this query window is lost.'
   }
-  if (emptied) {
+  if (lost === 'emptied') {
     return 'The file was emptied outside Query Workshop. If you do not save, the text in this query window is lost.'
   }
   return incomplete

@@ -121,6 +121,28 @@ describe('query text left behind', () => {
   })
 })
 
+describe('a query window whose file was lost', () => {
+  const saved = (file: object): void => {
+    saveSql('q', 'select 1;')
+    stored.set('queryworkshop.tabs', JSON.stringify({ tabs: [{ id: 'q', title: 'a.sql', file: { path: 'C:\\q\\a.sql', encoding: 'utf8', ...file } }] }))
+  }
+
+  it.each(['gone', 'emptied'] as const)('comes back with its changes, and with how: %s', (lost) => {
+    saved({ lost })
+    expect(initialState().tabs[0]).toMatchObject({ dirty: true, file: { lost } })
+    // As earlier versions kept it.
+    saved({ [lost]: true })
+    expect(initialState().tabs[0]).toMatchObject({ dirty: true, file: { lost } })
+    expect(initialState().tabs[0].file).not.toHaveProperty(lost)
+  })
+
+  it('has no such mark where it was not', () => {
+    saved({ lost: 'other' })
+    expect(initialState().tabs[0].dirty).toBe(false)
+    expect(initialState().tabs[0].file).not.toHaveProperty('lost')
+  })
+})
+
 describe('a database a script attached by address', () => {
   it('is told from a file on this computer', () => {
     expect(isLocalPath('C:\\data\\sales.duckdb')).toBe(true)

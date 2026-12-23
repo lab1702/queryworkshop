@@ -2,7 +2,7 @@
 import type { DuckDBConnection } from '@duckdb/node-api'
 import { quotedName as ident } from '../shared/names'
 import type { CellValue, MacroParameter, MacroScriptAction } from '../shared/protocol'
-import { errorText } from './errors'
+import { errorText } from '../shared/text'
 import { commentsAgain, orReplace } from './replacing'
 import { rowsOf } from './rows'
 import { formatted, placeholderName, placeholderType, quoter, schemaIsDatabase, separatorsQuoted } from './scripting'

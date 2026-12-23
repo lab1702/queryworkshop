@@ -157,13 +157,13 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
   page.answer<SaveAnswer>(
     'dialog:confirmSave',
     () => 'cancel',
-    (window, name, incomplete, gone, emptied) =>
+    (window, name, incomplete, lost) =>
       choose(
         window,
         {
           type: 'question',
           message: `Save changes to ${typeof name === 'string' ? name : 'this file'}?`,
-          detail: confirmSaveDetail(incomplete === true, gone === true, emptied === true)
+          detail: confirmSaveDetail(incomplete === true, lost)
         },
         [['Save', 'save'], ["Don't Save", 'discard'], ['Cancel', 'cancel']],
         0

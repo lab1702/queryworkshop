@@ -32,6 +32,7 @@ import type {
   Vocabulary,
   WindowPlace
 } from '../shared/protocol'
+import { errorText } from '../shared/text'
 import { scanSql } from '../shared/tokens'
 import { ActualPlans } from './actualPlans'
 import { attachesOf } from './attachOptions'
@@ -55,7 +56,7 @@ import {
 } from './databases'
 import type { AttachedDatabase, DatabaseIdentity } from './databases'
 import { errorInScript, markedPlace, whereabouts } from './errorPlaces'
-import { errorText, inTransactions, isConflict, logFailure, mayBeOwn, movedMeanwhile, notAttached, replacedMeanwhile, untouched } from './errors'
+import { inTransactions, isConflict, logFailure, mayBeOwn, movedMeanwhile, notAttached, replacedMeanwhile, untouched } from './errors'
 import { estimatePlans } from './estimates'
 import { findKeeping, findReading, isBlank, oddLine, readPreview } from './fileReading'
 import { MOST_FILES, FileColumnsReader, filesIn, nameMade } from './filesRead'

@@ -33,8 +33,7 @@ const api: QueryWorkshopApi = {
   fileStamp: (path) => invoke('file:stamp', path),
   writeTextFile: (path, text, encoding, expected) => invoke('file:write', path, text, encoding, expected),
   confirmOverwrite: (name, unfinished) => invoke('dialog:confirmOverwrite', name, unfinished === true),
-  confirmSave: (name, incomplete, gone, emptied) =>
-    invoke('dialog:confirmSave', name, incomplete === true, ...(emptied ? [gone === true, true] : gone ? [true] : [])),
+  confirmSave: (name, incomplete, lost) => invoke('dialog:confirmSave', name, incomplete === true, lost),
   confirmClose: (name, warnings, mayCommit) => invoke('dialog:confirmClose', name, warnings, mayCommit === true),
   confirmDetach: (name, tables) => invoke('dialog:confirmDetach', name, tables),
   showInFolder: (path) => invoke('file:showInFolder', path),

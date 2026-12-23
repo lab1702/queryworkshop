@@ -1,8 +1,8 @@
 /** Saying which query windows have an open transaction that is in the way of something. */
 import type { Conflict } from '../../shared/protocol'
 import { withHint } from '../../shared/hints'
+import { errorText } from '../../shared/text'
 import { transactionsOf } from './engineErrors'
-import { errorText } from './problems'
 import type { QueryTab } from './state/model'
 import { shownNames } from './tabNames'
 

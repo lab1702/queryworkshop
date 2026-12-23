@@ -1,6 +1,7 @@
 /** What the page keeps for the next launch: the query windows, each one's text, and the databases that were open. */
 import { sameName } from '../../../shared/names'
-import type { CatalogDatabase, FileStamp } from '../../../shared/protocol'
+import { isFileStamp, isTextEncoding } from '../../../shared/protocol'
+import type { CatalogDatabase } from '../../../shared/protocol'
 import type { ClosedQuery } from '../closedQueries'
 import { readKept } from '../kept'
 import { notAttached } from './databaseLists'
@@ -335,25 +336,22 @@ function keptFile(tabId: string, file: TabFile | null): (TabFile & { saving?: tr
   return file && path !== undefined && samePath(file.path, path) ? { ...file, saving: true } : file
 }
 
-const ENCODINGS: readonly string[] = ['utf8', 'utf8bom', 'utf16le', 'utf16be']
-
 function savedFile(saved: unknown): TabFile | null {
-  const file = saved as (Partial<TabFile> & { saving?: unknown }) | null
-  if (typeof file?.path !== 'string' || typeof file.encoding !== 'string' || !ENCODINGS.includes(file.encoding)) return null
-  const stamp = file.stamp as Partial<FileStamp> | null | undefined
-  const known = typeof stamp?.mtimeMs === 'number' && typeof stamp.size === 'number'
+  const file = saved as (Partial<TabFile> & { saving?: unknown; gone?: unknown; emptied?: unknown }) | null
+  if (typeof file?.path !== 'string' || !isTextEncoding(file.encoding)) return null
+  // Earlier versions kept each way a file can be lost under a name of its own.
+  const lost = file.lost === 'gone' || file.gone === true ? 'gone' : file.lost === 'emptied' || file.emptied === true ? 'emptied' : undefined
   return {
     path: file.path,
     encoding: file.encoding,
-    ...(known ? { stamp: { mtimeMs: stamp.mtimeMs!, size: stamp.size! } } : {}),
+    ...(isFileStamp(file.stamp) ? { stamp: file.stamp } : {}),
     ...(file.cr === true ? { cr: true } : {}),
     // A save the app was stopped in the middle of may have left the file holding part of the text.
     // The stamp kept is the one from before that save, so the next save asks before it writes over
     // the file as the stopped one left it, and says why it may differ.
     ...(file.incomplete === true || file.saving === true ? { incomplete: true } : {}),
     ...((file.incomplete === true && file.unfinished === true) || file.saving === true ? { unfinished: true } : {}),
-    ...(file.gone === true ? { gone: true } : {}),
-    ...(file.emptied === true ? { emptied: true } : {})
+    ...(lost ? { lost } : {})
   }
 }
 
@@ -388,7 +386,7 @@ export function initialState(): AppState {
           previewOf: typeof tab.previewOf === 'string' ? tab.previewOf : undefined,
           file,
           // A window whose file may be incomplete, or is gone or emptied, has changes until a save succeeds.
-          dirty: tab.dirty === true || file?.incomplete === true || file?.gone === true || file?.emptied === true
+          dirty: tab.dirty === true || file?.incomplete === true || file?.lost !== undefined
         }
       })
       // A window on a file whose text was not kept would come back empty, and a save would empty the file.

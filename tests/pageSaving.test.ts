@@ -91,11 +91,11 @@ describe('a save that fails part-way and leaves the file incomplete', () => {
     app.editor.type('q', 'select 2')
     await settle()
     await app.command('closeQuery')
-    expect(confirmSave).toHaveBeenLastCalledWith('q.sql', false)
+    expect(confirmSave).toHaveBeenLastCalledWith('q.sql', false, undefined)
     await app.command('saveFile')
     await writes[0].answer(failed)
     await app.command('closeQuery')
-    expect(confirmSave).toHaveBeenLastCalledWith('q.sql', true)
+    expect(confirmSave).toHaveBeenLastCalledWith('q.sql', true, undefined)
   })
 })
 

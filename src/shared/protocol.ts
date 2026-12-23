@@ -611,6 +611,9 @@ export function sameStamp(a: FileStamp, b: FileStamp): boolean {
   return a.mtimeMs === b.mtimeMs && a.size === b.size
 }
 
+/** How the text of a script's file was lost: the file is gone although its folder is there, or another program has emptied it. */
+export type LostFile = 'gone' | 'emptied'
+
 /** A value from another process, or one that was kept, is a stamp only if it has both numbers. */
 export function isFileStamp(value: unknown): value is FileStamp {
   const stamp = value as Partial<FileStamp> | null
@@ -740,10 +743,9 @@ export interface QueryWorkshopApi {
   confirmOverwrite(name: string, unfinished?: boolean): Promise<'overwrite' | 'reload' | 'cancel'>
   /**
    * Asks whether to save a script's changes before its window closes. `incomplete` says that
-   * an earlier save left the file incomplete, `gone` that the file is no longer there, and `emptied` that
-   * another program has emptied it, which the question then tells.
+   * an earlier save left the file incomplete, and `lost` that what was in it is no longer there, which the question then tells.
    */
-  confirmSave(name: string, incomplete?: boolean, gone?: boolean, emptied?: boolean): Promise<'save' | 'discard' | 'cancel'>
+  confirmSave(name: string, incomplete?: boolean, lost?: LostFile): Promise<'save' | 'discard' | 'cancel'>
   /**
    * Asks whether to close a query window although closing it loses what `warnings` say. With `mayCommit`, what it
    * would lose is an open transaction, and committing that first is one of the answers.

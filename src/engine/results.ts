@@ -2,10 +2,10 @@
 import { ResultReturnType } from '@duckdb/node-api'
 import type { DuckDBResult } from '@duckdb/node-api'
 import type { CellValue, ColumnInfo, ResultSource } from '../shared/protocol'
+import { plural } from '../shared/text'
 import { cellConverter } from './cells'
 import { NUMERIC_TYPES, numberShape, typeLabel } from './columnTypes'
 import type { ActiveRun, ScriptRun } from './runs'
-import { plural } from './text'
 import { hasInstant } from './zonedCells'
 import type { ZonedCells } from './zonedCells'
 

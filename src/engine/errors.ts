@@ -3,8 +3,6 @@
 import { ENGINE_LOG_MARK_VARIABLE } from '../shared/protocol'
 import { errorText } from '../shared/text'
 
-export { errorText }
-
 /** What this process puts before a line for the log: see ENGINE_LOG_MARK_VARIABLE. Without one, nothing it writes is logged. */
 let logMark = ''
 
