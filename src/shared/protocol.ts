@@ -389,8 +389,6 @@ export interface SkippedRows {
   header: boolean
   /** What there is to know of what is left out rightly, or may be, each a line of a comment. */
   notes?: string[]
-  /** Whether DuckDB takes some of the file for comments, of which `fileKeeping` tells what is left out for it. */
-  comments?: boolean
 }
 
 /** The query a result is of. */

@@ -175,7 +175,8 @@ describe('the statement that keeps a file as a table', () => {
     // Read quickly, as it is, and larger than what is looked at.
     for (let part = 0; part < 27; part++) appendFileSync(path, `${lines(100, (at) => `${part * 1000 + at},${wide}`)}\n${lines(900, (at) => `${part * 1000 + at},n`)}\n`)
     appendFileSync(path, '1.75,last\n')
-    expect((await session.fileKeeping(path))?.reading).toEqual({ options: ['sample_size = -1', 'header = true', "comment = ''"], whole: true })
+    // What the values of a column are is known from one look at them, and that text keeps them.
+    expect((await session.fileKeeping(path))?.reading).toEqual({ options: ['sample_size = -1', 'header = true', "types = {'id': 'VARCHAR'}", "comment = ''"], whole: true })
   }, 60_000)
 
   it('has no line break of a name in its options', async () => {
@@ -278,6 +279,38 @@ describe('an Excel workbook', () => {
     expect(await session.fileKeeping(made('whole.xlsx', workbook({ S: [['id', 'name'], [1, 'a'], [], [2]] })))).toBeNull()
   })
 
+  it('has the cells of its first row for what they are where it has no names and is read with the cells beside them', async ({ skip }) => {
+    if (!there) return skip()
+    const sheet = (value: (at: number) => Cell): Buffer => workbook({ S: Array.from({ length: 8 }, (_each, at) => [at + 1, value(at), at * 1.5, ...(at === 7 ? ['note'] : [])]) })
+    const typesOf = async (name: string, content: Buffer): Promise<{ types: unknown[]; reading: FileReading }> => {
+      const path = made(name, content)
+      const reading = (await session.fileKeeping(path))!.reading!
+      const { options, select } = reading
+      await kept(path, previewScript([path], null, new Map([[path, { kept: options, selected: { kept: select } }]])))
+      return { types: rowsOf(await run('SELECT column_type FROM (DESCRIBE kept)')).flat(), reading }
+    }
+    // An empty text among dates is no text that DuckDB makes a number of.
+    for (const [as, type] of [['date', 'DATE'], ['time', 'TIME']] as const) {
+      const { types } = await typesOf(`empty ${as}.xlsx`, sheet((at) => (at === 5 ? '' : { day: as === 'date' ? 45_000 + at : (at + 1) / 24, as })))
+      expect(types, as).toEqual(['DOUBLE', type, 'DOUBLE', 'VARCHAR'])
+    }
+    // A number in the first row is no date, whatever comes below it.
+    const { types, reading } = await typesOf('first number.xlsx', sheet((at) => (at === 0 ? 5 : { day: 45_000 + at })))
+    expect(types).toEqual(['DOUBLE', 'DOUBLE', 'DOUBLE', 'VARCHAR'])
+    expect(reading.select).toBeUndefined()
+    expect(reading.notes).toContainEqual(expect.stringContaining('Dates or times in column B are given as numbers'))
+  })
+
+  it('has all rows of a single column with a note beside the last one, which is no heading', async ({ skip }) => {
+    if (!there) return skip()
+    const path = made('note.xlsx', workbook({ S: [['name'], ['Ann'], ['Bob'], ['Cid', 'note']] }))
+    const { options, notes } = (await session.fileKeeping(path))!.reading!
+    expect(options.slice(0, 2)).toEqual(["range = 'A1:B4'", 'header = true'])
+    expect(await kept(path, previewScript([path], null, new Map([[path, { kept: options }]])))).toEqual({ rows: 3, columns: 2 })
+    // With nothing but texts, the first of them can be a row too.
+    expect(notes).toContainEqual(expect.stringContaining('If it is a row, both statements need header = false.'))
+  })
+
   it('has its dates as dates also where DuckDB gives them as numbers, or is told that they are numbers', async ({ skip }) => {
     if (!there) return skip()
     const [day, next] = [{ day: 45292 }, { day: 45293 }]
@@ -347,6 +380,50 @@ describe('an Excel workbook', () => {
     const { keeping: early } = await offeredOf('mac dates.xlsx', workbook({ S: [['d'], [{ day: 43001 }]] }, facts))
     expect(early?.lacks).toBe('dates in it were read four years too early')
     expect(await session.fileKeeping(made('not mac.xlsx', workbook({ S: [['d'], [{ day: 43001 }]] }, '<workbookPr date1904="0"/>')))).toBeNull()
+  })
+
+  it('has numbers beside an empty text or one that is the number, however the numbers are written', async ({ skip }) => {
+    if (!there) return skip()
+    // As Excel writes hours, and small numbers.
+    const cells = (last: string): Record<string, string> => ({
+      'xl/worksheets/sheet1.xml':
+        `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">${['who', 'took'].map((name, at) => `<c r="${'AB'[at]}1" t="inlineStr"><is><t>${name}</t></is></c>`).join('')}</row>` +
+        `<row r="2"><c r="A2"><v>1</v></c><c r="B2" s="3"><v>0.33333333333333331</v></c></row><row r="3"><c r="A3"><v>2</v></c><c r="B3" s="3"><v>4.1666666666666664E-2</v></c></row>` +
+        `<row r="4"><c r="A4"><v>3</v></c><c r="B4" t="inlineStr"><is><t>${last}</t></is></c></row></sheetData></worksheet>`,
+      'xl/styles.xml': `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs>${[0, 0, 0, 46].map((format) => `<xf numFmtId="${format}"/>`).join('')}</cellXfs></styleSheet>`
+    })
+    for (const last of ['', '5']) {
+      const { keeping, table } = await offeredOf('hours.xlsx', workbook({ S: [['who']] }, '', cells(last)))
+      expect(keeping?.lacks, last).toBeUndefined()
+      expect(keeping?.reading, last).toBeUndefined()
+      expect(table.map(([who]) => who), last).toEqual([1, 2, 3])
+    }
+  })
+
+  it('has dates that are written as dates as they are, also in a workbook that counts its days from 1904', async ({ skip }) => {
+    if (!there) return skip()
+    const sheet = (more: string): Record<string, string> => ({
+      'xl/worksheets/sheet1.xml':
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>d</t></is></c></row>' +
+        `<row r="2"><c r="A2" s="1" t="d"><v>2021-09-24</v></c></row>${more}</sheetData></worksheet>`
+    })
+    const facts = '<workbookPr date1904="1"/>'
+    const { keeping, table } = await offeredOf('written.xlsx', workbook({ S: [['d']] }, facts, sheet('')))
+    expect(table).toEqual([['2021-09-24']])
+    expect(keeping).toBeNull()
+    // One that is a number too is not taken for a day four years earlier.
+    const both = await offeredOf('both kinds.xlsx', workbook({ S: [['d']] }, facts, sheet('<row r="3"><c r="A3" s="1"><v>43001</v></c></row>')))
+    expect(both.table).toEqual([['2021-09-24'], ['2021-09-24']])
+    // The same may be said with other quotes.
+    const quoted = await offeredOf('other quotes.xlsx', workbook({ S: [['d'], [{ day: 43001 }]] }, "<workbookPr date1904='1'/>"))
+    expect(quoted.table).toEqual([['2021-09-24']])
+  })
+
+  it('is said to have days before March 1900 a day off, and no times of day where there are none', async ({ skip }) => {
+    if (!there) return skip()
+    const { keeping } = await offeredOf('early.xlsx', workbook({ S: [['paid'], [{ day: 45292 }], [{ day: 0 }]] }))
+    expect(keeping).toEqual({ notes: [expect.stringMatching(/^Dates before 1 March 1900 in column paid are a day earlier than in Excel/)] })
+    expect((await offeredOf('noon.xlsx', workbook({ S: [['paid'], [{ day: 45292 }], [{ day: 45293.5 }]] }))).keeping).toEqual({ notes: [expect.stringContaining('The times of day in column paid')] })
   })
 
   it('is said to lack the dates where the first row has only a time of day', async ({ skip }) => {

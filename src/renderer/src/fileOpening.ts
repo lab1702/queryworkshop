@@ -1,4 +1,4 @@
-import { PREVIEW_ROWS, fileKind, fileName, isDataFile, oneColumnOnly, previewName, previewScript, rowsCutOff } from '../../shared/files'
+import { fileKind, fileName, inWrongEncoding, isDataFile, oneColumnOnly, previewName, previewScript, rowsCutOff } from '../../shared/files'
 import { sameName } from '../../shared/names'
 import { recentAttachMode } from './databaseOpening'
 import { withoutExcel } from '../../shared/hints'
@@ -90,14 +90,12 @@ export function fileOpening(
       return (await engine.request<boolean>({ type: 'isBlank', path }).catch(() => false)) ? { path, how: 'blank' } : null
     }
     if (kind !== 'csv') return null
+    if (inWrongEncoding(columns, rows)) return keepingOf(path)
     if (oneColumnOnly(columns, rows)) return { path, how: 'unsplit', reading: await readingOf(path, true) }
     // The preview is there whether or not this can be told.
     const left = await engine.request<SkippedRows>({ type: 'skippedRows', path }).catch(() => null)
-    const { notes = [], comments = false } = left ?? {}
-    if (left === null || !rowsCutOff(left, preview)) {
-      // What the preview has all of, DuckDB has read all of.
-      return comments || rows.length >= PREVIEW_ROWS ? keepingOf(path, notes) : notes.length === 0 ? null : { path, how: 'shown', notes }
-    }
+    // Also where the preview has all of its rows: the values in them need not be those of the file.
+    if (left === null || !rowsCutOff(left, preview)) return keepingOf(path, left?.notes)
     return { path, how: 'cut', skipped: left.rows, reading: await readingOf(path, true) }
   }
 
