@@ -1,9 +1,9 @@
 /** Keeping COPY FROM DATABASE from what makes DuckDB fail for good, with everything in memory lost. */
 import type { DuckDBConnection } from '@duckdb/node-api'
 import { quotedName as ident, unquotedName } from '../shared/names'
-import type { CellValue } from '../shared/protocol'
-import { scanSql } from '../shared/tokens'
 import { byName } from './databases'
+import { scanPlaced } from './placedTokens'
+import { rowsOf } from './rows'
 import { quoter } from './scripting'
 import { literal } from './text'
 
@@ -20,8 +20,7 @@ export interface DatabaseCopy {
  */
 export function copiedDatabase(text: string | undefined): DatabaseCopy | undefined {
   if (text === undefined) return undefined
-  const starts: number[] = []
-  const { tokens } = scanSql(text, starts)
+  const { tokens, starts } = scanPlaced(text)
   // DuckDB makes the first of the other, and takes both.
   const isPragma = tokens[0] === 'pragma' && /^["`]?copy_database["`]?$/i.test(tokens[1] ?? '') && tokens[2] === '('
   if (tokens[3] === undefined || (!isPragma && tokens.slice(0, 3).join(' ') !== 'copy from database')) return undefined
@@ -45,9 +44,8 @@ const TABLES_WRITTEN = 20
  * yet. `connection` is one of its own, which this moves to the database: DuckDB lists only the dependencies of the current one.
  */
 export async function requireCopyable(connection: DuckDBConnection, { from, to }: Pick<DatabaseCopy, 'from' | 'to'>): Promise<void> {
-  const rows = async (sql: string): Promise<CellValue[][]> => (await connection.runAndReadAll(sql)).getRowsJson() as CellValue[][]
   // DuckDB finds a database in any letter case, but lists what is in it under the name it has.
-  const names = (await rows('SELECT database_name FROM system.main.duckdb_databases()')).map(([name]) => String(name))
+  const names = (await rowsOf(connection, 'SELECT database_name FROM system.main.duckdb_databases()')).map(([name]) => String(name))
   const database = byName(names, (name) => name, from)
   // Not attached: DuckDB says so itself.
   if (database === undefined) return
@@ -59,12 +57,15 @@ export async function requireCopyable(connection: DuckDBConnection, { from, to }
     return
   }
   // In DuckDB's order, which is what this is about.
-  const types = (await rows(
-    `SELECT schema_name, type_name, type_oid FROM system.main.duckdb_types() WHERE NOT internal AND database_name = ${literal(database)}`
-  )).map(([schema, name, oid], order) => ({ schema: String(schema), name: String(name), oid: String(oid), order }))
+  const types = (
+    await rowsOf(
+      connection,
+      `SELECT schema_name, type_name, type_oid FROM system.main.duckdb_types() WHERE NOT internal AND database_name = ${literal(database)}`
+    )
+  ).map(([schema, name, oid], order) => ({ schema: String(schema), name: String(name), oid: String(oid), order }))
   if (types.length < 2) return
   const byOid = new Map(types.map((type) => [type.oid, type]))
-  const uses = (await rows('SELECT objid, refobjid FROM system.main.duckdb_dependencies()')).map((ids) => ids.map(String))
+  const uses = (await rowsOf(connection, 'SELECT objid, refobjid FROM system.main.duckdb_dependencies()')).map((ids) => ids.map(String))
   const early = uses.flatMap(([needed, by]) => {
     const [part, type] = [byOid.get(needed), byOid.get(by)]
     return part && type && type.order < part.order ? [{ part, type }] : []
@@ -94,14 +95,15 @@ export async function requireCopyable(connection: DuckDBConnection, { from, to }
     const statements: string[] = []
     for (const oid of again) {
       const { schema, name } = byOid.get(oid)!
-      const [[definition]] = await rows(`SELECT system.main.typeof(CAST(NULL AS ${[database, schema, name].map(ident).join('.')}))`)
+      const [[definition]] = await rowsOf(connection, `SELECT system.main.typeof(CAST(NULL AS ${[database, schema, name].map(ident).join('.')}))`)
       statements.push(`CREATE OR REPLACE TYPE ${[database, schema, name].map(quote).join('.')} AS ${String(definition)};`)
     }
     throw new Error(`${why}Make what is made of another type again without it first:\n${statements.join('\n')}`)
   }
 
   const tables = (
-    await rows(
+    await rowsOf(
+      connection,
       `SELECT schema_name, table_name FROM system.main.duckdb_tables() WHERE NOT internal AND database_name = ${literal(database)}
        ORDER BY 1 ASC, 2 ASC`
     )

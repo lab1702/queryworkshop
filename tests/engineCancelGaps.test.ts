@@ -119,8 +119,8 @@ afterEach(() => {
 
 describe('a cancel that comes just before a save as Parquet runs its query', () => {
   it('stops the save when it comes while the temporary sequences are read', async () => {
-    const helpers = session as unknown as Sequences
-    const read = helpers.temporarySequences.bind(session)
+    const { conditions: helpers } = session as unknown as { conditions: Sequences }
+    const read = helpers.temporarySequences.bind(helpers)
     helpers.temporarySequences = async (connection) => {
       session.cancelAll()
       return read(connection)
@@ -132,8 +132,8 @@ describe('a cancel that comes just before a save as Parquet runs its query', () 
   })
 
   it('stops the save when it comes as the transaction is begun', async () => {
-    const helpers = session as unknown as Sequences
-    const read = helpers.temporarySequences.bind(session)
+    const { conditions: helpers } = session as unknown as { conditions: Sequences }
+    const read = helpers.temporarySequences.bind(helpers)
     let first = true
     helpers.temporarySequences = async (connection) => {
       const sequences = await read(connection)

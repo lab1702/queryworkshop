@@ -6,6 +6,7 @@ import type { DuckDBConnection } from '@duckdb/node-api'
 import { statementPieces } from '../shared/plans'
 import { isBlank, isWordChar, scanSql, wordAt } from '../shared/tokens'
 import { isName } from './hintTokens'
+import { scanPlaced } from './placedTokens'
 import { setsForSqlServer } from './sqlServerStatements'
 
 const words = (list: string): Set<string> => new Set(list.split(' '))
@@ -118,8 +119,7 @@ export async function semicolonHint(connection: DuckDBConnection, error: string,
 export async function swallowedWord(connection: DuckDBConnection, text: string): Promise<{ word: string; at: number } | null> {
   // Most statements have none, and are not looked at any further.
   if (!/\b(?:commit|rollback|begin)\b/i.test(text)) return null
-  const starts: number[] = []
-  const { tokens } = scanSql(text, starts)
+  const { tokens, starts } = scanPlaced(text)
   const word = tokens.at(-1) ?? ''
   const at = starts.at(-1) ?? 0
   if (!['commit', 'rollback', 'begin'].includes(word) || !beginsLine(text, at)) return null

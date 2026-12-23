@@ -21,9 +21,9 @@ describe('a cancel that lands on a query of Query Workshop’s own', () => {
     await run('create table log(t timestamptz)', 'setup')
     // The time zone is asked just before a statement whose result has a TIMESTAMPTZ. A cancel that arrives
     // meanwhile interrupts that question, which swallows the interrupt, and not the INSERT.
-    const internals = session as unknown as { timeZone: (connection: unknown) => Promise<string | null> }
-    const timeZone = internals.timeZone.bind(session)
-    internals.timeZone = async (connection) => {
+    const { conditions } = session as unknown as { conditions: { timeZone: (connection: unknown) => Promise<string | null> } }
+    const timeZone = conditions.timeZone.bind(conditions)
+    conditions.timeZone = async (connection) => {
       session.cancel('tab', 'A')
       return timeZone(connection)
     }

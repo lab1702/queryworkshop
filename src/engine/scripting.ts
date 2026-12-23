@@ -2,11 +2,12 @@
 import type { DuckDBConnection } from '@duckdb/node-api'
 import { joinScript, splitScript } from '../shared/batches'
 import { PREVIEW_ROWS } from '../shared/files'
-import { quotedName as ident } from '../shared/names'
+import { nameInSql, quotedName as ident } from '../shared/names'
 import type { CellValue, ScriptAction } from '../shared/protocol'
 import { sameTokens, trimBlanks, withoutBlanks } from '../shared/tokens'
 import { errorText } from './errors'
 import { commentsAgain, orReplace, ownColumns } from './replacing'
+import { rowsOf } from './rows'
 import { literal } from './text'
 import { onTable, readSurroundings, triggerParts, withoutDatabase } from './triggers'
 
@@ -22,8 +23,7 @@ export async function scriptObject(
   request: { action: ScriptAction; database: string; schema: string; name: string }
 ): Promise<string> {
   const { action, database, schema, name } = request
-  const rows = async (sql: string, values: string[] = [database, schema, name]): Promise<CellValue[][]> =>
-    (await connection.runAndReadAll(sql, values)).getRowsJson() as CellValue[][]
+  const rows = (sql: string, values = [database, schema, name]): Promise<CellValue[][]> => rowsOf(connection, sql, values)
 
   // DuckDB's own functions are named in full throughout, for the reason `readVocabulary` gives.
   const found = await rows(
@@ -198,33 +198,24 @@ export async function quoter(connection: DuckDBConnection): Promise<(identifier:
   let keywords = keywordsOf.get(connection)
   if (!keywords) {
     // Words that cannot stand as a name without quotes. Words DuckDB lists as unreserved can.
-    const words = (
-      await connection.runAndReadAll(
-        `SELECT keyword_name FROM system.main.duckdb_keywords() WHERE keyword_category <> 'unreserved'`
-      )
-    ).getRowsJson() as CellValue[][]
+    const words = await rowsOf(
+      connection,
+      `SELECT keyword_name FROM system.main.duckdb_keywords() WHERE keyword_category <> 'unreserved'`
+    )
     keywords = new Set(words.map(([word]) => String(word).toLowerCase()))
     keywordsOf.set(connection, keywords)
   }
   const reserved = keywords
-  // A name "go" is quoted too: written alone on a line, as a column of a SELECT is, it would
-  // read as a batch separator.
-  return (identifier) =>
-    /^[A-Za-z_][A-Za-z0-9_]*$/.test(identifier) &&
-    !reserved.has(identifier.toLowerCase()) &&
-    identifier.toLowerCase() !== 'go'
-      ? identifier
-      : ident(identifier)
+  return (identifier) => nameInSql(identifier, reserved)
 }
 
 /** Whether a database has the name of a schema, so that "schema.name" could mean either. */
 export async function schemaIsDatabase(connection: DuckDBConnection, schema: string): Promise<boolean> {
-  const rows = (
-    await connection.runAndReadAll(
-      'SELECT 1 FROM system.main.duckdb_databases() WHERE system.main.lower(database_name) = system.main.lower($1) LIMIT 1',
-      [schema]
-    )
-  ).getRowsJson()
+  const rows = await rowsOf(
+    connection,
+    'SELECT 1 FROM system.main.duckdb_databases() WHERE system.main.lower(database_name) = system.main.lower($1) LIMIT 1',
+    [schema]
+  )
   return rows.length > 0
 }
 
@@ -234,7 +225,7 @@ export async function schemaIsDatabase(connection: DuckDBConnection, schema: str
  * new table: its layout is used only when layout is all it changed.
  */
 export async function formatted(connection: DuckDBConnection, sql: string): Promise<string> {
-  const result = ((await connection.runAndReadAll('SELECT system.main.duckdb_format_sql($1)', [sql])).getRowsJson() as CellValue[][])[0]?.[0]
+  const result = (await rowsOf(connection, 'SELECT system.main.duckdb_format_sql($1)', [sql]))[0]?.[0]
   if (typeof result !== 'string') return sql
   return sameTokens(sql, result) && withoutBlanks(sql) === withoutBlanks(result) ? trimBlanks(result) : sql
 }

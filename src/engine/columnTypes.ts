@@ -78,27 +78,32 @@ export function columnTypes(prepared: DuckDBPreparedStatement): DuckDBType[] | n
   }
 }
 
-/** A type as the user wrote it: a named type such as JSON says VARCHAR of itself. */
-export function typeName(type: DuckDBType): string {
+/**
+ * A type as the library writes it, but with the types in it written out by themselves, however deep: `own` gives the text
+ * of one that is to be written otherwise. A named type such as JSON says VARCHAR of itself, and is written by its name.
+ */
+export function typeText(type: DuckDBType, own: (type: DuckDBType) => string | undefined): string {
+  const text = own(type)
+  if (text !== undefined) return text
+  const part = (inner: DuckDBType): string => typeText(inner, own)
+  if (type instanceof DuckDBListType) return `${part(type.valueType)}[]`
+  if (type instanceof DuckDBArrayType) return `${part(type.valueType)}[${type.length}]`
+  if (type instanceof DuckDBStructType && type.entryNames.length > 0) {
+    // The fields of a row(...) have no names, and DuckDB takes no empty one.
+    if (type.isTuple) return `TUPLE(${type.entryTypes.map(part).join(', ')})`
+    return `STRUCT(${type.entryNames.map((name, index) => `${ident(name)} ${part(type.entryTypes[index])}`).join(', ')})`
+  }
+  if (type instanceof DuckDBMapType) return `MAP(${part(type.keyType)}, ${part(type.valueType)})`
+  if (type instanceof DuckDBUnionType) {
+    return `UNION(${type.memberTags.map((tag, index) => `${ident(tag)} ${part(type.memberTypes[index])}`).join(', ')})`
+  }
   return type.alias ?? String(type)
 }
 
 /**
- * A column's type as the window shows it: as `typeName`, and with a named type inside a list, struct,
- * map, array or union by its name too, where the library writes VARCHAR of a JSON as well: JSON[] would
- * read as VARCHAR[]. Written out as the library writes a type, with each part by its own name.
+ * A column's type as the window shows it: a named type by its name, also inside a list, struct, map, array or union,
+ * where the library writes VARCHAR of a JSON: JSON[] would read as VARCHAR[].
  */
 export function typeLabel(type: DuckDBType): string {
-  if (type.alias !== undefined) return type.alias
-  if (type instanceof DuckDBListType) return `${typeLabel(type.valueType)}[]`
-  if (type instanceof DuckDBArrayType) return `${typeLabel(type.valueType)}[${type.length}]`
-  if (type instanceof DuckDBStructType && type.entryNames.length > 0) {
-    if (type.isTuple) return `TUPLE(${type.entryTypes.map(typeLabel).join(', ')})`
-    return `STRUCT(${type.entryNames.map((name, index) => `${ident(name)} ${typeLabel(type.entryTypes[index])}`).join(', ')})`
-  }
-  if (type instanceof DuckDBMapType) return `MAP(${typeLabel(type.keyType)}, ${typeLabel(type.valueType)})`
-  if (type instanceof DuckDBUnionType) {
-    return `UNION(${type.memberTags.map((tag, index) => `${ident(tag)} ${typeLabel(type.memberTypes[index])}`).join(', ')})`
-  }
-  return String(type)
+  return typeText(type, ({ alias }) => alias)
 }

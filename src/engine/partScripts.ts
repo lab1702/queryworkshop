@@ -3,6 +3,7 @@ import type { DuckDBConnection } from '@duckdb/node-api'
 import { quotedName as ident } from '../shared/names'
 import type { CellValue, PartKind, PartScriptAction } from '../shared/protocol'
 import { commentsAgain } from './replacing'
+import { rowsOf } from './rows'
 import { createdIn, formatted, formattedTrigger, quoter, schemaIsDatabase, separatorsQuoted } from './scripting'
 import { onTable, readSurroundings, withoutDatabase } from './triggers'
 
@@ -33,17 +34,16 @@ export async function scriptPart(connection: DuckDBConnection, request: PartScri
   const quote = await quoter(connection)
   const written = (parts: string[]): string => parts.map(quote).join('.')
   const gone = (): Error => new Error(`"${kind === 'schema' ? name : `${schema}.${name}`}" no longer exists in "${database}". Refresh Object Explorer.`)
-  const rows = async (sql: string, values: string[]): Promise<CellValue[][]> =>
-    (await connection.runAndReadAll(sql, values)).getRowsJson() as CellValue[][]
 
   if (kind === 'schema') {
-    const found = await rows('SELECT 1 FROM system.main.duckdb_schemas() WHERE database_name = $1 AND schema_name = $2', [database, name])
+    const found = await rowsOf(connection, 'SELECT 1 FROM system.main.duckdb_schemas() WHERE database_name = $1 AND schema_name = $2', [database, name])
     if (found.length === 0) throw gone()
     return action === 'drop' ? `DROP SCHEMA ${written([database, name])};` : `CREATE SCHEMA ${quote(name)};`
   }
 
   const { list, name: column, columns } = LISTS[kind]
-  const [found] = await rows(
+  const [found] = await rowsOf(
+    connection,
     `SELECT ${columns} FROM system.main.duckdb_${list}() WHERE database_name = $1 AND schema_name = $2 AND ${column} = $3` +
       (kind === 'trigger' ? ' AND table_name = $4' : ''),
     [database, schema, name, ...(kind === 'trigger' ? [table ?? ''] : [])]
@@ -69,7 +69,7 @@ export async function scriptPart(connection: DuckDBConnection, request: PartScri
     }
     case 'type': {
       // DuckDB has no CREATE statement for one. What it is made of is written out, the types of the user's own in it too.
-      const [[definition]] = await rows(`SELECT system.main.typeof(CAST(NULL AS ${[database, schema, name].map(ident).join('.')}))`, [])
+      const [[definition]] = await rowsOf(connection, `SELECT system.main.typeof(CAST(NULL AS ${[database, schema, name].map(ident).join('.')}))`)
       return script(`CREATE TYPE ${called} AS ${String(definition)};`)
     }
     case 'sequence': {

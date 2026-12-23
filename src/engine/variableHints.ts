@@ -7,6 +7,8 @@ import { firstWord } from '../shared/plans'
 import { scanSql } from '../shared/tokens'
 import type { At } from './hintTokens'
 import { isName } from './hintTokens'
+import { scanPlaced } from './placedTokens'
+import type { PlacedTokens } from './placedTokens'
 
 /** An @ with a name right behind it, as SQL Server has a variable, that a column is compared with. */
 export interface TakenForVariable {
@@ -24,18 +26,12 @@ const COMPARES = new Set(['=', '==', '<', '>', '<=', '>=', '<>', '!='])
 /** What DuckDB makes operators of: as many of these as stand together are one, so that `<@` is that of lists, and `=@` none there is. */
 const OPERATOR = /^[-~!@^&|<>+*/%=]$/
 
-/** The tokens of a statement, and where in it each begins. */
-interface Read {
-  tokens: string[]
-  starts: number[]
-}
-
 /** Whether the token at `index` is part of an operator that the one before it is part of too. */
-const goesOn = ({ tokens, starts }: Read, index: number): boolean =>
+const goesOn = ({ tokens, starts }: PlacedTokens, index: number): boolean =>
   index > 0 && index < tokens.length && OPERATOR.test(tokens[index]) && OPERATOR.test(tokens[index - 1]) && starts[index] === starts[index - 1] + 1
 
 /** Whether the tokens from `first` up to `end` are an operator that compares. */
-const compares = ({ tokens }: Read, first: number, end: number): boolean => COMPARES.has(tokens.slice(first, end).join(''))
+const compares = ({ tokens }: PlacedTokens, first: number, end: number): boolean => COMPARES.has(tokens.slice(first, end).join(''))
 
 /** The words that a bracket stands after without being that of a function. */
 const BEFORE_BRACKETS = new Set(['where', 'and', 'or', 'not', 'on', 'when', 'having', 'select', 'set', 'then', 'else', 'if'])
@@ -44,7 +40,7 @@ const BEFORE_BRACKETS = new Set(['where', 'and', 'or', 'not', 'on', 'when', 'hav
 const isFunction = (tokens: string[], open: number): boolean => isName(tokens[open - 1]) && !BEFORE_BRACKETS.has(tokens[open - 1])
 
 /** The name of the column that is compared with what begins at `index`, or null where none is. */
-function comparedWith(read: Read, index: number): string | null {
+function comparedWith(read: PlacedTokens, index: number): string | null {
   const { tokens } = read
   let at = index - 1
   // In brackets, or given to a function first, as in id = coalesce(@id, id).
@@ -73,7 +69,7 @@ function comparedWith(read: Read, index: number): string | null {
 }
 
 /** The name of the column that what ends before `index` is compared with, or null. */
-function comparedNext(read: Read, index: number): string | null {
+function comparedNext(read: PlacedTokens, index: number): string | null {
   const { tokens } = read
   let at = index + 1
   while (goesOn(read, at)) at++
@@ -85,9 +81,8 @@ function comparedNext(read: Read, index: number): string | null {
 /** Those of a statement. */
 export function takenForVariables(text: string): TakenForVariable[] {
   if (!NAMED.test(text)) return []
-  const starts: number[] = []
-  const { tokens } = scanSql(text, starts)
-  const read = { tokens, starts }
+  const read = scanPlaced(text)
+  const { tokens, starts } = read
   return tokens.flatMap((token, index): TakenForVariable[] => {
     const next = tokens[index + 1]
     if (token !== '@' || starts[index + 1] !== starts[index] + 1 || !isName(next) || /^["`]/.test(next) || tokens[index - 1] === '@') return []

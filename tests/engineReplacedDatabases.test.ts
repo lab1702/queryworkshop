@@ -167,10 +167,10 @@ describe('a query window whose database is detached and another attached under i
    * as the first query of the script is about to run: in the middle of the script, between its statements.
    */
   const swappedDuring = async (sql: string): Promise<RunEvent[]> => {
-    const internals = session as unknown as { sharedState: (connection: unknown) => Promise<unknown> }
-    const sharedState = internals.sharedState.bind(session)
+    const { conditions } = session as unknown as { conditions: { sharedState: (connection: unknown) => Promise<unknown> } }
+    const sharedState = conditions.sharedState.bind(conditions)
     let swapped = false
-    const spied = vi.spyOn(internals, 'sharedState').mockImplementation(async (connection) => {
+    const spied = vi.spyOn(conditions, 'sharedState').mockImplementation(async (connection) => {
       if (!swapped) {
         swapped = true
         expect(end(await run(`detach x; attach ${quoted(b)} as x`, 'other')).status).toBe('ok')

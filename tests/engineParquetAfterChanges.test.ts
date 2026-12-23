@@ -328,8 +328,8 @@ describe('the time zone a result is recorded with', () => {
     expect(end(await run("set global timezone = 'America/New_York'", 'b')).status).toBe('ok')
     // From a table, so that DuckDB works the date out as the query runs, and not as it is prepared.
     expect(end(await run("create table z as select timestamptz '2024-07-01 02:00:00+00' as t", 'b')).status).toBe('ok')
-    const spied = session as unknown as { sharedState: (connection: unknown) => Promise<unknown> }
-    const original = spied.sharedState.bind(session)
+    const { conditions: spied } = session as unknown as { conditions: { sharedState: (connection: unknown) => Promise<unknown> } }
+    const original = spied.sharedState.bind(spied)
     let calls = 0
     vi.spyOn(spied, 'sharedState').mockImplementation(async (connection) => {
       // Between the two queries of the script, another window changes the zone of every connection.

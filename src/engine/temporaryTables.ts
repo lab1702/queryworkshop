@@ -2,8 +2,9 @@
 import { StatementType } from '@duckdb/node-api'
 import type { DuckDBConnection } from '@duckdb/node-api'
 import { firstWord } from '../shared/plans'
-import type { CatalogObject, CellValue } from '../shared/protocol'
+import type { CatalogObject } from '../shared/protocol'
 import type { ConnectionProfiling } from './profiling'
+import { rowsOf } from './rows'
 
 /** The kinds of statement that can make, change or drop a table or a view, or take one back as a ROLLBACK does. */
 const CHANGES_TABLES = new Set<StatementType>([
@@ -65,13 +66,13 @@ export class TemporaryTables {
 async function readTables(connection: DuckDBConnection): Promise<CatalogObject[]> {
   // DuckDB's own functions, named in full, and put in order here: anything named otherwise is looked up along the
   // search path, where a macro of the user's comes before DuckDB's own.
-  const rows = async (sql: string): Promise<CellValue[][]> => (await connection.runAndReadAll(sql)).getRowsJson() as CellValue[][]
-  const columns = await rows(
+  const columns = await rowsOf(
+    connection,
     `SELECT table_name, column_index, column_name, data_type, is_nullable, is_generated
      FROM system.main.duckdb_columns() WHERE database_name = 'temp'`
   )
   if (columns.length === 0) return []
-  const views = new Set((await rows("SELECT view_name FROM system.main.duckdb_views() WHERE database_name = 'temp'")).map(([name]) => name))
+  const views = new Set((await rowsOf(connection, "SELECT view_name FROM system.main.duckdb_views() WHERE database_name = 'temp'")).map(([name]) => name))
   const objects = new Map<string, CatalogObject>()
   for (const [table, , column, type, nullable, generated] of columns.sort((a, b) => Number(a[1]) - Number(b[1]))) {
     const name = String(table)

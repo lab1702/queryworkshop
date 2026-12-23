@@ -7,6 +7,7 @@ import { REOPENABLE_TYPES, unrepeatable } from './databases'
 import type { AttachedDatabase } from './databases'
 import { errorText, logFailure } from './errors'
 import { macroParameters } from './macros'
+import { rowsOf } from './rows'
 import { literal } from './text'
 
 /** How many times as long as it took to fail a database is left alone, unless the user asks for it or a run may have touched it. */
@@ -157,13 +158,13 @@ async function readContents(
   // otherwise answer in their place. The columns first: each of DuckDB's lists waits for a locked SQLite
   // file by itself, and the columns are one list where the tables and views are two, so that a locked file
   // is given up after one wait and not two.
-  const columns = await query(
+  const columns = await rowsOf(
     connection,
     `SELECT database_name, schema_name, table_name, column_name, data_type, is_nullable, is_generated, comment, column_default
      FROM system.main.duckdb_columns() WHERE ${where}
      ORDER BY database_name ASC, schema_name ASC, table_name ASC, column_index ASC`
   )
-  const objects = await query(
+  const objects = await rowsOf(
     connection,
     `SELECT database_name, schema_name, table_name, 'table', comment, table_oid FROM system.main.duckdb_tables() WHERE ${where}
      UNION ALL
@@ -209,7 +210,7 @@ async function readContents(
 /** Adds to each of `entries` its macros. `named` is as for `readContents`. */
 async function readMacros(connection: DuckDBConnection, entries: CatalogDatabase[], named?: string): Promise<void> {
   // An overload is a row of its own. DuckDB lists them in no order of its own: fewest parameters first.
-  const macros = await query(
+  const macros = await rowsOf(
     connection,
     `SELECT database_name, schema_name, function_name, function_type = 'table_macro', parameters, parameter_types, comment
      FROM system.main.duckdb_functions() WHERE ${condition(named)} AND function_type IN ('macro', 'table_macro')
@@ -233,10 +234,6 @@ async function readMacros(connection: DuckDBConnection, entries: CatalogDatabase
 /** The condition on DuckDB's lists for the databases `named` says, as for `readContents`. */
 function condition(named: string | undefined): string {
   return named === undefined ? 'NOT internal' : `NOT internal AND database_name ${named}`
-}
-
-async function query(connection: DuckDBConnection, sql: string): Promise<CellValue[][]> {
-  return (await connection.runAndReadAll(sql)).getRowsJson() as CellValue[][]
 }
 
 /** One key for the parts of a name, as a schema and a table in a database. */

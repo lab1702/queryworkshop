@@ -2,9 +2,9 @@
  * More of the hints of sqlServerHints.ts: for the statements, and the parts of one, that SQL Server has and DuckDB does not,
  * or has in other words. As there, each is only given where both the error and the script are what the habit makes.
  */
-import { scanSql } from '../shared/tokens'
 import { isName, ofStatement } from './hintTokens'
 import type { At } from './hintTokens'
+import { scanPlaced } from './placedTokens'
 import { aliasHint } from './targetAgain'
 
 export const STORED_PROCEDURES =
@@ -90,8 +90,7 @@ function leftOutWord({ error, sql, at, before, after }: At): string | null {
   if (!isSyntaxError(error) || statement.length !== 1 || !isName(after[0]) || NO_TABLE.has(after[0])) return null
   const past = pastName(after)
   const next = after[past]
-  const starts: number[] = []
-  scanSql(sql.slice(at), starts)
+  const { starts } = scanPlaced(sql.slice(at))
   const name = sql.slice(at, at + starts[past - 1] + after[past - 1].length)
   if (statement[0] === 'insert' && (next === '(' || next === 'values' || next === 'select' || next === 'default')) {
     return `DuckDB needs INTO after INSERT: INSERT INTO ${name} ...`
@@ -147,13 +146,11 @@ function alterColumn({ error, sql, at, before, after }: At): string | null {
   if (!isSyntaxError(error) || !isName(after[0])) return null
   const statement = ofStatement(before)
   if (statement[0] !== 'alter' || statement[1] !== 'table' || statement.at(-3) !== 'alter' || statement.at(-2) !== 'column') return null
-  const starts: number[] = []
-  scanSql(sql.slice(0, at), starts)
+  const { starts } = scanPlaced(sql.slice(0, at))
   const column = sql.slice(starts.at(-1), at).slice(0, statement.at(-1)!.length)
   // SET, DROP and TYPE are DuckDB's own, and another thing is wrong there.
   if (!isName(column) || ['set', 'drop', 'type', 'add', 'reset'].includes(after[0])) return null
-  const placed: number[] = []
-  scanSql(sql.slice(at), placed)
+  const { starts: placed } = scanPlaced(sql.slice(at))
   const end = after.findIndex((token) => token === ';' || token === 'not' || token === 'null')
   const type = sql.slice(at, end === -1 ? undefined : at + placed[end]).trim()
   const notNull = after[end] === 'not' && after[end + 1] === 'null'
@@ -174,8 +171,7 @@ function updateAlias({ error, sql, before, after }: At): string | null {
   const unknown = statement.at(-1) === 'update' && /^Catalog Error: Table with name [^\n]* does not exist!/.test(error)
   const extra = isSyntaxError(error) && statement[0] === 'delete' && (statement.length === 1 || after[0] === 'from')
   if (!unknown && !extra) return null
-  const starts: number[] = []
-  scanSql(sql, starts)
+  const { starts } = scanPlaced(sql)
   return aliasHint(sql.slice(starts[before.length - statement.length]))
 }
 
