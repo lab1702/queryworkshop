@@ -1,45 +1,18 @@
-/** Suggestions while typing in the editor of the real app. */
+/** Suggestions while typing in the editor of the real app. completionMore.test.ts has the rest. */
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { closeAndRemove, inPage, openApp, runScript, runToEnd, succeeded } from './app'
+import { inScript } from './script'
 
 let app: ElectronApplication
 let page: Page
 let userData: string
 
 const { editorText } = inPage(() => page)
-const widget = () => page.locator('.suggest-widget.visible')
-
-/**
- * The labels in the suggestion list, top first. The list is narrowed again as
- * each letter arrives, so it is read once two looks in a row show the same.
- */
-async function suggestions(): Promise<string[]> {
-  await widget().locator('.monaco-list-row').first().waitFor()
-  const read = (): Promise<string[]> => widget().locator('.monaco-list-row .label-name').allInnerTexts()
-  let list = await read()
-  await expect
-    .poll(async () => {
-      const previous = list
-      await page.waitForTimeout(100)
-      list = await read()
-      return list.length > 0 && list.join('\n') === previous.join('\n')
-    })
-    .toBe(true)
-  return list
-}
-
-/** Replaces the script by typing it, as a user would. */
-async function type(sql: string): Promise<void> {
-  await page.keyboard.press('Escape')
-  await page.locator('.monaco-editor').first().click()
-  await page.keyboard.press('ControlOrMeta+A')
-  await page.keyboard.press('Delete')
-  await page.keyboard.type(sql, { delay: 15 })
-}
+const { widget, type, suggestions } = inScript(() => page)
 
 beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
@@ -174,9 +147,11 @@ describe('completion', () => {
   })
 
   it('ranks a column above functions and keywords whatever case is typed', async () => {
+    // Typed, as no other test types names in quotes with brackets right around them.
     await type('create table "Mixed"("Name" varchar, "NaNs" integer)')
     await page.keyboard.press('Escape')
-    await page.keyboard.press('F5')
+    await runToEnd(page)
+    await succeeded(page)
     await page.locator('.tree-row', { hasText: 'main.Mixed' }).waitFor()
     await type('select * from Mixed where na')
     expect((await suggestions()).slice(0, 2)).toEqual(['Name', 'NaNs'])
@@ -185,10 +160,7 @@ describe('completion', () => {
   })
 
   it('learns about a macro as soon as it is created', async () => {
-    await type('create macro add_sales_tax(x) as x * 1.2')
-    await page.keyboard.press('Escape')
-    await runToEnd(page)
-    await succeeded(page)
+    await runScript(page, 'create macro add_sales_tax(x) as x * 1.2')
     // The editor hears of the macro some time after the run is over, and a list it has none for does not open.
     await expect
       .poll(async () => {
@@ -201,9 +173,7 @@ describe('completion', () => {
   })
 
   it('writes with Tab the table whose name starts with what is typed, before a keyword that does too', async () => {
-    await type('create table lineitem(a integer); create table items(a integer); create table sales(a integer); create table flights(a integer)')
-    await page.keyboard.press('Escape')
-    await page.keyboard.press('F5')
+    await runScript(page, 'create table lineitem(a integer); create table items(a integer); create table sales(a integer); create table flights(a integer)')
     await page.locator('.tree-row', { hasText: 'main.flights' }).waitFor()
     const cases = [
       ['select * from l', 'select * from lineitem'],
@@ -225,94 +195,5 @@ describe('completion', () => {
       await page.keyboard.press('Tab')
       await expect.poll(editorText).toBe(written)
     }
-  })
-
-  it('puts what fits first though what is typed is the whole name of a function or of another keyword', async () => {
-    await type('create table visits(order_id integer, first_seen date, last_seen date)')
-    await page.keyboard.press('Escape')
-    await runToEnd(page)
-    await page.locator('.tree-row', { hasText: 'main.visits' }).waitFor()
-    const cases = [
-      ['select * from visits where order_id = 1 ord', 'order', 'select * from visits where order_id = 1 order'],
-      ['select * from visits where ord', 'order_id', 'select * from visits where order_id'],
-      ['select * from visits order by last', 'last_seen', 'select * from visits order by last_seen'],
-      ['insert in', 'into', 'insert into'],
-      // With nothing in the query that starts so, the function is what is meant, and Tab writes its brackets.
-      ['select sum', 'sum', 'select sum()'],
-      ['select count', 'count', 'select count()'],
-      ['select first', 'first', 'select first()']
-    ]
-    for (const [typed, word, written] of cases) {
-      await type(typed)
-      await expect.poll(async () => (await suggestions())[0], { message: typed }).toBe(word)
-      await page.keyboard.press('Tab')
-      await expect.poll(editorText).toBe(written)
-    }
-  })
-
-  it('takes no word of a type or a unit for an alias of the select list', async () => {
-    // Tab wrote "precision" and "days", which DuckDB has no column of: the columns are named CAST(...) and to_days(...).
-    for (const typed of ['select id::double precision from people where p', 'select interval 3 days from people where d']) {
-      await type(typed)
-      await widget().waitFor()
-      // All of it is drawn, so that what is drawn next is what Tab did.
-      await expect.poll(editorText).toBe(typed)
-      await page.keyboard.press('Tab')
-      await expect.poll(editorText).not.toBe(typed)
-      expect(await editorText()).not.toMatch(/where ("precision"|days)$/)
-    }
-  })
-
-  it('completes the body of a macro whose parameter is named type', async () => {
-    await type('create macro m2(type) as conca')
-    await widget().waitFor()
-    await page.keyboard.press('Tab')
-    await expect.poll(editorText).toMatch(/^create macro m2\(type\) as concat\(/)
-  })
-
-  it('learns about a table as soon as it is created', async () => {
-    await type('create table brand_new_table(a integer)')
-    await page.keyboard.press('Escape')
-    await page.keyboard.press('F5')
-    await page.locator('.tree-row', { hasText: 'main.brand_new_table' }).waitFor()
-    await type('select * from brand')
-    expect(await suggestions()).toContain('brand_new_table')
-  })
-
-  it('puts a column of the name typed before one that only its table brings, and the one the select list has in ORDER BY', async () => {
-    await type('create table tickets(id integer, ticket_no integer)')
-    await page.keyboard.press('Escape')
-    await page.keyboard.press('F5')
-    await page.locator('.tree-row', { hasText: 'main.tickets' }).waitFor()
-    const join = 'from tickets join people on tickets.id = people.id'
-    await type(`select * ${join} where tick`)
-    // A list from before the last letters may still be drawn, so what it says in the end is waited for.
-    await expect.poll(async () => (await suggestions())[0]).toBe('ticket_no')
-    await page.keyboard.press('Tab')
-    await expect.poll(editorText).toBe(`select * ${join} where ticket_no`)
-    await type(`select tickets.id ${join} group by tickets.id order by i`)
-    await expect.poll(async () => (await suggestions()).slice(0, 3)).toEqual(['id', 'tickets.id', 'people.id'])
-  })
-
-  it('knows a temporary table and its columns from the run that makes it to the one that drops it', async () => {
-    await type('create temp table bigtemp as select 1 as customer_id, 5 as total_qty')
-    await page.keyboard.press('Escape')
-    await runToEnd(page)
-    await succeeded(page)
-    await type('select * from bigt')
-    // A list from before the last letters may still be drawn, so what it says in the end is waited for.
-    await expect.poll(async () => (await suggestions())[0]).toBe('bigtemp')
-    await page.keyboard.press('Tab')
-    await expect.poll(editorText).toBe('select * from bigtemp')
-    await page.keyboard.type(' b where b.')
-    await expect.poll(suggestions).toEqual(['customer_id', 'total_qty'])
-    await type('drop table bigtemp')
-    await page.keyboard.press('Escape')
-    await runToEnd(page)
-    await succeeded(page)
-    await type('select b. from bigtemp b')
-    for (let i = 0; i < ' from bigtemp b'.length; i++) await page.keyboard.press('ArrowLeft')
-    await page.keyboard.press('Control+Space')
-    await widget().getByText('No suggestions.').waitFor()
   })
 })

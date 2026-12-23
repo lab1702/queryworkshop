@@ -18,28 +18,59 @@ import { opened } from './helpers/openedFiles'
 // The recent files are kept by the window, which is not there.
 vi.mock('../src/renderer/src/recent', () => ({ noteRecent: () => undefined }))
 
+/** What a file is opened with, and where the table of it is made: a run of a query window does much besides, for each of the many files. */
+interface Lane {
+  session: EngineSession
+  tables: DuckDBConnection
+}
+
+/** How many of the many files are worked through at once, each in a lane that shares nothing with the others. */
+const LANES = 3
+let lanes: Lane[]
+/** Those of the first lane, for the tests that take one file after another. */
 let session: EngineSession
-let dir: string
-/** Where the tables are made: a run of a query window does much besides, for each of the many files. */
 let tables: DuckDBConnection
+let dir: string
 /** Whether DuckDB has its extension for windows-1252, which these tests do not have it download. */
 let encodings = false
-const rowsOf = async (sql: string): Promise<unknown[][]> => (await tables.runAndReadAll(sql)).getRowsJson()
+const rowsOf = async (sql: string, from = tables): Promise<unknown[][]> => (await from.runAndReadAll(sql)).getRowsJson()
 
 beforeAll(async () => {
-  session = await EngineSession.open(':memory:')
   dir = mkdtempSync(join(tmpdir(), 'queryworkshop-kept-'))
-  tables = await (await DuckDBInstance.create(':memory:', { autoinstall_known_extensions: 'false' })).connect()
-  encodings = await tables.run('LOAD encodings').then(
-    () => true,
-    () => false
-  )
+  lanes = []
+  for (let lane = 0; lane < LANES; lane++) {
+    const instance = await DuckDBInstance.create(':memory:', { autoinstall_known_extensions: 'false' })
+    lanes.push({ session: await EngineSession.open(':memory:'), tables: await instance.connect() })
+    encodings = await lanes[lane].tables.run('LOAD encodings').then(
+      () => true,
+      () => false
+    )
+  }
+  ;[{ session, tables }] = lanes
 })
 afterAll(() => {
-  session.close()
-  tables.closeSync()
+  for (const lane of lanes) {
+    lane.session.close()
+    lane.tables.closeSync()
+  }
   rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
 })
+
+/** Does `work` with each of `all`, in every lane at once, and gives what came of each, in the order of `all`. Fails only once no lane is at work. */
+async function inLanes<T, R>(all: T[], work: (each: T, lane: Lane) => Promise<R>): Promise<R[]> {
+  const results: R[] = []
+  let next = 0
+  const ends = await Promise.allSettled(
+    lanes.map(async (lane) => {
+      while (next < all.length) {
+        const at = next++
+        results[at] = await work(all[at], lane)
+      }
+    })
+  )
+  for (const end of ends) if (end.status === 'rejected') throw end.reason
+  return results
+}
 
 const ENCODINGS = {
   utf8: (text: string) => Buffer.from(text),
@@ -79,7 +110,7 @@ function made({ names, odd, at, count, encoding, separator, more }: Awkward): { 
 
 let files = 0
 /** What is wrong with how the app keeps a file with these rows, or null: rows or values that are gone, without a word of it. */
-async function wrong(rows: string[][], content: Buffer): Promise<string | null> {
+async function wrong(rows: string[][], content: Buffer, { session, tables }: Lane): Promise<string | null> {
   const table = `file${++files}`
   const path = join(dir, `${table}.csv`)
   writeFileSync(path, content)
@@ -93,12 +124,12 @@ async function wrong(rows: string[][], content: Buffer): Promise<string | null> 
     (error: Error) => error.message
   )
   if (failed !== null) return `${failed.split('\n').slice(0, 3).join('\n')}\n${script}`
-  const kept = (await rowsOf('SELECT * FROM kept'))
+  const kept = (await rowsOf('SELECT * FROM kept', tables))
     .map((row) => row.filter((value) => value !== null).map(String))
     .filter((row) => row.length > 0)
   // What is above the rows, or is a comment, is read as rows where they are filled.
   const lacks = rows.filter((row) => row.length > 0).length - kept.length
-  const names = (await rowsOf('SELECT column_name FROM (DESCRIBE kept)')).map(([name]) => String(name))
+  const names = (await rowsOf('SELECT column_name FROM (DESCRIBE kept)', tables)).map(([name]) => String(name))
   const values = new Set(kept.map((row) => row.join('\u0001')))
   const gone = rows.map((row) => row.join('\u0001')).filter((row) => !values.has(row))
   if (gone.length > 0 && !(gone.length === 1 && gone[0] === rows[0].join('\u0001') && names.slice(0, rows[0].length).join('\u0001') === gone[0] && said.includes('DuckDB took the first line for the names'))) {
@@ -140,13 +171,13 @@ const crossed: Awkward[] = [
 
 describe('the statement that keeps a CSV file as a table, once its preview is shown', () => {
   it('has every row and value of awkward files, under the names of the preview, or the window says what is missing', async () => {
-    const problems: string[] = []
-    for (const file of crossed) {
-      if (file.encoding === 'windows' && !encodings) continue
+    const found = await inLanes(crossed, async (file, lane) => {
+      if (file.encoding === 'windows' && !encodings) return []
       const { rows, content } = made(file)
-      const problem = await wrong(rows, content)
-      if (problem !== null) problems.push(`${JSON.stringify(file)}\n${problem}`)
-    }
+      const problem = await wrong(rows, content, lane)
+      return problem === null ? [] : [`${JSON.stringify(file)}\n${problem}`]
+    })
+    const problems = found.flat()
     expect(problems.length === 0 ? '' : `${problems.length} of ${crossed.length}\n\n${problems.slice(0, 12).join('\n\n')}`).toBe('')
   }, 300_000)
 
@@ -160,7 +191,7 @@ describe('the statement that keeps a CSV file as a table, once its preview is sh
     ['late quotes that separators do not tell', `id;name\n${Array.from({ length: 25_000 }, (_each, at) => `${at};n`).join('\n')}\n1;"a ""b"""\n`, [['0', 'n'], ['1', 'a "b"']]],
     ['a late long row, a late text and no names', `${Array.from({ length: 25_000 }, (_each, at) => `${at},n`).join('\n')}\nA12,b\n1,b,c\n`, [['0', 'n'], ['A12', 'b'], ['1', 'b', 'c']]]
   ])('has all of a file with %s', async (_name, text, rows) => {
-    expect(await wrong(rows, Buffer.from(text))).toBeNull()
+    expect(await wrong(rows, Buffer.from(text), lanes[0])).toBeNull()
   })
 
   // What the first rows have, what comes after those that DuckDB looks at, and whether it would be changed without an error.
@@ -191,20 +222,20 @@ describe('the statement that keeps a CSV file as a table, once its preview is sh
     ['10:00:00', '25:00:00', false]
   ]
   it('has values of a wider type as they are in the file where they first come after the rows DuckDB looks at', async () => {
-    const problems: string[] = []
-    for (const [first, last, silent] of late) {
-      for (const names of [true, false]) {
-        const table = `file${++files}`
-        const path = join(dir, `${table}.csv`)
-        writeFileSync(path, `${names ? 'id,v\n' : ''}${Array.from({ length: 25_000 }, (_each, at) => `${at},${first}`).join('\n')}\n25000,${last}\n`)
-        const { text } = await opened(session, [path], table)
-        await tables.run(`CREATE OR REPLACE TABLE kept ${/^-- CREATE TABLE .*? (AS SELECT .*)$/m.exec(text)![1]}`)
-        const [[count, value]] = await rowsOf('SELECT count(*)::INTEGER, max(v) FILTER (id = 25000) FROM (SELECT id, v::VARCHAR AS v FROM kept AS t(id, v))')
-        if (count !== 25_001 || value !== last) problems.push(`${last} after ${first}${names ? '' : ' without names'}: ${String(count)} rows, ${String(value)}\n${text}`)
-        if (text.includes(`DuckDB changes values in column ${names ? 'v' : 'column1'} to fit`) !== silent) problems.push(`${last} after ${first}: said wrongly\n${text}`)
-      }
-    }
-    expect(problems.join('\n\n')).toBe('')
+    const both = late.flatMap((each) => [true, false].map((names) => [...each, names] as const))
+    const found = await inLanes(both, async ([first, last, silent, names], { session, tables }) => {
+      const problems: string[] = []
+      const table = `file${++files}`
+      const path = join(dir, `${table}.csv`)
+      writeFileSync(path, `${names ? 'id,v\n' : ''}${Array.from({ length: 25_000 }, (_each, at) => `${at},${first}`).join('\n')}\n25000,${last}\n`)
+      const { text } = await opened(session, [path], table)
+      await tables.run(`CREATE OR REPLACE TABLE kept ${/^-- CREATE TABLE .*? (AS SELECT .*)$/m.exec(text)![1]}`)
+      const [[count, value]] = await rowsOf('SELECT count(*)::INTEGER, max(v) FILTER (id = 25000) FROM (SELECT id, v::VARCHAR AS v FROM kept AS t(id, v))', tables)
+      if (count !== 25_001 || value !== last) problems.push(`${last} after ${first}${names ? '' : ' without names'}: ${String(count)} rows, ${String(value)}\n${text}`)
+      if (text.includes(`DuckDB changes values in column ${names ? 'v' : 'column1'} to fit`) !== silent) problems.push(`${last} after ${first}: said wrongly\n${text}`)
+      return problems
+    })
+    expect(found.flat().join('\n\n')).toBe('')
   }, 120_000)
 
   /** A file with these lines, opened, and the rows of the table that its statement makes. */

@@ -231,12 +231,17 @@ describe('a run that ends while another query is in front', () => {
     const other = 'report.sql (x)'
     // Long enough for the key pressed right after F5 to be there first, also on a slow machine.
     const slow = 'select sum(hash(range)) from range(400000000)'
+    const runs: [name: string, said: string][] = []
+    // Both at once, each in a session of its own, so that the second does not wait for the first to be over.
     for (const [sql, said] of [[slow, 'Finished'], [`${slow}; select * from nowhere`, 'Finished with errors']]) {
       const name = await newQuery(sql)
       await page.keyboard.press('F5')
       // From the last tab round to the first.
       await page.keyboard.press('Control+Tab')
       await expect.poll(activeName).toBe(other)
+      runs.push([name, said])
+    }
+    for (const [name, said] of runs) {
       await tab(name).getByRole('img', { name: said, exact: true }).waitFor({ timeout: 60_000 })
       expect(await tab(name).getAttribute('title')).toBe(`${name}\n${said}`)
       await tab(name).click()

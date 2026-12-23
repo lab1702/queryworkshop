@@ -1,6 +1,7 @@
 # Checks every push to main and every pull request: the types and the unit
 # tests on all three platforms, and the end-to-end suite, which builds the app
-# and drives it, on all three too.
+# and drives it, on all three too. That one takes the longest, so three machines
+# of each platform share its files.
 #
 # The actions are named by commit, not by a tag that can be moved; the tag each
 # commit is, is beside it.
@@ -47,6 +48,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
+        # Each file is in one of these. The number of them is also in the two commands below.
+        part: [1, 2, 3]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -64,8 +67,8 @@ jobs:
 
       - name: Run the end-to-end tests
         if: runner.os != 'Linux'
-        run: npm run test:e2e
+        run: npm run test:e2e -- --shard=${{ matrix.part }}/3
       # Linux runners have no display, so the app gets a virtual one.
       - name: Run the end-to-end tests (Linux)
         if: runner.os == 'Linux'
-        run: xvfb-run -a npm run test:e2e
+        run: xvfb-run -a npm run test:e2e -- --shard=${{ matrix.part }}/3

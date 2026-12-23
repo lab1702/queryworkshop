@@ -1,84 +1,20 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { DuckDBInstance } from '@duckdb/node-api'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { takeLogMark } from '../src/engine/errors'
-import { EngineSession } from '../src/engine/session'
-import { ENGINE_LOG_MARK_VARIABLE } from '../src/shared/protocol'
+import { writeFileSync } from 'node:fs'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { EngineSession } from '../src/engine/session'
 import { touchedBy } from '../src/engine/touched'
 import type { RunTrace } from '../src/engine/touched'
 import type { CatalogDatabase, RunEvent } from '../src/shared/protocol'
 import { startEngine, stopEngine } from './helpers/engineProcess'
+import { attachesSqlite, eachUnreadable, shown, sqlite } from './helpers/unreadable'
 
 let session: EngineSession
-let dir: string
 let logged: ReturnType<typeof vi.spyOn>
-
-/** Runs `sql`, and gives the errors it ended with and what it showed of the databases. `cancelAfter` cancels it that many milliseconds in. */
-async function ran(sql: string, cancelAfter?: number): Promise<{ problems: string[]; trace: RunTrace; status?: string }> {
-  const problems: string[] = []
-  let status: string | undefined
-  const runId = String(Math.random())
-  const running = session.run({ type: 'run', tabId: 'tab', runId, sql }, (event) => {
-    if (event.type === 'message' && event.severity === 'error') problems.push(event.text)
-    if (event.type === 'runEnd') status = event.status
-  })
-  if (cancelAfter !== undefined) setTimeout(() => session.cancel('tab', runId), cancelAfter)
-  const trace = await running
-  return { problems, trace, status }
-}
-
-/** Runs `sql`, which is to end without error, and gives what it showed of the databases. */
-async function run(sql: string): Promise<RunTrace> {
-  const { problems, trace } = await ran(sql)
-  expect(problems).toEqual([])
-  return trace
-}
-
-const quoted = (path: string): string => `'${path.replaceAll("'", "''")}'`
-/** What the tree would show of each database: the names in it, or why it cannot be read. */
-const shown = (catalog: CatalogDatabase[]): Record<string, string[] | string | undefined> =>
-  Object.fromEntries(catalog.map(({ name, problem, objects, macros }) => [name, problem ?? [...objects, ...macros].map((entry) => entry.name)]))
-
-beforeEach(async () => {
-  takeLogMark({ [ENGINE_LOG_MARK_VARIABLE]: '[QW mark] ' })
-  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-unreadable-'))
-  session = await EngineSession.open(':memory:')
-  logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+const { run, attached } = eachUnreadable((opened, errors) => {
+  session = opened
+  logged = errors
 })
 
-afterEach(() => {
-  session.close()
-  vi.restoreAllMocks()
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
-})
-
-// Node has SQLite of its own only from 22.13 on, and the tests are to run on 22.12 too.
-const sqlite = await import('node:sqlite').catch(() => null)
-
-/** Whether DuckDB has its SQLite extension here: without it, attaching such a file would download it. */
-async function hasSqlite(): Promise<boolean> {
-  const instance = await DuckDBInstance.create(':memory:')
-  const connection = await instance.connect()
-  const reader = await connection.runAndReadAll("SELECT installed FROM duckdb_extensions() WHERE extension_name = 'sqlite_scanner'")
-  const [row] = reader.getRows()
-  connection.closeSync()
-  instance.closeSync()
-  return row?.[0] === true
-}
-
-describe.skipIf(sqlite === null || !(await hasSqlite()))('a SQLite file that cannot be read', () => {
-  /** Attaches a SQLite file with one table. */
-  async function attached(): Promise<string> {
-    const path = join(dir, 'lite.sqlite')
-    const file = new sqlite!.DatabaseSync(path)
-    file.exec('create table one (a integer)')
-    file.close()
-    await run(`attach ${quoted(path)} as lite`)
-    return path
-  }
-
+describe.skipIf(!attachesSqlite)('a SQLite file that cannot be read', () => {
   it('does not keep the other databases from being listed while another program has it locked', { timeout: 90_000 }, async () => {
     const path = await attached()
     await run('create table keyed (id int primary key)')
@@ -110,65 +46,6 @@ describe.skipIf(sqlite === null || !(await hasSqlite()))('a SQLite file that can
     expect(shown([lite])).toEqual({ lite: ['one'] })
     expect(lite).not.toHaveProperty('problem')
     expect(shown(await session.catalog())).toEqual({ memory: ['keyed', 'three', 'two', 'twice'], lite: ['one'] })
-  })
-
-  it('is waited for once when locked, and read again as soon as a run has touched it once let go of', { timeout: 90_000 }, async () => {
-    const path = await attached()
-    expect(shown(await session.catalog())).toEqual({ memory: [], lite: ['one'] })
-    const { utilityConnection } = session as unknown as { utilityConnection: { runAndReadAll: (sql: string) => Promise<unknown> } }
-    const real = utilityConnection.runAndReadAll.bind(utilityConnection)
-    let failures = 0
-    utilityConnection.runAndReadAll = async (sql) => {
-      try {
-        return await real(sql)
-      } catch (error) {
-        failures++
-        throw error
-      }
-    }
-    const other = new sqlite!.DatabaseSync(path)
-    try {
-      other.exec('BEGIN EXCLUSIVE')
-      await run('create table two (a int)')
-      const asked = performance.now()
-      expect(shown(await session.catalog())).toEqual({ memory: ['two'], lite: expect.stringMatching(/locked/) })
-      // Each wait on the lock takes seconds, and everything else that reads the catalog or formats waits with it.
-      expect(failures).toBe(1)
-      // DuckDB waits some seven seconds for each of its lists that takes the file in: it is asked in one.
-      expect(performance.now() - asked).toBeLessThan(10_000)
-
-      // A run that names it but fails on the lock shows that the lock is still there: it is not waited for again.
-      // What the statements before did is shown all the same.
-      const { problems, trace } = await ran('create table memory.five (a int); select count(*) from lite.one')
-      expect(problems).toEqual([expect.stringMatching(/database is locked/)])
-      expect(touchedBy(trace)({ name: 'memory', options: [] })).toBe(true)
-      const again = performance.now()
-      expect(shown(await session.catalog({ touched: touchedBy(trace) }))).toEqual({ memory: ['five', 'two'], lite: expect.stringMatching(/locked/) })
-      expect(performance.now() - again).toBeLessThan(2_000)
-      expect(failures).toBe(1)
-
-      // Nor after a run that was cancelled while it waited on the lock. The cancel does not end the wait, and
-      // the run ends with it, without the lock's error.
-      const cancelled = await ran('select count(*) from lite.one', 1_000)
-      expect(cancelled).toMatchObject({ problems: [], status: 'cancelled' })
-      const afterCancel = performance.now()
-      expect(shown(await session.catalog({ touched: touchedBy(cancelled.trace) }))).toMatchObject({ lite: expect.stringMatching(/locked/) })
-      expect(performance.now() - afterCancel).toBeLessThan(2_000)
-      expect(failures).toBe(1)
-    } finally {
-      other.exec('COMMIT')
-      other.close()
-    }
-    // A run that leaves it alone does not have it asked again, also where a column is called by its name...
-    expect(shown(await session.catalog({ touched: touchedBy(await run('create table three (a int); select 0 as lite')) }))).toMatchObject({
-      lite: expect.stringMatching(/locked/)
-    })
-    // ...but one that writes to it does, and the tree shows what it wrote, also where a later statement fails
-    // with an error that has the word lock in it.
-    const { problems, trace } = await ran('create table lite.four (a int); select lock from lite.four')
-    expect(problems).toEqual([expect.stringMatching(/column "lock" not found/)])
-    expect(shown(await session.catalog({ touched: touchedBy(trace) }))).toEqual({ memory: ['five', 'three', 'two'], lite: ['four', 'one'] })
-    expect(failures).toBe(1)
   })
 
   it('does not either once something else has been written over it', async () => {

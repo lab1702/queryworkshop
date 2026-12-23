@@ -1,6 +1,6 @@
 // The commit the screenshot workflow makes: when the new picture is put on main, and when it is left to the next run.
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -53,34 +53,44 @@ describe('the screenshot workflow commit', () => {
     writeFileSync(join(folder, file), text)
   }
 
+  /** Adds a commit with what `change` writes to the main of `origin`, from a checkout next to it. */
+  function commitTo(origin: string, message: string, change: (author: string) => void): void {
+    const author = join(origin, '../author')
+    git(join(origin, '..'), 'clone', origin, author)
+    change(author)
+    git(author, 'add', '.')
+    git(author, 'commit', '-m', message)
+    git(author, 'push', 'origin', 'HEAD:main')
+  }
+
+  // A remote whose main has the commit the picture was taken from. Each test has a copy of it, and none changes this one.
+  let first: string
+  let takenFrom: string
+  beforeAll(() => {
+    first = join(dir, 'first', 'origin.git')
+    mkdirSync(first, { recursive: true })
+    git(first, 'init', '--bare', '--initial-branch=main')
+    commitTo(first, 'first', (author) => {
+      write(author, 'src/app.css', 'body {}')
+      write(author, 'docs/screenshot.png', 'old picture')
+      write(author, 'README.md', 'readme')
+    })
+    takenFrom = git(first, 'rev-parse', 'main')
+  }, 60_000)
+
   /**
    * A remote whose main has the commit the picture was taken from, then whatever `moveOn` adds,
    * and a checkout of the first commit holding the new picture, as the job has it.
    */
-  function setUp(name: string, moveOn?: (author: string) => void): { origin: string; work: string; takenFrom: string } {
+  function setUp(name: string, moveOn?: (author: string) => void): { origin: string; work: string } {
     const origin = join(dir, name, 'origin.git')
-    const author = join(dir, name, 'author')
     const work = join(dir, name, 'work')
-    mkdirSync(origin, { recursive: true })
-    git(origin, 'init', '--bare', '--initial-branch=main')
-    git(join(dir, name), 'clone', origin, author)
-    write(author, 'src/app.css', 'body {}')
-    write(author, 'docs/screenshot.png', 'old picture')
-    write(author, 'README.md', 'readme')
-    git(author, 'add', '.')
-    git(author, 'commit', '-m', 'first')
-    git(author, 'push', 'origin', 'HEAD:main')
-    const takenFrom = git(author, 'rev-parse', 'HEAD')
-    if (moveOn) {
-      moveOn(author)
-      git(author, 'add', '.')
-      git(author, 'commit', '-m', 'moved on')
-      git(author, 'push', 'origin', 'HEAD:main')
-    }
+    cpSync(first, origin, { recursive: true })
+    if (moveOn) commitTo(origin, 'moved on', moveOn)
     git(join(dir, name), 'clone', origin, work)
     git(work, 'checkout', '--detach', takenFrom)
     write(work, 'docs/screenshot.png', 'new picture')
-    return { origin, work, takenFrom }
+    return { origin, work }
   }
 
   const runStep = (work: string): number => spawnSync(shell!, ['-c', script], { cwd: work, env, encoding: 'utf8' }).status ?? -1
@@ -88,7 +98,7 @@ describe('the screenshot workflow commit', () => {
   const pictureOn = (origin: string): string => git(origin, 'show', 'main:docs/screenshot.png')
 
   it.skipIf(!shell)('pushes the picture when main has not moved', () => {
-    const { origin, work, takenFrom } = setUp('still')
+    const { origin, work } = setUp('still')
     expect(runStep(work)).toBe(0)
     expect(pictureOn(origin)).toBe('new picture')
     expect(git(origin, 'rev-parse', 'main~1')).toBe(takenFrom)

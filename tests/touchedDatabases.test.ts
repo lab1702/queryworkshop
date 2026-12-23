@@ -14,19 +14,19 @@ let ended: string | undefined
 const DATABASES = ['lite', 'my db', 'other', 'memory']
 
 /**
- * Runs `sql` in a query window, and says which of DATABASES the run showed can be read. `cancelAfter` cancels it
- * that many milliseconds in. The window is `tabId`, which goes into `database` at its first run, and is in memory
- * where not told.
+ * Runs `sql` in a query window, and says which of DATABASES the run showed can be read. `cancelReading` cancels it
+ * a moment after its first result has begun, when DuckDB is at work on the rows of it. The window is `tabId`, which
+ * goes into `database` at its first run, and is in memory where not told.
  */
 async function shownBy(
   sql: string,
-  { cancelAfter, plan, tabId = 'tab', database }: { cancelAfter?: number; plan?: RunRequest['plan']; tabId?: string; database?: string } = {}
+  { cancelReading, plan, tabId = 'tab', database }: { cancelReading?: boolean; plan?: RunRequest['plan']; tabId?: string; database?: string } = {}
 ): Promise<string[]> {
   const runId = String(++runs)
   const running = session.run({ type: 'run', tabId, runId, sql, ...(plan ? { plan } : {}), ...(database ? { database } : {}) }, (event) => {
     if (event.type === 'runEnd') ended = event.status
+    if (cancelReading && event.type === 'resultStart') setTimeout(() => session.cancel(tabId, runId), 50)
   })
-  if (cancelAfter !== undefined) setTimeout(() => session.cancel(tabId, runId), cancelAfter)
   const touched = touchedBy(await running)
   return DATABASES.filter((name) => touched({ name, options: [] }))
 }
@@ -109,8 +109,10 @@ describe('the databases a run shows can be read', () => {
 
   it('are those of the statements that ran before a cancel, but not of the one it stopped', async () => {
     const slow = 'select count(*) from other.big, range(10000000000) t(i) where i % 7 = 3'
-    expect(await shownBy(`create table lite.six (a int); ${slow}`, { cancelAfter: 500 })).toEqual(['lite'])
-    expect(await shownBy(slow, { cancelAfter: 500 })).toEqual([])
+    expect(await shownBy(`create table lite.six (a int); ${slow}`, { cancelReading: true })).toEqual(['lite'])
+    expect(ended).toBe('cancelled')
+    expect(await shownBy(slow, { cancelReading: true })).toEqual([])
+    expect(ended).toBe('cancelled')
   })
 
   it('are all that a run names that ended without error, also one whose plans were only estimated', async () => {
