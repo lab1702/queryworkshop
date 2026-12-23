@@ -487,6 +487,27 @@ function withNames(expression: string, input: PlanNode | undefined): string {
   return known ? said : ''
 }
 
+/** What a condition of a join compares with, and what is passed over to find it outside quotes and brackets. */
+const COMPARISON = /'(?:[^']|'')*'|"(?:[^"]|"")*"|[()]| (?:=|<>|!=|<=?|>=?|IS (?:NOT )?DISTINCT FROM) /g
+
+/**
+ * A condition of a join with the names of the columns that it has by number: those before the comparison are of the
+ * first input, and those after it of the second. '' where one of them is not known.
+ */
+function conditionWithNames(condition: string, [first, second]: PlanNode[]): string {
+  let depth = 0
+  const comparisons = [...condition.matchAll(COMPARISON)].filter(([sign]) => {
+    if (sign === '(') depth++
+    else if (sign === ')') depth--
+    return depth === 0 && sign.startsWith(' ')
+  })
+  // Names are given without quotes, so one may look like a comparison. Without a number in it, it is said as it is.
+  if (comparisons.length !== 1) return withNames(condition, undefined)
+  const [{ 0: sign, index }] = comparisons
+  const [before, after] = [withNames(condition.slice(0, index), first), withNames(condition.slice(index + sign.length), second)]
+  return before === '' || after === '' ? '' : before + sign + after
+}
+
 const detailEntries = (node: PlanNode, key: string): string[] => {
   const value = detailOf(node, key) ?? ''
   return value.trim() === '' ? [] : entriesOf(value).map((lines) => lines.join('\n').trim())
@@ -515,9 +536,13 @@ export function subjectEntries(node: PlanNode): string[] {
   if (cte !== undefined) return [cte]
   const join = detailOf(node, 'Join Type')
   if (join !== undefined && join.trim() !== '') {
-    // A join that looks at every pair has all of it as one condition.
-    const [first, ...others] = [...detailEntries(node, 'Conditions'), ...detailEntries(node, 'Condition')]
-    return first === undefined ? [join] : [`${join} on ${first}`, ...others]
+    const conditions = [
+      ...detailEntries(node, 'Conditions').map((condition) => conditionWithNames(condition, node.children)),
+      // A join that looks at every pair has all of it as one condition, whose numbers do not say of which input they are.
+      ...detailEntries(node, 'Condition').map((condition) => withNames(condition, undefined))
+    ]
+    const at = conditions.findIndex((condition) => condition !== '')
+    return at === -1 ? [join] : [`${join} on ${conditions[at]}`, ...conditions.toSpliced(at, 1)]
   }
   for (const key of ['Expression', 'Groups', 'Order By', 'Aggregates', 'Action', 'Text', ...(node.name.endsWith('WINDOW') ? ['Projections'] : [])]) {
     const entries = detailEntries(node, key)

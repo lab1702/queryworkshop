@@ -522,7 +522,8 @@ differences met first:
   read. Of several plans each keeps its height whichever operator you choose, and the details scroll.
 - The box of an operator says what it works on: the table, the CTE or the file it reads, the kind of
   a join with its first condition, or what it filters, groups, sorts or adds up, with `…` after it
-  where there is more. An actual plan says `Index Scan` for a scan of a table that went by an index
+  where there is more, but not a column that DuckDB has only a number for, which is in the details.
+  An actual plan says `Index Scan` for a scan of a table that went by an index
   and `Seq Scan` for one that did not. DuckDB itself calls both `SEQ_SCAN`, and it chooses between
   them only as the query runs, so an estimated plan says `Seq Scan` for either. Nor does an estimated
   plan say which files are read.

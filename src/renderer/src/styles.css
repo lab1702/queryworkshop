@@ -1595,13 +1595,16 @@ button {
   }
 
   .plan-details,
-  .plan:only-child .plan-details,
-  .plan:not(:only-child) .plan-details {
-    contain: none;
+  .plan:only-child .plan-details {
     width: auto;
     max-height: none;
     border-top: 1px solid var(--border);
     border-left: none;
+  }
+
+  /* Under one of several plans they are as high for every operator, as beside it. */
+  .plan:not(:only-child) .plan-details {
+    height: max(var(--plan-least-height), min(180px, 80cqh));
   }
 }
 
@@ -1881,7 +1884,11 @@ button {
   font: inherit;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  /* Each line the way its own text is read, as Arabic and Hebrew are from the right. */
+  unicode-bidi: isolate;
+}
+
+/* Each line the way its own text is read, as Arabic and Hebrew are from the right. Slow for a long text: see `wayOf`. */
+.value-text.is-by-line {
   unicode-bidi: plaintext;
 }
 
@@ -1946,7 +1953,6 @@ button {
   color: var(--value-string);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  unicode-bidi: plaintext;
 }
 
 .value-summary,

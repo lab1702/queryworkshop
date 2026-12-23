@@ -115,9 +115,14 @@ export function planTarget(nodes: PlacedNode[], index: number, key: string): num
 
 function Details({ id, node, total, actual }: { id: string; node: PlanNode; total: number; actual: boolean }) {
   const title = operatorTitle(node)
+  const panel = useRef<HTMLDivElement>(null)
+  // Those of another operator begin with its name and its rows, however far these were scrolled.
+  useLayoutEffect(() => {
+    panel.current!.scrollTop = 0
+  }, [node])
   return (
     // In the Tab order also where all of it fits, so that Tab goes the same way from every operator.
-    <div className="plan-details" data-testid="plan-details" role="group" aria-label={`Details of ${title}`} tabIndex={0}>
+    <div className="plan-details" ref={panel} data-testid="plan-details" role="group" aria-label={`Details of ${title}`} tabIndex={0}>
       <div className="plan-details-title">{title}</div>
       {/* What describes the operator is the list and not the panel, whose name would be read in place of what is in it. */}
       <dl id={id}>
@@ -198,6 +203,10 @@ const Operator = memo(function Operator({ placed, total, actual, part, feeds, ch
   const { node, id } = placed
   const rows = flow(node)
   const subject = operatorSubject(node)
+  const figures = [
+    rows === null ? '' : node.rows === null ? `~${rowsText(rows)}` : rowsText(rows),
+    node.seconds === null ? '' : formatSeconds(node.seconds)
+  ]
   const label = [
     operatorTitle(node),
     subject,
@@ -230,10 +239,7 @@ const Operator = memo(function Operator({ placed, total, actual, part, feeds, ch
       <span className="plan-node-title">{operatorTitle(node)}</span>
       {part !== null && <span className="plan-node-share">{percent(part)}</span>}
       <span className="plan-node-subject">{subject}</span>
-      <span className="plan-node-rows">
-        {rows === null ? '' : node.rows === null ? `~${rowsText(rows)}` : rowsText(rows)}
-        {node.seconds !== null ? ` · ${formatSeconds(node.seconds)}` : ''}
-      </span>
+      <span className="plan-node-rows">{figures.filter((figure) => figure !== '').join(' · ')}</span>
     </button>
   )
 })

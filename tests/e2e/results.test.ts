@@ -695,6 +695,12 @@ describe('the value viewer', () => {
     await page.keyboard.press('ControlOrMeta+A')
     await drawn()
     expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('')
+    // The key then copies the value, which is empty, as it does with nothing selected and as the button does.
+    await page.keyboard.press('ControlOrMeta+C')
+    await expectCopied('')
+    // Edit > Copy.
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.copy())
+    await expectCopied('')
     await page.keyboard.press('Escape')
     await dialog().waitFor({ state: 'detached' })
     await cell(0, 1).dblclick()
@@ -825,6 +831,37 @@ describe('the value viewer', () => {
     await cell(0, 1).dblclick()
     await dialog().waitFor()
     expect(await wrap.isChecked()).toBe(false)
+    await closed()
+    await run(sql)
+  })
+
+  it('has each line of a text go the way it is read, and a very long line too, wrapped or not', async () => {
+    await run(`select e'שלום, עולם!\\nplain' as lines, repeat('שלום ', 2500) || 'סוף' as from_right, {'a': 'שלום, עולם!', 'b': 'plain'} as both_ways`)
+    /** Whether the character at `index` is at the left or the right of what the text is in, give or take the letters that a width of thousands is rounded by. */
+    const side = (selector: string, index: number): Promise<string> =>
+      dialog().locator(selector).evaluate((element, at) => {
+        const range = document.createRange()
+        range.setStart(element.firstChild!, at)
+        range.setEnd(element.firstChild!, at + 1)
+        const [box, letter] = [element.getBoundingClientRect(), range.getBoundingClientRect()]
+        return box.right - letter.right < 20 ? 'right' : letter.left - box.left < 20 ? 'left' : 'between'
+      }, index)
+    await cell(0, 0).dblclick()
+    await dialog().waitFor()
+    expect([await side('pre', 0), await side('pre', 12)]).toEqual(['right', 'left'])
+    await closed()
+    await cell(0, 1).dblclick()
+    await dialog().waitFor()
+    expect(await side('pre', 0)).toBe('right')
+    await dialog().getByRole('checkbox', { name: 'Wrap' }).uncheck()
+    await expect.poll(() => dialog().locator('.value-viewer-body').evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
+    expect(await side('pre', 0)).toBe('right')
+    await dialog().getByRole('checkbox', { name: 'Wrap' }).check()
+    await closed()
+    await cell(0, 2).dblclick()
+    await dialog().waitFor()
+    // The quote it is in is its first character.
+    expect([await side('.value-string >> nth=0', 0), await side('.value-string >> nth=1', 0)]).toEqual(['right', 'left'])
     await closed()
     await run(sql)
   })
