@@ -84,7 +84,7 @@ const LINES_LOOKED_AT = 1000
  * It is told by the names of the columns, which have none of those: DuckDB takes them for a title, or for a single name.
  */
 export async function otherSeparator(connection: DuckDBConnection, path: string, options: readonly string[], sniffed: Sniffed): Promise<string | null> {
-  const { separator, skipped, header, columns } = sniffed
+  const { separator, skipped, header, columns, comment } = sniffed
   // Whether one column is to be split is another question: see `oneColumnOnly`.
   if (columns.length === 1 || options.some((option) => option.startsWith('delim'))) return null
   const others = SEPARATORS.filter((each) => each !== separator)
@@ -96,7 +96,11 @@ export async function otherSeparator(connection: DuckDBConnection, path: string,
   const lines = (found?.items ?? []).map((line) => line?.replace(/"[^"]*"/g, '""') ?? '')
   const filled = lines.filter((line) => line !== '')
   const above = lines.slice(0, skipped)
+  // The names, or the first row, as DuckDB has them. A title that it takes for the names says nothing of what is below it.
+  const first = header && madeUp ? undefined : lines.slice(skipped).find((line) => line.includes(separator) && (comment === '' || !line.startsWith(comment)))
   for (const other of others) {
+    // DuckDB is right about it then, and the other one is a part of the title and of texts.
+    if (first !== undefined && !first.includes(other)) continue
     if (filled.filter((line) => line.includes(other)).length * 2 <= filled.length) continue
     // The names are in the first line that is split at all, or right above what DuckDB begins with.
     const names = [(header ? lines : above).find((line) => line.includes(other) || line.includes(separator)), above.findLast((line) => line !== '')]

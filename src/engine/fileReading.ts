@@ -245,9 +245,10 @@ type Counts = Map<string, number>
  * nor are comments, unless they are rows. `shown` is how the preview is read.
  *
  * What is found one option after the other can have DuckDB take the file for something else once all are together, as it
- * finds out anew with each of them how to read it. So this is asked of those that are offered in the end.
+ * finds out anew with each of them how to read it. So this is asked of those that are offered in the end. Where there is no
+ * more time for it, none are known to be lost.
  */
-async function linesLost(connection: DuckDBConnection, path: string, options: Options, counts: Counts, shown: Sniffed): Promise<number | null> {
+async function linesLost(connection: DuckDBConnection, path: string, options: Options, counts: Counts, shown: Sniffed, stopped: () => boolean): Promise<number | null> {
   const large = statSync(path).size > MOST_SAMPLED
   const from = readerCall(path, written(options))
   let rows = counts.get(written(options).join())
@@ -257,7 +258,7 @@ async function linesLost(connection: DuckDBConnection, path: string, options: Op
       rows = large ? 0 : Number(reader.getRows()[0].at(-1))
     } catch (error) {
       // It is right for all that is known, where DuckDB could not get what it needs for the encoding.
-      return UNKNOWN_ENCODING.test(errorText(error)) ? 0 : null
+      return stopped() || UNKNOWN_ENCODING.test(errorText(error)) ? 0 : null
     }
   }
   // All of a large file is not read once more for this.
@@ -499,7 +500,7 @@ async function findCsvReading(connection: DuckDBConnection, path: string, start:
   for (const some of [options, ...before, ...(options.has('null_padding') ? [] : [new Map([...options, ['null_padding', 'true']])])]) {
     const shown = await sniffed(some)
     const all = (shown && (await readWhole(connection, path, some, shown, stopped, { counts }).catch(() => null))) ?? (stopped() ? some : null)
-    const lost = stopped() ? 0 : all && (await linesLost(connection, path, all, counts, shown!).catch(() => 0))
+    const lost = stopped() ? 0 : all && (await linesLost(connection, path, all, counts, shown!, stopped).catch(() => 0))
     if (all === null || lost === null || lost >= fewest) continue
     ;[whole, fewest] = [all, lost]
     if (lost === 0) break
@@ -573,11 +574,11 @@ async function findInCsv(connection: DuckDBConnection, path: string, stopped: ()
   })
   // As it is offered, it has to have as much as without any options, where that reads all of it.
   if (whole !== null && whole.size > 0 && !stopped()) {
-    const lost = await linesLost(connection, path, whole, counts, shown).catch(() => 0)
+    const lost = await linesLost(connection, path, whole, counts, shown, stopped).catch(() => 0)
     const plain: Options = new Map()
     if (lost !== 0 && counts.has('')) {
-      const without = await linesLost(connection, path, plain, counts, shown).catch(() => 0)
-      if (lost === null || (without !== null && without < lost)) whole = plain
+      const without = await linesLost(connection, path, plain, counts, shown, stopped).catch(() => 0)
+      if (lost === null || (!stopped() && without !== null && without < lost)) whole = plain
     } else if (lost === null) whole = null
   }
   if (changedColumns.length > 0) {

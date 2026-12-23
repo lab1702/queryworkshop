@@ -10,6 +10,7 @@ import { gzipSync, zstdCompressSync } from 'node:zlib'
 import { DuckDBInstance } from '@duckdb/node-api'
 import type { DuckDBConnection } from '@duckdb/node-api'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { findKeeping } from '../src/engine/fileReading'
 import { EngineSession } from '../src/engine/session'
 import { utf16Of } from '../src/engine/sqlServerHints'
 import { opened } from './helpers/openedFiles'
@@ -284,6 +285,47 @@ describe('the statement that keeps a CSV file as a table, once its preview is sh
     for (const [name, content] of [['lists', `id,tags\n${many(30, (at) => `${at},a;b;c`)}`], ['no names', many(30, (at) => `${at},a;b;c`)], ['texts', `name\n${many(30, (at) => `Smith${at}`)}`]]) {
       expect((await tableOf(`${name}.csv`, content)).create, name).toContain(`${name}.csv')`)
     }
+  })
+
+  it('is not split at what is in its title and in its texts too', async () => {
+    const files: [name: string, title: string, heading: string, line: (at: number) => string][] = [
+      ['decimals', 'Umsatz, Januar 2024\n\n', 'id;netto', (at) => `${at};${at},50`],
+      ['two decimals', 'Umsatz, Januar 2024\n\n', 'id;netto;brutto', (at) => `${at};0,50;0,60`],
+      ['names', 'Staff, all sites\n\n', 'id\tname', (at) => `${at}\tSmith, John`],
+      ['bars', 'Export, 2024\n', 'id|name', (at) => `${at}|Smith, John`],
+      ['comment', '# Export, 2024\n', 'id;name', (at) => `${at};Smith, John`],
+      ['agents', 'Access log; server A\n', 'at,status,agent', (at) => `2024-01-01 10:00:00,${at},Mozilla/5.0 (Windows NT 10.0; Win64; x64)`],
+      ['paths', 'Shop export | 2024\n\n', 'id,path,price', (at) => `${at},Home | Kitchen | Pans ${at},0.5`],
+      ['lists', 'Products; 2024\n\n', 'id,name,tags', (at) => `${at},n${at},a;b;c`],
+      ['tabs', 'Report\n\n', 'id,txt', (at) => `${at},a\tb${at}`]
+    ]
+    for (const [name, title, heading, line] of files) {
+      const { create, notice, rows } = await tableOf(`${name}.csv`, `${title}${heading}\n${many(30, line)}`)
+      expect(create, name).toContain(`${name}.csv')`)
+      expect(notice, name).not.toContain('split')
+      expect(rows, name).toHaveLength(30)
+      expect((await rowsOf('SELECT column_name FROM (DESCRIBE kept)')).flat(), name).toEqual(heading.split(/[;,|\t]/))
+    }
+  })
+
+  it('has the options that were found where there is no more time to count the rows with them', async () => {
+    const path = join(dir, 'late.csv')
+    writeFileSync(path, `id,v\n${many(23_000, (at) => `${at},5`)}1,1.75\n1,2,3\n`)
+    let isStopped = false
+    // As DuckDB has it where a statement is stopped.
+    const stopping = new Proxy(tables, {
+      get: (target, name) =>
+        name !== 'runAndReadAll'
+          ? Reflect.get(target, name, target)
+          : (sql: string) => {
+              isStopped ||= sql.startsWith('SELECT count(COLUMNS(*)), count(*) FROM ')
+              return isStopped ? Promise.reject(new Error('INTERRUPT Error: Interrupted!')) : target.runAndReadAll(sql)
+            }
+    })
+    const kept = await findKeeping(stopping, path, () => isStopped)
+    expect(isStopped).toBe(true)
+    expect(kept?.reading?.options.join()).toContain('null_padding = true')
+    expect(kept?.reading?.options).toContain('sample_size = -1')
   })
 
   it('has all rows of a file from Excel with quotes around its names alone and a last row that is too long', async () => {
