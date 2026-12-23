@@ -159,6 +159,47 @@ describe('Execution plans', () => {
     }
   })
 
+  it('begins the details of an operator with its name, however far those of the one before were scrolled', async () => {
+    const second = page.locator('.plan').nth(1)
+    const [scan, group] = [second.locator('.plan-node', { hasText: 'Seq Scan' }), second.locator('.plan-node', { hasText: 'Group By' })]
+    const details = second.getByTestId('plan-details')
+    const scrolled = (): Promise<number> => details.evaluate((element) => element.scrollTop)
+    await scan.click()
+    await details.evaluate((element) => element.scrollTo(0, element.scrollHeight))
+    expect(await scrolled()).toBeGreaterThan(0)
+    await group.click()
+    await details.locator('.plan-details-title', { hasText: 'Group By' }).waitFor()
+    expect(await scrolled()).toBe(0)
+  })
+
+  it('keeps them at their height also in a pane so narrow that the details are under the diagram', async () => {
+    const zoom = (width: number | null): Promise<void> =>
+      app.evaluate(({ BrowserWindow }, wanted) => {
+        const window = BrowserWindow.getAllWindows()[0]
+        window.webContents.setZoomFactor(wanted === null ? 1 : window.getContentSize()[0] / wanted)
+      }, width)
+    const second = page.locator('.plan').nth(1)
+    const isUnder = (): Promise<boolean> =>
+      second.evaluate((plan) => {
+        const [diagram, details] = ['.plan-diagram', '.plan-details'].map((part) => plan.querySelector(part)!.getBoundingClientRect())
+        return details.top >= diagram.bottom - 1
+      })
+    expect(await isUnder()).toBe(false)
+    await zoom(500)
+    await expect.poll(isUnder).toBe(true)
+    const heights = (): Promise<number[]> => page.locator('.plan').evaluateAll((plans) => plans.map((plan) => (plan as HTMLElement).offsetHeight))
+    const before = await heights()
+    const nodes = second.locator('.plan-node')
+    for (let index = 0; index < (await nodes.count()); index++) {
+      // By the keyboard's way in: in so little room a click may first have to scroll two panes.
+      await nodes.nth(index).focus()
+      await expect.poll(() => nodes.nth(index).getAttribute('aria-pressed')).toBe('true')
+      expect(await heights()).toEqual(before)
+    }
+    await zoom(null)
+    await expect.poll(isUnder).toBe(false)
+  })
+
   it('says in the status bar when a run gave no plan at all', async () => {
     await execute('select count(*) as every_row from plan_t')
     await status('Query executed successfully, without an actual plan: see Messages.')

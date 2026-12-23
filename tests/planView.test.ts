@@ -445,6 +445,16 @@ describe('the details beside a plan', () => {
     expect(names.slice(0, 3)).toEqual(['Details of Projection', 'Details of Hash Join', 'Details of Seq Scan'])
   })
 
+  it('begin at the top for another operator, and stay where they are for the same one', () => {
+    show(planOf(joined()))
+    const [first, second] = host.querySelectorAll<HTMLElement>('.plan-node')
+    one('.plan-details').scrollTop = 50
+    press(first)
+    expect(one('.plan-details').scrollTop).toBe(50)
+    press(second)
+    expect(one('.plan-details').scrollTop).toBe(0)
+  })
+
   it('describe the operator by what is in them, not by their name', () => {
     show(planOf(joined()))
     const described = document.getElementById(one('.plan-node.is-selected').getAttribute('aria-describedby')!)!
@@ -586,7 +596,7 @@ describe('what a plan says of itself', () => {
     const uncounted = { ...operator('UPDATE', 0.1), rows: null, estimatedRows: null }
     show(planOf(operator('MERGE_INTO', 0.1, { ...operator('EMPTY_RESULT', 0.1), rows: 0 }, uncounted)))
     const said = [...host.querySelectorAll('.plan-node-rows')].map((each) => each.textContent)
-    expect(said).toEqual(['10 rows · 100 ms', '0 rows · 100 ms', ' · 100 ms'])
+    expect(said).toEqual(['10 rows · 100 ms', '0 rows · 100 ms', '100 ms'])
   })
 })
 

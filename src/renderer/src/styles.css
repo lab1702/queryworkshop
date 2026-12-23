@@ -1595,13 +1595,16 @@ button {
   }
 
   .plan-details,
-  .plan:only-child .plan-details,
-  .plan:not(:only-child) .plan-details {
-    contain: none;
+  .plan:only-child .plan-details {
     width: auto;
     max-height: none;
     border-top: 1px solid var(--border);
     border-left: none;
+  }
+
+  /* Under one of several plans they are as high for every operator, as beside it. */
+  .plan:not(:only-child) .plan-details {
+    height: max(var(--plan-least-height), min(180px, 80cqh));
   }
 }
 

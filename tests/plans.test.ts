@@ -320,6 +320,23 @@ describe('labels', () => {
     expect(operatorSubject(about('BLOCKWISE_NL_JOIN', { 'Join Type': 'INNER' }))).toBe('INNER')
   })
 
+  it('has names in the conditions of a join for the columns DuckDB gives by number, each from the input on its side', () => {
+    const inputs = [about('PROJECTION', { Projections: 'city\nlower(name)' }), about('PROJECTION', { Projections: 'max(id)\n#0' }, about('SEQ_SCAN', { Table: 't' }))]
+    const joined = (conditions: string, key = 'Conditions'): string => operatorSubject(about('HASH_JOIN', { 'Join Type': 'SEMI', [key]: conditions }, ...inputs))
+    expect(joined('id = #0')).toBe('SEMI on id = max(id)')
+    expect(joined('#0 IS NOT DISTINCT FROM #0')).toBe('SEMI on city IS NOT DISTINCT FROM max(id)')
+    expect(joined('(#1 = #0) != (#0 > 3)')).toBe('SEMI on (lower(name) = city) != (max(id) > 3)')
+    expect(joined("(#0 || ' = #1') >= #0")).toBe("SEMI on (city || ' = #1') >= max(id)")
+    // Only the kind where a column is not known, or it is not known which input it is of.
+    expect(joined('#0 = #1')).toBe('SEMI')
+    expect(joined('id = #[0.1]')).toBe('SEMI')
+    expect(joined('a = b = #0')).toBe('SEMI')
+    expect(joined('(#0 < #1)', 'Condition')).toBe('SEMI')
+    expect(joined('a = b = c')).toBe('SEMI on a = b = c')
+    // One that is known is said, with the sign that there are more.
+    expect(joined('#0 = #1\nid = #0')).toBe('SEMI on id = max(id), …')
+  })
+
   it('has the names of columns that DuckDB gives by number, through what it does to them on the way', () => {
     const scan = about('SEQ_SCAN', { Table: 't' })
     const input = about('PROJECTION', { Projections: "#0\nlower(city)\n('#1' || #1)\n__internal_compress_string_uinteger(#2)" }, about('PROJECTION', { Projections: 'amount\ncity\nCAST(#0 AS SMALLINT)' }, scan))
