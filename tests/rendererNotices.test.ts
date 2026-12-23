@@ -1,7 +1,7 @@
 // What the status bar says when several files are opened one after the other.
 /// <reference path="../src/renderer/src/env.d.ts" />
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { combinedNotice, misreadNotice, noticesInTurns, notReopenedNotice, refreshedNotice } from '../src/renderer/src/state/notices'
+import { combinedNotice, mendedPreview, misreadNotice, noticesInTurns, notReopenedNotice, refreshedNotice } from '../src/renderer/src/state/notices'
 import { reducer } from '../src/renderer/src/state/reducer'
 import { initialState } from '../src/renderer/src/state/storage'
 import type { AppState, Notice } from '../src/renderer/src/state/model'
@@ -118,6 +118,18 @@ describe('files opened one after the other, as when several are given at launch'
     notices.begin()
     notices.end(news('Opened "sales".'))
     expect(state().notice).toEqual(news('Opened "sales".'))
+  })
+})
+
+describe('a file whose first rows were left out', () => {
+  it('is said to be read with the options that it is read with', () => {
+    const readWith = (...options: string[]) => ({ path: 'C:\\cut.csv', how: 'cut' as const, skipped: 2, reading: { options, whole: true } })
+    const filled = readWith('null_padding = true', "delim = ';'")
+    expect(mendedPreview(filled)?.notes?.[1]).toBe('With null_padding = true, as in the line with CREATE TABLE, it reads them too.')
+    expect(misreadNotice([filled]).detail).toContain('With null_padding = true in read_csv')
+    const other = readWith("new_line = '\\r\\n'")
+    expect(mendedPreview(other)?.notes?.[1]).toBe('With the options of the line with CREATE TABLE, it reads them too.')
+    expect(misreadNotice([other]).detail).not.toContain('null_padding')
   })
 })
 

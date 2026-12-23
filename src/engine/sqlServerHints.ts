@@ -435,9 +435,20 @@ function startOf(path: string): Buffer {
   }
   const kind = start.toString('hex', 0, 4)
   // What is unpacked ends before the file does.
-  if (kind.startsWith('1f8b')) return gunzipSync(start, { finishFlush: constants.Z_SYNC_FLUSH, maxOutputLength: MOST_UNPACKED })
-  if (kind === '28b52ffd') return zstdDecompressSync(start, { finishFlush: constants.ZSTD_e_flush, maxOutputLength: MOST_UNPACKED })
+  if (kind.startsWith('1f8b')) return unpacked(start, (some) => gunzipSync(some, { finishFlush: constants.Z_SYNC_FLUSH, maxOutputLength: MOST_UNPACKED }))
+  if (kind === '28b52ffd') return unpacked(start, (some) => zstdDecompressSync(some, { finishFlush: constants.ZSTD_e_flush, maxOutputLength: MOST_UNPACKED }))
   return start
+}
+
+/** The start of a file unpacked, or less of it where too much would come of that, as of rows that are nearly all the same. */
+function unpacked(start: Buffer, unpack: (some: Buffer) => Buffer): Buffer {
+  for (let some = start; ; some = some.subarray(0, some.length / 2)) {
+    try {
+      return unpack(some)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ERR_BUFFER_TOO_LARGE' || some.length < 2) throw error
+    }
+  }
 }
 
 /** The same going by how the file at a path begins. */

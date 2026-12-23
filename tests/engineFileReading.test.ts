@@ -279,6 +279,38 @@ describe('an Excel workbook', () => {
     expect(await session.fileKeeping(made('whole.xlsx', workbook({ S: [['id', 'name'], [1, 'a'], [], [2]] })))).toBeNull()
   })
 
+  it('has the cells of its first row for what they are where it has no names and is read with the cells beside them', async ({ skip }) => {
+    if (!there) return skip()
+    const sheet = (value: (at: number) => Cell): Buffer => workbook({ S: Array.from({ length: 8 }, (_each, at) => [at + 1, value(at), at * 1.5, ...(at === 7 ? ['note'] : [])]) })
+    const typesOf = async (name: string, content: Buffer): Promise<{ types: unknown[]; reading: FileReading }> => {
+      const path = made(name, content)
+      const reading = (await session.fileKeeping(path))!.reading!
+      const { options, select } = reading
+      await kept(path, previewScript([path], null, new Map([[path, { kept: options, selected: { kept: select } }]])))
+      return { types: rowsOf(await run('SELECT column_type FROM (DESCRIBE kept)')).flat(), reading }
+    }
+    // An empty text among dates is no text that DuckDB makes a number of.
+    for (const [as, type] of [['date', 'DATE'], ['time', 'TIME']] as const) {
+      const { types } = await typesOf(`empty ${as}.xlsx`, sheet((at) => (at === 5 ? '' : { day: as === 'date' ? 45_000 + at : (at + 1) / 24, as })))
+      expect(types, as).toEqual(['DOUBLE', type, 'DOUBLE', 'VARCHAR'])
+    }
+    // A number in the first row is no date, whatever comes below it.
+    const { types, reading } = await typesOf('first number.xlsx', sheet((at) => (at === 0 ? 5 : { day: 45_000 + at })))
+    expect(types).toEqual(['DOUBLE', 'DOUBLE', 'DOUBLE', 'VARCHAR'])
+    expect(reading.select).toBeUndefined()
+    expect(reading.notes).toContainEqual(expect.stringContaining('Dates or times in column B are given as numbers'))
+  })
+
+  it('has all rows of a single column with a note beside the last one, which is no heading', async ({ skip }) => {
+    if (!there) return skip()
+    const path = made('note.xlsx', workbook({ S: [['name'], ['Ann'], ['Bob'], ['Cid', 'note']] }))
+    const { options, notes } = (await session.fileKeeping(path))!.reading!
+    expect(options.slice(0, 2)).toEqual(["range = 'A1:B4'", 'header = true'])
+    expect(await kept(path, previewScript([path], null, new Map([[path, { kept: options }]])))).toEqual({ rows: 3, columns: 2 })
+    // With nothing but texts, the first of them can be a row too.
+    expect(notes).toContainEqual(expect.stringContaining('If it is a row, both statements need header = false.'))
+  })
+
   it('has its dates as dates also where DuckDB gives them as numbers, or is told that they are numbers', async ({ skip }) => {
     if (!there) return skip()
     const [day, next] = [{ day: 45292 }, { day: 45293 }]

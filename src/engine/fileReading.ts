@@ -6,7 +6,7 @@ import { quotedName } from '../shared/names'
 import type { FileKeeping, FilePreview, FileReading } from '../shared/protocol'
 import { errorText } from './errors'
 import { NOT_LATIN1, NOT_SNIFFED, NOT_UTF8, SNIFFED_FILE, UNKNOWN_ENCODING, UNREAD_CELL, utf16Of } from './sqlServerHints'
-import { firstRowNote, ofLines, readSkippedRows, sniff } from './skippedRows'
+import { delimiter, firstRowNote, ofLines, otherSeparator, readSkippedRows, sniff } from './skippedRows'
 import type { Sniffed } from './skippedRows'
 import { literal, plural } from './text'
 import { ODD_NUMBER, columnName, readCells } from './workbookCells'
@@ -175,7 +175,7 @@ const NEEDED: [type: RegExp, (value: string) => string][] = [
     (value) =>
       `CASE WHEN bool_or(regexp_matches(${value}, '${WITH_ZONE}')) THEN 'VARCHAR' WHEN bool_or(regexp_matches(${value}, '${MORE_DECIMALS}')) THEN ` +
       // Which has nine decimals, but not all years.
-      `CASE WHEN bool_or(TRY_CAST(${value} AS TIMESTAMP_NS) IS NULL OR regexp_matches(${value}, '\\.\\d{10}')) THEN 'VARCHAR' ELSE 'TIMESTAMP_NS' END END`
+      `CASE WHEN bool_or((${value} IS NOT NULL AND TRY_CAST(${value} AS TIMESTAMP_NS) IS NULL) OR regexp_matches(${value}, '\\.\\d{10}')) THEN 'VARCHAR' ELSE 'TIMESTAMP_NS' END END`
   ],
   // One without a zone would get that of this computer.
   [/^TIMESTAMP WITH TIME ZONE$/, (value) => ifAny(`NOT regexp_matches(${value}, '${WITH_ZONE}') OR regexp_matches(${value}, '${MORE_DECIMALS}')`)]
@@ -220,7 +220,7 @@ function inNeededTypes(options: Options, { columns, header }: Sniffed, needed: M
  */
 async function asShown(connection: DuckDBConnection, path: string, options: Options, shown: Sniffed): Promise<Sniffed> {
   const pinned = ({ separator, comment, skipped, header }: Sniffed): [string, string][] => [
-    ['delim', literal(separator)],
+    ['delim', delimiter(separator)],
     ['comment', literal(comment)],
     ['skip', String(skipped)],
     ['header', String(header)]
@@ -236,6 +236,64 @@ async function asShown(connection: DuckDBConnection, path: string, options: Opti
   return then
 }
 
+/** How many rows a file was read to have, by the options as they are written. */
+type Counts = Map<string, number>
+
+/**
+ * How many lines of a CSV file are in none of the rows that DuckDB reads with these options, or null where the statement
+ * with them fails. A line can be a row, or the names, or go on with a value of the one before it. A title is not counted,
+ * nor are comments, unless they are rows. `shown` is how the preview is read.
+ *
+ * What is found one option after the other can have DuckDB take the file for something else once all are together, as it
+ * finds out anew with each of them how to read it. So this is asked of those that are offered in the end.
+ */
+async function linesLost(connection: DuckDBConnection, path: string, options: Options, counts: Counts, shown: Sniffed): Promise<number | null> {
+  const large = statSync(path).size > MOST_SAMPLED
+  const from = readerCall(path, written(options))
+  let rows = counts.get(written(options).join())
+  if (rows === undefined) {
+    try {
+      const reader = await connection.runAndReadAll(large ? `SELECT * FROM ${from} LIMIT ${PREVIEW_ROWS}` : `SELECT count(COLUMNS(*)), count(*) FROM ${from}`)
+      rows = large ? 0 : Number(reader.getRows()[0].at(-1))
+    } catch (error) {
+      // It is right for all that is known, where DuckDB could not get what it needs for the encoding.
+      return UNKNOWN_ENCODING.test(errorText(error)) ? 0 : null
+    }
+  }
+  // All of a large file is not read once more for this.
+  if (large) return 0
+  const sniffed = await sniff(connection, path, forNames(options)).catch(() => null)
+  if (sniffed === null) return 0
+  const { separator, comment, skipped, header, columns } = sniffed
+  // Told the names of the columns, DuckDB has as many of them also where it does not split the rows.
+  if (options.has('names') && separator !== shown.separator && shown.columns.length > 1) return null
+  const begins = comment === '' ? 'false' : `coalesce(starts_with(line, ${literal(comment)}), false)`
+  const splits = `contains(line, ${literal(separator)})`
+  // A title can have several cells: it is told from rows as it is for the preview.
+  const left = skipped === 0 ? null : await readSkippedRows(connection, path, forNames(options)).catch(() => null)
+  const cut = left !== null && rowsCutOff(left, { columns, rows: { length: Math.min(rows, PREVIEW_ROWS) } })
+  const [filled, marked, split, above] = (await ofLines(
+    connection,
+    path,
+    sniffed,
+    (lines) =>
+      `SELECT count(line)::INTEGER, count(*) FILTER (${begins})::INTEGER, count(*) FILTER (${begins} AND ${splits})::INTEGER, ` +
+      `(SELECT count(line) FILTER (NOT ${begins}${cut ? ` AND NOT ${splits}` : ''})::INTEGER FROM (SELECT line FROM ${lines} LIMIT ${skipped})) FROM ${lines}`,
+    written(options)
+  ).catch(() => [0, 0, 0, 0])) as [number, number, number, number]
+  const lost = filled - above - (areRows(split, marked) ? 0 : marked) - (header ? 1 : 0) - rows
+  if (lost <= 0) return 0
+  const breaks = await connection
+    .runAndReadAll(`SELECT sum(length(COLUMNS(*)::VARCHAR) - length(replace(COLUMNS(*)::VARCHAR, chr(10), ''))) FROM ${from}`)
+    .then((reader) => reader.getRows()[0].reduce<number>((all, some) => all + Number(some ?? 0), 0))
+  // Those in the options have no line breaks.
+  const names = options.has('names') ? shown.columns : columns
+  return Math.max(0, lost - breaks - (header ? names.reduce((all, { name }) => all + name.split('\n').length - 1, 0) : 0))
+}
+
+/** Whether lines that begin with what DuckDB takes for the start of a comment are rows: most have what separates values in them. */
+const areRows = (separated: number, all: number): boolean => separated * 2 > all
+
 /** Whether a value begins with a quote, which is then a part of it. */
 const QUOTED = `'^"'`
 
@@ -243,6 +301,7 @@ const QUOTED = `'^"'`
  * With `options`, what else it takes to read all of a CSV file whose preview is read with them, as in `shown`, or null
  * where that is not known. That was `stopped` for taking too long: it is then taken to do, with what is safe whatever comes further down.
  * Tells `failed` of each error, and `changed` of the columns that DuckDB would read other values in than the file has.
+ * How many rows there were with which options is kept in `counts`.
  */
 async function readWhole(
   connection: DuckDBConnection,
@@ -250,10 +309,10 @@ async function readWhole(
   options: Options,
   shown: Sniffed,
   stopped: () => boolean,
-  { failed, changed }: { failed?: (error: string) => void; changed?: (columns: string[]) => void } = {}
+  { failed, changed, counts }: { failed?: (error: string) => void; changed?: (columns: string[]) => void; counts?: Counts } = {}
 ): Promise<Options | null> {
   const header = String(shown.header)
-  const all = (some: string[]): string => `SELECT count(COLUMNS(*)), bool_or(regexp_matches(COLUMNS(*)::VARCHAR, ${QUOTED})) FROM ${readerCall(path, some)}`
+  const all = (some: string[]): string => `SELECT count(COLUMNS(*)), bool_or(regexp_matches(COLUMNS(*)::VARCHAR, ${QUOTED})), count(*) FROM ${readerCall(path, some)}`
   const large = statSync(path).size > MOST_SAMPLED
   /** Whether that is as far as it is gone into, with these options. */
   const enough = (some: Options): boolean => stopped() || (large && some.has('sample_size'))
@@ -264,15 +323,16 @@ async function readWhole(
   if (!enough(whole) && !whole.has('quote') && (read === null || read.rows.some((row) => row.includes(true)))) {
     const quoted = new Map([...options, ['quote', `'"'`], ['header', header]])
     const anew = await readWith(connection, path, quoted, all, () => enough(quoted))
-    // There are two for each column. A quote that is none can leave the rows as they are, in a single one.
-    if (anew && !stopped() && anew.names.length >= shown.columns.length * 2) [whole, read] = [quoted, anew]
+    // There are two for each column, and one for all. A quote that is none can leave the rows as they are, in a single one.
+    if (anew && !stopped() && anew.names.length > shown.columns.length * 2) [whole, read] = [quoted, anew]
   }
+  if (read && read.rows.length > 0) counts?.set(written(whole).join(), Number(read.rows[0].at(-1)))
   // With these, DuckDB takes the first lines for something else. In another encoding, they are not what they were.
   const more = ['encoding', 'null_padding', 'new_line'].filter((name) => whole.has(name) && !options.has(name))
   if (more.length > 0 && !stopped()) {
     const start: Options = new Map([...options, ...more.map((name): [string, string] => [name, whole.get(name)!])])
     const anew = more.includes('encoding') ? await sniff(connection, path, written(start)) : await asShown(connection, path, start, shown)
-    return readWhole(connection, path, start, anew, stopped, { failed, changed })
+    return readWhole(connection, path, start, anew, stopped, { failed, changed, counts })
   }
   if (read === null && !enough(whole)) return null
   // What the first rows are of, all others are read as: what that changes is no error. Where it cannot be told, it is taken
@@ -328,7 +388,7 @@ async function readComments(connection: DuckDBConnection, path: string, options:
     ...(cut > 0 ? [`what comes after it in ${plural(cut, 'other line')}`] : [])
   ]
   if (left.length === 0) return null
-  return { mark: comment, said: `DuckDB took ${comment} for the start of a comment, and left out ${left.join(' and ')}.`, lost: cut > 0 || separated * 2 > (whole ?? 0) }
+  return { mark: comment, said: `DuckDB took ${comment} for the start of a comment, and left out ${left.join(' and ')}.`, lost: cut > 0 || areRows(separated, whole ?? 0) }
 }
 
 const AS_ROWS = "With comment = '' and null_padding = true, it reads them as rows."
@@ -370,26 +430,40 @@ async function findCsvReading(connection: DuckDBConnection, path: string, start:
   if (read === null || (start.has('null_padding') && read.names.length === 1) || options.size === 0) return null
   // The names are not known where DuckDB lacks what it needs for the encoding.
   if (read.names.length === 0) return { options: written(options), whole: true }
-  /** Reads it with one more option, unless that does not do. */
+  /** The options before each one that was added, to go back to where all of them together do not do. */
+  const before: Options[] = []
+  /** Reads it with one more option, unless that does not do. What it took to read it so far, it still takes. */
   const also = async (name: string, value: string, better: (anew: Read) => boolean): Promise<void> => {
     const more = new Map([...options, [name, value]])
     const anew = await readWith(connection, path, more, preview, stopped)
-    if (anew && better(anew)) [options, read] = [more, anew]
+    if (!anew || !better(anew) || [...options.keys()].some((each) => !more.has(each))) return
+    before.unshift(options)
+    ;[options, read] = [more, anew]
+  }
+  const sniffed = (some = options): Promise<Sniffed | null> => sniff(connection, path, forNames(some)).catch(() => null)
+  const comments = new Map<string, ReturnType<typeof readComments>>()
+  /** What is left out as comments with these options, for which all lines are looked at, once. */
+  const commentsWith = (some: Options): ReturnType<typeof readComments> => {
+    const known = comments.get(forNames(some).join())
+    if (known) return known
+    const asked = some.has('comment') ? Promise.resolve(null) : sniffed(some).then((shown) => shown && readComments(connection, path, some, shown)).catch(() => null)
+    comments.set(forNames(some).join(), asked)
+    return asked
   }
   // What was in the way of reading it need not be all: once it is read, rows can be missing from it, or not be split.
-  const notes: string[] = []
-  if (!options.has('comment')) {
-    const comments = await sniff(connection, path, written(options))
-      .then((sniffed) => readComments(connection, path, options, sniffed))
-      .catch(() => null)
-    if (comments?.lost) await also('comment', "''", () => true)
-    else if (comments) notes.push(`${comments.said} ${AS_ROWS}`)
+  if ((await commentsWith(options))?.lost) await also('comment', "''", () => true)
+  const found = options.size
+  const shown = await sniffed()
+  const separator = shown && (await otherSeparator(connection, path, forNames(options), shown).catch(() => null))
+  if (separator !== null) {
+    if (!options.has('null_padding')) await also('null_padding', 'true', (anew) => anew.names.length > 1)
+    await also('delim', delimiter(separator), (anew) => anew.names.length > 1)
   }
   if (!options.has('null_padding')) {
     const { names, rows } = read
     const left = await readSkippedRows(connection, path, written(options)).catch(() => null)
     const cut = oneColumnOnly(names, rows) || (left !== null && rowsCutOff(left, { columns: names, rows }))
-    if (cut || (await sniff(connection, path, written(options)).then((sniffed) => splitsQuoted(connection, path, options, sniffed), () => false))) await also('null_padding', 'true', (anew) => anew.names.length > 1)
+    if (cut || (await sniffed().then((shown) => shown !== null && splitsQuoted(connection, path, options, shown)).catch(() => false))) await also('null_padding', 'true', (anew) => anew.names.length > 1)
   }
   if (options.has('null_padding')) {
     const { names } = read
@@ -405,11 +479,33 @@ async function findCsvReading(connection: DuckDBConnection, path: string, start:
     // Or it splits the values in them.
     if (around || have((text) => text.includes('"'))) await also('quote', `'"'`, (anew) => (around ? anew.names.length >= names.length : anew.names.length > names.length))
   }
-  const left = await readSkippedRows(connection, path, forNames(options)).catch(() => null)
-  notes.push(...(left?.notes ?? []))
-  const whole = await sniff(connection, path, forNames(options))
-    .then((shown) => readWhole(connection, path, options, shown, stopped))
-    .catch(() => (stopped() ? options : null))
+  // With these, DuckDB may take a row for a comment that it did not before.
+  if (options.size > found && (await commentsWith(options))?.lost) {
+    const { names } = read
+    await also('comment', "''", (anew) => anew.names.length >= names.length)
+  }
+  const counts: Counts = new Map()
+  /** What there is to know of how it is read with these options. */
+  const notesOf = async (some: Options): Promise<string[]> => {
+    const left = await readSkippedRows(connection, path, forNames(some)).catch(() => null)
+    const asComments = await commentsWith(some)
+    return [...(asComments ? [`${asComments.said} ${AS_ROWS}`] : []), ...(left?.notes ?? [])]
+  }
+  // Asked for first, as there may be no time for it later.
+  let notes = await notesOf(options)
+  let whole: Options | null = null
+  let fewest = Infinity
+  // With all of them, and where that fails or loses lines, with those before.
+  for (const some of [options, ...before, ...(options.has('null_padding') ? [] : [new Map([...options, ['null_padding', 'true']])])]) {
+    const shown = await sniffed(some)
+    const all = (shown && (await readWhole(connection, path, some, shown, stopped, { counts }).catch(() => null))) ?? (stopped() ? some : null)
+    const lost = stopped() ? 0 : all && (await linesLost(connection, path, all, counts, shown!).catch(() => 0))
+    if (all === null || lost === null || lost >= fewest) continue
+    ;[whole, fewest] = [all, lost]
+    if (lost === 0) break
+  }
+  // The comments are of the options that are given.
+  if (whole !== null && !stopped() && forNames(whole).join() !== forNames(options).join()) notes = await notesOf(whole)
   return { options: written(whole ?? options), whole: whole !== null, ...(notes.length > 0 ? { notes } : {}) }
 }
 
@@ -432,6 +528,9 @@ export async function findReading(connection: DuckDBConnection, path: string, pa
 
 const inColumns = (names: string[]): string => `${names.length === 1 ? 'column' : 'columns'} ${names.join(', ')}`
 
+/** What separates values, as it is called in a sentence. */
+const NAMED_SEPARATORS: Record<string, string> = { ',': 'commas', ';': 'semicolons', '\t': 'tabs' }
+
 /** What a CSV file that DuckDB reads has that is not in its preview: see `FileKeeping`. */
 async function findInCsv(connection: DuckDBConnection, path: string, stopped: () => boolean): Promise<FileKeeping | null> {
   const notes: string[] = []
@@ -447,24 +546,46 @@ async function findInCsv(connection: DuckDBConnection, path: string, stopped: ()
       () => 1
     )
     const reading = await findCsvReading(connection, path, names > 1 ? plain : new Map([...plain, ['null_padding', 'true']]), stopped)
-    const kept = reading?.whole ? ["With comment = '', as in the line with CREATE TABLE, it reads them."] : []
+    const kept = reading?.whole && reading.options.includes("comment = ''") ? ["With comment = '', as in the line with CREATE TABLE, it reads them."] : []
     return { notes: [comments.said, ...kept], lacks: `what comes after a ${comments.mark} was left out, as if it were a comment`, reading }
   }
   if (comments) notes.push(`${comments.said} ${AS_ROWS}`)
   if (await splitsQuoted(connection, path, new Map(), shown)) {
     return { notes, lacks: 'its rows were split inside of quotes, as they differ in length', reading: await findCsvReading(connection, path, new Map([['null_padding', 'true']]), stopped) }
   }
+  const separator = await otherSeparator(connection, path, [], shown).catch(() => null)
+  if (separator !== null) {
+    const split: Options = new Map([['delim', delimiter(separator)]])
+    // Where one is enough, no row that DuckDB looks at is longer or shorter.
+    const even = await sniff(connection, path, written(split)).then(({ skipped, columns }) => skipped === 0 && columns.length > 1, () => false)
+    const reading = await findCsvReading(connection, path, even ? split : new Map([['null_padding', 'true'], ...split]), stopped)
+    if (reading !== null) return { notes, lacks: `its rows were split at ${NAMED_SEPARATORS[shown.separator] ?? shown.separator}, and not at ${NAMED_SEPARATORS[separator] ?? separator}`, reading }
+  }
   let odd: string | undefined
-  const whole = await readWhole(connection, path, new Map(), shown, stopped, {
+  let changedColumns: string[] = []
+  const counts: Counts = new Map()
+  let whole = await readWhole(connection, path, new Map(), shown, stopped, {
     failed: (error) => {
       odd ??= /^Invalid Input Error: CSV Error on Line: (\d+)\n[^]*\nExpected Number of Columns: \d+ Found: \d+/.exec(error)?.[1]
     },
-    changed: (columns) =>
-      notes.push(
-        `DuckDB changes values in ${inColumns(columns)} to fit the type it takes the ${columns.length === 1 ? 'column' : 'columns'} for, as it rounds decimals that come after whole numbers. ` +
-          'To read all of the file with the query, give it the options of the line with CREATE TABLE.'
-      )
+    changed: (columns) => (changedColumns = columns),
+    counts
   })
+  // As it is offered, it has to have as much as without any options, where that reads all of it.
+  if (whole !== null && whole.size > 0 && !stopped()) {
+    const lost = await linesLost(connection, path, whole, counts, shown).catch(() => 0)
+    const plain: Options = new Map()
+    if (lost !== 0 && counts.has('')) {
+      const without = await linesLost(connection, path, plain, counts, shown).catch(() => 0)
+      if (lost === null || (without !== null && without < lost)) whole = plain
+    } else if (lost === null) whole = null
+  }
+  if (changedColumns.length > 0) {
+    notes.push(
+      `DuckDB changes values in ${inColumns(changedColumns)} to fit the type it takes the ${changedColumns.length === 1 ? 'column' : 'columns'} for, as it rounds decimals that come after whole numbers.` +
+        (whole === null || whole.size === 0 ? '' : ' To read all of the file with the query, give it the options of the line with CREATE TABLE.')
+    )
+  }
   if (whole === null) return odd === undefined && notes.length === 0 ? null : { notes: [...notes, ...(odd === undefined ? [] : [`Line ${odd} has more or fewer values than those before it, so all of the file is not read as it is.`])] }
   if (whole.has('null_padding') && odd !== undefined) {
     notes.push(`Line ${odd} has more or fewer values than those before it. With null_padding = true, as in the line with CREATE TABLE, short rows are filled with NULL.`)
@@ -481,7 +602,12 @@ const hasNames = (cells: SheetCells['head'][number]['cells']): boolean => cells.
 function allCells({ head, left, right, lastRow }: SheetCells): { range: string; from: number; header: boolean; above: number } {
   // A row that goes as far as any, of names, with nothing but a single cell in each of those above it.
   const names = head.findIndex(({ cells }) => hasNames(cells) && cells.has(left) && cells.has(right))
-  const start = names > 0 && head.slice(0, names).every(({ cells }) => cells.size === 1) ? names : 0
+  // Under them is a table: a note beside one of the texts of a single column is not the name of anything. A table has more
+  // than texts, or more than one cell in most of its rows, or in as many as there are lines above it where many are empty.
+  const below = head.slice(names + 1)
+  const wide = below.filter(({ cells }) => cells.size > 1).length
+  const isTable = below.some(({ cells }) => !allTexts(cells)) || (wide > 0 && (wide * 2 >= below.length || wide >= names))
+  const start = names > 0 && isTable && head.slice(0, names).every(({ cells }) => cells.size === 1) ? names : 0
   const { row, cells } = head[start]
   return { range: `${columnName(left)}${row}:${columnName(right)}${lastRow}`, from: row, header: allTexts(cells) && (start > 0 || lastRow > row), above: start }
 }
@@ -573,12 +699,15 @@ async function findInWorkbook(connection: DuckDBConnection, path: string, stoppe
   if (read === null && !stopped()) return about.length === 0 ? null : { notes: about, ...(lacks === undefined ? {} : { lacks, reading: null }) }
   if (stopped()) return about.length === 0 ? null : { notes: about, ...(lacks === undefined ? {} : { lacks, reading: { options: written(options), whole: true, notes } }) }
   let columns = await described(options)
-  // Without names, DuckDB calls the columns by their first cells.
-  const rows = columns[0]?.name === `${columnName(first)}${from}` ? from : from + 1
+  // Without names, DuckDB calls the columns by their first cells, or by their letters alone where it is told that there are none.
+  const header = options.get('header')
+  const rows = (header === undefined ? columns[0]?.name === `${columnName(first)}${from}` : header === 'false') ? from : from + 1
   const counts: Counted[] = [...(cells?.columnsFrom(rows) ?? [])].flatMap(([column, count]) => {
     const place = column - first
     return columns[place] === undefined ? [] : [{ place, count }]
   })
+  // Texts in the first row can be names or not, also where it is told here that they are.
+  if (header === 'true') notes.push(...firstRowNote({ header: true, columns }))
   if (cells && !options.has('all_varchar')) {
     const asNumbers = await textsAsNumbers(connection, path, options, columns, counts).catch(() => [])
     if (asNumbers.length > 0) {

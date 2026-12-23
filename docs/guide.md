@@ -683,10 +683,14 @@ differences met first:
   which DuckDB downloads an extension the first time. A file in UTF-16, which Windows calls Unicode
   text, has `encoding = 'utf-16'`, also where it is compressed. A title above the names of the
   columns is left out with `skip` where short rows are filled, and a file with a line break in a
-  name that is not one of Windows, as Excel writes it, has `new_line = '\r\n'`. Query Workshop tries
-  the file to find this out, for five seconds at most. In the window that lacks rows, or has them as
-  one column, a comment says so too, and its `CREATE TABLE` is changed to keep all of them, unless
-  you have edited the text by then. In queries of your own, the error has a hint with the option
+  name that is not one of Windows, as Excel writes it, has `new_line = '\r\n'`. Where DuckDB splits
+  the rows at the commas of decimals, as in `1;0,50`, since they do not all have as many semicolons,
+  it has `delim = ';'`. Query Workshop tries the file to find this out, for five seconds at most. In
+  a file of up to 256 MB it also counts the lines: where all options together would lose some of
+  them, it goes back to fewer options, so that a title may then stand for the names. In the window
+  that lacks rows, or has them as one column, a comment says so too, and its `CREATE TABLE` is
+  changed to keep all of them, unless you have edited the text by then. In queries of your own, the
+  error has a hint with the option
 - Once a CSV file is shown, Query Workshop goes through all of it, for five seconds at most, and
   changes the `CREATE TABLE` where the rows need it: with `sample_size = -1` where a column of
   numbers has a text far down, and then `header`, so that the first row is still taken for what it

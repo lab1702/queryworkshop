@@ -157,7 +157,7 @@ export function previewStatement(path: string, options: readonly string[] = [], 
 export const inWrongEncoding = (columns: string[], rows: unknown[][]): boolean => [...columns, ...(rows[0] ?? [])].some((value) => typeof value === 'string' && value.includes('\0'))
 
 /** What can separate the columns of a CSV file. */
-const SEPARATORS = [',', ';', '\t', '|']
+export const SEPARATORS = [',', ';', '\t', '|']
 
 /**
  * Whether the preview of a CSV file has whole lines for its values. Where rows have more values than others, DuckDB
@@ -188,7 +188,7 @@ export function oneColumnOnly(columns: string[], rows: unknown[][]): boolean {
  * `readSkippedRows` of the engine. With names above the rows, a few left out are taken for a title of several cells, as of
  * a report. One column has no separators, by which rows are told from a title.
  */
-export const rowsCutOff = (left: { rows: number; header: boolean }, shown: { columns: unknown[]; rows: unknown[] }): boolean =>
+export const rowsCutOff = (left: { rows: number; header: boolean }, shown: { columns: unknown[]; rows: { length: number } }): boolean =>
   left.rows > 0 && shown.columns.length > 1 && !(left.header && left.rows <= shown.rows.length)
 
 /** What would end a line comment, or a line in the editor. A file name may hold anything, even a line break. */

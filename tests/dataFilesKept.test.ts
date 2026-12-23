@@ -11,6 +11,7 @@ import { DuckDBInstance } from '@duckdb/node-api'
 import type { DuckDBConnection } from '@duckdb/node-api'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { EngineSession } from '../src/engine/session'
+import { utf16Of } from '../src/engine/sqlServerHints'
 import { opened } from './helpers/openedFiles'
 
 // The recent files are kept by the window, which is not there.
@@ -224,6 +225,10 @@ describe('the statement that keeps a CSV file as a table, once its preview is sh
     expect(exact.rows.map(([, time]) => time)).toEqual(['2024-01-01 10:00:00.1234567', '2024-01-01 10:00:00'])
     expect(exact.create).toContain("exact.csv', types = {'t': 'TIMESTAMP_NS'})")
     expect(exact.text).toContain('DuckDB changes values in column t to fit')
+    // A value that is missing is no time that this type has no room for.
+    const gaps = await tableOf('gaps.csv', `n,t\n1,2024-01-01 10:00:00.1234567\n2,\n${many(20, (at) => `${at},2024-01-01 10:00:00.7654321`)}`)
+    expect(gaps.create).toContain("gaps.csv', types = {'t': 'TIMESTAMP_NS'})")
+    expect(gaps.rows.slice(0, 2)).toEqual([['1', '2024-01-01 10:00:00.1234567'], ['2', null]])
     expect((await tableOf('zeros.csv', 'n,t\n1,2024-01-01 10:00:00.0000000\n')).create).toContain("zeros.csv')")
   })
 
@@ -240,6 +245,70 @@ describe('the statement that keeps a CSV file as a table, once its preview is sh
       const packed = await tableOf(name, pack(ENCODINGS.utf16(`id,name,ok\n${lines}`.replaceAll('\n', '\r\n'))))
       expect(packed.rows, name).toEqual(rows)
     }
+  })
+
+  it('has a compressed file in UTF-16 of which a small part unpacks to very much', async () => {
+    // More than is unpacked of any file to see how it begins, from rows that are all the same.
+    const row = ENCODINGS.utf16('1,"Smith, John",5\n').subarray(2)
+    const content = Buffer.concat([ENCODINGS.utf16('id,name,n\n'), Buffer.alloc(row.length * 500_000, row)])
+    for (const [name, pack] of [['same.csv.gz', gzipSync], ['same.csv.zst', zstdCompressSync]] as const) {
+      const path = join(dir, name)
+      writeFileSync(path, pack(content))
+      expect(utf16Of(path), name).toBe('little')
+    }
+  })
+
+  it('has rows that differ in length split at what separates them, and not at the commas of decimals', async () => {
+    const files: [name: string, first: string, line: (at: number) => string, columns: string[]][] = [
+      ['one long', '', (at) => `${at};n${at};${at},50${at === 5 ? ';x' : ''}`, ['id', 'name', 'betrag', 'column3']],
+      ['ends left off', '', (at) => `${at};n${at};${at},50${at % 3 === 0 ? ';x' : ''}`, ['id', 'name', 'betrag', 'note']],
+      ['a title too', 'Bericht 2024\n\n', (at) => `${at};n${at};${at},50${at % 3 === 0 ? ';x' : ''}`, ['id', 'name', 'betrag', 'note']]
+    ]
+    for (const [name, title, line, columns] of files) {
+      for (const separator of [';', '|']) {
+        const heading = `id;name;betrag${columns[3] === 'note' ? ';note' : ''}\n`
+        const { text, notice, rows } = await tableOf(`${name}.csv`, title + `${heading}${many(30, line)}`.replaceAll(';', separator))
+        expect(rows, name).toHaveLength(30)
+        expect(rows[6], name).toEqual(['6', 'n6', '6,50', columns[3] === 'note' ? 'x' : null])
+        expect((await rowsOf('SELECT column_name FROM (DESCRIBE kept)')).flat(), name).toEqual(columns)
+        expect(notice, name).toContain(`its rows were split at commas, and not at ${separator === ';' ? 'semicolons' : '|'}.`)
+        // The names of the columns are no title.
+        expect(text, name).not.toContain('DuckDB left out what is above')
+      }
+    }
+    // The same in UTF-16, which is found out first.
+    const wide = await tableOf('wide decimals.csv', ENCODINGS.utf16(`id\tname\tbetrag\tnote\n${many(30, (at) => `${at}\tn${at}\t${at},50${at % 3 === 0 ? '\tx' : ''}`)}`))
+    expect(wide.create).toContain("encoding = 'utf-16', null_padding = true, delim = '\\t'")
+    expect(wide.rows[6]).toEqual(['6', 'n6', '6,50', 'x'])
+    // Lists in a column are no reason to split it, nor are texts with commas in a single one.
+    for (const [name, content] of [['lists', `id,tags\n${many(30, (at) => `${at},a;b;c`)}`], ['no names', many(30, (at) => `${at},a;b;c`)], ['texts', `name\n${many(30, (at) => `Smith${at}`)}`]]) {
+      expect((await tableOf(`${name}.csv`, content)).create, name).toContain(`${name}.csv')`)
+    }
+  })
+
+  it('has all rows of a file from Excel with quotes around its names alone and a last row that is too long', async () => {
+    for (const separator of [';', '|', '\t']) {
+      const lines = `"code";"name";"n"\n${many(30, (at) => `A${at};Smith, J;${at}${at === 29 ? ';more' : ''}`)}`
+      const { text, create, rows } = await tableOf('orders.csv', `\ufeff${lines.replaceAll(';', separator).replaceAll('\n', '\r\n')}`)
+      expect(text).toContain('With null_padding = true, as in the line with CREATE TABLE, it reads them too.')
+      expect(create).toContain('null_padding = true')
+      expect(rows).toHaveLength(30)
+      expect(rows[29]).toEqual(['A29', 'Smith, J', '29', 'more'])
+    }
+  })
+
+  it('goes back to fewer options where all of them together would lose a row', async () => {
+    // Without the title, DuckDB takes the row that begins with # for a comment, and cannot be told that it is none.
+    const line = (at: number): string => `${at === 3 ? '#N/A' : `A${at}`},x${at},${at}${at === 5 ? ',more' : ''}`
+    const { text, create, rows } = await tableOf('hash.csv', `Sales report 2024\n\ncode,name,n\n${many(30, line)}`)
+    expect(create).toContain("hash.csv', null_padding = true)")
+    expect(rows).toHaveLength(31)
+    expect(rows).toContainEqual(['#N/A', 'x3', '3', null])
+    expect(text).not.toContain('skip')
+    // Here it can be told.
+    const two = await tableOf('two.csv', 'Sales report 2024\n\ncode,name,n\nA0,x0,0\n#1,x1,1\n')
+    expect(two.rows).toEqual([['A0', 'x0', '0'], ['#1', 'x1', '1']])
+    expect(two.text).toContain('as a title: 1 line.')
   })
 
   it('has names that differ only by a line break told from each other', async () => {

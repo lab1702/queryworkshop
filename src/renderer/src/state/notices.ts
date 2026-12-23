@@ -222,6 +222,7 @@ const WHAT_OPTIONS_DO: [name: RegExp, does: string][] = [
   [/^encoding/, 'The file is not in UTF-8, as many from Excel and other Windows programs are not: the encoding in read_csv says what it is in.'],
   [/^new_line/, 'A name of a column has a line break of another kind than those at the ends of the rows, as in files from Excel: new_line in read_csv says how the rows end.'],
   [/^skip/, 'The skip in read_csv leaves out the title above the names of the columns.'],
+  [/^delim/, 'The delim in read_csv says what is between the values of a row.'],
   [/^names/, 'The names in read_csv make room for the longest rows, as DuckDB goes by the length of the first ones.'],
   [/^sample_size/, 'With sample_size = -1 in read_csv, DuckDB looks at all rows for the types of the columns, and not only at the first.'],
   [/^types/, 'The types in read_csv are ones that keep the values as they are in the file.'],
@@ -231,6 +232,8 @@ const WHAT_OPTIONS_DO: [name: RegExp, does: string][] = [
   [/^all_varchar/, 'DuckDB goes by the first row for the types of the columns, and a cell further down does not fit. With all_varchar = true in read_xlsx, every column is text.']
 ]
 const whatTheyDo = (options: string[]): string[] => options.flatMap((option) => WHAT_OPTIONS_DO.find(([name]) => name.test(option))?.[1] ?? [])
+/** Whether what fills the short rows is told of for any of these files: where they are read without it, it did not do. */
+const areFilled = (files: Misread[]): boolean => files.some(({ reading }) => !reading || reading.options.includes('null_padding = true'))
 const FILLED = 'With null_padding = true in read_csv, it does, and fills the short ones with NULL. With ignore_errors = true instead, it leaves out those that do not fit.'
 
 /**
@@ -259,13 +262,13 @@ export function misreadNotice(files: Misread[], reserved: ReadonlySet<string> | 
   const uneven = of('unsplit', 'cut')
   if (uneven.length > 0) text.push(`${howMisread(uneven)}: ${uneven.length === 1 ? 'its' : 'their'} rows differ in length.`)
   const unsplit = of('unsplit')
-  if (unsplit.length > 0) why.push(`${listed(unsplit)}\n\nSome rows have more values than others, so DuckDB did not split them. ${FILLED}`)
+  if (unsplit.length > 0) why.push(`${listed(unsplit)}\n\nSome rows have more values than others, so DuckDB did not split them.${areFilled(unsplit) ? ` ${FILLED}` : ''}`)
   const cut = of('cut')
   if (cut.length > 0) {
     why.push(
       `${listed(cut)}\n\nDuckDB begins at the row from which on all have the same number of values, and leaves out those ` +
-        'before it, which is right where they are a title. With null_padding = true in read_csv, it reads them too, ' +
-        'and fills the short ones with NULL.'
+        'before it, which is right where they are a title.' +
+        (areFilled(cut) ? ' With null_padding = true in read_csv, it reads them too, and fills the short ones with NULL.' : '')
     )
   }
   for (const { path, reading } of uneven) {
@@ -322,7 +325,8 @@ export function mendedPreview({ how, skipped = 0, reading, keeping, notes = [] }
   const kept = reading?.whole ? reading.options : null
   const rows = skipped === 1 ? 'its first row, which differs' : `its first ${skipped.toLocaleString('en-US')} rows, which differ`
   const done = how === 'unsplit' ? 'DuckDB read it as one column, as its rows differ in length.' : `DuckDB left out ${rows} in length from the rest.`
-  return { kept, notes: kept === null ? [done] : [done, `With null_padding = true, as in the line with CREATE TABLE, it ${how === 'cut' ? 'reads them too' : 'splits them'}.`, ...(reading?.notes ?? [])] }
+  const filled = kept?.includes('null_padding = true') ? 'null_padding = true, as in' : 'the options of'
+  return { kept, notes: kept === null ? [done] : [done, `With ${filled} the line with CREATE TABLE, it ${how === 'cut' ? 'reads them too' : 'splits them'}.`, ...(reading?.notes ?? [])] }
 }
 
 /**

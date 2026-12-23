@@ -1,6 +1,6 @@
 /** The rows at the start of a CSV file that DuckDB leaves out without a word. */
 import type { DuckDBConnection } from '@duckdb/node-api'
-import { literalPattern } from '../shared/files'
+import { SEPARATORS, literalPattern } from '../shared/files'
 import type { SkippedRows } from '../shared/protocol'
 import { errorText } from './errors'
 import { NOT_LATIN1, NOT_UTF8 } from './sqlServerHints'
@@ -72,6 +72,43 @@ export async function sniff(connection: DuckDBConnection, path: string, options:
   }
 }
 
+/** A separator as an option of the reader has it. A tab is written, as the comment with CREATE TABLE has no room for one. */
+export const delimiter = (separator: string): string => (separator === '\t' ? "'\\t'" : literal(separator))
+
+/** How many lines at the start of a file are looked at for what separates the values in them. */
+const LINES_LOOKED_AT = 1000
+
+/**
+ * What separates the values of a CSV file that DuckDB splits at something else, or null where that is not so. DuckDB goes
+ * by what all rows have as many of: where some are longer than others, that can be the commas of decimals, as in `1;0,50`.
+ * It is told by the names of the columns, which have none of those: DuckDB takes them for a title, or for a single name.
+ */
+export async function otherSeparator(connection: DuckDBConnection, path: string, options: readonly string[], sniffed: Sniffed): Promise<string | null> {
+  const { separator, skipped, header, columns } = sniffed
+  // Whether one column is to be split is another question: see `oneColumnOnly`.
+  if (columns.length === 1 || options.some((option) => option.startsWith('delim'))) return null
+  const others = SEPARATORS.filter((each) => each !== separator)
+  // Most files are done with here: nothing is left out, and the names are neither whole lines nor made up after a title.
+  const madeUp = columns.slice(1).every(({ name }, at) => name === `column${at + 1}`)
+  if (skipped === 0 && !(header && (madeUp || columns.some(({ name }) => others.some((other) => name.includes(other)))))) return null
+  const [found] = (await ofLines(connection, path, sniffed, (lines) => `SELECT list(line) FROM (SELECT line FROM ${lines} LIMIT ${skipped + LINES_LOOKED_AT})`, options)) as [{ items: (string | null)[] } | null]
+  // What is in quotes separates nothing.
+  const lines = (found?.items ?? []).map((line) => line?.replace(/"[^"]*"/g, '""') ?? '')
+  const filled = lines.filter((line) => line !== '')
+  const above = lines.slice(0, skipped)
+  for (const other of others) {
+    if (filled.filter((line) => line.includes(other)).length * 2 <= filled.length) continue
+    // The names are in the first line that is split at all, or right above what DuckDB begins with.
+    const names = [(header ? lines : above).find((line) => line.includes(other) || line.includes(separator)), above.findLast((line) => line !== '')]
+    // A tab is hardly ever in a text.
+    if (other !== '\t' && !names.some((line) => line?.includes(other) && !line.includes(separator))) continue
+    const given = options.filter((option) => !option.startsWith('null_padding'))
+    const split = await sniff(connection, path, [...given, 'null_padding = true', `delim = ${delimiter(other)}`]).catch(() => null)
+    if (split !== null && split.columns.length >= columns.length) return other
+  }
+  return null
+}
+
 /** A name that a value would be rather than a column: a number, or a date. */
 const LIKE_A_VALUE = /^[-+]?[\d.,]*\d(?:e[-+]?\d+)?$|^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}/i
 
@@ -96,8 +133,10 @@ export function firstRowNote({ header, columns }: Pick<Sniffed, 'header' | 'colu
 export async function readSkippedRows(connection: DuckDBConnection, path: string, options: readonly string[] = []): Promise<SkippedRows> {
   const sniffed = await sniff(connection, path, options)
   const { separator, skipped, header, comment } = sniffed
-  // Comments are not among those it says it left out.
-  const row = comment === '' ? 'true' : `NOT starts_with(line, ${literal(comment)})`
+  // What is above the rows is then no title, and what is taken for names are none.
+  if ((await otherSeparator(connection, path, options, sniffed)) !== null) return { rows: 0, header }
+  // Comments are not among those it says it left out. A blank line, which is NULL here, is.
+  const row = comment === '' ? 'true' : `NOT coalesce(starts_with(line, ${literal(comment)}), false)`
   const [separated, filled, read] =
     skipped === 0
       ? [0, 0, 0]
