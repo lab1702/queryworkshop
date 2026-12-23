@@ -59,6 +59,35 @@ describe('a problem with more to say than the bar has room for', () => {
   })
 })
 
+describe('text that could not be put on the clipboard', () => {
+  it('is said, and no longer once text could', async () => {
+    const app = await startPage()
+    const tell = async (why: string | null): Promise<void> => {
+      for (const call of app.told.copyProblem) call(why)
+      await settle()
+    }
+    await tell('another program is using the clipboard')
+    const text = 'Nothing was copied: another program is using the clipboard. The clipboard is as it was. Try again.'
+    expect(app.notice()).toEqual({ text, error: true })
+    await tell(null)
+    expect(app.notice()).toBeNull()
+    // In the value viewer too, which the status bar is behind.
+    await app.result([['ann']])
+    app.one('.grid-cell').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    await settle()
+    await tell('another program is using the clipboard')
+    expect(app.one('.value-viewer [role="status"]').textContent).toBe('Nothing was copied: another program is using the clipboard.')
+    await tell(null)
+    expect(app.one('.value-viewer [role="status"]').textContent).toBe('')
+    app.host.querySelectorAll<HTMLElement>('.value-viewer .dialog-button')[1].click()
+    await settle()
+    // Other news is left where it is.
+    await app.command('reopenQuery')
+    await tell(null)
+    expect(app.notice()?.text).toBe('There is no closed query to reopen.')
+  })
+})
+
 describe('a failed save of results', () => {
   it('names the file without its folders and says why', async () => {
     const path = 'C:\\Users\\anna\\out\\r.csv'
@@ -90,6 +119,7 @@ describe('a failed save of results', () => {
 
 describe('what the status bar has no room for', () => {
   const path = 'C:\\Users\\someone\\Documents\\Quarterly Sales Reporting\\results.csv'
+  const saved = 'Saved 3 rows to "results.csv" in C:\\Users\\someone\\Documents\\Quarterly Sales Reporting.'
   const files = { startExport: async () => ({ id: 1, path }), writeExport: async () => undefined, endExport: async () => undefined }
   /** Saves a result of three rows, cut off when `truncated` says so, and gives what the status bar then says. */
   const save = async (app: StartedPage, truncated: boolean): Promise<ShownNotice | null> => {
@@ -115,7 +145,7 @@ describe('what the status bar has no room for', () => {
 
   it('is in its tooltip, with whatever more there is to say', async () => {
     const app = await startPage({ main: files })
-    const news: Notice = { text: `Saved 3 rows to ${path}.`, error: false }
+    const news: Notice = { text: saved, error: false }
     await save(app, false)
     const { text, title } = { text: app.status(), title: app.one('.status-text').getAttribute('title') }
     expect({ text, title }).toEqual({ text: news.text, title: news.text })
@@ -123,7 +153,7 @@ describe('what the status bar has no room for', () => {
     const { initialState } = await import('../src/renderer/src/state/storage')
     const { engine, tabs } = initialState()
     const bar = renderToStaticMarkup(createElement(StatusBar, { engine, tab: tabs[0], notice: { ...news, detail: 'More.' }, tabMovesFocus: false }))
-    expect(bar).toContain(`title="${news.text}\n\nMore."`)
+    expect(bar).toContain(`title="${news.text.replaceAll('"', '&quot;')}\n\nMore."`)
   })
 
   it('is not the warning that a file lacks a part of the result', async () => {
@@ -134,7 +164,7 @@ describe('what the status bar has no room for', () => {
       error: false
     })
     // One without a warning says where the file is.
-    expect(await save(app, false)).toEqual({ text: `Saved 3 rows to ${path}.`, error: false })
+    expect(await save(app, false)).toEqual({ text: saved, error: false })
   })
 
   it('is not the types a Parquet file has other than the result', async () => {
@@ -305,10 +335,10 @@ describe('the engine stopping', () => {
     const { LOST_TRANSACTION } = await import('../src/renderer/src/state/reducer')
     const stopped = 'The database engine stopped unexpectedly (exit code 1). Run a query to restart it.'
     // The one that is showing says so at once.
-    expect(app.status()).toBe('Disconnected.')
+    expect(app.status()).toBe('The database engine stopped. See Messages.')
     expect(await app.messages()).toEqual([stopped])
     await app.goTo(inTransaction.id)
-    expect(app.status()).toBe('Query completed with errors.')
+    expect(app.status()).toBe('The database engine stopped. See Messages.')
     expect(app.one('.messages-body')).toBeTruthy()
     expect(await app.messages()).toEqual([stopped, LOST_TRANSACTION])
     // Nor would closing it lose anything any more.
@@ -316,6 +346,28 @@ describe('the engine stopping', () => {
     await app.goTo(idle.id)
     expect(app.status()).toBe('Query executed successfully.')
     expect(await app.messages()).toEqual([])
+  })
+
+  it('is said with what went with it, until the next run', async () => {
+    const app = await startPage()
+    const table = (name: string, schema = 'main') => ({ schema, name, kind: 'table' as const, columns: [] })
+    await app.command('execute')
+    await app.end({ schema: 's2', temporary: [table('tmp1')], variables: true })
+    await app.say({ type: 'catalog', catalog: [{ ...listed('memory'), objects: [table('orders'), table('deep', 's2')] }, { ...listed('sales'), objects: [table('kept')] }] })
+    await app.command('newQuery')
+    app.told.exited!('exit code 1')
+    await settle()
+    const inMemory = 'These were only in memory and are gone: orders and s2.deep.'
+    expect((await app.messages()).slice(1)).toEqual([inMemory])
+    await app.goTo(app.tabs()[0].id)
+    expect((await app.messages()).slice(1)).toEqual([
+      'The temporary table of this query window is gone: tmp1. The variables set in this query window are gone. This query window was in the schema s2, and is in main of memory again.',
+      inMemory
+    ])
+    await app.command('execute')
+    expect(app.status()).toBe('Executing query…')
+    await app.end()
+    expect(app.status()).toBe('Query executed successfully.')
   })
 
   it('is not said to have rolled back what the run it interrupted may have committed', async () => {

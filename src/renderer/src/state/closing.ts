@@ -4,22 +4,30 @@ import type { CloseRisks } from '../../../shared/closing'
 import type { EngineEvent } from '../../../shared/protocol'
 import type { AppState, QueryTab } from './model'
 import { unkept } from './storage'
+import { shownNames } from '../tabNames'
 
 /**
  * What closing the app now would lose. Query text is not on the list as long
  * as it was kept for the next launch; changes that did not fit in storage are.
  */
 export function closeRisks(tabs: QueryTab[]): CloseRisks {
-  return {
-    running: tabs.filter((tab) => tab.status === 'running').length,
-    exporting: tabs.filter((tab) => tab.exporting !== null).length,
+  // As the tabs show them.
+  const shown = shownNames(tabs)
+  const named = (some: QueryTab[]): string[] => some.map(({ id, title }) => shown.get(id) ?? title)
+  const names = {
+    running: named(tabs.filter((tab) => tab.status === 'running')),
+    exporting: named(tabs.filter((tab) => tab.exporting !== null)),
     // A running script may be about to commit or roll back; it is counted as running only.
-    transactions: tabs.filter((tab) => tab.transaction && tab.status !== 'running').length,
+    transactions: named(tabs.filter((tab) => tab.transaction && tab.status !== 'running'))
+  }
+  return {
+    running: names.running.length,
+    exporting: names.exporting.length,
+    transactions: names.transactions.length,
     // Without its place on the kept list a window does not come back, though its text was kept.
     // Only one that is on a file and has no changes loses nothing by that.
-    unsaved: tabs
-      .filter((tab) => (tab.dirty && unkept.sql.has(tab.id)) || (unkept.tabs && (tab.dirty || tab.file === null)))
-      .map((tab) => tab.title)
+    unsaved: named(tabs.filter((tab) => (tab.dirty && unkept.sql.has(tab.id)) || (unkept.tabs && (tab.dirty || tab.file === null)))),
+    ...(names.running.length + names.exporting.length + names.transactions.length > 0 ? { names } : {})
   }
 }
 

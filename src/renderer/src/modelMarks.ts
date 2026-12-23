@@ -19,6 +19,13 @@ export function clearErrorMarks(model: monaco.editor.ITextModel): void {
   model.deltaDecorations([...all.ranges.keys()], [])
 }
 
+/** Where the error is that comes after a place in a text, or before it with -1: from the last on to the first. Null when none is marked. */
+export function nextErrorMark(model: monaco.editor.ITextModel, from: monaco.Position, step: 1 | -1): monaco.Position | null {
+  const places = [...(marked.get(model)?.ranges.values() ?? [])].map(monaco.Range.getStartPosition).sort(monaco.Position.compare)
+  if (step === -1) return places.findLast((place) => place.isBefore(from)) ?? places.at(-1) ?? null
+  return places.find((place) => from.isBefore(place)) ?? places[0] ?? null
+}
+
 /** Marks places in a text beside those that are marked already. Each goes with the text around it, and is gone once it is edited itself. */
 export function addErrorMarks(model: monaco.editor.ITextModel, marks: ErrorMark[]): void {
   if (marks.length === 0) return

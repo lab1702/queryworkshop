@@ -7,10 +7,11 @@ import { mkdir } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, MessageChannelMain, nativeTheme, session, shell, utilityProcess } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, MessageChannelMain, nativeTheme, screen, session, shell, utilityProcess } from 'electron'
 import type { UtilityProcess } from 'electron'
 import { MAX_RECENT_DATA_FILES, MAX_RECENT_FILES } from '../shared/files'
 import type { Theme } from '../shared/protocol'
+import { clipboardWriter } from './clipboard'
 import { createCloseFlow, drivesHoldTheEnd } from './closeFlow'
 import { engineForkOptions } from './engineEnv'
 import { createEngineHost, exitReason } from './engineHost'
@@ -22,15 +23,17 @@ import { fromPage } from './fromPage'
 import { createLaunches } from './launches'
 import { openLog } from './log'
 import { engineLineCleaner, errorText } from './logText'
-import { installMenu } from './menu'
+import { installMenu, openHelp } from './menu'
 import type { MenuState } from './menu'
 import { MEMORY_QUESTION_FILE, readAsksAboutMemory, stopAskingAboutMemory } from './memoryQuestion'
 import { createPageQueue } from './pageQueue'
 import { systemName } from './problemReport'
 import { createRelaunch } from './relaunch'
+import { storageFlush } from './storageFlush'
 import { savesBusy, savesEnded } from './textFiles'
 import { isTheme, readTheme, WINDOW_BACKGROUND, writeTheme } from './theme'
 import { watchWindow } from './windowEvents'
+import { keepWindowPlace, placeOnScreens, readWindowPlace, WINDOW_PLACE_FILE } from './windowPlace'
 
 // Lets tests run against a throwaway profile. Its log is kept in it too, and not with the user's own.
 const testProfile = process.env.QUERY_WORKSHOP_USER_DATA
@@ -193,10 +196,17 @@ function setTabMovesFocus(on: boolean): void {
 
 // --- The window ---
 
+/** The parts of the screens that windows can be on, the main screen first. */
+function screenAreas(): Electron.Rectangle[] {
+  const main = screen.getPrimaryDisplay()
+  return [main, ...screen.getAllDisplays().filter(({ id }) => id !== main.id)].map(({ workArea }) => workArea)
+}
+
 function createWindow(): void {
+  const placePath = join(app.getPath('userData'), WINDOW_PLACE_FILE)
+  const { bounds, maximized } = placeOnScreens(readWindowPlace(placePath), screenAreas())
   const window = new BrowserWindow({
-    width: 1280,
-    height: 800,
+    ...bounds,
     // Wide enough for the whole toolbar on one line, Dark Mode at its end included.
     minWidth: 720,
     minHeight: 400,
@@ -218,6 +228,9 @@ function createWindow(): void {
   mainWindow = window
   flow.windowMade()
   queue.pageIsGone()
+  // Not before it is to be shown, which maximizing it does.
+  if (maximized) window.once('ready-to-show', () => window.maximize())
+  keepWindowPlace(window, placePath)
 
   watchWindow(window, {
     flow,
@@ -266,6 +279,9 @@ page.on('engine:connect', (window) => {
   })
 })
 
+// The page has stored query text, or the list of its windows. Sent to disk soon after, it is there also after a crash.
+page.on('storage:changed', storageFlush(() => session.defaultSession.flushStorageData()))
+
 page.on('theme:set', (_window, theme) => {
   if (isTheme(theme)) setDark(theme === 'dark')
 })
@@ -297,8 +313,33 @@ page.on('menu:wordWrap', (_window, on) => {
   showMenu()
 })
 
-page.on('clipboard:write', (_window, text) => {
-  if (typeof text === 'string') void clipboard.writeText(text)
+// By the step of the menu's items, which are Electron's own.
+page.on('window:zoom', ({ webContents }, way) => {
+  webContents.setZoomLevel(way === 'in' || way === 'out' ? webContents.getZoomLevel() + (way === 'in' ? 0.5 : -0.5) : 0)
+})
+
+page.on('help:open', (_window, item) => openHelp(item, () => void openLogFolder()))
+
+// Chromium notices a screen reader by itself, but the page cannot ask it: the editor has to be told before it says its text.
+page.on('screenReader:ask', (window) => window.webContents.send('app:screenReader', app.accessibilitySupportEnabled))
+app.on('accessibility-support-changed', (_event, on) => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('app:screenReader', on)
+})
+
+const writeClipboard = clipboardWriter(clipboard, process.platform)
+/** Whether the page was last told that nothing was copied, which it is to take back once something is. */
+let copyFailed = false
+page.on('clipboard:write', (window, text) => {
+  if (typeof text !== 'string') return
+  const tell = (why: string | null): void => {
+    if ((why === null && !copyFailed) || window.isDestroyed()) return
+    copyFailed = why !== null
+    window.webContents.send('clipboard:problem', why)
+  }
+  writeClipboard(text).then(
+    () => tell(null),
+    (error: unknown) => tell(error instanceof Error ? error.message : String(error))
+  )
 })
 
 // --- What happens to the app ---

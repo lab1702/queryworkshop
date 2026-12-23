@@ -54,7 +54,11 @@ describe('the name Save As suggests', () => {
     expect(scriptFileName('SQLQuery1.sql')).toBe('SQLQuery1.sql')
     expect(scriptFileName('orders.csv')).toBe('orders.sql')
     expect(scriptFileName('orders.csv.gz')).toBe('orders.sql')
-    expect(scriptFileName('orders.csv (2)')).toBe('orders.csv (2).sql')
+    // What tells it from another stays, and is no part of the extension.
+    expect(scriptFileName('orders.csv (2)')).toBe('orders (2).sql')
+    expect(scriptFileName('orders.csv.gz (12)')).toBe('orders (12).sql')
+    expect(scriptFileName('orders.csv and 2 more (3)')).toBe('orders and 2 more (3).sql')
+    expect(scriptFileName('version 1.2 (2)')).toBe('version 1.2 (2).sql')
     expect(scriptFileName('monthly load')).toBe('monthly load.sql')
     for (const title of ['shop.duckdb', 'a.parquet', 'x']) expect(fileKind(scriptFileName(title))).toBe('sql')
   })
@@ -81,7 +85,6 @@ describe('the preview of data files', () => {
 
 it('a file of another kind gets a statement to try, by its name', () => {
   expect(otherWayToRead("/x/it's.log")).toBe("SELECT * FROM read_csv('/x/it''s.log');")
-  expect(otherWayToRead('C:\\x\\Book.XLSX')).toBe("SELECT * FROM read_xlsx('C:\\x\\Book.XLSX');")
   expect(otherWayToRead('/x/shop.sqlite')).toBe("ATTACH '/x/shop.sqlite' (TYPE sqlite);")
 })
 

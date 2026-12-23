@@ -1,7 +1,7 @@
 // What the status bar says when several files are opened one after the other.
 /// <reference path="../src/renderer/src/env.d.ts" />
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { combinedNotice, misreadNotice, noticesInTurns } from '../src/renderer/src/state/notices'
+import { combinedNotice, mendedPreview, misreadNotice, noticesInTurns, notReopenedNotice, refreshedNotice } from '../src/renderer/src/state/notices'
 import { reducer } from '../src/renderer/src/state/reducer'
 import { initialState } from '../src/renderer/src/state/storage'
 import type { AppState, Notice } from '../src/renderer/src/state/model'
@@ -34,6 +34,27 @@ describe('combinedNotice', () => {
       error: true
     })
   })
+})
+
+describe('databases that could not be opened again at launch', () => {
+  const failed = (name: string, error = 'IO Error: no'): Parameters<typeof notReopenedNotice>[0][number] => ({ name, path: `C:/data/${name}.duckdb`, readOnly: false, error })
+
+  it('are all named, up to three, with their reason where it is the same', () => {
+    expect(notReopenedNotice([failed('one')]).text).toBe('Could not reopen "one": no')
+    expect(notReopenedNotice([failed('one'), failed('two')]).text).toBe('Could not reopen "one" and "two": no')
+    expect(notReopenedNotice([failed('one'), failed('two'), failed('three')]).text).toBe('Could not reopen "one", "two" and "three": no')
+    expect(notReopenedNotice(['one', 'two', 'three', 'four'].map((name) => failed(name))).text).toBe('Could not reopen "one", "two" and 2 others: no')
+  })
+
+  it('have the reason of the first where they differ, and all in the detail', () => {
+    const { text, detail } = notReopenedNotice([failed('one'), failed('two', 'IO Error: why not')])
+    expect(text).toBe('Could not reopen "one" and "two". "one": no')
+    expect(detail).toBe('one (C:/data/one.duckdb)\nIO Error: no\n\ntwo (C:/data/two.duckdb)\nIO Error: why not')
+  })
+})
+
+it('Refresh names the windows with something that is not committed', () => {
+  expect(refreshedNotice(['a.sql', 'b.sql']).text).toBe('Object Explorer refreshed. What a.sql and b.sql have not committed is not shown.')
 })
 
 describe('files opened one after the other, as when several are given at launch', () => {
@@ -100,6 +121,18 @@ describe('files opened one after the other, as when several are given at launch'
   })
 })
 
+describe('a file whose first rows were left out', () => {
+  it('is said to be read with the options that it is read with', () => {
+    const readWith = (...options: string[]) => ({ path: 'C:\\cut.csv', how: 'cut' as const, skipped: 2, reading: { options, whole: true } })
+    const filled = readWith('null_padding = true', "delim = ';'")
+    expect(mendedPreview(filled)?.notes?.[1]).toBe('With null_padding = true, as in the line with CREATE TABLE, it reads them too.')
+    expect(misreadNotice([filled]).detail).toContain('With null_padding = true in read_csv')
+    const other = readWith("new_line = '\\r\\n'")
+    expect(mendedPreview(other)?.notes?.[1]).toBe('With the options of the line with CREATE TABLE, it reads them too.')
+    expect(misreadNotice([other]).detail).not.toContain('null_padding')
+  })
+})
+
 describe('news found as the user comes back', () => {
   const gone: Notice = { text: '"report.sql" was deleted.', detail: 'No longer there:\nC:\\report.sql', error: false, onReturn: true }
   /** What the status bar says once `gone` is found while it says `shown`. */
@@ -107,9 +140,9 @@ describe('news found as the user comes back', () => {
     [shown, gone].reduce((state, notice) => reducer(state, { type: 'notice', notice }), initialState()).notice
 
   it('is said beside news that stays, which goes on offering its query', () => {
-    const offered = misreadNotice([{ path: 'C:\\ragged.csv', skipped: 0 }])
+    const offered = misreadNotice([{ path: 'C:\\ragged.csv', how: 'unsplit', reading: { options: ['null_padding = true'], whole: true } }])
     const both = found(offered)
-    expect(both).toMatchObject({ text: `${offered.text} ${gone.text}`, query: offered.query, error: false, stays: true })
+    expect(both).toMatchObject({ text: `${offered.text} ${gone.text}`, query: offered.query, queryOf: ['C:\\ragged.csv'], error: false, stays: true })
     expect(both?.detail).toBe(`${offered.detail}\n\n${gone.detail}`)
   })
 

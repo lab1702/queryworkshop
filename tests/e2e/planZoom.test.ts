@@ -187,6 +187,8 @@ describe('A large execution plan', () => {
       clipboard.writeText = ((text: string) => {
         kept.copiedText = text
       }) as typeof clipboard.writeText
+      // Read back by the app on Windows, to see that it got there.
+      clipboard.readText = async () => kept.copiedText ?? ''
     })
     const copied = (): Promise<string | undefined> => app.evaluate(() => (globalThis as { copiedText?: string }).copiedText)
     await run('select count(*) as n from big where id > 5 group by g')

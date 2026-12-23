@@ -10,6 +10,7 @@ interface Item {
   type?: string
   checked?: boolean
   accelerator?: string
+  visible?: boolean
   registerAccelerator?: boolean
   submenu?: Item[]
   click?: (item?: Item, window?: object, event?: { triggeredByAccelerator?: boolean }) => void
@@ -184,8 +185,22 @@ describe('how the editor shows a script, in the View menu', () => {
 
   it('says of the zoom that it is that of the whole window', async () => {
     const view = named((await menuOn('win32')).menu, 'View')
-    const zooms = view.filter((each) => /zoom/i.test(each.role ?? ''))
+    const zooms = view.filter((each) => /zoom/i.test(each.role ?? '') && each.visible !== false)
     expect(zooms.map((each) => each.label!.replace('&', ''))).toEqual(['Zoom Window In', 'Zoom Window Out', 'Reset Window Zoom'])
+  })
+})
+
+describe('the zoom of the whole window', () => {
+  it.each(platforms)('has the keys of browsers too, on items that are not shown (%s)', async (on) => {
+    const view = named((await menuOn(on)).menu, 'View')
+    const hidden = view.filter((each) => each.visible === false)
+    // Each is registered: the page does nothing with these keys.
+    expect(hidden.map(({ role, accelerator, registerAccelerator }) => [role, accelerator, registerAccelerator])).toEqual([
+      ['zoomIn', 'CmdOrCtrl+=', undefined],
+      ['zoomIn', 'CmdOrCtrl+numadd', undefined],
+      ['zoomOut', 'CmdOrCtrl+numsub', undefined],
+      ['resetZoom', 'CmdOrCtrl+num0', undefined]
+    ])
   })
 })
 
@@ -233,6 +248,15 @@ describe('a problem report', () => {
   })
 })
 
+it('what the page asks the Help menu to open is one of its items, or nothing', async () => {
+  await menuOn('win32')
+  const { openHelp } = await import('../src/main/menu')
+  let logs = 0
+  for (const page of ['downloads', 'logFolder', 'https://example.com', 'toString', null, { page: 'downloads' }]) openHelp(page, () => void logs++)
+  expect(opened).toEqual(['https://github.com/lab1702/queryworkshop/releases'])
+  expect(logs).toBe(1)
+})
+
 describe('the letters items are found by', () => {
   /** What the items with a role are called, which Electron names. */
   const roles: Record<string, string> = {
@@ -253,6 +277,13 @@ describe('the letters items are found by', () => {
       const firsts = labels.filter((each) => !marked(each)).map((each) => each[0].toLowerCase())
       expect({ menu: label ?? role, taken: own.filter((letter) => firsts.includes(letter)) }).toEqual({ menu: label ?? role, taken: [] })
     }
+  })
+})
+
+describe('the menu bar', () => {
+  it.each(['win32', 'linux'] as const)('has a letter for each of its menus, so that Alt and the letter open it (%s)', async (on) => {
+    const { menu } = await menuOn(on)
+    expect(menu.map(({ label }) => label)).toEqual(['&File', '&Edit', '&Query', '&View', '&Help'])
   })
 })
 

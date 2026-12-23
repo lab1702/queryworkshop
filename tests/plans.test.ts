@@ -189,8 +189,8 @@ describe('planFromProfile', () => {
   })
 
   it('reads what each operator did, without the operators DuckDB wraps every plan in', () => {
-    const plan = planFromProfile(profile, 'fallback')
-    expect(plan).toMatchObject({ actual: true, sql: 'select count(*) from t', seconds: 0.25 })
+    const plan = planFromProfile(profile, 'as it was written')
+    expect(plan).toMatchObject({ actual: true, sql: 'as it was written', seconds: 0.25 })
     expect(plan.root).toMatchObject({ name: 'UNGROUPED_AGGREGATE', rows: 1, estimatedRows: 1, seconds: 0.01 })
     expect(plan.root.children[0]).toMatchObject({ name: 'SEQ_SCAN', rows: 100000, seconds: 0.03 })
     expect(operatorSeconds(plan.root)).toBeCloseTo(0.04)
@@ -246,13 +246,15 @@ describe('planFromProfile', () => {
   it('gives no count for what a MERGE does that says 0 of the rows it was given', () => {
     const given = (rows: number): Counted => ['MERGE_ACTION_SOURCE', rows]
     expect(rowsIn(['MERGE_INTO', 1, ['HASH_JOIN', 2], ['UPDATE', 0, given(2)], ['DELETE', 0, given(0)]])).toEqual(
-      ['MERGE_INTO', 1, ['HASH_JOIN', 2], ['UPDATE', null, given(2)], ['DELETE', 0, given(0)]]
+      ['MERGE_INTO', null, ['HASH_JOIN', 2], ['UPDATE', null, given(2)], ['DELETE', 0, given(0)]]
     )
     // With a RETURNING its actions are counted, and it is not.
     expect(rootRows(['MERGE_INTO', 0, ['HASH_JOIN', 3], ['PROJECTION', 2, ['UPDATE', 2, given(2)]], ['PROJECTION', 1, ['INSERT', 1, given(1)]]])).toBe(3)
   })
 
-  it('falls back on the statement text when the profile has none', () => {
+  it('has the text DuckDB gives where it is not known which statement of the script it is', () => {
+    expect(planFromProfile(profile, undefined).sql).toBe('select count(*) from t')
+
     const bare = JSON.stringify({ operator: [{ name: 'DUMMY_SCAN', children: [] }] })
     expect(planFromProfile(bare, 'select 1')).toMatchObject({ sql: 'select 1', seconds: null })
   })
@@ -281,15 +283,74 @@ describe('layoutPlan', () => {
 
 describe('labels', () => {
   it('writes operator names as titles', () => {
-    expect(operatorTitle('HASH_JOIN')).toBe('Hash Join')
-    expect(operatorTitle('SEQ_SCAN ')).toBe('Seq Scan')
-    expect(operatorTitle('PERFECT_HASH_GROUP_BY')).toBe('Perfect Hash Group By')
+    expect(operatorTitle(node('HASH_JOIN'))).toBe('Hash Join')
+    expect(operatorTitle(node('SEQ_SCAN'))).toBe('Seq Scan')
+    expect(operatorTitle(node('PERFECT_HASH_GROUP_BY'))).toBe('Perfect Hash Group By')
   })
 
   it('says what an operator works on when the plan does', () => {
     const scan = node('SEQ_SCAN', [], { details: [{ key: 'Projections', value: 'a' }, { key: 'Table', value: 'memory.main.t' }] })
     expect(operatorSubject(scan)).toBe('memory.main.t')
     expect(operatorSubject(node('PROJECTION'))).toBe('')
+  })
+
+  const about = (name: string, details: Record<string, string>, ...children: PlanNode[]): PlanNode =>
+    node(name, children, { details: Object.entries(details).map(([key, value]) => ({ key, value })) })
+
+  it('tells a scan that went by an index from one of all rows', () => {
+    expect(operatorTitle(about('SEQ_SCAN', { Table: 't', Type: 'Index Scan' }))).toBe('Index Scan')
+    expect(operatorTitle(about('SEQ_SCAN', { Table: 't', Type: 'Sequential Scan' }))).toBe('Seq Scan')
+  })
+
+  it('says which files are read, without their folders, and not what the operator is called already', () => {
+    const read = (files: string, count: string): string =>
+      operatorSubject(about('READ_CSV', { Function: 'READ_CSV', 'Total Files Read': count, 'Filename(s)': files }))
+    expect(read('C:\\data\\some, thing.csv', '1')).toBe('some, thing.csv')
+    expect(read('/data/a.csv, /data/b.csv', '2')).toBe('a.csv, …')
+    expect(read('/data/*.csv', '4')).toBe('*.csv')
+    expect(read('https://host/a.csv?key=x/y', '1')).toBe('a.csv')
+    // An estimated plan does not say which.
+    expect(operatorSubject(about('READ_CSV', { Function: 'READ_CSV' }))).toBe('')
+    expect(operatorSubject(about('TABLE_SCAN', { Function: 'READ_CSV' }))).toBe('READ_CSV')
+  })
+
+  it('has the conditions of a join beside its kind', () => {
+    expect(operatorSubject(about('HASH_JOIN', { 'Join Type': 'INNER', Conditions: 'id = id' }))).toBe('INNER on id = id')
+    expect(operatorSubject(about('HASH_JOIN', { 'Join Type': 'LEFT', Conditions: 'a = b\nc = d' }))).toBe('LEFT on a = b, …')
+    expect(operatorSubject(about('BLOCKWISE_NL_JOIN', { 'Join Type': 'INNER' }))).toBe('INNER')
+  })
+
+  it('has names in the conditions of a join for the columns DuckDB gives by number, each from the input on its side', () => {
+    const inputs = [about('PROJECTION', { Projections: 'city\nlower(name)' }), about('PROJECTION', { Projections: 'max(id)\n#0' }, about('SEQ_SCAN', { Table: 't' }))]
+    const joined = (conditions: string, key = 'Conditions'): string => operatorSubject(about('HASH_JOIN', { 'Join Type': 'SEMI', [key]: conditions }, ...inputs))
+    expect(joined('id = #0')).toBe('SEMI on id = max(id)')
+    expect(joined('#0 IS NOT DISTINCT FROM #0')).toBe('SEMI on city IS NOT DISTINCT FROM max(id)')
+    expect(joined('(#1 = #0) != (#0 > 3)')).toBe('SEMI on (lower(name) = city) != (max(id) > 3)')
+    expect(joined("(#0 || ' = #1') >= #0")).toBe("SEMI on (city || ' = #1') >= max(id)")
+    // Only the kind where a column is not known, or it is not known which input it is of.
+    expect(joined('#0 = #1')).toBe('SEMI')
+    expect(joined('id = #[0.1]')).toBe('SEMI')
+    expect(joined('a = b = #0')).toBe('SEMI')
+    expect(joined('(#0 < #1)', 'Condition')).toBe('SEMI')
+    expect(joined('a = b = c')).toBe('SEMI on a = b = c')
+    // One that is known is said, with the sign that there are more.
+    expect(joined('#0 = #1\nid = #0')).toBe('SEMI on id = max(id), …')
+  })
+
+  it('has the names of columns that DuckDB gives by number, through what it does to them on the way', () => {
+    const scan = about('SEQ_SCAN', { Table: 't' })
+    const input = about('PROJECTION', { Projections: "#0\nlower(city)\n('#1' || #1)\n__internal_compress_string_uinteger(#2)" }, about('PROJECTION', { Projections: 'amount\ncity\nCAST(#0 AS SMALLINT)' }, scan))
+    const grouped = (groups: string): string => operatorSubject(about('HASH_GROUP_BY', { Groups: groups }, input))
+    expect(grouped('#0')).toBe('amount')
+    expect(grouped('#1\n#0')).toBe('lower(city), …')
+    expect(grouped('#2')).toBe("('#1' || city)")
+    // Where it does not say what the column is, nor does the box.
+    expect(grouped('#3')).toBe('')
+    expect(grouped('#9')).toBe('')
+    expect(grouped('#[1.0]')).toBe('')
+    expect(operatorSubject(about('HASH_GROUP_BY', { Groups: '#0' }, scan))).toBe('')
+    expect(operatorSubject(about('UNGROUPED_AGGREGATE', { Aggregates: 'sum(#0)' }, input))).toBe('sum(amount)')
+    expect(operatorSubject(about('UNGROUPED_AGGREGATE', { Aggregates: 'count_star() FILTER (WHERE #0) Filter: #0' }, input))).toBe('')
   })
 
   it('formats times in a unit that suits them', () => {

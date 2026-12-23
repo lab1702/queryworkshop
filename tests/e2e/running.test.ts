@@ -235,7 +235,8 @@ describe('a script of several results', () => {
     await put('select 1 as a;\nselect * from range(7);\ngo\nselect * from range(252)', '252')
     await runToEnd(page)
     const rows = page.locator('.status-item.is-rows')
-    await expect.poll(() => rows.innerText()).toBe('260 rows')
+    // It may name the result as well, by the place of the grid used last in the runs before.
+    await expect.poll(() => rows.innerText()).toContain('260')
     await page.locator('.grid').nth(1).locator('.grid-cell').first().click()
     await expect.poll(() => rows.getAttribute('title')).toBe('Result 2: 7 rows, 260 in all')
 
@@ -250,6 +251,30 @@ describe('a script of several results', () => {
     await counts.nth(2).click()
     await page.keyboard.insertText('/*here*/')
     await expect.poll(editorText).toContain('/*here*/select * from range(252)')
+  })
+})
+
+describe('Messages', () => {
+  it('says why a DELETE with an @ for a variable was not run, with its line for a link', async () => {
+    await put('create or replace table kept_t as select 1 as id;\nselect 1', 'select 1')
+    await runToEnd(page)
+    await put('select 1;\ndelete from kept_t where id = @id', '@id')
+    await runToEnd(page)
+    await expect.poll(() => messages().innerText()).toContain('This was not run: in DuckDB @id is the absolute value of the column id')
+    await expect.poll(() => messages().getByRole('link').allInnerTexts()).toEqual(['LINE 2'])
+    await put("select 'kept' || count(*) as n from kept_t where id = @id", '@id')
+    await runToEnd(page)
+    await cell('kept1')
+    await status('Query executed successfully, with a hint: see Messages.')
+  })
+
+  it('shows the plan of an EXPLAIN in lines that are not broken', async () => {
+    await put('explain select id from kept_t', 'explain')
+    await runToEnd(page)
+    const plan = messages().locator('.is-drawn')
+    await plan.waitFor()
+    expect((await plan.innerText()).split('\n').length).toBeGreaterThan(3)
+    expect(await plan.evaluate((drawn) => getComputedStyle(drawn).whiteSpace)).toBe('pre')
   })
 })
 

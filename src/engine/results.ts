@@ -21,13 +21,15 @@ export interface ResultFacts {
   query: boolean
   /** Whether the statement changes data, and has done so by now. */
   changing: boolean
+  /** Set for a plan of an EXPLAIN that is given as a message too: takes its rows. */
+  explained?: (rows: CellValue[][]) => void
 }
 
 /** Sends one result, of `rowLimit` rows at most, and resolves to how that ended. */
 export async function sendResult(
   result: DuckDBResult,
   { request: { tabId, runId }, run, emit, info, place, nextResultId: resultId }: ScriptRun,
-  { source, zone, query, changing }: ResultFacts,
+  { source, zone, query, changing, explained }: ResultFacts,
   zonedCells: ZonedCells,
   rowLimit: number
 ): Promise<ResultOutcome> {
@@ -46,7 +48,7 @@ export async function sendResult(
     align: NUMERIC_TYPES.has(types[i].typeId) ? 'right' : 'left',
     numbers: numberShape(types[i])
   }))
-  emit({ ...scope, type: 'resultStart', resultId, columns, source })
+  emit({ ...scope, type: 'resultStart', resultId, columns, source, ...(explained ? { explained: true } : {}) })
   const instants = types.map(hasInstant)
   const zoned = instants.includes(true)
 
@@ -81,6 +83,7 @@ export async function sendResult(
       }
       if (rows.length > 0) {
         rowCount += rows.length
+        explained?.(rows)
         emit({ ...scope, type: 'rows', resultId, rows })
       }
     }

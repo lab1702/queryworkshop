@@ -10,6 +10,25 @@ const MOST_TYPES = 3
 /** The functions by name, made once for each vocabulary the engine sends. */
 const byName = new WeakMap<Vocabulary, Map<string, FunctionHelp>>()
 
+/** What is written as `name` says, called with `parameters`, of which `more` can follow. */
+function syntax(name: string, parameters: string[], more: string | null, description: string, example: string): FunctionHelp {
+  return { name, description, example, signatures: [{ parameters: parameters.map((each) => ({ name: each, types: [] })), more, returns: [], table: false }] }
+}
+
+/** What is called as a function is, but is a part of DuckDB's SQL that its own list of functions leaves out. */
+export const SYNTAX_FUNCTIONS: readonly FunctionHelp[] = [
+  syntax('cast', ['value AS type'], null, 'Converts a value to another type. Fails where the value cannot be one of that type.', "cast('2024-05-01' AS DATE)"),
+  syntax('coalesce', ['value'], 'ANY', 'Returns the first of its arguments that is not `NULL`, and `NULL` when all are.', "coalesce(NULL, 'none')"),
+  syntax('columns', ['columns'], null, 'Stands for each of the columns whose name matches a regular expression, or that `*` or a lambda picks.', "min(columns('^price'))"),
+  syntax('extract', ['part FROM date'], null, 'Returns one part of a date or a time, such as `year`, `month`, `day`, `hour` or `epoch`.', "extract(year FROM DATE '2024-05-01')"),
+  syntax('grouping', ['column'], 'ANY', 'Tells the rows of `GROUPING SETS`, `ROLLUP` and `CUBE` apart: 1 where the column is not among those grouped by, and 0 where it is.', 'grouping(region)'),
+  syntax('ifnull', ['value', 'other'], null, 'Returns the first argument, or the second where the first is `NULL`.', 'ifnull(NULL, 0)'),
+  syntax('try', ['expression'], null, 'Returns the value of an expression, or `NULL` where working it out fails.', "try(ln(0))"),
+  syntax('try_cast', ['value AS type'], null, 'Converts a value to another type, and returns `NULL` where the value cannot be one of that type.', "try_cast('abc' AS INTEGER)")
+]
+
+const SYNTAX_BY_NAME = new Map(SYNTAX_FUNCTIONS.map((help) => [help.name, help]))
+
 /** What is known of one of DuckDB's functions, whose name counts in any letter case. */
 export function helpOf(vocabulary: Vocabulary, name: string): FunctionHelp | undefined {
   let index = byName.get(vocabulary)
@@ -17,7 +36,7 @@ export function helpOf(vocabulary: Vocabulary, name: string): FunctionHelp | und
     index = new Map(vocabulary.help.map((help) => [help.name.toLowerCase(), help]))
     byName.set(vocabulary, index)
   }
-  return index.get(name.toLowerCase())
+  return index.get(name.toLowerCase()) ?? SYNTAX_BY_NAME.get(name.toLowerCase())
 }
 
 /**
@@ -49,6 +68,16 @@ export function signaturesFor(signatures: FunctionSignature[], asTable: boolean)
 /** Whether all but the first of a signature's parameters are options, written by name. */
 export function hasOptions({ table, parameters }: FunctionSignature): boolean {
   return table && parameters.length > MOST_PARAMETERS
+}
+
+/** The options of a table function that reads files, written by name after what it reads; none for any other function. */
+export function optionsOf(vocabulary: Vocabulary, name: string): FunctionSignature['parameters'] {
+  const options = new Map<string, FunctionSignature['parameters'][number]>()
+  for (const signature of helpOf(vocabulary, name)?.signatures ?? []) {
+    if (!hasOptions(signature) && !(signature.table && /^read_/i.test(name))) continue
+    for (const option of signature.parameters.slice(1)) options.set(option.name, option)
+  }
+  return [...options.values()]
 }
 
 /** Some parameters DuckDB has no name for, and calls col0, col1 and so on. */

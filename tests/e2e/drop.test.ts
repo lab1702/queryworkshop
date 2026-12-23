@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { CDPSession, ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, END_OF_SCRIPT, launchApp, runToEnd, succeeded } from './app'
+import { clickInScript, closeAndRemove, END_OF_SCRIPT, launchApp, runToEnd, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -35,6 +35,21 @@ async function dropFiles(files: string[], x = 600, y = 200): Promise<void> {
   await drag('drop', files, x, y)
 }
 
+/** Puts the cursor in the last line of the script but the empty one, which is not drawn while it is out of view, in a low window. */
+async function toLastLine(): Promise<void> {
+  await clickInScript(page)
+  await page.keyboard.press(END_OF_SCRIPT)
+  await page.keyboard.press('ArrowUp')
+}
+
+/** Runs the line the cursor is in from CREATE to its end, as the script says. */
+async function runCreate(): Promise<void> {
+  await page.keyboard.press('Home')
+  for (let each = 0; each < '-- '.length; each++) await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Shift+End')
+  await page.keyboard.press('F5')
+}
+
 const status = (text: string | RegExp): Promise<void> => page.locator('.status-bar', { hasText: text }).waitFor()
 const tabCount = (): Promise<number> => page.locator('.doc-tabs [role="tab"]').count()
 const tabTitles = (): Promise<string[]> => page.locator('.doc-tabs [role="tab"]').allInnerTexts()
@@ -47,6 +62,8 @@ beforeAll(async () => {
   dataDir = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-drop-'))
   writeFileSync(file('people.csv'), 'id,name\n1,ann\n2,bob\n3,cy\n')
   writeFileSync(file('long.csv'), 'id,name\n1,ann\n2,bob\n3,cy,extra\n')
+  // More rows than DuckDB looks at for the types of the columns, and then one of another type.
+  writeFileSync(file('bare.csv'), `${Array.from({ length: 30_000 }, (_each, at) => `${at + 1},n`).join('\n')}\nA12,last\n`)
   writeFileSync(file('events.jsonl'), '{"kind":"click"}\n{"kind":"view"}\n')
   writeFileSync(file('notes.log'), 'not data')
   writeFileSync(file('report.sql'), 'select 1 as one;\n')
@@ -97,10 +114,33 @@ describe('dropping files', () => {
     await status('The first 3 rows of "long.csv" were left out: its rows differ in length.')
     await page.locator('.status-text button').click()
     await page.locator('.notice-detail button', { hasText: 'Open in New Query' }).click()
-    await expect.poll(editorText).toContain('null_padding = true')
+    await expect.poll(activeTitle).toBe('long.csv (2)')
+    await expect.poll(editorText).toMatch(/read_csv\('[^\n]*', null_padding = true\)\nLIMIT/)
     await page.keyboard.press('F5')
     await succeeded(page)
     await page.locator('.status-bar .status-item', { hasText: /^3 rows$/ }).waitFor()
+  })
+
+  it('keeps all rows of such a file with the statement under its preview, once it is known that some were left out', async () => {
+    await page.locator('.doc-tabs [role="tab"]', { hasText: /^long\.csv$/ }).click()
+    await expect.poll(editorText).toMatch(/-- DuckDB left out its first 3 rows/)
+    await toLastLine()
+    // In quotes while the page has not heard yet which names need them.
+    await expect.poll(editorText).toMatch(/CREATE TABLE "?long"? AS/)
+    await runCreate()
+    await page.locator('.message', { hasText: '(3 rows affected)' }).waitFor()
+  })
+
+  it('keeps all rows of a file without names for its columns, in which a text comes among the numbers far down', async () => {
+    await dropFiles([file('bare.csv')])
+    await expect.poll(activeTitle).toBe('bare.csv')
+    await succeeded(page)
+    await toLastLine()
+    // What the rows behind the preview need is written once they have been gone through.
+    await expect.poll(editorText, { timeout: 30_000 }).toMatch(/CREATE TABLE "?bare"? [^\n]*header = false\);/)
+    await toLastLine()
+    await runCreate()
+    await page.locator('.message', { hasText: '(30,001 rows affected)' }).waitFor()
   })
 
   it('writes one query per file when several are dropped, and reports files it cannot open', async () => {

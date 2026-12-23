@@ -1,7 +1,7 @@
 /** Where in the script an error is, from what DuckDB says of it to where the editor goes. */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
-import { aroundLine, placeNow } from '../src/renderer/src/places'
+import { aroundLine, linkedLines, placeNow } from '../src/renderer/src/places'
 import { scriptPlace } from '../src/shared/batches'
 import type { PieceLine, RunEvent, RunRequest, ScriptPlace } from '../src/shared/protocol'
 
@@ -151,5 +151,16 @@ describe('the line in the text of an error', () => {
     expect(aroundLine('Error', { line: 3, column: 6 })).toEqual(['Error', '', ''])
     const statement = 'No plan for: x\nStatement starting at line 3:\nError'
     expect(aroundLine(statement, { line: 3, column: 1 })).toEqual(['No plan for: x\nStatement starting at ', 'line 3', ':\nError'])
+  })
+})
+
+describe('the lines of several statements in a message', () => {
+  it('are each found where the message names them, and not in the text of the user before that', () => {
+    const at = (line: number): ScriptPlace => ({ line, column: 1 })
+    const pieces = linkedLines("No plan for: select 'line 1'\nqueries 1 (line 1), 2 (line 12) and 3 (line 1)", [at(1), at(12), at(1)])
+    expect(pieces.map(({ text }) => text).join('')).toBe("No plan for: select 'line 1'\nqueries 1 (line 1), 2 (line 12) and 3 (line 1)")
+    expect(pieces.filter(({ place }) => place)).toEqual([{ text: 'line 1', place: at(1) }, { text: 'line 12', place: at(12) }, { text: 'line 1', place: at(1) }])
+    expect(pieces[0].text).toBe("No plan for: select 'line 1'\nqueries 1 (")
+    expect(linkedLines('none', [at(3)])).toEqual([{ text: 'none' }])
   })
 })

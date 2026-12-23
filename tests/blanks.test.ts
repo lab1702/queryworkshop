@@ -46,7 +46,7 @@ describe('the zero-width spaces DuckDB reads as blanks', () => {
 
   it('are taken off the statement a profile reports', () => {
     const profile = { query: { sql: '\u200bselect 1;\u2060', total_time: 0 }, children: [{ name: 'PROJECTION', children: [] }] }
-    expect(planFromProfile(JSON.stringify(profile), 'fallback').sql).toBe('select 1')
+    expect(planFromProfile(JSON.stringify(profile), undefined).sql).toBe('select 1')
   })
 
   it('do not keep an estimated plan from stopping at USE', async () => {

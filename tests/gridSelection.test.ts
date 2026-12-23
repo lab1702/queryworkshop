@@ -10,6 +10,7 @@ import {
   rowsInView,
   scrollToShow,
   upToDate,
+  wholeLinesOf,
   wholeSelection
 } from '../src/renderer/src/components/Grid'
 
@@ -164,6 +165,29 @@ describe('the rows a drag can point at', () => {
     const band = rowsInView({ top: 700, bottom: 900 }, [{ top: 300, bottom: 620 }])
     expect(band.bottom).toBeGreaterThan(band.top)
     expect(band.bottomBy).toBe(0)
+  })
+})
+
+describe('whole rows and columns by a key', () => {
+  const last = { row: 9, column: 4 }
+  const block = { anchor: { row: 5, column: 3 }, focus: { row: 2, column: 1 } }
+
+  it('are those the selection reaches', () => {
+    const cell = { anchor: { row: 5, column: 3 }, focus: { row: 5, column: 3 } }
+    expect(wholeLinesOf(cell, 'row', last)).toEqual(rowSelection(5, 5, 4))
+    expect(wholeLinesOf(cell, 'column', last)).toEqual(columnSelection(3, 3, 9))
+    expect(wholeLinesOf(block, 'row', last)).toEqual(rowSelection(5, 2, 4))
+    expect(wholeLinesOf(block, 'column', last)).toEqual(columnSelection(3, 1, 9))
+    expect(wholeLinesOf(null, 'row', last)).toEqual(rowSelection(0, 0, 4))
+  })
+
+  it('stay as they are for the same key, and are everything after the other', () => {
+    const rows = { ...rowSelection(2, 3, 4), also: [{ first: 7, last: 7 }] }
+    expect(wholeLinesOf(rows, 'row', last)).toBe(rows)
+    expect(wholeLinesOf(rows, 'column', last)).toEqual(wholeSelection(9, 4))
+    const columns = columnSelection(1, 1, 9)
+    expect(wholeLinesOf(columns, 'column', last)).toBe(columns)
+    expect(wholeLinesOf(columns, 'row', last)).toEqual(wholeSelection(9, 4))
   })
 })
 

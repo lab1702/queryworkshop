@@ -1,20 +1,22 @@
 import { fileName } from '../../../shared/files'
+import type { FileColumns } from '../../../shared/fileSources'
 import { sameName } from '../../../shared/names'
 import type { CatalogDatabase, EngineEvent, WindowPlace } from '../../../shared/protocol'
 import { databaseFileOf, notAttached, withLastRead } from './databaseLists'
 import { withConflict } from '../openTransactions'
-import { blankTab, updateTab } from './model'
+import { lostInMemory, lostInWindow } from './lostWithEngine'
+import { blankTab, queryTitle, updateTab } from './model'
 import type { AppState, LogMessage, Notice, QueryTab, ResultPane, TabFile, UnavailableDatabase } from './model'
-import { noPlanNotice } from './notices'
+import { joinedNotice, noPlanNotice } from './notices'
 import { isLocalPath, samePath } from './paths'
 import { resultKey } from './rows'
 
 export type Action =
   | { type: 'engine'; event: EngineEvent; now: number }
   /** `databaseFile` is the file of `database`, where that is known and need not be the one the catalog has under its name. */
-  | { type: 'newTab'; id: string; database?: string; databaseFile?: string | null; file?: TabFile; title?: string; previewOf?: string }
-  /** A query window that was closed, as it was then. */
-  | { type: 'reopenTab'; id: string; closed: Pick<QueryTab, 'title' | 'previewOf' | 'database' | 'databaseFile' | 'dirty'> }
+  | { type: 'newTab'; id: string; database?: string; databaseFile?: string | null; file?: TabFile; title?: string; previewOf?: string; at?: number }
+  /** A query window that was closed, as it was then. `at` is the place it had among the others, as in `newTab`; the last one if not given. */
+  | { type: 'reopenTab'; id: string; closed: Pick<QueryTab, 'title' | 'previewOf' | 'database' | 'databaseFile' | 'dirty'>; at?: number }
   | { type: 'tabFile'; tabId: string; file: TabFile }
   | { type: 'tabDirty'; tabId: string; dirty: boolean }
   | { type: 'exporting'; tabId: string; runId: string; now: number }
@@ -26,6 +28,7 @@ export type Action =
   | { type: 'setTabDatabase'; tabId: string; database: string; file?: string | null }
   /** A database that is gone for good, its file with it: its query windows go home. The windows of one that can be opened again stay in it, and this is not sent. */
   | { type: 'databaseDetached'; name: string; home: string }
+  | { type: 'reopening' }
   | { type: 'unavailable'; databases: UnavailableDatabase[] }
   | { type: 'reopenFailed'; database: CatalogDatabase; error: string }
   | { type: 'forgetDatabase'; path: string }
@@ -34,7 +37,8 @@ export type Action =
    * `notice` is news of the closing, which does not cover what the window then in front is busy with.
    */
   | { type: 'closeTab'; id: string; replacementId: string; database?: string; notice?: Notice }
-  | { type: 'activate'; id: string }
+  /** With `quietly`, what the status bar says stays: it is not the user who goes there. */
+  | { type: 'activate'; id: string; quietly?: true }
   /** `to` is the place the window has once it is moved. */
   | { type: 'moveTab'; id: string; to: number }
   /** Only a window without a file: one on a file has the file's name. */
@@ -43,8 +47,8 @@ export type Action =
   | { type: 'runStarted'; tabId: string; runId: string; now: number; planOnly?: boolean; actualPlans?: boolean; script?: string }
   | { type: 'setPane'; tabId: string; pane: ResultPane }
   | { type: 'toggleResults' }
-  /** With `yields`, only where the status bar has no problem or warning to say. */
-  | { type: 'notice'; notice: Notice | null; yields?: true }
+  /** With `joins`, it does not take the place of a problem or warning that the status bar has to say, and is said with it. */
+  | { type: 'notice'; notice: Notice | null; joins?: true }
   | { type: 'tabMovesFocus'; on: boolean }
 
 /**
@@ -52,9 +56,18 @@ export type Action =
  * engine could not say the file, the one known for a database of the same name still holds: a run
  * that was refused, because another file has the name now, leaves the window where it was.
  */
-function placedAt(tab: QueryTab, { database, file, schema, temporary }: WindowPlace): QueryTab {
+function placedAt(tab: QueryTab, { database, file, schema, temporary, variables }: WindowPlace): QueryTab {
   const known = sameName(database, tab.database) ? tab.databaseFile : undefined
-  return { ...tab, database, databaseFile: file === undefined ? known : file, schema, temporary }
+  return { ...tab, database, databaseFile: file === undefined ? known : file, schema, temporary, variables }
+}
+
+/** The most files a query window keeps the columns of: those its last runs read. */
+const MOST_FILES = 200
+
+/** The files a query window knows the columns of, with those just learnt last. */
+function withFiles(before: FileColumns = {}, learnt: FileColumns): FileColumns {
+  const older = Object.entries(before).filter(([file]) => !Object.hasOwn(learnt, file))
+  return Object.fromEntries([...older, ...Object.entries(learnt)].slice(-MOST_FILES))
 }
 
 /** Added to why the engine stopped, in a query window that had run BEGIN and not yet COMMIT or ROLLBACK. */
@@ -74,6 +87,9 @@ function afterAction(notice: Notice | null): Notice | null {
   return rest
 }
 
+/** What is said as Tab begins to move out of the editor. */
+const TAB_MOVES_FOCUS = 'Tab now moves out of the editor to the rest of the window. Ctrl+Shift+M makes it indent again.'
+
 /** News that stays as a run starts, until what the run ends with is known: see `Notice.untilRun`. */
 function untilRun(notice: Notice | null, runId: string): Notice | null {
   return notice && { ...notice, untilRun: runId }
@@ -91,7 +107,7 @@ function besideProblem(shown: Notice | null, news: Notice | null): Notice | null
   if (!news?.onReturn || !(problem?.error || problem?.stays) || problem.text === news.text) return news
   const detail = [problem.detail ?? problem.text, news.detail ?? news.text].join('\n\n')
   const places = problem.places ? { places: problem.places } : {}
-  const query = problem.query === undefined ? {} : { query: problem.query }
+  const query = problem.query === undefined ? {} : { query: problem.query, ...(problem.queryOf ? { queryOf: problem.queryOf } : {}) }
   return { text: `${problem.text} ${news.text}`, detail, ...places, ...query, error: problem.error || news.error, stays: true, onReturn: true, besides: problem }
 }
 
@@ -122,6 +138,11 @@ function freeTitle(tabs: QueryTab[], title: string, previewOf: string | undefine
   return `${bare} (${number})${extension}`
 }
 
+/** The query windows with one more, which has the place `at` among them, or as near to it as there is one. */
+function withTab(tabs: QueryTab[], tab: QueryTab, at = tabs.length): QueryTab[] {
+  return tabs.toSpliced(Math.max(0, at), 0, tab)
+}
+
 function applyEngineEvent(state: AppState, event: EngineEvent, now: number): AppState {
   switch (event.type) {
     case 'ready':
@@ -132,7 +153,8 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
         catalog: event.catalog,
         namedCatalog: withLastRead(event.catalog, state.namedCatalog),
         catalogProblem: null,
-        unavailable: notAttached(state.unavailable, event.catalog)
+        unavailable: notAttached(state.unavailable, event.catalog),
+        absent: state.tabs.map((tab) => tab.database).filter((name) => databaseFileOf(event.catalog, name) === undefined)
       }
     case 'vocabulary': {
       const { keywords, functions, types, help, settings, pragmas } = event
@@ -170,7 +192,10 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
     case 'tabSchema':
       // Of the database it names: the window may have been switched again since.
       return updateTab(state, event.tabId, (tab) => (sameName(tab.database, event.database) ? { ...tab, schema: event.schema } : tab))
-    case 'fatal':
+    case 'fileColumns':
+      return updateTab(state, event.tabId, (tab) => ({ ...tab, files: withFiles(tab.files, event.files) }))
+    case 'fatal': {
+      const inMemory = event.stopped ? lostInMemory(state.catalog, state.engine.database) : null
       return {
         ...state,
         engine: { ...state.engine, state: 'failed' },
@@ -181,17 +206,21 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
         catalogProblem: null,
         tabs: state.tabs.map((was) => {
           // Its next connection is a new one, which starts in the main schema and has nothing temporary.
-          const tab = was.schema === undefined && was.temporary === undefined ? was : { ...was, schema: undefined, temporary: undefined }
+          const begun = was.schema === undefined && was.temporary === undefined && was.variables === undefined
+          const tab = begun ? was : { ...was, schema: undefined, temporary: undefined, variables: undefined }
+          const gone = event.stopped ? lostInWindow(was) : null
           const interrupted = tab.status === 'running'
           // The engine's transactions ended with it. A window that had one is told so, wherever the
-          // user is: its next run would otherwise be taken for a part of it.
-          if (!interrupted && !tab.transaction && tab.id !== state.activeId) return tab
-          const lost: LogMessage[] = tab.transaction ? [{ severity: 'error', text: interrupted ? MAYBE_LOST_TRANSACTION : LOST_TRANSACTION }] : []
+          // user is: its next run would otherwise be taken for a part of it. So is one that had something of its own.
+          if (!interrupted && !tab.transaction && gone === null && tab.id !== state.activeId) return tab
+          const transaction = tab.transaction ? (interrupted ? MAYBE_LOST_TRANSACTION : LOST_TRANSACTION) : null
+          const lost = [transaction, gone, inMemory].flatMap((text): LogMessage[] => (text === null ? [] : [{ severity: 'error', text }]))
           return {
             ...tab,
             transaction: false,
             transactionFailed: false,
-            status: interrupted || tab.transaction ? 'error' : tab.status,
+            status: interrupted || tab.transaction || event.stopped ? 'error' : tab.status,
+            stopped: event.stopped,
             ...(tab.id === state.activeId ? {} : { unseen: 'error' as const }),
             elapsedMs: interrupted && tab.startedAt !== null ? now - tab.startedAt : tab.elapsedMs,
             // A result that was still arriving is short of its rows, and saving it must say so.
@@ -202,6 +231,7 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
           }
         })
       }
+    }
   }
 
   // Of a save as Parquet too, which is no run of the page's and leaves the last one as it was.
@@ -231,7 +261,8 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
               rowCount: 0,
               done: false,
               truncated: false,
-              source: event.source
+              source: event.source,
+              ...(event.explained ? { explained: true } : {})
             }
           ]
         }
@@ -261,12 +292,14 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
             {
               severity: event.severity,
               text: event.conflict ? withConflict(event.text, event.conflict, state.tabs) : event.text,
-              ...(event.place ? { place: event.place } : {})
+              ...(event.place ? { place: event.place } : {}),
+              ...(event.places ? { places: event.places } : {}),
+              ...(event.drawn ? { drawn: true } : {})
             }
           ]
         }
       case 'plan':
-        return { ...tab, plans: [...tab.plans, { ...event.plan, id: event.planId, number: event.number }] }
+        return { ...tab, plans: [...tab.plans, { ...event.plan, id: event.planId, number: event.number, ...(event.place ? { place: event.place } : {}) }] }
       case 'runEnd':
         return {
           ...placedAt(tab, event),
@@ -287,7 +320,10 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
               : tab.results.length > 0
                 ? tab.pane === 'plan' && (tab.plans.length === 0 || (tab.earlierPlans && event.status !== 'ok'))
                   ? 'results'
-                  : tab.pane
+                  : // Nothing but plans that a grid shows on one line: Messages has them as they are read.
+                    tab.pane === 'results' && tab.results.every(({ explained }) => explained)
+                    ? 'messages'
+                    : tab.pane
                 : tab.plans.length > 0
                   ? 'plan'
                   : 'messages'
@@ -318,8 +354,10 @@ export function reducer(state: AppState, action: Action): AppState {
       const refused = event.type === 'runEnd' && event.refused && event.tabId === state.activeId
       return refused ? { ...told, notice: noPlanNotice(event.transactionFailed) } : told
     }
+    case 'reopening':
+      return { ...state, reopening: true }
     case 'unavailable':
-      return { ...state, unavailable: notAttached(action.databases, state.catalog) }
+      return { ...state, reopening: undefined, unavailable: notAttached(action.databases, state.catalog) }
     case 'reopenFailed': {
       // Reopening read-only or read-write closes the file first. If it could be opened neither
       // way, it is no longer in the catalog, and the list of databases to remember would drop
@@ -364,16 +402,23 @@ export function reducer(state: AppState, action: Action): AppState {
       const placed = action.databaseFile === undefined ? named : { ...named, databaseFile: action.databaseFile }
       // Nor does one that is given a name.
       const { title, previewOf } = action
-      const tab = title === undefined ? placed : { ...placed, title: freeTitle(state.tabs, title, previewOf), previewOf }
-      const nextNumber = state.nextNumber + (action.file || title !== undefined ? 0 : 1)
-      return { ...state, notice: afterAction(state.notice), tabs: [...state.tabs, tab], activeId: tab.id, nextNumber }
+      if (action.file || title !== undefined) {
+        const tab = title === undefined ? placed : { ...placed, title: freeTitle(state.tabs, title, previewOf), previewOf }
+        return { ...state, notice: afterAction(state.notice), tabs: withTab(state.tabs, tab, action.at), activeId: tab.id }
+      }
+      // The user may have given another window the name with this number.
+      let number = state.nextNumber
+      while (state.tabs.some((each) => !each.file && each.title === queryTitle(number))) number++
+      const tab = { ...placed, title: queryTitle(number) }
+      const nextNumber = number + 1
+      return { ...state, notice: afterAction(state.notice), tabs: withTab(state.tabs, tab, action.at), activeId: tab.id, nextNumber }
     }
     case 'reopenTab': {
       // Under its own name, unless a window has been given that since, and in the database it was in: as when
       // the app starts, one that is gone by now is told of when something is run in it.
       const { title, previewOf, database, databaseFile, dirty } = action.closed
       const tab = { ...blankTab(action.id, 0, database, databaseFile), title: freeTitle(state.tabs, title, previewOf), previewOf, dirty }
-      return { ...state, notice: afterAction(state.notice), tabs: [...state.tabs, tab], activeId: tab.id }
+      return { ...state, notice: afterAction(state.notice), tabs: withTab(state.tabs, tab, action.at), activeId: tab.id }
     }
     case 'closeTab': {
       const index = state.tabs.findIndex((tab) => tab.id === action.id)
@@ -406,7 +451,10 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, tabs }
     }
     case 'renameTab':
-      return updateTab(state, action.id, (tab) => (tab.file ? tab : { ...tab, title: action.title, previewOf: undefined }))
+      return updateTab(state, action.id, (tab) => {
+        const others = state.tabs.filter((each) => each !== tab)
+        return tab.file ? tab : { ...tab, title: freeTitle(others, action.title, undefined), previewOf: undefined }
+      })
     case 'exporting':
       return {
         ...updateTab(state, action.tabId, (tab) => ({
@@ -431,7 +479,7 @@ export function reducer(state: AppState, action: Action): AppState {
         : state
     case 'activate':
       return state.tabs.some((tab) => tab.id === action.id)
-        ? frontSeen({ ...state, notice: afterAction(state.notice), activeId: action.id })
+        ? frontSeen({ ...state, notice: action.quietly ? state.notice : afterAction(state.notice), activeId: action.id })
         : state
     case 'runStarted':
       return {
@@ -441,6 +489,7 @@ export function reducer(state: AppState, action: Action): AppState {
           status: 'running',
           unseen: undefined,
           results: [],
+          stopped: undefined,
           planOnly: action.planOnly === true,
           unplanned: undefined,
           nothing: undefined,
@@ -461,20 +510,24 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'toggleResults':
       return { ...state, resultsVisible: !state.resultsVisible }
     case 'notice':
-      if (action.yields && (state.notice?.error || state.notice?.stays)) return state
+      if (action.joins && action.notice && (state.notice?.error || state.notice?.stays)) return { ...state, notice: joinedNotice(action.notice, state.notice) }
       return { ...state, notice: besideProblem(state.notice, action.notice) }
-    case 'tabMovesFocus':
+    case 'tabMovesFocus': {
+      // With the keyboard this is the way to a problem in the status bar, to read all of it: it must still be there. The
+      // bar has a lasting item for this as well.
+      const { notice } = state
+      const kept = notice !== null && (notice.error || notice.stays) && notice.text !== TAB_MOVES_FOCUS
       return {
         ...state,
         tabMovesFocus: action.on,
-        // Turning it on is told as a problem, so that it is not missed: a press of the key by
+        // Turning it on is told until the next action, so that it is not missed: a press of the key by
         // mistake would otherwise leave Tab doing something else with little to say why.
-        notice: {
-          text: action.on
-            ? 'Tab now moves out of the editor to the rest of the window. Ctrl+Shift+M makes it indent again.'
-            : 'Tab indents again and takes a suggestion.',
-          error: action.on
-        }
+        notice: kept
+          ? notice
+          : action.on
+            ? { text: TAB_MOVES_FOCUS, error: false, stays: true }
+            : { text: 'Tab indents again and takes a suggestion.', error: false }
       }
+    }
   }
 }

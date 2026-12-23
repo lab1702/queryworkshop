@@ -48,7 +48,7 @@ describe('the columns of a table named outside a query', () => {
 
   it('are offered in COPY', () => {
     expect(columns("copy orders (|) to 'x.csv'")).toEqual(orders)
-    expect(columns("copy orders (oid, |) from 'x.csv'")).toEqual(orders)
+    expect(columns("copy orders (oid, |) from 'x.csv'")).toEqual(orders.slice(1))
     expect(columns("copy orders to 'x' (format parquet, partition_by (|))")).toEqual(orders)
     expect(aliases("copy orders (|) to 'x.csv'")).toEqual([])
     // A query, and the words of COPY FROM DATABASE, are not such a table.
@@ -98,7 +98,7 @@ describe('the FROM of COPY and INSTALL', () => {
 
   it('still reads the tables of a query in COPY', () => {
     expect(labels('copy (select x.| from orders x) to \'f.csv\'', 'column')).toEqual(ORDERS)
-    expect(labels("copy (select * from 'f.csv' d) to 'g.csv' (format |", 'alias')).toEqual(['d'])
+    expect(labels("copy (select | from 'f.csv' d) to 'g.csv' (format csv)", 'alias')).toEqual(['d'])
     expect(labels('copy (select * from |', 'table')).toContain('customers')
   })
 })

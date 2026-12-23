@@ -28,9 +28,9 @@ blocked), then choose Open Anyway under System Settings > Privacy & Security.
 
 1. Start Query Workshop. There is nothing to connect to: a query window is open, on an in-memory
    database named `memory`.
-2. Drop a CSV, Parquet or JSON file on the window to see its rows, or open a database with
-   File > Open Database. Its tables are then listed in Object Explorer. To keep a file you dropped as
-   a table, select from `CREATE` to the end of the line under its query and press F5.
+2. Drop a CSV, Parquet, JSON or Excel (`.xlsx`) file on the window to see its rows, or open a
+   database with File > Open Database. Its tables are then listed in Object Explorer. To keep a file
+   you dropped as a table, select from `CREATE` to the end of the line under its query and press F5.
 3. Write a query and press F5. With something selected, only that is run.
 4. Double-click a cell to see all of its value, or right-click the grid to copy it or save it to a file.
 5. What you make in `memory` is gone when you close the app, which asks first if there are tables in
@@ -38,7 +38,7 @@ blocked), then choose Open Anyway under System Settings > Privacy & Security.
 
 ## What it does
 
-- **Object Explorer** with databases, tables, views, columns, keys, indexes and macros, a filter, and scripts on the right-click menu
+- **Object Explorer** with databases, tables, views, columns, keys, indexes, triggers, types and macros, a filter, and scripts on the right-click menu
 - **Query windows** in tabs, each with its own connection and database, `USE` and `GO` as in SSMS
 - **Completion** that knows your tables, columns, macros and DuckDB's functions, help with a function's arguments, and a SQL formatter
 - **Errors** that give the line of the script, and go there when clicked
@@ -72,13 +72,14 @@ The [guide](docs/guide.md) has all of it in detail.
 | New query | `Ctrl+N` | `Cmd+N` |
 | Open a script, data file or database | `Ctrl+O` | `Cmd+O` |
 | Save | `Ctrl+S` | `Cmd+S` |
-| Close the query | `Ctrl+F4` | `Cmd+W` |
+| Close the query | `Ctrl+F4` or `Ctrl+W` | `Cmd+W` |
 | Reopen the query closed last | `Ctrl+Shift+T` | `Cmd+Shift+T` |
 | Next query | `Ctrl+Tab` | `Ctrl+Tab` |
 | Show or hide the results pane | `Ctrl+R` | `Cmd+R` |
 | Copy with headers | `Ctrl+Shift+C` | `Cmd+Shift+C` |
 | Find in the results, when the keyboard is in a grid or on the Results tab | `Ctrl+F` | `Cmd+F` |
 | Next pane | `F6` | `F6` |
+| Go to the database dropdown | `Ctrl+U` | the Query menu |
 | Let Tab leave the editor, or indent again | `Ctrl+Shift+M` | `Ctrl+Shift+M` |
 | Filter Object Explorer, when the keyboard is in it | `Ctrl+F` | `Cmd+F` |
 | Refresh Object Explorer, when the keyboard is in it | `F5` | `F5` |

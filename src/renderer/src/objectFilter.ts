@@ -1,11 +1,12 @@
-/** Finding databases, tables, views, macros, sequences and schemas by a part of their names, for the box above Object Explorer's tree. */
-import type { CatalogColumn, CatalogDatabase, CatalogIndex, CatalogMacro, CatalogObject, CatalogSequence } from '../../shared/protocol'
+/** Finding databases, tables, views, macros, sequences, types and schemas by a part of their names, for the box above Object Explorer's tree. */
+import type { CatalogColumn, CatalogDatabase, CatalogIndex, CatalogMacro, CatalogObject, CatalogSequence, CatalogTrigger, CatalogType } from '../../shared/protocol'
 
-/** A table or view found. `columns` and `indexes` are the ones it was found by, or null when it was found by its own name. */
+/** A table or view found. `columns`, `indexes` and `triggers` are the ones it was found by, or null when it was found by its own name. */
 export interface FoundObject {
   object: CatalogObject
   columns: CatalogColumn[] | null
   indexes: CatalogIndex[] | null
+  triggers: CatalogTrigger[] | null
 }
 
 /**
@@ -31,6 +32,7 @@ export interface FoundDatabase {
   views: FoundIn<FoundObject>
   macros: FoundIn<CatalogMacro>
   sequences: FoundIn<CatalogSequence>
+  types: FoundIn<CatalogType>
   /** The names of schemas, main not among them. */
   schemas: FoundIn<string>
 }
@@ -54,9 +56,10 @@ interface Named {
 
 interface SearchedObject extends Named {
   object: CatalogObject
-  /** The names of its columns, in their order, and those of its indexes. */
+  /** The names of its columns, in their order, and those of its indexes and triggers. */
   columns: string[]
   indexes: string[]
+  triggers: string[]
 }
 
 interface SearchedDatabase {
@@ -65,6 +68,7 @@ interface SearchedDatabase {
   views: SearchedObject[]
   macros: (Named & { macro: CatalogMacro })[]
   sequences: (Named & { sequence: CatalogSequence })[]
+  types: (Named & { type: CatalogType })[]
 }
 
 const lower = (database: string, { name, schema }: { name: string; schema: string }): Named => ({
@@ -79,14 +83,16 @@ function searched(database: CatalogDatabase): SearchedDatabase {
     ...lower(database.name, object),
     object,
     columns: object.columns.map((column) => column.name.toLowerCase()),
-    indexes: (object.indexes ?? []).map((index) => index.name.toLowerCase())
+    indexes: (object.indexes ?? []).map((index) => index.name.toLowerCase()),
+    triggers: (object.triggers ?? []).map((trigger) => trigger.name.toLowerCase())
   }))
   return {
     database,
     tables: objects.filter(({ object }) => object.kind === 'table'),
     views: objects.filter(({ object }) => object.kind === 'view'),
     macros: database.macros.map((macro) => ({ ...lower(database.name, macro), macro })),
-    sequences: (database.sequences ?? []).map((sequence) => ({ ...lower(database.name, sequence), sequence }))
+    sequences: (database.sequences ?? []).map((sequence) => ({ ...lower(database.name, sequence), sequence })),
+    types: (database.types ?? []).map((type) => ({ ...lower(database.name, type), type }))
   }
 }
 
@@ -135,7 +141,7 @@ function findIn(objects: SearchedObject[], sought: Sought): FoundIn<FoundObject>
   const byPart: FoundObject[] = []
   for (const each of objects) {
     if (isNamed(each, sought)) {
-      byName.push({ object: each.object, columns: null, indexes: null })
+      byName.push({ object: each.object, columns: null, indexes: null, triggers: null })
       continue
     }
     const has = (name: string): boolean => sought.texts.some((text) => name.includes(text))
@@ -148,24 +154,27 @@ function findIn(objects: SearchedObject[], sought: Sought): FoundIn<FoundObject>
     const indexes = (each.object.indexes ?? []).filter(
       (_index, index) => has(each.indexes[index]) || (sought.parts.length > 0 && has(inSchema(each.indexes[index])))
     )
-    if (columns.length > 0 || indexes.length > 0) byPart.push({ object: each.object, columns, indexes })
+    const triggers = (each.object.triggers ?? []).filter((_trigger, index) => has(each.triggers[index]))
+    if (columns.length > 0 || indexes.length > 0 || triggers.length > 0) byPart.push({ object: each.object, columns, indexes, triggers })
   }
   return firstRows([...byName, ...byPart])
 }
 
-/** As many of the tables or views found as there is room for with the columns and indexes they were found by. */
+/** As many of the tables or views found as there is room for with the columns, indexes and triggers they were found by. */
 function firstRows(found: FoundObject[], matched = found.length): FoundIn<FoundObject> {
   let rows = 0
-  // The one that reaches the limit is still listed, with all the columns and indexes it was found by.
-  const last = found.findIndex(({ columns, indexes }) => (rows += 1 + (columns?.length ?? 0) + (indexes?.length ?? 0)) >= MOST_LISTED)
+  // The one that reaches the limit is still listed, with all that it was found by.
+  const last = found.findIndex(
+    ({ columns, indexes, triggers }) => (rows += 1 + (columns?.length ?? 0) + (indexes?.length ?? 0) + (triggers?.length ?? 0)) >= MOST_LISTED
+  )
   return { count: found.length, listed: last < 0 ? found : found.slice(0, last + 1), matched }
 }
 
 /** How many things were found in the database: a table found by its columns is one, and so is the database itself. */
 export const countFound = ({ named, ...found }: FoundDatabase): number => (named ? 1 : 0) + matchedIn(found)
 
-const matchedIn = ({ tables, views, macros, sequences, schemas }: Omit<FoundDatabase, 'named'>): number =>
-  tables.matched + views.matched + macros.matched + sequences.matched + schemas.matched
+const matchedIn = ({ tables, views, macros, sequences, types, schemas }: Omit<FoundDatabase, 'named'>): number =>
+  tables.matched + views.matched + macros.matched + sequences.matched + types.matched + schemas.matched
 
 /** The first of all that was found in a folder where nothing is found but by its own name. */
 const firstOf = <T>(found: T[], matched = found.length): FoundIn<T> => ({ count: found.length, listed: found.slice(0, MOST_LISTED), matched })
@@ -174,7 +183,7 @@ const firstOf = <T>(found: T[], matched = found.length): FoundIn<T> => ({ count:
 export function everythingIn(database: CatalogDatabase): FoundDatabase {
   const all = <T>(listed: T[]): FoundIn<T> => ({ count: listed.length, listed, matched: 0 })
   const objects = (kind: CatalogObject['kind']): FoundIn<FoundObject> =>
-    all(database.objects.filter((object) => object.kind === kind).map((object) => ({ object, columns: null, indexes: null })))
+    all(database.objects.filter((object) => object.kind === kind).map((object) => ({ object, columns: null, indexes: null, triggers: null })))
   return {
     database,
     named: false,
@@ -184,6 +193,7 @@ export function everythingIn(database: CatalogDatabase): FoundDatabase {
     views: objects('view'),
     macros: all(database.macros),
     sequences: all(database.sequences ?? []),
+    types: all(database.types ?? []),
     schemas: all(database.schemas ?? [])
   }
 }
@@ -203,6 +213,7 @@ function wholeOf(found: FoundDatabase): FoundDatabase {
     views: objects(found.views, everything.views),
     macros: others(found.macros, everything.macros),
     sequences: others(found.sequences, everything.sequences),
+    types: others(found.types, everything.types),
     schemas: others(found.schemas, everything.schemas)
   }
 }
@@ -215,7 +226,7 @@ export function databaseIsNamed(name: string, filter: string): boolean {
 
 /**
  * Finds what has a text in its name, whatever the case, in every database of `catalog`. A table or view is also found
- * by its columns and indexes; those found that way come after the ones found by their own names. A database nothing was found in is
+ * by its columns, indexes and triggers; those found that way come after the ones found by their own names. A database nothing was found in is
  * left out, unless what is in it could not be read: that there is nothing in it to find is then not known.
  *
  * A database is found by its own name too, and has all that is in it then, to be looked through: where the text is the
@@ -229,7 +240,7 @@ export function objectFinder(catalog: CatalogDatabase[]): (text: string) => Foun
   return (filter) => {
     const sought = soughtFor(filter)
     databases ??= catalog.map(searched)
-    return databases.flatMap(({ database, tables, views, macros, sequences }) => {
+    return databases.flatMap(({ database, tables, views, macros, sequences, types }) => {
       const inDatabase = `${database.name.toLowerCase()}.`
       const schemas = (database.schemas ?? []).filter((schema) =>
         sought.texts.some((text) => (text.includes('.') ? inDatabase + schema.toLowerCase() : schema.toLowerCase()).includes(text))
@@ -243,6 +254,7 @@ export function objectFinder(catalog: CatalogDatabase[]): (text: string) => Foun
         views: findIn(views, sought),
         macros: firstOf(macros.filter((macro) => isNamed(macro, sought)).map(({ macro }) => macro)),
         sequences: firstOf(sequences.filter((sequence) => isNamed(sequence, sought)).map(({ sequence }) => sequence)),
+        types: firstOf(types.filter((type) => isNamed(type, sought)).map(({ type }) => type)),
         schemas: firstOf(schemas)
       }
       const nothingIn = matchedIn(found) === 0

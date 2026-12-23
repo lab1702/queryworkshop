@@ -327,11 +327,51 @@ describe('a double-click whose first click moves the tab', () => {
   })
 })
 
+describe('a strip too narrow for all the tabs', () => {
+  const strip = () => page.locator('.doc-tabs')
+  /** Whether all of the tab in front is in view. */
+  const inView = (): Promise<boolean> =>
+    strip().evaluate((element) => {
+      const [box, front] = [element, element.querySelector('.doc-tab.is-active')!].map((each) => each.getBoundingClientRect())
+      return front.left >= box.left - 1 && front.right <= box.right + 1
+    })
+  const resize = (change: number): Promise<void> =>
+    app.evaluate(({ BrowserWindow }, by) => {
+      const window = BrowserWindow.getAllWindows()[0]
+      const { width, height } = window.getBounds()
+      window.setSize(width + by, height)
+    }, change)
+
+  it('keeps the tab in front in view as the window becomes narrower, and closes one with the wheel’s button', async () => {
+    const before = await names()
+    while (await strip().evaluate((element) => element.scrollWidth < element.clientWidth + 200)) {
+      const count = await page.locator('.doc-tab').count()
+      await page.keyboard.press('ControlOrMeta+N')
+      await expect.poll(() => page.locator('.doc-tab').count()).toBe(count + 1)
+    }
+    await expect.poll(inView).toBe(true)
+    const was = await strip().evaluate((element) => element.clientWidth)
+    await resize(-250)
+    await expect.poll(() => strip().evaluate((element) => element.clientWidth)).toBeLessThan(was - 100)
+    await expect.poll(inView).toBe(true)
+    await resize(250)
+    await expect.poll(() => strip().evaluate((element) => element.clientWidth)).toBe(was)
+    // An empty query leaves nothing behind.
+    for (let count = (await names()).length - 1; count >= before.length; count--) {
+      await page.locator('.doc-tab.is-active').click({ button: 'middle' })
+      await expect.poll(() => page.locator('.doc-tab').count()).toBe(count)
+    }
+    expect(await names()).toEqual(before)
+  })
+})
+
 describe('the right-click menu of a tab', () => {
   it('copies the path of a file and opens its folder', async () => {
     await app.evaluate(({ clipboard, shell }) => {
       const noted = globalThis as { copied?: string; shown?: string }
       clipboard.writeText = ((text: string) => void (noted.copied = text)) as never
+      // Read back by the app on Windows, to see that it got there.
+      clipboard.readText = async () => noted.copied ?? ''
       shell.showItemInFolder = (path) => void (noted.shown = path)
     })
     const noted = (key: 'copied' | 'shown'): Promise<string | undefined> =>

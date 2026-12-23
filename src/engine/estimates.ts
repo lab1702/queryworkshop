@@ -5,8 +5,12 @@ import type { Batch } from '../shared/batches'
 import { estimateOf, planFromExplain, statementPieces } from '../shared/plans'
 import type { CellValue } from '../shared/protocol'
 import { errorInScript, lineEnds, placed, whereabouts } from './errorPlaces'
+import { errorText } from './errors'
 import type { ConnectionProfiling } from './profiling'
+import { MadeEarlier } from './madeEarlier'
+import type { Surroundings } from './madeEarlier'
 import type { ScriptRun } from './runs'
+import { StatementPlaces } from './statementPlaces'
 import { ESTIMATE_KEY, STATEMENT_KEY, plural } from './text'
 
 /** Plans each statement. One that cannot be planned is reported, and the rest still are. Resolves to how that ended. */
@@ -16,10 +20,14 @@ export async function estimatePlans(script: ScriptRun, batches: Batch[], profili
   let status: 'ok' | 'error' = 'ok'
   let planned = 0
   let before = 0
+  const made = new MadeEarlier()
   planning: for (const [batchIndex, batch] of batches.entries()) {
     const pieces = statementPieces(batch.sql)
+    const places = new StatementPlaces(batch, request.pieces)
+    const only = { alone: pieces.length === 1, onlyBatch: batches.length === 1 }
     for (const [index, piece] of pieces.entries()) {
       const { text: statement, start } = piece
+      const place = only.alone && only.onlyBatch ? undefined : places.of(piece)
       script.position = before + index + 1
       if (run.cancelled) {
         run.stopped = true
@@ -41,6 +49,7 @@ export async function estimatePlans(script: ScriptRun, batches: Batch[], profili
       if (estimate.kind === 'skip') {
         info(`No plan for: ${shown}\n${estimate.word} statements have no plan to estimate.`)
         script.unplanned = true
+        made.pass(statement, () => places.of(piece))
         continue
       }
       try {
@@ -53,22 +62,38 @@ export async function estimatePlans(script: ScriptRun, batches: Batch[], profili
           script.unplanned = true
           continue
         }
-        emit({ ...scope, type: 'plan', planId: script.nextPlanId++, number: script.position, plan: planFromExplain(row, statement) })
+        emit({ ...scope, type: 'plan', planId: script.nextPlanId++, number: script.position, ...(place ? { place } : {}), plan: planFromExplain(row, statement) })
         planned++
       } catch (error) {
         if (run.cancelled) {
           run.stopped = true
           break planning
         }
+        // Of what the script itself would have made by then there is nothing wrong with the script.
+        const lacked = await made.lackedBy(estimate.sql, errorText(error), () => surroundingsOf(profiling, connection))
+        if (run.cancelled) {
+          run.stopped = true
+          break planning
+        }
+        if (lacked) {
+          const text =
+            `No plan for: ${shown}\n${lacked.name} is made by the statement at line ${lacked.place.line}, which an estimated plan does not run. ` +
+            `Run that first (${STATEMENT_KEY} runs the statement the cursor is in), then select what follows it and press ${ESTIMATE_KEY}.`
+          emit({ ...scope, type: 'message', severity: 'info', text, places: [lacked.place] })
+          script.unplanned = true
+          continue
+        }
         status = 'error'
         // Counted from the start of the batch, as when the script is run. What is planned ends where the
         // statement does, and is planned with a line of its own in front of it: see `explain`.
         const from = start + statement.length - estimate.sql.length
         const problem = placed(error, `\n${estimate.sql}`, lineEnds(batch.sql.slice(0, from)) - 1, from)
-        const only = { alone: pieces.length === 1, onlyBatch: batches.length === 1 }
         const where = whereabouts(batch, piece, request.pieces, only)
-        const { text, place } = await errorInScript(problem, batch, request.pieces, where, { statement: piece, connection })
-        emit({ ...scope, type: 'message', severity: 'error', text: `No plan for: ${shown}\n${text}`, place })
+        const { text, place: errorPlace } = await errorInScript(problem, batch, request.pieces, where, { statement: piece, connection })
+        emit({ ...scope, type: 'message', severity: 'error', text: `No plan for: ${shown}\n${text}`, place: errorPlace })
+      } finally {
+        // Also of one that has no plan: what is made of it is told of there.
+        made.pass(statement, () => places.of(piece))
       }
     }
     before += pieces.length
@@ -107,4 +132,15 @@ function explain(profiling: ConnectionProfiling, connection: DuckDBConnection, s
       prepared.destroySync()
     }
   })
+}
+
+/** Where the window looks for what a script does not name the database or the schema of, or null where it cannot say. */
+async function surroundingsOf(profiling: ConnectionProfiling, connection: DuckDBConnection): Promise<Surroundings | null> {
+  try {
+    const reader = await profiling.unprofiled(connection, () => connection.runAndReadAll('VALUES (system.main.current_database(), system.main.current_schema())'))
+    const [[database, schema]] = reader.getRowsJson() as string[][]
+    return { database, schema }
+  } catch {
+    return null
+  }
 }

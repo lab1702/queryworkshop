@@ -12,8 +12,8 @@ import {
   fileKind,
   fileName,
   lineEnding,
+  namedInFolder,
   oneColumnOnly,
-  paddedStatement,
   previewScript,
   previewStatement,
   resultsFileName,
@@ -32,6 +32,10 @@ describe('fileKind', () => {
     expect(fileKind('/data/out.tab')).toBe('csv')
     expect(fileKind('/data/sales.parquet')).toBe('parquet')
     expect(fileKind('/data/events.ndjson')).toBe('json')
+    expect(fileKind('/data/Book.XLSX')).toBe('excel')
+    expect(fileKind('/data/book.xlsm')).toBe('excel')
+    expect(fileKind('/data/book.xls')).toBeNull()
+    expect(fileKind('/data/book.xlsx.gz')).toBeNull()
     expect(fileKind('/data/shop.duckdb')).toBe('database')
     expect(fileKind('C:\\work\\Report.SQL')).toBe('sql')
     expect(previewStatement('/work/report.sql')).toBeNull()
@@ -139,7 +143,7 @@ describe('preview queries against real files', () => {
     for (const [name, separator] of [['comma.csv', ','], ['semicolon.csv', ';'], ['tab.tsv', '\t'], ['bar.txt', '|']]) {
       const lines = ['id,name,city', '1,Ann,Oslo', '2,Bob,Rome,extra', '3,Cy,Paris']
       expect(await told(name, lines.join('\n').replaceAll(',', separator))).toBe(true)
-      const events = await run(paddedStatement(join(dir, name)))
+      const events = await run(previewStatement(join(dir, name), ['null_padding = true'])!)
       expect(columns(events)[0].slice(0, 3)).toEqual(['id', 'name', 'city'])
       expect(rows(events)).toHaveLength(3)
     }
@@ -147,6 +151,9 @@ describe('preview queries against real files', () => {
     // The row in the way can be one the preview does not have.
     const many = Array.from({ length: 1500 }, (_each, at) => (at === 1200 ? '1200,x,y' : `${at},n${at}`)).join('\n')
     expect(await told('late.csv', `id,name\n${many}\n`)).toBe(true)
+
+    // Under a title, whose line has none of what separates the rows.
+    expect(await told('title.csv', 'Report\n\nid,name,city\n1,Ann,Oslo\n2,Bob\n3,Cy,Paris\n4,Di,Rome\n')).toBe(true)
 
     expect(await told('even.csv', 'id,name\n1,Ann\n2,Bob\n')).toBe(false)
     expect(await told('one.csv', 'name\nAnn\nBob\n')).toBe(false)
@@ -308,6 +315,8 @@ describe('resultsFileName', () => {
   it('is never that of the data file a window shows, which would be saved over', () => {
     expect(resultsFileName(named('sales.csv', '/data/sales.csv'))).toBe('sales results.csv')
     expect(resultsFileName(named('sales.csv.gz', '/data/sales.csv.gz'), 1)).toBe('sales results (result 1).csv')
+    expect(resultsFileName(named('sales.csv (2)', '/data/sales.csv'))).toBe('sales (2) results.csv')
+    expect(resultsFileName(named('sales.csv and 1 more (2)'))).toBe('sales and 1 more (2).csv')
   })
 
   it('is one a file can have on every system', () => {
@@ -356,5 +365,18 @@ describe('line endings', () => {
     expect(editorText('a\nb\nc\nd\re\r\nf\r')).toEqual({ text: 'a\nb\nc\nd\ne\nf\n', cr: false })
     expect(editorText('a\r\nb\r\nc\rd\n')).toEqual({ text: 'a\r\nb\r\nc\r\nd\r\n', cr: false })
     expect(editorText('a\rb\rc\rd\ne\r\n')).toEqual({ text: 'a\nb\nc\nd\ne\n', cr: true })
+  })
+})
+
+describe('namedInFolder', () => {
+  it.each([
+    ['C:\\scripts\\2026\\a.sql', '"a.sql" in C:\\scripts\\2026'],
+    ['C:\\a.sql', '"a.sql" in C:\\'],
+    ['\\\\server\\share\\a.sql', '"a.sql" in \\\\server\\share'],
+    ['/home/me/a.sql', '"a.sql" in /home/me'],
+    ['/a.sql', '"a.sql" in /'],
+    ['a.sql', '"a.sql"']
+  ])('has the name first, and then the folder: %s', (path, said) => {
+    expect(namedInFolder(path)).toBe(said)
   })
 })

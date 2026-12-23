@@ -3,6 +3,7 @@ import type { DuckDBConnection } from '@duckdb/node-api'
 import type { Batch } from '../shared/batches'
 import type { StatementPiece } from '../shared/plans'
 import type { RunEvent, RunRequest, ScriptPlace } from '../shared/protocol'
+import type { FilesRead } from './filesRead'
 import type { MissingPlans } from './missingPlans'
 
 export interface ActiveRun {
@@ -64,6 +65,11 @@ export interface ScriptRun {
   nextPlanId: number
   /** Which statement of the script is under way, from 1: its plan is headed with it. Kept only where plans are asked for. */
   position: number
+  /**
+   * That statement as it is written, which a PIVOT that DuckDB runs as several has too, and where it is, in a script of
+   * others. Kept as `position` is, and each left out where it is not certain which it is.
+   */
+  written?: { text: string; place?: ScriptPlace }
   /** The statements that gave no actual plan, of a run that asked for them. */
   readonly missing: MissingPlans
   /**
@@ -74,10 +80,14 @@ export interface ScriptRun {
   surroundings?: { context: string | null; temporary: string | null; variables: string | null }
   /** The text of each statement that has run to its end before any cancel came: see `RunTrace`. */
   readonly done: string[]
+  /** The files its statements have read so far. */
+  readonly files: FilesRead[]
   /** Set where an estimated plan was not made, as the window is inside a transaction. */
   refused?: true
   /** Set where a statement has no estimated plan, or was not come to, though none failed. */
   unplanned?: true
+  /** Set once it has been said where a plan is drawn better than an EXPLAIN writes it. */
+  explained?: true
   /** The text of the statement under way, or of its batch where which text is its is not certain. */
   under?: string
 }

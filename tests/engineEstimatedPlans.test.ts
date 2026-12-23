@@ -92,3 +92,79 @@ describe('an estimated plan', () => {
     ])
   })
 })
+
+describe('an estimated plan of what an earlier statement of the script would make', () => {
+  const estimated = (sql: string): Promise<RunEvent[]> => run(sql, 'tab', { plan: 'estimated' })
+  /** What is said of a statement without a plan, with the line that it names and goes to. */
+  const lacked = (events: RunEvent[]): [text: string, line?: number][] =>
+    events.flatMap((event) => (event.type === 'message' && event.places ? [[event.text, event.places[0].line] as [string, number]] : []))
+  beforeEach(async () => {
+    expect(end(await run("create table orders(id int, amount int); create schema s; create table s.old(i int); prepare known as select 1")).status).toBe('ok')
+  })
+
+  it('is no error, and says to run that one first', async () => {
+    const events = await estimated('create temp table recent as\nselect * from orders;\n\nselect id from Recent;\ndrop table recent;\nselect 1')
+    expect(end(events)).toMatchObject({ status: 'ok', unplanned: true })
+    expect(errors(events)).toEqual([])
+    expect(planCount(events)).toBe(2)
+    const [first, second] = lacked(events)
+    expect(first).toEqual([
+      expect.stringMatching(/^No plan for: select id from Recent\nRecent is made by the statement at line 1, which an estimated plan does not run\. Run that first \(.*Enter runs .*\), then select what follows it and press .*L\.$/),
+      1
+    ])
+    expect(second[0]).toContain('No plan for: drop table recent\n')
+    expect(texts(events).join()).not.toMatch(/Did you mean|does not exist/)
+  })
+
+  it('is told of whatever is made, over the batches of a script and where only a part of it is estimated', async () => {
+    for (const [sql, name] of [
+      ['create view v as select 1 as a; select * from v', 'v'],
+      ['create or replace temporary view "My V" as select 1; select * from "my v"', 'my v'],
+      ['create macro f(a) as a + 1; select f(1)', 'f'],
+      ['create macro tf() as table select 1; from tf()', 'tf'],
+      ["create type mood as enum ('a'); create table m(a mood)", 'mood'],
+      ["create sequence sq; select nextval('sq')", 'sq'],
+      ['create schema z; create table z.t(i int)', 'z'],
+      ['create schema z; create table z.t(i int); insert into z.t values (1)', 't'],
+      ["attach ':memory:' as other; create table other.t(i int)", 'other'],
+      ["attach ':memory:' as other; select * from other.main.t", 'other'],
+      ['prepare p as select 1; execute p', 'p'],
+      ['create table if not exists memory.main.fresh(i int); create index ix on fresh(i)', 'fresh'],
+      ['alter table orders rename to sales; select * from sales', 'sales'],
+      ['alter table orders add column city varchar; select city from orders', 'city'],
+      ['alter table orders add if not exists city varchar; update orders set city = 1', 'city'],
+      ['alter table orders rename amount to total; insert into orders(total) values (1)', 'total'],
+      ['drop table orders; create table orders(id int, "Net Sum" int); select "net sum" from orders', 'net sum'],
+      ['create or replace table orders as select id, 1 as one from orders; select orders.one from orders', 'one']
+    ]) {
+      const events = await estimated(sql)
+      expect(errors(events), sql).toEqual([])
+      expect(lacked(events).at(-1)?.[0], sql).toContain(`\n${name} is made by the statement at line 1,`)
+    }
+    const batches = await run('create table made(i int)\nGO\nselect * from made', 'tab', { plan: 'estimated', pieces: [{ line: 1, script: 41 }] })
+    expect(errors(batches)).toEqual([])
+    expect(lacked(batches)[0][1]).toBe(41)
+  })
+
+  it('is an error still where the script would fail all the same', async () => {
+    for (const sql of [
+      'select * from recent; create table recent as select 1',
+      'create table recent as select 1; drop table if exists recent; select * from recent',
+      'begin; create table recent as select 1; rollback; select * from recent',
+      'create table s.recent as select 1; select * from recent',
+      'create temp table recent as select 1; select * from s.recent',
+      'create table recent as select 1; select * from recnt',
+      'create schema z; select * from z.t',
+      'create or replace table orders as select id from orders where amount > 1; select amonut from orders',
+      'create or replace table orders as select id from orders where amount > 1; select nope from orders',
+      'alter table s.old add column city int; select city from orders',
+      'explain create table recent as select 1; select * from recent',
+      "select 'create table recent'; select * from recent"
+    ]) {
+      const events = await estimated(sql)
+      expect(end(events).status, sql).toBe('error')
+      expect(lacked(events), sql).toEqual([])
+      expect(errors(events), sql).toHaveLength(1)
+    }
+  })
+})

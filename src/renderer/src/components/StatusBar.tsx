@@ -1,15 +1,18 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ScriptPlace } from '../../../shared/protocol'
 import type { EngineInfo, Notice, QueryTab } from '../state/model'
+import { cursorPlace, placeText, watchCursorPlace } from '../cursorPlace'
 import { resultNumber } from '../resultNames'
 import { clock, runSummary, timeTaken } from '../runSummary'
 import { isBusy, isCancelling } from '../state/model'
-import { activeGrid, watchActiveGrid } from '../state/rows'
+import { usedResult, watchUsedGrids } from '../state/rows'
 import { NoticeDetail } from './NoticeDetail'
 
 interface Props {
   engine: EngineInfo
   tab: QueryTab
+  /** Set where the window's database is known not to be attached. */
+  databaseMissing?: boolean
   notice: Notice | null
   /** True while Tab moves out of the editor and does not indent. */
   tabMovesFocus: boolean
@@ -20,10 +23,12 @@ interface Props {
   waitingFor?: string
   /** Called when the panel with the whole of a message closes and what had the keyboard before has gone meanwhile. */
   onKeyboardLost?(): void
+  /** The place of the cursor was clicked, to go to another line. */
+  onGoToLine?(): void
   /** A line named in the whole of a message was chosen, to go to its place in the query window `tabId`, whose script was `script` then. */
   onPlace?(place: ScriptPlace, script: string, tabId: string): void
   /** The query that a message offers was asked for, to be put in a new query window. */
-  onOpenQuery?(sql: string): void
+  onOpenQuery?(sql: string, files?: string[]): void
   /** Whether a query window is still there: a line of one that is closed can no longer be gone to. */
   isOpen?(tabId: string): boolean
 }
@@ -31,6 +36,7 @@ interface Props {
 function statusText(engine: EngineInfo, tab: QueryTab): string {
   if (isCancelling(tab)) return 'Cancelling query…'
   if (tab.exporting) return 'Running the query again to save its result as Parquet…'
+  if (tab.stopped) return 'The database engine stopped. See Messages.'
   switch (tab.status) {
     case 'running':
       return tab.planOnly ? 'Estimating plan…' : 'Executing query…'
@@ -39,6 +45,8 @@ function statusText(engine: EngineInfo, tab: QueryTab): string {
       if (tab.planOnly && tab.plans.length === 0) return 'No estimated plan: see Messages. No statement was executed.'
       if (tab.planOnly && tab.unplanned) return 'Estimated plan displayed, but not for every statement: see Messages.'
       if (tab.planOnly) return 'Estimated plan displayed. No statement was executed.'
+      // The rows it gave may be what is showing, and it may have done something else than was meant.
+      if (tab.messages.some(({ severity, text }) => severity === 'info' && text.startsWith('Hint:'))) return 'Query executed successfully, with a hint: see Messages.'
       // Asked for and not there: Messages says why, which nobody would look for without a word here.
       return tab.actualPlans && tab.plans.length === 0
         ? 'Query executed successfully, without an actual plan: see Messages.'
@@ -63,13 +71,27 @@ function progressText(tab: QueryTab): string {
 const rowsWord = (count: number, cutOff: boolean): string => (count === 1 && !cutOff ? 'row' : 'rows')
 const figure = (count: number, cutOff: boolean): string => `${count.toLocaleString('en-US')}${cutOff ? '+' : ''}`
 
-const usedGrid = (): string => activeGrid.key
-
 /** What the bar says after a message that has a query to try. The panel it opens has a button for that, and not these words. */
 const QUERY_OFFER = ' Click here for a query to try.'
 
+/** Where the cursor is, drawn by itself as it moves. Not announced: a screen reader says each move itself. */
+function CursorItem({ onGoToLine }: Pick<Props, 'onGoToLine'>) {
+  const at = useSyncExternalStore(watchCursorPlace, cursorPlace, cursorPlace)
+  if (!at) return null
+  const [place, selection] = placeText(at)
+  const title = `Line ${at.line}, column ${at.column}${selection}. Click to go to another line (Ctrl+G).`
+  return (
+    <span className="status-item is-place" title={title}>
+      <button className="status-go" onMouseDown={(event) => event.preventDefault()} onClick={onGoToLine}>
+        {place}
+        <span className="status-selection">{selection}</span>
+      </button>
+    </span>
+  )
+}
+
 /** The yellow SSMS-style bar under the query window. */
-export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKeyboardLost, onPlace, onOpenQuery, isOpen }: Props) {
+export function StatusBar({ engine, tab, databaseMissing, notice, tabMovesFocus, waitingFor, onKeyboardLost, onGoToLine, onPlace, onOpenQuery, isOpen }: Props) {
   // A save as Parquet runs its query again, and has a time of its own; the last run's is there again after it.
   const running = isBusy(tab)
   const startedAt = tab.status === 'running' ? tab.startedAt : tab.exportStartedAt
@@ -90,8 +112,8 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
   const count = figure(rows, cutOff)
   const rowWord = rowsWord(rows, cutOff)
   // Of several results, the one whose grid was used last has its own count said too, which no grid shows.
-  const usedKey = useSyncExternalStore(watchActiveGrid, usedGrid, usedGrid)
-  const usedIndex = tab.results.findIndex((result) => result.key === usedKey)
+  const usedIndexNow = (): number => tab.results.indexOf(usedResult(tab)!)
+  const usedIndex = useSyncExternalStore(watchUsedGrids, usedIndexNow, usedIndexNow)
   const used = resultNumber(usedIndex, tab.results.length, false) && tab.results[usedIndex]
   const own = used && `Result ${usedIndex + 1}: ${figure(used.rowCount, used.truncated)} ${rowsWord(used.rowCount, used.truncated)}`
   const rowCount = own ? `${own}, ${count} in all` : `${count} ${rowWord}`
@@ -125,7 +147,7 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
   })
 
   // Kept as it was when it was opened: a message that comes meanwhile must not take it from under the reader.
-  const [read, setRead] = useState<{ text: string; at: { left: number; bottom: number } } & Pick<Notice, 'places' | 'query'> | null>(null)
+  const [read, setRead] = useState<{ text: string; at: { left: number; bottom: number } } & Pick<Notice, 'places' | 'query' | 'queryOf'> | null>(null)
   const barRef = useRef<HTMLDivElement>(null)
 
   // The colour of a run that is over is only for what is said of that run: other news on the red of one that failed would
@@ -150,7 +172,7 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
               const { left } = event.currentTarget.getBoundingClientRect()
               const { top } = barRef.current!.getBoundingClientRect()
               const at = { left, bottom: Math.max(0, window.innerHeight - top) + 2 }
-              setRead({ text: inFull(shown!.text), at, places: shown!.places, query: shown!.query })
+              setRead({ text: inFull(shown!.text), at, places: shown!.places, query: shown!.query, queryOf: shown!.queryOf })
             }}
           >
             {text}
@@ -165,7 +187,7 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
           at={read.at}
           places={read.places && isOpen?.(read.places.tabId) ? read.places.at : undefined}
           onPlace={onPlace && ((place) => onPlace(place, read.places!.script, read.places!.tabId))}
-          onOpenQuery={onOpenQuery && read.query !== undefined ? () => onOpenQuery(read.query!) : undefined}
+          onOpenQuery={onOpenQuery && read.query !== undefined ? () => onOpenQuery(read.query!, read.queryOf) : undefined}
           onClose={() => setRead(null)}
           onKeyboardLost={onKeyboardLost}
         />
@@ -193,12 +215,14 @@ export function StatusBar({ engine, tab, notice, tabMovesFocus, waitingFor, onKe
           Tab moves focus
         </span>
       )}
+      <CursorItem onGoToLine={onGoToLine} />
       {/* Its schema too where that is not main, as after USE: there a table of main is not found by its name alone. */}
       <span
         className="status-item is-database"
         title={`Current database of this query window: ${tab.database}${tab.schema === undefined ? '' : `, in its schema ${tab.schema}`}`}
       >
         {tab.schema === undefined ? tab.database : `${tab.database}.${tab.schema}`}
+        {databaseMissing && ' (not available)'}
       </span>
       {engine.version ? (
         <span className="status-item is-version" title={`DuckDB ${engine.version}`}>

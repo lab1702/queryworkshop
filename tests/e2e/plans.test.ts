@@ -66,7 +66,7 @@ describe('Execution plans', () => {
     expect(await page.locator('.status-bar').innerText()).not.toMatch(/\brows?\b/)
     expect(await selectedPane()).toBe('Execution Plan')
     await expect.poll(() => page.locator('.plan').count()).toBe(2)
-    expect(await page.locator('.plan-head-title').allInnerTexts()).toEqual(['Query 1: estimated plan', 'Query 2: estimated plan'])
+    expect(await page.locator('.plan-head-title').allInnerTexts()).toEqual(['Query 1 (line 1): estimated plan', 'Query 2 (line 1): estimated plan'])
     const second = page.locator('.plan').nth(1)
     expect(await second.locator('.plan-node-title').allInnerTexts()).toContain('Seq Scan')
     expect(await second.locator('.plan-node', { hasText: 'Seq Scan' }).innerText()).toContain('memory.main.plan_t')
@@ -123,10 +123,88 @@ describe('Execution plans', () => {
   it('says which statement a plan is of, and why another has none', async () => {
     await execute('select count(*) as n from plan_t; select sum(id) as total from plan_t')
     await page.getByRole('tab', { name: 'Execution Plan' }).click()
-    await page.locator('.plan-head-title', { hasText: 'Query 2: actual plan' }).waitFor()
+    await page.locator('.plan-head-title', { hasText: 'Query 2 (line 1): actual plan' }).waitFor()
     expect(await page.locator('.plan').count()).toBe(1)
     await page.getByRole('tab', { name: 'Messages' }).click()
-    await page.getByTestId('messages').getByText('(no actual plan for query 1: DuckDB ran it without one)').waitFor()
+    await page.getByTestId('messages').getByText('(no actual plan for query 1 (line 1): DuckDB ran it without one)').waitFor()
+  })
+
+  it('goes to the statement of a plan, or of one without a plan, by its line', async () => {
+    const cursor = (): Promise<string> => page.locator('.monaco-editor .line-numbers.active-line-number').innerText()
+    await execute('select count(*) as n from plan_t;\n\nselect sum(id) as total from plan_t;\nselect max(id) as most from plan_t where g = 3')
+    await page.getByRole('tab', { name: 'Execution Plan' }).click()
+    const link = page.locator('.plan-head').getByRole('link', { name: 'line 3', exact: true })
+    await link.focus()
+    await page.keyboard.press('Enter')
+    await expect.poll(cursor).toBe('3')
+    await expect.poll(() => page.evaluate(() => document.activeElement?.closest('.monaco-editor') !== null)).toBe(true)
+    await page.getByRole('tab', { name: 'Messages' }).click()
+    await page.getByTestId('messages').locator('.message', { hasText: 'no actual plan for query 1' }).getByRole('link').click()
+    await expect.poll(cursor).toBe('1')
+  })
+
+  it('keeps each of several plans at its height and place whichever operator is chosen', async () => {
+    const wide = 'select g, count(*) as n, sum(id) as s, max(id) as m from plan_t where id > 5 and g <> 2 group by g order by n, s'
+    await execute(`select 1 as a from plan_t where id = 3;\n${wide};\nselect id from plan_t where id > 4000 order by g`)
+    await page.getByRole('tab', { name: 'Execution Plan' }).click()
+    await expect.poll(() => page.locator('.plan').count()).toBe(3)
+    const heights = (): Promise<number[]> => page.locator('.plan').evaluateAll((plans) => plans.map((plan) => (plan as HTMLElement).offsetHeight))
+    const before = await heights()
+    const nodes = page.locator('.plan').nth(1).locator('.plan-node')
+    expect(await nodes.count()).toBeGreaterThan(3)
+    for (let index = 0; index < (await nodes.count()); index++) {
+      await nodes.nth(index).click()
+      expect(await nodes.nth(index).getAttribute('aria-pressed')).toBe('true')
+      expect(await heights()).toEqual(before)
+    }
+  })
+
+  it('begins the details of an operator with its name, however far those of the one before were scrolled', async () => {
+    const second = page.locator('.plan').nth(1)
+    const [scan, group] = [second.locator('.plan-node', { hasText: 'Seq Scan' }), second.locator('.plan-node', { hasText: 'Group By' })]
+    const details = second.getByTestId('plan-details')
+    const scrolled = (): Promise<number> => details.evaluate((element) => element.scrollTop)
+    await scan.click()
+    await details.evaluate((element) => element.scrollTo(0, element.scrollHeight))
+    expect(await scrolled()).toBeGreaterThan(0)
+    await group.click()
+    await details.locator('.plan-details-title', { hasText: 'Group By' }).waitFor()
+    expect(await scrolled()).toBe(0)
+  })
+
+  it('keeps them at their height also in a pane so narrow that the details are under the diagram', async () => {
+    const zoom = (width: number | null): Promise<void> =>
+      app.evaluate(({ BrowserWindow }, wanted) => {
+        const window = BrowserWindow.getAllWindows()[0]
+        window.webContents.setZoomFactor(wanted === null ? 1 : window.getContentSize()[0] / wanted)
+      }, width)
+    const second = page.locator('.plan').nth(1)
+    const isUnder = (): Promise<boolean> =>
+      second.evaluate((plan) => {
+        const [diagram, details] = ['.plan-diagram', '.plan-details'].map((part) => plan.querySelector(part)!.getBoundingClientRect())
+        return details.top >= diagram.bottom - 1
+      })
+    // The highest the results can be, which the page works out anew after the window has another size: only then do the
+    // plans have the height that they keep.
+    const most = (): Promise<string | null> => page.getByRole('separator', { name: 'Results height' }).getAttribute('aria-valuemax')
+    const mostBefore = await most()
+    expect(await isUnder()).toBe(false)
+    await zoom(500)
+    await expect.poll(isUnder).toBe(true)
+    await expect.poll(most).not.toBe(mostBefore)
+    const heights = (): Promise<number[]> => page.locator('.plan').evaluateAll((plans) => plans.map((plan) => (plan as HTMLElement).offsetHeight))
+    const before = await heights()
+    const nodes = second.locator('.plan-node')
+    for (let index = 0; index < (await nodes.count()); index++) {
+      // By the keyboard's way in: in so little room a click may first have to scroll two panes.
+      await nodes.nth(index).focus()
+      await expect.poll(() => nodes.nth(index).getAttribute('aria-pressed')).toBe('true')
+      expect(await heights()).toEqual(before)
+    }
+    await zoom(null)
+    await expect.poll(isUnder).toBe(false)
+    // A click of the next test would otherwise land in what is still being moved.
+    await expect.poll(most).toBe(mostBefore)
   })
 
   it('says in the status bar when a run gave no plan at all', async () => {
@@ -175,6 +253,19 @@ describe('Execution plans', () => {
     const labels = await page.locator('.plan-node').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label') ?? ''))
     expect(labels[0]).toMatch(/, the result$/)
     expect(labels.slice(1).every((label) => / to [A-Z]/.test(label))).toBe(true)
+  })
+
+  it('tells what the script itself would make from an error', async () => {
+    await type('create temp table made_here as select * from plan_t;\nselect g from made_here')
+    await runToEnd(page, () => page.keyboard.press('ControlOrMeta+L'))
+    await status('Estimated plan displayed, but not for every statement: see Messages.')
+    expect(await page.locator('.status-bar.status-error').count()).toBe(0)
+    await page.getByRole('tab', { name: 'Messages' }).click()
+    const said = page.locator('.message', { hasText: 'made_here is made by the statement at line 1' })
+    expect(await said.innerText()).not.toContain('Did you mean')
+    expect(await page.locator('.message.is-error').count()).toBe(0)
+    await said.getByRole('link', { name: 'line 1' }).click()
+    await expect.poll(() => page.locator('.monaco-editor .line-numbers.active-line-number').innerText()).toBe('1')
   })
 
   it('says why a statement has no estimated plan', async () => {

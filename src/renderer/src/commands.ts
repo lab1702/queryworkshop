@@ -11,7 +11,7 @@ import { clearRecent } from './recent'
 import type { QueryRuns } from './runs'
 import type { ScriptFiles } from './scriptFiles'
 import type { ResultSet } from './state/model'
-import { activeGrid } from './state/rows'
+import { usedResult } from './state/rows'
 
 /** Where a command comes from. */
 export type CommandSource = 'key' | 'menu' | 'button'
@@ -20,7 +20,7 @@ export type CommandSource = 'key' | 'menu' | 'button'
 export interface CommandParts {
   runs: Pick<QueryRuns, 'execute' | 'cancel'>
   closing: { close(tabId: string): Promise<unknown> }
-  scripts: Pick<ScriptFiles, 'save' | 'reopenClosed'>
+  scripts: Pick<ScriptFiles, 'save' | 'saveAll' | 'reopenClosed'>
   files: { openFiles(paths: string[], tabId: string): Promise<void> }
   databases: Pick<DatabaseActions, 'open' | 'refresh'>
   exports: { save(result: ResultSet | undefined): Promise<void> }
@@ -28,6 +28,8 @@ export interface CommandParts {
   resultsPart(): Element | null
   /** The panes F6 goes between, as they are now. */
   panes(): Panes
+  /** The database dropdown of the toolbar. */
+  databaseBox(): HTMLElement | null
   /** Goes to the filter of Object Explorer. False when that has none to go to. */
   filterExplorer(): boolean
   /** Shows the list of the keyboard shortcuts. */
@@ -150,6 +152,9 @@ export function pageCommands(page: Page, parts: CommandParts) {
       case 'saveFileAs':
         void scripts.save(tab.id, true)
         break
+      case 'saveAll':
+        void scripts.saveAll()
+        break
       case 'nextQuery':
       case 'previousQuery': {
         const index = current.tabs.indexOf(tab)
@@ -182,8 +187,15 @@ export function pageCommands(page: Page, parts: CommandParts) {
         break
       case 'nextPane':
       case 'previousPane':
-        nextPane(parts.panes(), document.activeElement, command === 'nextPane' ? 1 : -1, () => page.editor()?.focus())
+        nextPane(parts.panes(), document.activeElement, command === 'nextPane' ? 1 : -1, usedResult(tab)?.key, () => page.editor()?.focus())
         break
+      case 'chooseDatabase': {
+        const box = parts.databaseBox()
+        // It is not to be used while the window is busy, and then cannot have the keyboard.
+        if (box && !box.matches(':disabled')) box.focus()
+        else dispatch({ type: 'notice', notice: { text: 'The database can be changed once the query has finished.', error: false } })
+        break
+      }
       case 'showShortcuts':
         parts.onShortcuts()
         break
@@ -197,7 +209,7 @@ export function pageCommands(page: Page, parts: CommandParts) {
         databases.open('create')
         break
       case 'saveResults':
-        void exports.save(tab.results.find((result) => result.key === activeGrid.key) ?? tab.results[0])
+        void exports.save(usedResult(tab) ?? tab.results[0])
         break
     }
   }

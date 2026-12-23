@@ -85,21 +85,21 @@ export async function fileStamp(path: string): Promise<FileStamp | null> {
 }
 
 /** Whether nothing is found at a path, which is so too where the drive it is on cannot be reached. */
-const missing = (path: string): Promise<boolean> =>
+export const fileIsMissing = (path: string): Promise<boolean> =>
   stat(path).then(
     () => false,
     (error: NodeJS.ErrnoException) => error.code === 'ENOENT'
   )
 
 /** Whether a file is gone: only if its folder can be seen and the file is not in it. */
-export const fileIsGone = async (path: string): Promise<boolean> => (await missing(path)) && !(await missing(dirname(path)))
+export const fileIsGone = async (path: string): Promise<boolean> => (await fileIsMissing(path)) && !(await fileIsMissing(dirname(path)))
 
 const NO_FOLDER = 'The folder it was in is no longer there, or its drive cannot be reached.'
 
 /** Why a file could not be read, in plain words where it is not there or may not be read. Any other error as it is. */
 async function plainReadProblem(error: unknown, path: string): Promise<unknown> {
   const code = (error as NodeJS.ErrnoException | null)?.code
-  if (code === 'ENOENT') return new Error((await missing(dirname(path))) ? NO_FOLDER : 'The file is no longer there.')
+  if (code === 'ENOENT') return new Error((await fileIsMissing(dirname(path))) ? NO_FOLDER : 'The file is no longer there.')
   if (code === 'EBUSY') return new Error('The file is open in another program, which does not let it be read.')
   if (code === 'EACCES' || code === 'EPERM') return new Error('You do not have permission to read the file.')
   return error
@@ -307,7 +307,7 @@ export async function writeTextFile(
     // Asked to make a file under the name of a link, the system says the name is taken.
     made = followLinks(path)
     file = await open(made, 'wx').catch(async (reason: NodeJS.ErrnoException) => {
-      throw reason.code === 'ENOENT' && (await missing(dirname(made))) ? new Error(NO_FOLDER) : reason
+      throw reason.code === 'ENOENT' && (await fileIsMissing(dirname(made))) ? new Error(NO_FOLDER) : reason
     })
     existing = false
   }

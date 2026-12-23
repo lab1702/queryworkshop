@@ -9,12 +9,11 @@ import {
   Suggestions,
   TABLE_INTRODUCERS,
   clauseBefore,
-  cursorBracket,
   enclosingBrackets,
+  fieldsAt,
   finishedAt,
   introducesTable,
-  isName,
-  isPunct,
+  isCalled,
   lex,
   readStatement,
   scopeAt,
@@ -24,6 +23,7 @@ import type { CompletionContext, KnownColumns, TableReference, Token } from './c
 import { codeBlock, describeFunction, hasOptions, helpOf, macroSignatures, plainText, signaturesFor, writeSignature } from './functionHelp'
 import { sameName } from './names'
 import type { CatalogMacro, CatalogObject, FunctionSignature } from './protocol'
+import { cursorBracket, isName, isPunct } from './tokenTests'
 
 /** How a function can be called, for the hint while its arguments are typed. */
 export interface CallHelp {
@@ -254,7 +254,7 @@ export function nameHelp(sql: string, offset: number, context: CompletionContext
   // The row ON CONFLICT DO UPDATE could not insert: written nowhere as a table, and known by its name alone.
   const excluded = all.find((reference) => reference.alias === 'excluded' && tokens[reference.at - 1]?.word === 'do')
   const references = all.filter((reference) => reference !== excluded)
-  const queries = new QueryColumns(tokens, inside, start, end, references, ctes, (parts) => suggestions.resolve(parts))
+  const queries = new QueryColumns(tokens, inside, start, end, references, ctes, (parts) => suggestions.resolve(parts), context.files)
   const before = chain.first - 1
 
   const table = (parts: string[]): string | null => {
@@ -273,7 +273,7 @@ export function nameHelp(sql: string, offset: number, context: CompletionContext
   const referenced = (reference: TableReference, alias: boolean): string | null => {
     const { parts } = reference
     if (parts === null) {
-      return reference.alias !== null && alias ? query(reference.alias, queries.of(reference), 'Alias of a query or a function') : null
+      return reference.alias !== null && alias ? query(reference.alias, queries.of(reference), reference.source ? `Alias of the file ${plainText(reference.source.file)}` : 'Alias of a query or a function') : null
     }
     const defined = parts.length === 1 ? queries.defined(parts[0], reference.at) : undefined
     const text = defined ? query(parts[0], defined, 'Query defined in WITH') : table(parts)
@@ -319,7 +319,7 @@ export function nameHelp(sql: string, offset: number, context: CompletionContext
   })
   const byName = (name: string): TableReference | undefined => {
     const aliases = seen.filter(({ alias }) => alias !== null && sameName(alias, name))
-    const names = seen.filter(({ alias, parts }) => alias === null && parts !== null && sameName(parts.at(-1)!, name))
+    const names = seen.filter((reference) => isCalled(reference, name))
     return scope.nearest([...aliases, ...names]) ?? (excluded && sameName(name, 'excluded') ? excluded : undefined)
   }
   const column = (reference: TableReference, name: string): string | null => {
@@ -343,6 +343,10 @@ export function nameHelp(sql: string, offset: number, context: CompletionContext
     const object = suggestions.resolve(owner)
     const written = object && references.some(({ parts }) => parts !== null && suggestions.resolve(parts) === object)
     const found = written ? object.columns.find(({ name }) => sameName(name, token.value)) : undefined
+    if (!object) {
+      const field = fieldsAt(references, queries, scope, owner).find(({ name }) => sameName(name, token.value))
+      return field ? help(`${codeBlock(`${field.name} ${field.type}`)}\nField of ${plainText(owner.join('.'))}`) : null
+    }
     return found ? help(`${codeBlock(`${found.name} ${found.type}${found.nullable ? '' : ' NOT NULL'}`)}\nColumn of ${plainText(object!.name)}`) : null
   }
   // c in c.name: the table it stands for.

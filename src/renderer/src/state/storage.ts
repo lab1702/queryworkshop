@@ -1,6 +1,7 @@
 /** What the page keeps for the next launch: the query windows, each one's text, and the databases that were open. */
 import { sameName } from '../../../shared/names'
 import type { CatalogDatabase, FileStamp } from '../../../shared/protocol'
+import type { ClosedQuery } from '../closedQueries'
 import { notAttached } from './databaseLists'
 import { DEFAULT_DATABASE, blankTab, updateTab } from './model'
 import type { AppState, QueryTab, SavedDatabase, TabFile, UnavailableDatabase } from './model'
@@ -18,8 +19,11 @@ const sqlKey = (tabId: string): string => `${SQL_PREFIX}${tabId}`
  */
 const stagedSql = new Map<string, string>()
 
-/** What happens when a query's text does not fit in storage. Set by the app, to tell the user. */
-export const sqlStorage: { onFull: (() => void) | null } = { onFull: null }
+/**
+ * What happens when a query's text does not fit in storage, to tell the user, and once something has been stored, to
+ * have it sent to disk. Set by the app.
+ */
+export const sqlStorage: { onFull: (() => void) | null; onStored: (() => void) | null } = { onFull: null, onStored: null }
 
 /** What did not fit in storage, which is all that the next launch will not have. Closing asks about it. */
 export const unkept = {
@@ -33,6 +37,28 @@ export const unkept = {
 }
 
 /**
+ * Puts something in storage. Where it does not fit, the queries that were closed make room for it, the oldest first: the
+ * windows that are open come before them. Throws where that is not enough.
+ */
+function store(key: string, value: string): void {
+  const closed = localStorage.getItem(CLOSED_KEY)
+  for (;;) {
+    try {
+      localStorage.setItem(key, value)
+      sqlStorage.onStored?.()
+      return
+    } catch (error) {
+      if (localStorage.getItem(CLOSED_KEY) === null) {
+        // They have made room for nothing, then.
+        if (closed !== null) localStorage.setItem(CLOSED_KEY, closed)
+        throw error
+      }
+      storeClosed(loadClosed().slice(1))
+    }
+  }
+}
+
+/**
  * Writes one of the lists kept for the next launch. Storage is limited, and
  * these are written while the page draws, where an error would take the whole
  * window down: when the list does not fit, the user is told and the last one
@@ -40,7 +66,7 @@ export const unkept = {
  */
 function keep(key: string, value: string): boolean {
   try {
-    localStorage.setItem(key, value)
+    store(key, value)
     return true
   } catch {
     sqlStorage.onFull?.()
@@ -63,7 +89,7 @@ function hasSavedSql(tabId: string): boolean {
  */
 export function saveSql(tabId: string, sql: string, quiet = false): boolean {
   try {
-    localStorage.setItem(sqlKey(tabId), sql)
+    store(sqlKey(tabId), sql)
     unkept.sql.delete(tabId)
     return true
   } catch {
@@ -122,6 +148,66 @@ export function forgetStraySql(tabIds: string[]): void {
     if (!open.has(tabId) && !stagedSql.has(tabId)) stray.push(key)
   }
   for (const key of stray) localStorage.removeItem(key)
+}
+
+const CLOSED_KEY = 'queryworkshop.closed'
+/** The most text of closed queries that is kept for the next launch, in characters: a fifth of what storage has room for. */
+export const MOST_CLOSED_CHARACTERS = 1_000_000
+
+/** Puts the closed queries in storage, or as many of the last of them as there is room for. */
+function storeClosed(closed: ClosedQuery[]): void {
+  for (let from = 0; from < closed.length; from++) {
+    try {
+      localStorage.setItem(CLOSED_KEY, JSON.stringify(closed.slice(from)))
+      sqlStorage.onStored?.()
+      return
+    } catch {
+      // Without the oldest of them, then.
+    }
+  }
+  localStorage.removeItem(CLOSED_KEY)
+  sqlStorage.onStored?.()
+}
+
+/**
+ * Keeps the closed queries for Reopen Closed Query at the next launch. Only those without a file: the text of the others
+ * is in theirs. Of those the last ones, as far as `MOST_CLOSED_CHARACTERS` goes, and one that is too long by itself is
+ * left out.
+ */
+export function keepClosed(closed: ClosedQuery[]): void {
+  let characters = 0
+  const kept = closed.toReversed().filter(({ path, sql }) => {
+    if (path !== undefined || characters + sql.length > MOST_CLOSED_CHARACTERS) return false
+    characters += sql.length
+    return true
+  })
+  storeClosed(kept.toReversed().map((query) => ({ ...query, databaseFile: keptDatabaseFile(query.databaseFile) })))
+}
+
+/** The closed queries that the last session left, the one closed last at the end. */
+export function loadClosed(): ClosedQuery[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(CLOSED_KEY) ?? '[]')
+    if (!Array.isArray(saved)) return []
+    return saved.flatMap((entry: Partial<Record<keyof ClosedQuery, unknown>> | null): ClosedQuery[] => {
+      const { title, previewOf, database, databaseFile, dirty, sql, at, view } = entry ?? {}
+      if (typeof title !== 'string' || typeof sql !== 'string' || typeof database !== 'string') return []
+      return [
+        {
+          title,
+          previewOf: typeof previewOf === 'string' ? previewOf : undefined,
+          database,
+          databaseFile: typeof databaseFile === 'string' || databaseFile === null ? databaseFile : undefined,
+          dirty: dirty === true,
+          sql,
+          ...(Number.isInteger(at) ? { at: at as number } : {}),
+          ...(typeof view === 'object' && view !== null ? { view } : {})
+        }
+      ]
+    })
+  } catch {
+    return []
+  }
 }
 
 const DATABASES_KEY = 'queryworkshop.databases'

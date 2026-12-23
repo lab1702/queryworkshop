@@ -47,7 +47,7 @@ type Props = Parameters<typeof ObjectExplorer>[0]
 let root: Root | null = null
 let host: HTMLElement
 const copied = vi.fn<(text: string) => void>()
-const actions = { refresh: vi.fn(), showInFolder: vi.fn() } as unknown as DatabaseActions
+const actions = { refresh: vi.fn(), showInFolder: vi.fn(), scriptPart: vi.fn(), detach: vi.fn() } as unknown as DatabaseActions
 
 const shop = (): CatalogDatabase =>
   database(
@@ -107,6 +107,8 @@ beforeEach(() => {
   copied.mockClear()
   vi.mocked(actions.refresh).mockClear()
   vi.mocked(actions.showInFolder).mockClear()
+  vi.mocked(actions.scriptPart).mockClear()
+  vi.mocked(actions.detach).mockClear()
   window.queryWorkshop = { platform: 'win32', copyText: copied } as unknown as typeof window.queryWorkshop
   host = document.body.appendChild(document.createElement('div'))
   given = {
@@ -278,6 +280,7 @@ describe('what Object Explorer shows of a database beyond its tables', () => {
       { name: 'customer', type: 'INTEGER', nullable: true, references: [{ schema: 'sales', name: 'customers' }, { schema: 'main', name: 'people' }] },
       { name: 'tax', type: 'DOUBLE', nullable: true, generated: true }
     ],
+    triggers: [{ name: 'On Insert', when: 'AFTER INSERT', sql: 'CREATE TRIGGER "On Insert" AFTER INSERT ON orders FOR EACH STATEMENT SELECT 1;' }],
     indexes: [
       { name: 'by_customer', unique: false, on: ['customer', '(tax + 1)'], comment: 'For the monthly report' },
       { name: 'by_tax', unique: true, on: [] }
@@ -285,7 +288,8 @@ describe('what Object Explorer shows of a database beyond its tables', () => {
   }
   const rich = (): CatalogDatabase =>
     database('shop', [orders, table('customers', ['id'], 'sales')], {
-      sequences: [{ schema: 'main', name: 'order_ids', comment: 'For orders' }],
+      sequences: [{ schema: 'main', name: 'order_ids', start: '100', increment: '5', comment: 'For orders' }],
+      types: [{ schema: 'main', name: 'mood', definition: "ENUM('sad', 'ok')", comment: 'How it is' }],
       schemas: ['fresh', 'sales'],
       macros: [{ ...macro('vat'), comment: 'In percent' }]
     })
@@ -298,11 +302,35 @@ describe('what Object Explorer shows of a database beyond its tables', () => {
     expect(detail('tax')).toBe('generated, DOUBLE, null')
   })
 
+  it('says that a column is unique, and has its default and its constraints in its tooltip', () => {
+    const columns = [
+      { name: 'code', type: 'VARCHAR', nullable: true, unique: true as const },
+      { name: 'total', type: 'INTEGER', nullable: true, comment: 'In euros', default: '5', constraints: ['CHECK (total > 0)', 'UNIQUE (id, total)'] }
+    ]
+    draw({ catalog: [database('shop', [{ ...table('orders'), columns }])] })
+    click(row('main.orders'))
+    expect(detail('code')).toBe('unique, VARCHAR, null')
+    expect(row('total').getAttribute('title')).toBe('In euros\nDEFAULT 5\nCHECK (total > 0)\nUNIQUE (id, total)')
+  })
+
+  it('says of a sequence where it starts and by how much it goes on, and of a type what it is made of', () => {
+    draw({ catalog: [rich()] })
+    expect(detail('main.order_ids')).toBe('start 100, increment 5')
+    expect(detail('main.mood')).toBe("ENUM('sad', 'ok')")
+  })
+
+  it('says so where DuckDB does not list the columns of a view', () => {
+    draw({ catalog: [database('shop', [{ ...view('old'), columns: [] }])] })
+    click(row('main.old'))
+    expect(labels().slice(labels().indexOf('main.old'))).toEqual(['main.old', 'DuckDB does not list its columns', 'Macros', 'gone'])
+  })
+
   it('has comments as tooltips', () => {
     draw({ catalog: [rich()] })
     click(row('sales.orders'))
-    const said = ['sales.orders', 'id', 'customer', 'by_customer', 'main.order_ids', 'main.vat'].map((label) => row(label).getAttribute('title'))
-    expect(said).toEqual(['One row for each order', 'Counted by order_ids', null, 'For the monthly report', 'For orders', 'In percent'])
+    const said = ['sales.orders', 'id', 'customer', 'by_customer', 'main.order_ids', 'main.vat', 'main.mood'].map((label) => row(label).getAttribute('title'))
+    expect(said).toEqual(['One row for each order', 'Counted by order_ids', null, 'For the monthly report', 'For orders', 'In percent', 'How it is'])
+    expect(row('On Insert').getAttribute('title')).toContain('CREATE TRIGGER')
   })
 
   it('has the whole text of a row that is cut off in its tooltip, before the comment, and not once it fits', () => {
@@ -331,32 +359,35 @@ describe('what Object Explorer shows of a database beyond its tables', () => {
     vi.restoreAllMocks()
   })
 
-  it('has a folder of indexes under a table with any, after its columns', () => {
+  it('has folders of indexes and triggers under a table with any, after its columns', () => {
     draw({ catalog: [rich()] })
     click(row('sales.customers'))
     expect(labels()).not.toContain('Indexes')
+    expect(labels()).not.toContain('Triggers')
     click(row('sales.orders'))
-    expect(labels().slice(labels().indexOf('tax'), labels().indexOf('tax') + 4)).toEqual(['tax', 'Indexes', 'by_customer', 'by_tax'])
-    expect(['aria-level', 'aria-posinset', 'aria-setsize'].map((name) => row('Indexes').getAttribute(name))).toEqual(['5', '4', '4'])
-    expect(row('tax').getAttribute('aria-setsize')).toBe('4')
+    expect(labels().slice(labels().indexOf('tax'), labels().indexOf('tax') + 6)).toEqual(['tax', 'Indexes', 'by_customer', 'by_tax', 'Triggers', 'On Insert'])
+    expect(['aria-level', 'aria-posinset', 'aria-setsize'].map((name) => row('Indexes').getAttribute(name))).toEqual(['5', '4', '5'])
+    expect(['aria-posinset', 'aria-setsize'].map((name) => row('Triggers').getAttribute(name))).toEqual(['5', '5'])
+    expect(row('tax').getAttribute('aria-setsize')).toBe('5')
+    expect(detail('On Insert')).toBe('AFTER INSERT')
     expect(detail('by_customer')).toBe('on customer, (tax + 1)')
     expect(detail('by_tax')).toBe('unique')
     click(row('Indexes'))
     expect(labels()).not.toContain('by_tax')
   })
 
-  it('has folders of sequences and of schemas only in a database with any', () => {
+  it('has folders of sequences, types and schemas only in a database with any', () => {
     draw({ catalog: [database('memory', []), rich()] })
     expect(labels()).toEqual([
       'Local (DuckDB 1.2.3)',
       ...['memory', 'Tables', 'Views', 'Macros'],
-      ...['shop', 'Tables', 'sales.orders', 'sales.customers', 'Views', 'Macros', 'main.vat', 'Sequences', 'main.order_ids', 'Schemas', 'fresh', 'sales'],
+      ...['shop', 'Tables', 'sales.orders', 'sales.customers', 'Views', 'Macros', 'main.vat', 'Sequences', 'main.order_ids', 'Types', 'main.mood', 'Schemas', 'fresh', 'sales'],
       'gone'
     ])
   })
 
   it('starts a folder of hundreds of sequences closed, as one of tables', () => {
-    const sequences = Array.from({ length: 101 }, (_each, index) => ({ schema: 'main', name: `s${index}` }))
+    const sequences = Array.from({ length: 101 }, (_each, index) => ({ schema: 'main', name: `s${index}`, start: '1', increment: '1' }))
     draw({ catalog: [database('memory', [], { sequences, schemas: ['one'] })] })
     expect(row('Sequences').getAttribute('aria-expanded')).toBe('false')
     expect(row('Schemas').getAttribute('aria-expanded')).toBe('true')
@@ -367,13 +398,15 @@ describe('what Object Explorer shows of a database beyond its tables', () => {
   it.each([
     ['by_customer', 'shop.sales.by_customer'],
     ['main.order_ids', 'shop.main.order_ids'],
+    ['main.mood', 'shop.main.mood'],
+    ['On Insert', '"On Insert"'],
     ['fresh', 'shop.fresh']
   ])('copies and drags the name of %s', (label, name) => {
     draw({ catalog: [rich()] })
     click(row('sales.orders'))
     const items = menuItems(label)
-    expect(items.map((each) => each.textContent)).toEqual(['Copy Name'])
-    click(items[0])
+    expect(items.map((each) => each.textContent)).toEqual(['Script as CREATE', 'Script as DROP', 'Copy Name'])
+    click(items[2])
     expect(copied.mock.calls).toEqual([[name]])
     const setData = vi.fn()
     const event = Object.assign(new Event('dragstart', { bubbles: true, cancelable: true }), { dataTransfer: { setData, setDragImage: () => {} } })
@@ -383,15 +416,36 @@ describe('what Object Explorer shows of a database beyond its tables', () => {
 
   it('names a schema alone in the query window that is in its database', () => {
     draw({ catalog: [rich()], currentDatabase: 'shop' })
-    click(menuItems('fresh')[0])
+    click(menuItems('fresh').at(-1)!)
     expect(copied.mock.calls).toEqual([['fresh']])
   })
 
-  it('is found by the filter: a table by its indexes, and sequences and schemas by their names', () => {
+  it.each([
+    ['by_customer', { kind: 'index', schema: 'sales', name: 'by_customer' }],
+    ['On Insert', { kind: 'trigger', schema: 'sales', name: 'On Insert', table: 'orders' }],
+    ['main.order_ids', { kind: 'sequence', schema: 'main', name: 'order_ids' }],
+    ['main.mood', { kind: 'type', schema: 'main', name: 'mood' }],
+    ['fresh', { kind: 'schema', schema: 'fresh', name: 'fresh' }]
+  ])('scripts %s from its menu', (label, part) => {
+    draw({ catalog: [rich()] })
+    click(row('sales.orders'))
+    click(menuItems(label)[0])
+    click(menuItems(label)[1])
+    expect(vi.mocked(actions.scriptPart).mock.calls).toEqual([
+      ['create', 'shop', part],
+      ['drop', 'shop', part]
+    ])
+  })
+
+  it('is found by the filter: a table by its indexes and triggers, and sequences, types and schemas by their names', () => {
     draw({ catalog: [rich()] })
     filter('by_cust')
     expect(labels().slice(1)).toEqual(['shop', 'Tables', 'sales.orders', 'Indexes', 'by_customer'])
     expect(says()).toBe('1 match')
+    filter('on ins')
+    expect(labels().slice(1)).toEqual(['shop', 'Tables', 'sales.orders', 'Triggers', 'On Insert'])
+    filter('mood')
+    expect(labels().slice(1)).toEqual(['shop', 'Types', 'main.mood'])
     filter('order_id')
     expect(labels().slice(1)).toEqual(['shop', 'Sequences', 'main.order_ids'])
     filter('FRE')
@@ -609,7 +663,79 @@ describe('the file of a database', () => {
       return found
     }
     expect(items('memory')).not.toContain('Copy Full Path')
-    expect(items('remote').slice(-2)).toEqual(['Copy Name', 'Copy Full Path'])
+    expect(items('remote').slice(-3)).toEqual(['Copy Name', 'Copy Full Path', 'Refresh'])
+  })
+})
+
+describe('the menu of a database', () => {
+  const items = (label: string): (string | null)[] => {
+    const found = menuItems(label).map((each) => each.textContent)
+    press('Escape')
+    return found
+  }
+
+  it('has Refresh last, and Detach for all but the database of the session itself', () => {
+    draw({ catalog: [database('memory', []), database('scratch', [], { path: null }), database('shop', [])] })
+    for (const label of ['memory', 'scratch', 'shop']) expect(items(label).at(-1)).toBe('Refresh')
+    expect(items('memory').filter((item) => item?.includes('Detach'))).toEqual([])
+    expect(items('scratch')).toEqual(['New Query', 'Save to Database File…', 'Detach', 'Copy Name', 'Refresh'])
+    expect(items('shop')).toContain('Detach (Release File)')
+    click(menuItems('scratch').find((each) => each.textContent === 'Detach')!)
+    expect(vi.mocked(actions.detach).mock.calls).toEqual([['scratch']])
+  })
+})
+
+describe('a database that was just opened', () => {
+  const handle = createRef<ObjectExplorerHandle>()
+  const marked = (): (string | null)[] =>
+    rows().filter((each) => each.getAttribute('aria-selected') === 'true').map((each) => each.querySelector('.tree-label')!.textContent)
+  /** Rows of 20 pixels under each other, in a tree that is as high as 5 of them. */
+  const laidOut = (): HTMLElement => {
+    const tree = host.querySelector<HTMLElement>('[role="tree"]')!
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(20)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const at = rows().indexOf(this)
+      return at < 0 ? new DOMRect(0, 0, 100, 100) : new DOMRect(0, at * 20 - tree.scrollTop, 100, 20)
+    })
+    return tree
+  }
+  const show = (name: string): void => act(() => handle.current!.showDatabase(name))
+
+  afterEach(() => void vi.restoreAllMocks())
+
+  it('is marked with its row near the top of the tree as soon as it is there, and the keyboard is left where it was', () => {
+    const many = database('memory', Array.from({ length: 30 }, (_each, index) => table(`t${index}`)))
+    draw({ catalog: [many], ref: handle })
+    const tree = laidOut()
+    const editor = document.body.appendChild(document.createElement('textarea'))
+    editor.focus()
+    show('shop')
+    expect(marked()).toEqual([])
+    draw({ catalog: [many, database('shop', [table('orders')])], ref: handle })
+    expect(marked()).toEqual(['shop'])
+    expect(tree.scrollTop).toBe((labels().indexOf('shop') - 1) * 20)
+    expect(document.activeElement).toBe(editor)
+    // Once: the next catalog leaves the tree where the user has it.
+    tree.scrollTop = 0
+    draw({ catalog: [many, database('shop', [])], ref: handle })
+    expect(tree.scrollTop).toBe(0)
+    editor.remove()
+  })
+
+  it('is shown also where the filter or a tree closed at its top left it out', () => {
+    draw({ ref: handle })
+    click(row('Local (DuckDB 1.2.3)'))
+    filter('people')
+    show('shop')
+    expect(box().value).toBe('')
+    expect(marked()).toEqual(['shop'])
+  })
+
+  it('takes the keyboard along where that is on another row', () => {
+    draw({ ref: handle })
+    act(() => row('main.people').focus())
+    show('shop')
+    expect(document.activeElement).toBe(row('shop'))
   })
 })
 
@@ -906,9 +1032,9 @@ describe('names out of Object Explorer', () => {
   ])('are copied by Copy Name in the menu of %s', (label, name) => {
     draw()
     click(row('main.people'))
-    const items = menuItems(label)
-    expect(items.at(-1)!.textContent).toBe('Copy Name')
-    click(items.at(-1)!)
+    const item = menuItems(label).find((each) => each.textContent === 'Copy Name')!
+    expect(item.getAttribute('aria-keyshortcuts')).toBe('Control+C')
+    click(item)
     expect(copied.mock.calls).toEqual([[name]])
   })
 

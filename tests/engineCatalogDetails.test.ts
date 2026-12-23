@@ -25,7 +25,7 @@ describe('the catalog', () => {
     )
     const customer = [{ schema: 'sales', name: 'customer' }]
     expect((await object('orders')).columns).toEqual([
-      { name: 'id', type: 'INTEGER', nullable: false, primaryKey: true },
+      { name: 'id', type: 'INTEGER', nullable: false, primaryKey: true, unique: true },
       { name: 'line', type: 'INTEGER', nullable: false, primaryKey: true },
       { name: 'customer', type: 'INTEGER', nullable: true, references: customer },
       { name: 'a', type: 'INTEGER', nullable: true, references: customer },
@@ -61,6 +61,58 @@ describe('the catalog', () => {
     expect(await object('plain')).not.toHaveProperty('indexes')
   })
 
+  it('has the default, the checks and the unique constraints of a column', async () => {
+    await made(
+      "create table t(a int default 5 check (a > 0), code varchar unique, b int default (1 + 1), c int check (c between 1 and 9), " +
+        'g int generated always as (a + 1), unique(a, b), check((a < b) and (b < c)))'
+    )
+    const pair = 'UNIQUE (a, b)'
+    const all = 'CHECK ((a < b) AND (b < c))'
+    expect((await object('t')).columns.map(({ type: _type, nullable: _nullable, ...rest }) => rest)).toEqual([
+      { name: 'a', default: '5', constraints: ['CHECK (a > 0)', pair, all] },
+      { name: 'code', unique: true },
+      { name: 'b', default: '(1 + 1)', constraints: [pair, all] },
+      { name: 'c', constraints: ['CHECK (c BETWEEN 1 AND 9)', all] },
+      { name: 'g', generated: true }
+    ])
+  })
+
+  it('has the triggers of a table, each with when it fires', async () => {
+    await made(
+      'create schema sales; create table t(a int, b int); create table sales.t(a int); create table log(a int);' +
+        'create trigger "On Insert" after insert on t for each statement insert into log select 1;' +
+        'create trigger changed after update of a, b on t for each statement insert into log select 2;' +
+        'create trigger gone after delete on sales.t for each statement insert into log select 3'
+    )
+    const triggers = async (schema: string): Promise<unknown> =>
+      (await database()).objects.find((each) => each.schema === schema && each.name === 't')?.triggers?.map(({ name, when }) => [name, when])
+    expect(await triggers('main')).toEqual([
+      ['changed', 'AFTER UPDATE OF a, b'],
+      ['On Insert', 'AFTER INSERT']
+    ])
+    expect(await triggers('sales')).toEqual([['gone', 'AFTER DELETE']])
+    expect(await object('log')).not.toHaveProperty('triggers')
+  })
+
+  it('has the types that were made, with what each is made of', async () => {
+    const many = Array.from({ length: 200 }, (_each, index) => `'value ${index}'`).join(', ')
+    await made(
+      `create schema sales; create type mood as enum('sad', 'it''s ok'); create type sales."a pair" as struct(m mood, n int); create type many as enum(${many}); ` +
+        "comment on type mood is 'how it is'; attach ':memory:' as other; create type other.id as uuid"
+    )
+    const { types } = await database()
+    expect(types!.map(({ schema, name }) => `${schema}.${name}`)).toEqual(['main.many', 'main.mood', 'sales.a pair'])
+    expect(types![1]).toEqual({ schema: 'main', name: 'mood', definition: "ENUM('sad', 'it''s ok')", comment: 'how it is' })
+    expect(types![2].definition).toBe("STRUCT(m ENUM('sad', 'it''s ok'), n INTEGER)")
+    expect(types![0].definition).toMatch(/^ENUM\('value 0', .{280,}…$/)
+    expect((await database('other')).types).toEqual([{ schema: 'main', name: 'id', definition: 'UUID' }])
+  })
+
+  it('says where a sequence starts and how it goes on', async () => {
+    await made('create sequence s start 100 increment by -5 minvalue -1000 maxvalue 1000; select nextval(\'s\')')
+    expect((await database()).sequences).toEqual([{ schema: 'main', name: 's', start: '100', increment: '-5' }])
+  })
+
   it('has what COMMENT ON says', async () => {
     await made(
       "create table t(a int); create view v as select a from t; create macro m(x) as x; create sequence s; create index i on t(a); " +
@@ -71,7 +123,7 @@ describe('the catalog', () => {
     expect(await object('t')).toMatchObject({ comment: 'a table', columns: [{ comment: 'a column' }], indexes: [{ comment: 'an index' }] })
     expect((await object('v')).comment).toBe('a view')
     expect(macros[0].comment).toBe('a macro')
-    expect(sequences).toEqual([{ schema: 'main', name: 's', comment: 'a sequence' }])
+    expect(sequences).toEqual([{ schema: 'main', name: 's', start: '1', increment: '1', comment: 'a sequence' }])
   })
 
   it('lists schemas with nothing in them, and sequences, each in its own database', async () => {

@@ -149,6 +149,22 @@ describe('a run', () => {
   })
 })
 
+describe('a run of nothing but EXPLAIN', () => {
+  it('ends in Messages, which has its plan in lines, and one with a grid beside it does not', () => {
+    const ended = (...explained: boolean[]): AppState => {
+      let state = started(initialState(), 'one')
+      explained.forEach((plan, resultId) => {
+        state = engine(state, { ...of('one'), type: 'resultStart', resultId, columns: [column], ...(plan ? { explained: true } : {}) })
+        state = engine(state, { ...of('one'), type: 'resultEnd', resultId, rowCount: 1, truncated: false })
+      })
+      state = engine(state, { ...of('one'), type: 'message', severity: 'info', text: 'a plan', drawn: true })
+      return engine(state, { ...of('one'), type: 'runEnd', status: 'ok', elapsedMs: 1, database: 'memory' })
+    }
+    expect(ended(true, true).tabs[0]).toMatchObject({ pane: 'messages', messages: [{ text: 'a plan', drawn: true }] })
+    expect(ended(true, false).tabs[0].pane).toBe('results')
+  })
+})
+
 describe('the engine stopping', () => {
   const stopped: EngineEvent = { type: 'fatal', text: 'The database engine stopped unexpectedly. Run a query to restart it.' }
 
@@ -170,6 +186,23 @@ describe('the engine stopping', () => {
       // the result, which saving them has to say.
       results: [{ rowCount: 2, done: true, partial: true }]
     })
+  })
+
+  it('says no more of what is gone where it never opened, or nothing was in memory', () => {
+    const none = engine(initialState(), { type: 'fatal', text: 'It did not start.' })
+    expect(none.tabs[0]).toMatchObject({ status: 'idle', messages: [{ text: 'It did not start.' }] })
+    expect(none.tabs[0].stopped).toBeUndefined()
+    const state = engine(initialState(), { ...stopped, stopped: true })
+    expect(state.tabs[0]).toMatchObject({ status: 'error', stopped: true, messages: [{ text: stopped.text }] })
+  })
+
+  it('names ten of what was only in memory, and says how many more there were', () => {
+    const objects = Array.from({ length: 12 }, (_, n) => ({ schema: 'main', name: `t${n}`, kind: 'table' as const, columns: [] }))
+    let state = engine(initialState(), { type: 'ready', duckdbVersion: 'v1', database: 'memory' })
+    state = engine(state, { type: 'catalog', catalog: [{ name: 'memory', path: null, readOnly: false, objects: [], macros: [] }, { name: 'scratch', path: null, readOnly: false, objects, macros: [] }] })
+    state = engine(state, { ...stopped, stopped: true })
+    const names = objects.slice(0, 10).map(({ name }) => `scratch.${name}`)
+    expect(state.tabs[0].messages.at(-1)!.text).toBe(`These were only in memory and are gone: ${names.join(', ')} and 2 more.`)
   })
 
   it('leaves a result that had all its rows as it was', () => {
@@ -284,7 +317,7 @@ describe('Tab moving out of the editor', () => {
     expect(bar(state)).not.toContain('Tab moves focus')
 
     state = reducer(state, { type: 'tabMovesFocus', on: true })
-    expect(state.notice).toMatchObject({ text: expect.stringContaining('Tab now moves out of the editor'), error: true })
+    expect(state.notice).toEqual({ text: expect.stringContaining('Tab now moves out of the editor'), error: false, stays: true })
     expect(bar(state)).toContain('Tab moves focus')
 
     // Each of these clears or replaces what the bar said before.
@@ -301,6 +334,22 @@ describe('Tab moving out of the editor', () => {
     state = reducer(state, { type: 'tabMovesFocus', on: false })
     expect(state.notice).toEqual({ text: 'Tab indents again and takes a suggestion.', error: false })
     expect(bar(state)).not.toContain('Tab moves focus')
+    // Off right after on: what was said of the one is not true any more.
+    state = reducer(state, { type: 'tabMovesFocus', on: true })
+    state = reducer(state, { type: 'tabMovesFocus', on: false })
+    expect(state.notice?.text).toBe('Tab indents again and takes a suggestion.')
+  })
+
+  it.each([
+    { text: 'Not formatted: line 2: syntax error.', detail: 'All of it.', error: true },
+    { text: 'All of it is in one column.', query: 'select 1', error: false, stays: true as const }
+  ])('leaves what the user is on the way to read: $text', (notice) => {
+    let state = reducer(initialState(), { type: 'notice', notice })
+    for (const on of [true, false]) {
+      state = reducer(state, { type: 'tabMovesFocus', on })
+      expect(state.notice).toEqual(notice)
+      expect(state.tabMovesFocus).toBe(on)
+    }
   })
 })
 

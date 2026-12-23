@@ -59,7 +59,7 @@ describe('excluded in ON CONFLICT DO UPDATE', () => {
       columns('insert into orders select * from staging excluded on conflict (oid) do update set total = excluded.|')
     ).toEqual(['sid', 'sval'])
     expect(columns('select excluded.| from orders')).toEqual(['yyy'])
-    expect(aliases('merge into orders o using src on o.oid = zzz when matched then update set |')).toEqual(['o'])
+    expect(aliases('merge into orders o using src on o.oid = zzz when matched and |')).toEqual(['o'])
   })
 })
 
@@ -108,10 +108,10 @@ describe('a source in brackets after the USING of MERGE and DELETE', () => {
       'pid'
     ])
     // MERGE can name its columns the same way, in place of ON.
-    expect(columns('merge into orders using src using (staging) when matched then update set |')).toEqual(['oid', 'total', 'zzz'])
+    expect(columns('merge into orders using src using (staging) when matched and |')).toEqual(['oid', 'total', 'zzz'])
     expect(
-      columns('merge into orders using (select 1 as oid) q using (staging) when matched then update set |')
-    ).toEqual(['oid', 'total'])
+      columns('merge into orders using (select 1 as oid) q using (staging) when matched and |')
+    ).toEqual(['total', 'orders.oid', 'q.oid'])
     expect(columns('merge into orders using (src x join s2.parts y using (staging)) on |')).toEqual([
       'oid',
       'total',

@@ -7,8 +7,8 @@ import type {
 } from 'react'
 import { formatSeconds, layoutPlan, operatorSeconds, operatorSubject, operatorTitle, slowestOperator } from '../../../shared/plans'
 import type { PlacedNode, PlanLayout } from '../../../shared/plans'
-import { operatorAsText, operatorFacts, planAsText } from '../../../shared/planText'
-import type { PlanNode } from '../../../shared/protocol'
+import { operatorAsText, operatorFacts, operatorTip, planAsText } from '../../../shared/planText'
+import type { PlanNode, ScriptPlace } from '../../../shared/protocol'
 import { asksForMenu, keyHint, letterOf } from '../keys'
 import { habitsOf, viewOf } from '../planViews'
 import type { KeptView, PlanHabits } from '../planViews'
@@ -16,6 +16,7 @@ import type { NumberedPlan } from '../state/model'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem, MenuState } from './ContextMenu'
 import { textIsSelected } from './ObjectExplorer'
+import { PlaceLink } from './PlaceLink'
 
 const NODE_WIDTH = 176
 const NODE_HEIGHT = 60
@@ -113,10 +114,15 @@ export function planTarget(nodes: PlacedNode[], index: number, key: string): num
 }
 
 function Details({ id, node, total, actual }: { id: string; node: PlanNode; total: number; actual: boolean }) {
-  const title = operatorTitle(node.name)
+  const title = operatorTitle(node)
+  const panel = useRef<HTMLDivElement>(null)
+  // Those of another operator begin with its name and its rows, however far these were scrolled.
+  useLayoutEffect(() => {
+    panel.current!.scrollTop = 0
+  }, [node])
   return (
     // In the Tab order also where all of it fits, so that Tab goes the same way from every operator.
-    <div className="plan-details" data-testid="plan-details" role="group" aria-label={`Details of ${title}`} tabIndex={0}>
+    <div className="plan-details" ref={panel} data-testid="plan-details" role="group" aria-label={`Details of ${title}`} tabIndex={0}>
       <div className="plan-details-title">{title}</div>
       {/* What describes the operator is the list and not the panel, whose name would be read in place of what is in it. */}
       <dl id={id}>
@@ -180,6 +186,9 @@ const Lines = memo(function Lines({ layout, width, height, id }: {
 
 interface OperatorProps {
   placed: PlacedNode
+  /** The time of all operators of the plan together. */
+  total: number
+  actual: boolean
   /** Its share of the time, or null when the plan has no times. */
   part: number | null
   /** What it passes its rows to, as `feedsOf` says it. */
@@ -190,12 +199,16 @@ interface OperatorProps {
 }
 
 /** One operator's box. Memoised, so choosing another in a plan of hundreds draws two of them again and not all. */
-const Operator = memo(function Operator({ placed, part, feeds, chosen, detailsId, onChoose }: OperatorProps) {
+const Operator = memo(function Operator({ placed, total, actual, part, feeds, chosen, detailsId, onChoose }: OperatorProps) {
   const { node, id } = placed
   const rows = flow(node)
   const subject = operatorSubject(node)
+  const figures = [
+    rows === null ? '' : node.rows === null ? `~${rowsText(rows)}` : rowsText(rows),
+    node.seconds === null ? '' : formatSeconds(node.seconds)
+  ]
   const label = [
-    operatorTitle(node.name),
+    operatorTitle(node),
     subject,
     rows !== null ? `${node.rows === null ? 'about ' : ''}${rowsText(rows)}` : '',
     node.seconds !== null ? `${formatSeconds(node.seconds)} over all threads` : '',
@@ -214,6 +227,8 @@ const Operator = memo(function Operator({ placed, part, feeds, chosen, detailsId
         // The more of the time an operator took, the warmer it is.
         ['--plan-heat' as string]: part === null ? 0 : Math.round(part * 100) / 100
       }}
+      // All of it, as a plan that is made to fit may be too small to read, and the box cuts long names short.
+      title={operatorTip(node, total, actual)}
       aria-label={label}
       aria-pressed={chosen}
       aria-describedby={chosen ? detailsId : undefined}
@@ -221,13 +236,10 @@ const Operator = memo(function Operator({ placed, part, feeds, chosen, detailsId
       onClick={() => onChoose(id)}
       onFocus={() => onChoose(id)}
     >
-      <span className="plan-node-title">{operatorTitle(node.name)}</span>
+      <span className="plan-node-title">{operatorTitle(node)}</span>
       {part !== null && <span className="plan-node-share">{percent(part)}</span>}
       <span className="plan-node-subject">{subject}</span>
-      <span className="plan-node-rows" title={node.seconds !== null ? 'The time is added up over all threads' : undefined}>
-        {rows === null ? '' : node.rows === null ? `~${rowsText(rows)}` : rowsText(rows)}
-        {node.seconds !== null ? ` · ${formatSeconds(node.seconds)}` : ''}
-      </span>
+      <span className="plan-node-rows">{figures.filter((figure) => figure !== '').join(' · ')}</span>
     </button>
   )
 })
@@ -240,11 +252,12 @@ function feedsOf({ nodes }: PlanLayout): string[] {
   const placedInputs = new Map<number, number>()
   return nodes.map(({ parent }) => {
     if (parent === null) return 'the result'
-    const { name, children } = nodes[parent].node
+    const { node } = nodes[parent]
+    const { children } = node
     // The inputs of an operator are placed in their order.
     const place = (placedInputs.get(parent) ?? 0) + 1
     placedInputs.set(parent, place)
-    return `${children.length > 1 ? `input ${place} of ${children.length}` : 'input'} to ${operatorTitle(name)}`
+    return `${children.length > 1 ? `input ${place} of ${children.length}` : 'input'} to ${operatorTitle(node)}`
   })
 }
 
@@ -261,11 +274,13 @@ interface PlanProps {
   kept: KeptView
   habits: PlanHabits
   onMenu(menu: MenuState, plan: NumberedPlan): void
+  /** Goes to the statement in the script. Not there while a run is under way that brings other plans: the script is by then that one's. */
+  onPlace?(place: ScriptPlace): void
 }
 
 /** One plan: the operators as boxes, the result on the left, and what is known about the chosen one beside them. */
-const Plan = memo(function Plan({ plan, kept, habits, onMenu }: PlanProps) {
-  const { number } = plan
+const Plan = memo(function Plan({ plan, kept, habits, onMenu, onPlace }: PlanProps) {
+  const { number, place } = plan
   const layout = useMemo(() => layoutPlan(plan.root), [plan.root])
   const total = useMemo(() => operatorSeconds(plan.root), [plan.root])
   const feeds = useMemo(() => feedsOf(layout), [layout])
@@ -467,7 +482,14 @@ const Plan = memo(function Plan({ plan, kept, habits, onMenu }: PlanProps) {
     >
       <header className="plan-head">
         <span className="plan-head-title">
-          Query {number}: {plan.actual ? 'actual plan' : 'estimated plan'}
+          Query {number}
+          {place && (
+            <>
+              {' ('}
+              {onPlace ? <PlaceLink text={`line ${place.line}`} onGo={() => onPlace(place)} /> : `line ${place.line}`})
+            </>
+          )}
+          : {plan.actual ? 'actual plan' : 'estimated plan'}
           {plan.seconds !== null ? `, ${formatSeconds(plan.seconds)} elapsed` : ''}
         </span>
         <span className="plan-head-sql" title={plan.sql}>
@@ -475,7 +497,7 @@ const Plan = memo(function Plan({ plan, kept, habits, onMenu }: PlanProps) {
         </span>
         {slowest && (
           <button className="plan-slowest" title="Go to the operator that took the most time, added up over all threads" onClick={() => goTo(slowest.id, 'center')}>
-            Slowest: {operatorTitle(slowest.node.name)} {percent(share(slowest.node, total) ?? 0)}
+            Slowest: {operatorTitle(slowest.node)} {percent(share(slowest.node, total) ?? 0)}
           </button>
         )}
         <span className="plan-zoom" role="group" aria-label="Zoom">
@@ -537,6 +559,8 @@ const Plan = memo(function Plan({ plan, kept, habits, onMenu }: PlanProps) {
                 <Operator
                   key={placed.id}
                   placed={placed}
+                  total={total}
+                  actual={plan.actual}
                   part={share(placed.node, total)}
                   feeds={feeds[placed.id]}
                   chosen={placed.id === chosen.id}
@@ -568,6 +592,8 @@ interface Props {
   /** Whether they are those of the run before, while another is under way that may bring new ones. */
   earlier?: boolean
   panel?: PanelProps
+  /** The line of a plan's statement was chosen, to go to it in the script. */
+  onPlace?(place: ScriptPlace): void
 }
 
 /** How the plans were left that others take the place of. */
@@ -631,7 +657,7 @@ function takeOver(body: HTMLElement, { plans, held, top }: LeftView): void {
 }
 
 /** The Execution Plan tab: one diagram per statement that has a plan. */
-export function PlanView({ tabId, plans, earlier = false, panel }: Props) {
+export function PlanView({ tabId, plans, earlier = false, panel, onPlace }: Props) {
   const habits = habitsOf(tabId)
   const [opened, setOpened] = useState<{ menu: MenuState; plan: NumberedPlan } | null>(null)
   const openMenu = useCallback((menu: MenuState, plan: NumberedPlan) => setOpened({ menu, plan }), [setOpened])
@@ -654,7 +680,7 @@ export function PlanView({ tabId, plans, earlier = false, panel }: Props) {
       <div className={'plans-body' + (earlier ? ' is-earlier' : '')} data-testid="plans" aria-busy={earlier} ref={body} {...panel}>
         {plans.map((plan) => {
           const kept = viewOf(plan, habits)
-          return <Plan key={kept.key} plan={plan} kept={kept} habits={habits} onMenu={openMenu} />
+          return <Plan key={kept.key} plan={plan} kept={kept} habits={habits} onMenu={openMenu} onPlace={earlier ? undefined : onPlace} />
         })}
       </div>
       {earlier && <div className="plans-earlier">Executing query… This is the plan from before.</div>}

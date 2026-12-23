@@ -91,6 +91,17 @@ describe('F5 or Ctrl+L just after a database is chosen', () => {
     expect(app.runs()).toMatchObject([{ tabId: id, sql: 'select 1 as asked', database: 'Y' }])
   })
 
+  it('runs in the new database also where F5 comes before the page has drawn that the switch is over', async () => {
+    const app = await start()
+    await app.pick('x')
+    const answered = app.answer('useDatabase', 'x')
+    // The page has heard the answer by then, and nothing else has had its turn.
+    for (let step = 0; step < 20; step++) await Promise.resolve()
+    await app.press('F5')
+    await answered
+    expect(app.runs()).toMatchObject([{ database: 'x' }])
+  })
+
   it('has the status bar say it waits for as long as it does, and not by a notice that goes', async () => {
     const app = await start()
     app.editor.props().onFormatted({ changed: true, problems: [] })
@@ -270,5 +281,26 @@ describe('closing a query window while its database switches are pending', () =>
     await app.answer('useDatabase', 'x')
     expect(app.sent).toHaveLength(sent)
     expect(app.runs()).toEqual([])
+  })
+})
+
+describe('Change Database', () => {
+  it('goes to the dropdown, and says why where that is not to be used', async () => {
+    const app = await start()
+    const box = app.one<HTMLSelectElement>('.database-box')
+    expect(document.activeElement).not.toBe(box)
+    await app.command('chooseDatabase')
+    expect(document.activeElement).toBe(box)
+    await app.press('F6')
+    expect(document.activeElement).not.toBe(box)
+    // From anywhere but the editor by the page itself.
+    app.one<HTMLElement>('.doc-tab-title').focus()
+    await app.press('u', { ctrlKey: true, code: 'KeyU' })
+    expect(document.activeElement).toBe(box)
+    await app.press('F6')
+    await app.command('execute')
+    await app.command('chooseDatabase')
+    expect(document.activeElement).not.toBe(box)
+    expect(app.notice()?.text).toBe('The database can be changed once the query has finished.')
   })
 })

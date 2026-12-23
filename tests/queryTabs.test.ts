@@ -51,6 +51,35 @@ const doubleClick = async (app: StartedPage, id: string, second?: Element): Prom
 const closeButton = (app: StartedPage, id: string): Element => tabOf(app, id).parentElement!.querySelector('.doc-tab-close')!
 const renameBox = (app: StartedPage): HTMLInputElement | null => app.host.querySelector('.doc-tab-rename')
 
+describe('a click on a query tab', () => {
+  it('has the keyboard in the editor, also on the tab in front, but not a tab gone to with the keys', async () => {
+    const app = await withTabs(scratch('a', 'b'))
+    const inEditor = (): boolean => document.activeElement === app.one('.fake-editor')
+    // The press gives it to the tab first, as a browser does.
+    tabOf(app, 'a').focus()
+    await app.click(tabOf(app, 'a'))
+    expect(inEditor()).toBe(true)
+    tabOf(app, 'b').focus()
+    await app.click(tabOf(app, 'b'))
+    expect(app.active()).toBe('b')
+    expect(inEditor()).toBe(true)
+    tabOf(app, 'b').focus()
+    await app.press('Home')
+    expect(app.active()).toBe('a')
+    expect(document.activeElement).toBe(tabOf(app, 'a'))
+    // At the first tab already.
+    await app.press('Home')
+    expect(document.activeElement).toBe(tabOf(app, 'a'))
+  })
+
+  it('with the middle button leaves the keyboard where it is', async () => {
+    const app = await withTabs(scratch('a', 'b'))
+    const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 1 })
+    tabOf(app, 'b').dispatchEvent(press)
+    expect(press.defaultPrevented).toBe(true)
+  })
+})
+
 describe('the right-click menu of a query tab', () => {
   it('has Rename for a query without a file, and the path and folder of one with a file', async () => {
     const copyText = vi.fn()
@@ -83,6 +112,58 @@ describe('the right-click menu of a query tab', () => {
     await choose(app, 'Open Containing Folder')
     expect(app.notice()).toMatchObject({ text: 'Could not open the folder of "a.sql": The folder is not there.', error: true })
   })
+})
+
+describe('a right-click menu', () => {
+  const focused = (): string | null => document.activeElement!.textContent
+  const byKeys = (app: StartedPage): boolean => app.one('.context-menu').classList.contains('is-by-keys')
+
+  it('has a letter go to the next item that begins with it, round again, which runs nothing', async () => {
+    const app = await withTabs(scratch('a', 'b'))
+    await openMenu(app, 'a')
+    expect(items(app).filter((item) => /^c/i.test(item))).toEqual(['Close', 'Close Others', 'Close All'])
+    const heard = vi.fn()
+    app.host.addEventListener('keydown', heard)
+    for (const [key, item] of [['r', 'Rename'], ['c', 'Close'], ['C', 'Close Others'], ['c', 'Close All'], ['c', 'Close'], ['q', 'Close']]) {
+      await app.press(key)
+      expect(focused(), key).toBe(item)
+    }
+    expect(titles(app)).toEqual(['a.sql', 'b.sql'])
+    // Not even one that no item begins with is for what is behind the menu.
+    expect(heard.mock.calls.filter(([event]) => !(event as KeyboardEvent).defaultPrevented)).toEqual([])
+    await app.press('Enter')
+    expect(await app.press('r', { ctrlKey: true })).toBe(false)
+  })
+
+  it('marks the item that has the keyboard more clearly for the keys than for the mouse', async () => {
+    const app = await withTabs(scratch('a', 'b'))
+    window.dispatchEvent(new Event('pointerdown'))
+    await openMenu(app, 'a')
+    expect(byKeys(app)).toBe(false)
+    await app.press('ArrowDown')
+    expect(byKeys(app)).toBe(true)
+    app.host.querySelectorAll('[role="menuitem"]')[2].dispatchEvent(new Event('pointermove', { bubbles: true }))
+    await settle()
+    expect(byKeys(app)).toBe(false)
+    await app.press('Escape')
+    // Opened with the keys, it is so from the start.
+    tabOf(app, 'a').focus()
+    await app.press('F10', { shiftKey: true })
+    expect(byKeys(app)).toBe(true)
+  })
+})
+
+it('the wheel’s button on a tab is not for the browser, which would scroll the strip with it and close nothing', async () => {
+  const app = await withTabs(scratch('a', 'b'))
+  const left = (on: Element, button: number): boolean =>
+    on.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button }))
+  expect(left(tabOf(app, 'b'), 1)).toBe(false)
+  expect(left(app.one('.doc-tabs'), 1)).toBe(false)
+  expect(left(tabOf(app, 'b'), 0)).toBe(true)
+  tabOf(app, 'a').focus()
+  await app.press('F2')
+  // On Linux it pastes there.
+  expect(left(renameBox(app)!, 1)).toBe(true)
 })
 
 describe('closing several queries', () => {
@@ -125,6 +206,31 @@ describe('closing several queries', () => {
     await settle()
     expect(confirmSave.mock.calls.map(([name]) => name)).toEqual(['r.sql (n)', 'r.sql (s)'])
     expect(confirmClose.mock.calls.map(([name]) => name)).toEqual(['r.sql (s)'])
+  })
+
+  it('has the window in front that is asked about, and then the one again that was', async () => {
+    const seen: string[] = []
+    let app: StartedPage | undefined
+    const confirmSave = async (name: string): Promise<'discard'> => (seen.push(`${name}: ${app!.active()}`), 'discard')
+    const file = (id: string): Kept => ({ id, title: `${id}.sql`, path: `C:\\${id}.sql`, sql: 'x', dirty: true })
+    app = await withTabs([...scratch('a'), file('b'), file('c')], { confirmSave })
+    // With the button on its tab, which does not go to it.
+    await app.click(closeButton(app, 'b'))
+    expect([app.active(), seen]).toEqual(['a', ['b.sql: b']])
+    await openMenu(app, 'a')
+    await choose(app, 'Close Others')
+    expect([app.active(), seen]).toEqual(['a', ['b.sql: b', 'c.sql: c']])
+  })
+
+  it('brings them back in the order they were in, each with its cursor', async () => {
+    const app = await withTabs(scratch('a', 'b', 'c', 'd'))
+    await app.goTo('b')
+    app.editor.views.set('b', { cursor: 3 })
+    await openMenu(app, 'c')
+    await choose(app, 'Close Others')
+    for (let each = 0; each < 3; each++) await app.command('reopenQuery')
+    expect(titles(app)).toEqual(['a.sql', 'b.sql', 'c.sql', 'd.sql'])
+    expect(app.editor.views.get(app.tabs()[1].id)).toEqual({ cursor: 3 })
   })
 
   it('leaves an empty query when all are closed', async () => {
@@ -256,6 +362,26 @@ describe('renaming a query', () => {
     expect(document.activeElement).toBe(tabOf(app, 'a'))
   })
 
+  it('gives a name that another query has a number, and a new query one that no query has', async () => {
+    const app = await withTabs(scratch('a', 'b'))
+    const rename = async (id: string, name: string): Promise<void> => {
+      tabOf(app, id).focus()
+      await app.press('F2')
+      renameBox(app)!.value = name
+      await app.press('Enter')
+    }
+    await rename('a', 'work.sql')
+    await rename('b', 'work.sql')
+    expect(titles(app)).toEqual(['work.sql', 'work (2).sql'])
+    // Its own name is not another's.
+    await rename('a', 'work.sql')
+    expect(titles(app)).toEqual(['work.sql', 'work (2).sql'])
+    await rename('a', 'SQLQuery9.sql')
+    await app.command('newQuery')
+    await app.command('newQuery')
+    expect(titles(app)).toEqual(['SQLQuery9.sql', 'work (2).sql', 'SQLQuery10.sql', 'SQLQuery11.sql'])
+  })
+
   it('is not for a query on a file, which has the name of that', async () => {
     const app = await withTabs([{ id: 'a', title: 'a.sql', path: 'C:\\a.sql' }])
     await doubleClick(app, 'a')
@@ -298,9 +424,14 @@ describe('a run that ended while another query was in front', () => {
     await app.click(app.one('.doc-tab-list'))
     expect(items(app)).toEqual([`a.sql (${said.toLowerCase()})`, 'b.sql'])
     await app.press('Escape')
+    // To a screen reader too, once, and not of what is in front.
+    const announced = (): string => app.one('.doc-tabs-announced').textContent!
+    expect(app.one('.doc-tabs-announced').getAttribute('role')).toBe('status')
+    expect(announced()).toBe(`a.sql: ${said.toLowerCase()}`)
     // Nothing of it is kept for the next launch.
     expect(app.kept.get('queryworkshop.tabs')).not.toContain('unseen')
     await app.goTo('a')
+    expect(announced()).toBe('')
     await app.goTo('b')
     expect(mark(app, 'a')).toBeUndefined()
   })
@@ -358,7 +489,8 @@ describe('the name of a preview', () => {
     await app.drop('C:\\n\\orders.csv')
     await app.end()
     await app.command('reopenQuery')
-    expect(titles(app).slice(3)).toEqual(['orders.csv', 'orders.csv (2)', 'orders.csv (3)'])
+    // At the place it had.
+    expect(titles(app).slice(3)).toEqual(['orders.csv', 'orders.csv (3)', 'orders.csv (2)'])
   })
 
   it('is not the name of a file it is saved to, nor that of the window once it is saved or renamed', async () => {

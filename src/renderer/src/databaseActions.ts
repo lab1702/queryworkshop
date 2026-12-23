@@ -1,15 +1,17 @@
 import { fileName, isDataFile } from '../../shared/files'
-import { quotedName, sameName } from '../../shared/names'
-import type { AttachResult, RunStatus } from '../../shared/protocol'
+import { sameName } from '../../shared/names'
+import type { AttachResult, LostTrigger, RunStatus } from '../../shared/protocol'
 import type { DatabaseActions } from './components/ObjectExplorer'
 import type { OpenMode } from './databaseOpening'
 import type { Databases } from './databases'
 import type { FileOpening } from './fileOpening'
-import { whyNotClosed } from './openTransactions'
+import { uncommittedNames, whyNotClosed } from './openTransactions'
+import { memoryCopyScript } from './memoryCopy'
 import type { Page } from './page'
+import { errorText } from './problems'
 import { noteDatabase, noteRecent } from './recent'
 import type { QueryRuns } from './runs'
-import { STORAGE_FULL, detachedNotice, savedMemoryNotice } from './state/notices'
+import { STORAGE_FULL, detachedNotice, refreshedNotice, savedMemoryNotice } from './state/notices'
 import { samePath } from './state/paths'
 
 /** What the menus of the Object Explorer do, and those of File that open a database. */
@@ -43,7 +45,7 @@ export function databaseActions(
           // Not over what the query window in front is busy with, which is said for as long as it is.
           const tab = state().tabs.find(({ id }) => id === state().activeId)
           if (tab?.status === 'running' || tab?.exporting) return
-          dispatch({ type: 'notice', notice: { text: 'Object Explorer refreshed.', error: false } })
+          dispatch({ type: 'notice', notice: refreshedNotice(uncommittedNames(state().tabs)) })
         },
         (error: unknown) => failed('Could not refresh Object Explorer', error)
       )
@@ -63,18 +65,23 @@ export function databaseActions(
           create: true,
           unavailable: databases.reserved()
         }))
+        databases.show(result.name)
         // Without a copy the file is an empty database, in the way of trying again under the same name.
         const ended = async (status: RunStatus | 'stopped', copied: string): Promise<void> => {
           const problem = (text: string, why?: string): void =>
             dispatch({ type: 'notice', notice: { text, detail: why === undefined ? path : `${path}\n${why}`, error: true } })
           if (status === 'ok' || status === 'stopped') noteDatabase(path, result.path, result.readOnly)
           if (status === 'ok') {
+            // Asked for also where the page knows of none: what it knows can be old, and what is lost here is lost for good.
+            const lost = await engine
+              .request<LostTrigger[]>({ type: 'copyTriggers', from: name, to: result.name })
+              .catch((error: unknown) => errorText(error))
             const { tabs, activeId } = state()
             const left = tabs.filter((tab) => sameName(tab.database, name)).length
             const front = tabs.find(({ id }) => id === activeId)
             // The window of the copy is done, though the state still has it running until the page is next drawn.
             const busy = front?.id !== copied && (front?.status === 'running' || (front?.exporting ?? null) !== null)
-            dispatch({ type: 'notice', notice: savedMemoryNotice({ name, path, left, open }, !busy) })
+            dispatch({ type: 'notice', notice: savedMemoryNotice({ name, path, left, open, lost }, !busy) })
             return
           }
           if (status === 'stopped') {
@@ -93,10 +100,8 @@ export function databaseActions(
           }
         }
         // Run in a query window, where it can be seen and cancelled, and says what went wrong.
-        const sql =
-          '-- Copies the in-memory database to the new database file. What you change in memory after this is not in the file.\n' +
-          (open.length > 0 ? `-- Not copied: what is not committed yet in the open transaction of ${open.join(', ')}.\n` : '') +
-          `COPY FROM DATABASE ${quotedName(name)} TO ${quotedName(result.name)};\n`
+        const triggers = state().catalog.some((database) => sameName(database.name, name) && database.objects.some((object) => object.triggers))
+        const sql = memoryCopyScript({ from: name, to: result.name, triggers, open })
         const kept = openQueryWindow(sql, result.name, true, (status, tabId) => void ended(status, tabId))
         if (!kept) dispatch({ type: 'notice', notice: STORAGE_FULL })
         else if (open.length > 0) {
@@ -134,12 +139,26 @@ export function databaseActions(
         failed(`Could not script "${macro.schema}.${macro.name}"`, error)
       }
     },
+    scriptPart: async (action, database, part) => {
+      const shown = part.kind === 'schema' ? part.name : `${part.schema}.${part.name}`
+      try {
+        const sql = await engine.request<string>({ type: 'scriptPart', action, database, ...part })
+        const kept = openQueryWindow(`${sql}\n`, database, false)
+        if (!kept) dispatch({ type: 'notice', notice: STORAGE_FULL })
+      } catch (error) {
+        failed(`Could not script "${shown}"`, error)
+      }
+    },
     detach: async (name) => {
+      const entry = state().catalog.find((database) => database.name === name)
+      const inMemory = entry?.path === null
+      const tables = entry?.objects.filter(({ kind }) => kind === 'table').length ?? 0
+      if (inMemory && tables > 0 && !(await api.confirmDetach(name, tables))) return
       try {
         await engine.request({ type: 'detach', name })
         // The query windows in it stay in it, and run nothing until it is back or they are given another database.
         const left = state().tabs.filter((tab) => sameName(tab.database, name)).length
-        dispatch({ type: 'notice', notice: detachedNotice(name, left) })
+        dispatch({ type: 'notice', notice: detachedNotice(name, left, inMemory) })
       } catch (error) {
         failed(`Could not detach "${name}"`, whyNotClosed(error, state().tabs, 'detaching', name))
       }
@@ -148,6 +167,7 @@ export function databaseActions(
       try {
         const { name, path, readOnly } = database
         const result = await engine.request<AttachResult>({ type: 'attach', path, readOnly, create: false, alias: name })
+        databases.show(result.name)
         const text = `Opened "${result.name}"${result.readOnly ? ' read-only' : ''}.`
         dispatch({ type: 'notice', notice: { text, error: false } })
       } catch (error) {

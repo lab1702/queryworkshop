@@ -36,10 +36,19 @@ const api: QueryWorkshopApi = {
   confirmSave: (name, incomplete, gone, emptied) =>
     invoke('dialog:confirmSave', name, incomplete === true, ...(emptied ? [gone === true, true] : gone ? [true] : [])),
   confirmClose: (name, warnings, mayCommit) => invoke('dialog:confirmClose', name, warnings, mayCommit === true),
+  confirmDetach: (name, tables) => invoke('dialog:confirmDetach', name, tables),
   showInFolder: (path) => invoke('file:showInFolder', path),
   setActualPlan: (on) => ipcRenderer.send('menu:actualPlan', on),
   setTabMovesFocus: (on) => ipcRenderer.send('menu:tabMovesFocus', on),
   setWordWrap: (on) => ipcRenderer.send('menu:wordWrap', on),
+  onScreenReader: (callback) => {
+    const listener = (_event: unknown, on: boolean): void => callback(on)
+    ipcRenderer.on('app:screenReader', listener)
+    ipcRenderer.send('screenReader:ask')
+    return () => ipcRenderer.removeListener('app:screenReader', listener)
+  },
+  zoomWindow: (way) => ipcRenderer.send('window:zoom', way),
+  openHelp: (page) => ipcRenderer.send('help:open', page),
   setTheme: (theme) => ipcRenderer.send('theme:set', theme),
   setRecentFiles: (paths) => ipcRenderer.send('recent:set', paths),
   onOpenRecent: (callback) => {
@@ -53,7 +62,14 @@ const api: QueryWorkshopApi = {
     }
   },
   fileIsGone: (path) => invoke('file:gone', path),
+  fileIsMissing: (path) => invoke('file:missing', path),
+  storageChanged: () => ipcRenderer.send('storage:changed'),
   copyText: (text) => ipcRenderer.send('clipboard:write', text),
+  onCopyProblem: (callback) => {
+    const listener = (_event: unknown, why: string | null): void => callback(why)
+    ipcRenderer.on('clipboard:problem', listener)
+    return () => ipcRenderer.removeListener('clipboard:problem', listener)
+  },
   startExport: (suggestedName, which) => invoke('export:start', suggestedName, which),
   parquetDone: (part) => ipcRenderer.send('export:parquetDone', part),
   writeExport: (id, text) => invoke('export:write', id, text),

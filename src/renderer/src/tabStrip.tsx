@@ -128,6 +128,37 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
     stripRef.current?.querySelector('.doc-tab.is-active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [place, marks])
 
+  // So is the tab that is showing where the strip becomes narrower, as with the window, if it was in view until then: a
+  // strip that was scrolled to another place by hand stays there.
+  useEffect(() => {
+    const strip = stripRef.current
+    if (!strip) return
+    let width = strip.clientWidth
+    const observer = new ResizeObserver(() => {
+      const was = width
+      width = strip.clientWidth
+      const tab = strip.querySelector('.doc-tab.is-active')
+      if (width >= was || !tab) return
+      const left = tab.getBoundingClientRect().left - strip.getBoundingClientRect().left
+      if (left < was && left + tab.clientWidth > 0) tab.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    })
+    observer.observe(strip)
+    return () => observer.disconnect()
+  }, [])
+
+  // The mark of a run that ended in another window is seen only: a screen reader is told as it comes.
+  const [announced, setAnnounced] = useState('')
+  const marked = useRef(new Map<string, string>())
+  useEffect(() => {
+    const now = new Map(tabs.flatMap(({ id, unseen }) => (unseen ? [[id, unseen] as const] : [])))
+    const added = [...now].filter(([id, ended]) => marked.current.get(id) !== ended)
+    const changes = added.length > 0 || now.size < marked.current.size
+    marked.current = now
+    if (!changes) return
+    const called = shownNames(tabs)
+    setAnnounced(added.map(([id, ended]) => `${called.get(id)}: ${ENDED[ended].toLowerCase()}`).join(', '))
+  }, [tabs])
+
   // A save that was under way as the renaming began gives the window the name of its file, and the box goes.
   const overtaken = renaming !== null && tabs.some((tab) => tab.id === renaming.id && tab.file)
   useEffect(() => {
@@ -183,6 +214,11 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
         if (event.detail > 1) return
         const at = event.target as Element
         pressed.current = { tab: tabAt(at), close: at.closest('.doc-tab-close') !== null }
+      }}
+      // The wheel's button closes a tab. In a strip that scrolls the browser would have it begin to scroll instead,
+      // and it would give the keyboard to the tab: on one that stays, Delete would close that query.
+      onMouseDown={(event) => {
+        if (event.button === 1 && !(event.target as Element).closest('input')) event.preventDefault()
       }}
       // For the whole strip, as a click on a name goes to that window wherever it ends, and so does a double-click.
       onClick={(event) => {
@@ -327,6 +363,9 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
           }}
         />
       )}
+      <div className="doc-tabs-announced" role="status">
+        {announced}
+      </div>
       {list && <ContextMenu menu={list} onClose={closeList} />}
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
     </div>

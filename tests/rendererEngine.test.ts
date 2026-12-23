@@ -144,7 +144,7 @@ describe('the engine process ending', () => {
 
     engineExited()
     expect(port.closed).toBe(true)
-    expect(heard).toEqual([{ type: 'fatal', text: STOPPED }])
+    expect(heard).toEqual([{ type: 'fatal', text: STOPPED, stopped: true }])
     await expect(attached).rejects.toThrow(STOPPED)
     // The script comes back as it was, with the reason.
     await expect(formatted).resolves.toEqual({ sql: 'select  1', problems: [{ text: STOPPED }] })

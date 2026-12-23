@@ -1,7 +1,7 @@
 /** The dialogs the page asks for, and the script files it has read and written. */
 import { basename, parse } from 'node:path'
 import type { Dialog } from 'electron'
-import { OPENABLE_EXTENSIONS, databaseFileName, isDataFile } from '../shared/files'
+import { DATA_EXTENSIONS, OPENABLE_EXTENSIONS, databaseFileName, isDataFile } from '../shared/files'
 import { quotedName, sameName } from '../shared/names'
 import type { CloseAnswer, FileStamp, TextFile, WriteOutcome } from '../shared/protocol'
 import { notAllowed } from './fromPage'
@@ -10,6 +10,7 @@ import { realPath, saveDialogPath } from './paths'
 import {
   confirmSaveDetail,
   fileIsGone,
+  fileIsMissing,
   fileStamp,
   isFileStamp,
   isTextEncoding,
@@ -25,6 +26,8 @@ const DATABASE_FILTERS = [
   { name: 'DuckDB Database', extensions: ['duckdb', 'db', 'ddb'] },
   { name: 'All Files', extensions: ['*'] }
 ]
+/** For opening one, where a data file is shown as Open shows it. */
+const OPEN_DATABASE_FILTERS = [DATABASE_FILTERS[0], { name: 'Data Files', extensions: [...DATA_EXTENSIONS] }, DATABASE_FILTERS[1]]
 const SQL_FILTER = { name: 'SQL Files', extensions: ['sql'] }
 
 /** Save, Don't Save or Cancel, asked before a query window with changes closes. */
@@ -62,7 +65,7 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
     const result = await dialog.showOpenDialog(window, {
       title: 'Open Database',
       properties: ['openFile'],
-      filters: DATABASE_FILTERS
+      filters: OPEN_DATABASE_FILTERS
     })
     if (result.canceled || result.filePaths.length === 0) return null
     const [path] = result.filePaths
@@ -172,6 +175,27 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
     }
   )
 
+  // Of a database that is only in memory. Cancel is what Enter and Escape give, as it cannot be taken back.
+  page.answer<boolean>(
+    'dialog:confirmDetach',
+    () => false,
+    async (window, name, tables) => {
+      const one = tables === 1
+      const { response } = await dialog.showMessageBox(window, {
+        type: 'warning',
+        message: `Detach ${typeof name === 'string' ? name.replace(/[\r\n]+/g, ' ') : 'this database'}?`,
+        detail:
+          `It is only in memory, and its ${one || typeof tables !== 'number' ? 'table is' : `${tables.toLocaleString('en-US')} tables are`} lost when it is detached. ` +
+          `To keep ${one ? 'it' : 'them'}, choose Save to Database File on its right-click menu first.`,
+        buttons: ['Detach', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true
+      })
+      return response === 0
+    }
+  )
+
   // Either text may be the one to keep, so neither goes without a click: Cancel is what Enter and Escape give.
   page.answer<OverwriteAnswer>(
     'dialog:confirmOverwrite',
@@ -193,6 +217,12 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
     'file:gone',
     () => false,
     async (_window, path) => typeof path === 'string' && fileIsGone(path)
+  )
+
+  page.answer<boolean>(
+    'file:missing',
+    () => false,
+    async (_window, path) => typeof path === 'string' && fileIsMissing(path)
   )
 
   // Script files are read and written at the path the page gives. The page can

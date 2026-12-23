@@ -1,6 +1,7 @@
-import { fileName, savedText, scriptFileName } from '../../shared/files'
+import { fileName, namedInFolder, savedText, scriptFileName } from '../../shared/files'
 import type { FileStamp, WriteOutcome } from '../../shared/protocol'
 import { trimBlanks } from '../../shared/tokens'
+import { askInFront } from './askInFront'
 import type { ClosedQueries, ClosedQuery } from './closedQueries'
 import type { Page } from './page'
 import { problemNotice, reasonOf } from './problems'
@@ -8,7 +9,7 @@ import { noteRecent, noteScript } from './recent'
 import { scriptsOnDisk } from './scriptsOnDisk'
 import { incompleteTabFile, openedFile, savedTabFile } from './state/model'
 import type { Notice, TabFile } from './state/model'
-import { STORAGE_FULL } from './state/notices'
+import { STORAGE_FULL, savedAllNotice } from './state/notices'
 import { samePath } from './state/paths'
 import { endSave, saveSql, stageSql, startSave, tabOnFile } from './state/storage'
 import { inTurns } from './turns'
@@ -18,7 +19,7 @@ export type ScriptFiles = ReturnType<typeof scriptFiles>
 
 /** The scripts of the query windows and the files they are in. `closed` has the windows closed last. */
 export function scriptFiles(page: Page, closed: ClosedQueries) {
-  const { state, dispatch, failed, api, switches } = page
+  const { state, dispatch, api, switches } = page
 
   // A save that has been written but is not in the state yet: the file as the state
   // had it then, and as the save left it. The next save must go by the second, or it
@@ -52,7 +53,7 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
    * Puts what a file holds now in the place of a query window's text, although that has changes, as the user has
    * chosen: Undo brings them back. So the window is shown first, as only the text of one that has been can be undone.
    */
-  const reloadOver = async (tabId: string, file: TabFile): Promise<void> => {
+  const reloadOver = async (tabId: string, file: TabFile, tell: (notice: Notice) => void): Promise<void> => {
     const name = fileName(file.path)
     try {
       const read = await api.readTextFile(file.path)
@@ -64,13 +65,14 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
       const converted = read.converted ? ' It is not UTF-8: it was read as Windows-1252 and will be saved as UTF-8.' : ''
       const letGo = replaced === 'unselected' ? ' The selection was let go, as the text in it changed.' : ''
       const text = `Reloaded "${name}" from disk. Undo brings your changes back.${letGo}${converted}`
-      dispatch({ type: 'notice', notice: { text, detail: opened.file.path, error: read.converted, stays: true } })
+      tell({ text, detail: opened.file.path, error: read.converted, stays: true })
     } catch (error) {
-      failed(`Could not reload "${name}"`, error, file.path)
+      tell(problemNotice(`Could not reload "${name}"`, error, file.path))
     }
   }
 
-  const saveNow = async (tabId: string, as: boolean): Promise<SaveResult> => {
+  /** Saves a query window as `save` does, once it is its turn. `tell` is given what there is to say of it. */
+  const saveNow = async (tabId: string, as: boolean, tell: (notice: Notice) => void): Promise<SaveResult> => {
     const tab = state().tabs.find((t) => t.id === tabId)
     if (!tab) return false
     const current = fileNow(tabId)
@@ -82,14 +84,14 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
     try {
       if (!file || as) {
         // With the file's own path, so that the dialog opens in the folder the file is in.
-        const path = await api.chooseSavePath(current?.path ?? scriptFileName(tab.title))
+        const path = await askInFront(page, tabId, () => api.chooseSavePath(current?.path ?? scriptFileName(tab.title)))
         if (path === null) return false
         // Two windows on one file would overwrite each other's work without a word.
         // Nor onto a file another window is still being saved to, which it is not on yet.
         const others = state().tabs.filter((t) => t.id !== tabId)
         if (tabOnFile(others, path)) {
           const text = `"${fileName(path)}" is open in another query window. Close that window first, or choose another name.`
-          dispatch({ type: 'notice', notice: { text, detail: path, error: true } })
+          tell({ text, detail: path, error: true })
           return false
         }
         file = { path, encoding: current?.encoding ?? 'utf8', ...(current?.cr ? { cr: true } : {}) }
@@ -99,7 +101,7 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
       const editor = page.editor()
       if (!editor) return false
       // What is written is the text as it is now; typing while the file is being written stays unsaved.
-      const { text: shown, version } = editor.snapshot(tabId)
+      const { text: shown, version } = editor.snapshot(tabId, true)
       // With the line endings the file came in, where the editor could not hold them.
       const text = savedText(shown, file.cr === true)
       // The window's text is kept as it is now, and the save is noted as under way, before the
@@ -120,9 +122,9 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
           // Nor is anything being written while the user is asked.
           endSave(state(), tabId)
           // A save of this app's that did not finish may be what changed it: then the question says so.
-          const answer = await api.confirmOverwrite(fileName(file.path), file.unfinished === true)
+          const answer = await askInFront(page, tabId, () => api.confirmOverwrite(fileName(writing.path), writing.unfinished === true))
           if (answer !== 'overwrite') {
-            if (answer === 'reload') await reloadOver(tabId, file)
+            if (answer === 'reload') await reloadOver(tabId, file, tell)
             else await disk.askedAbout(tabId, file.path)
             return false
           }
@@ -141,15 +143,12 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
               editor.markUnsaved(tabId)
             }
             const reason = outcome.incomplete
-            dispatch({
-              type: 'notice',
-              notice: {
-                text: `Could not save "${fileName(file.path)}", and the file on disk may now be incomplete: ${reasonOf(reason, file.path)}`,
-                detail:
-                  `${file.path}\n${reason}\n\nThe save failed part-way, and what the file held before could not be put back. ` +
-                  'This query window has the only whole copy of the text. Save again, or use Save As to save it to another file.',
-                error: true
-              }
+            tell({
+              text: `Could not save "${fileName(file.path)}", and the file on disk may now be incomplete: ${reasonOf(reason, file.path)}`,
+              detail:
+                `${file.path}\n${reason}\n\nThe save failed part-way, and what the file held before could not be put back. ` +
+                'This query window has the only whole copy of the text. Save again, or use Save As to save it to another file.',
+              error: true
             })
           }
           return false
@@ -176,10 +175,11 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
       }
       noteRecent(file.path, 'sql')
     } catch (error) {
-      failed(`Could not save "${file ? fileName(file.path) : tab.title}"`, error, ...(file ? [file.path] : []))
+      tell(problemNotice(`Could not save "${file ? fileName(file.path) : tab.title}"`, error, ...(file ? [file.path] : [])))
       return false
     }
-    dispatch({ type: 'notice', notice: { text: `Saved ${file.path}.`, error: false } })
+    // The name first: the status bar cuts off what it has no room for.
+    tell({ text: `Saved ${namedInFolder(file.path)}.`, error: false })
     return changedSince ? 'changedSince' : 'saved'
   }
 
@@ -189,11 +189,33 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
    * none or `as` is set. Resolves to whether it was saved, as `SaveResult` says. Saves of one window
    * take turns: two at once would each write over the file the other knew.
    */
-  const save = (tabId: string, as: boolean): Promise<SaveResult> =>
+  const save = (
+    tabId: string,
+    as: boolean,
+    tell = (notice: Notice): void => dispatch({ type: 'notice', notice })
+  ): Promise<SaveResult> =>
     saveTurns(tabId, () => {
       saving.add(tabId)
-      return saveNow(tabId, as).finally(() => saving.delete(tabId))
+      return saveNow(tabId, as, tell).finally(() => saving.delete(tabId))
     })
+
+  /**
+   * Saves each query window on a file that has unsaved changes, one after the other, and says how that went in one
+   * notice. One that is not saved, as where the user is asked about its file and calls that off, does not stop the rest.
+   */
+  const saveAll = async (): Promise<void> => {
+    const changed = state().tabs.filter((tab) => tab.file && tab.dirty)
+    const saved: string[] = []
+    /** What is said of those that were not saved. */
+    const others: Notice[] = []
+    for (const { id } of changed) {
+      const said: Notice[] = []
+      if (await save(id, false, (notice) => said.push(notice))) saved.push(fileNow(id)?.path ?? '')
+      else others.push(...said)
+    }
+    const notice = savedAllNotice(changed.length, saved, others)
+    if (notice) dispatch({ type: 'notice', notice })
+  }
 
   /** Files being read right now, so a second request for one of them does not open it twice. */
   const opening = new Set<string>()
@@ -253,7 +275,8 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
       const place = was
         ? { database: was.database, databaseFile: was.databaseFile }
         : { database: switches.chosen(state().activeId) }
-      dispatch({ type: 'newTab', id, file: opened.file, ...place })
+      if (was?.view) page.editor()?.showAt(id, was.view)
+      dispatch({ type: 'newTab', id, file: opened.file, at: was?.at, ...place })
       if (emptied) dispatch({ type: 'tabDirty', tabId: id, dirty: true })
       noteScript(given, path)
       if (!kept) {
@@ -280,7 +303,8 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
       if (was === undefined || trimBlanks(was.sql) === '') return problem
       const id = crypto.randomUUID()
       const kept = stageSql(id, was.sql)
-      dispatch({ type: 'reopenTab', id, closed: { ...was, dirty: true } })
+      if (was.view) page.editor()?.showAt(id, was.view)
+      dispatch({ type: 'reopenTab', id, closed: { ...was, dirty: true }, at: was.at })
       // Said by itself: that it could not be opened is no news of a file that is not there any more.
       const said = (await api.fileIsGone(given).catch(() => false))
         ? `${was.title} was opened with the text it had, as its file is no longer there. Save writes a new one.`
@@ -309,12 +333,14 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
     }
     const id = crypto.randomUUID()
     const kept = stageSql(id, last.sql)
-    dispatch({ type: 'reopenTab', id, closed: last })
+    if (last.view) page.editor()?.showAt(id, last.view)
+    dispatch({ type: 'reopenTab', id, closed: last, at: last.at })
     if (!kept) dispatch({ type: 'notice', notice: STORAGE_FULL })
   }
 
   return {
     save,
+    saveAll,
     open,
     reopenClosed,
     refreshAll: disk.refreshAll,

@@ -5,6 +5,7 @@ import 'monaco-editor/features/register.all.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
 import { complete, describeItem, enterTakes, filterText, givingWay, offeredUnasked, sortText } from '../../../shared/completion'
 import type { Completion, CompletionContext, CompletionItem, CompletionKind } from '../../../shared/completion'
+import type { FileColumns } from '../../../shared/fileSources'
 import type { AppCommand, CatalogDatabase, CatalogObject, FormatProblem, FormatResult, PieceLine, ScriptPlace, Vocabulary } from '../../../shared/protocol'
 import { statementAt } from '../../../shared/statementAt'
 import { scanSql } from '../../../shared/tokens'
@@ -14,15 +15,21 @@ import { errorMarks } from '../errorMarks'
 import type { PlacedError } from '../errorMarks'
 import { EDIT_EVENT, SELECT_ALL_EVENT } from '../keys'
 import type { EditCommand, EditorCommand } from '../keys'
-import { addErrorMarks, clearErrorMarks } from '../modelMarks'
+import { addErrorMarks, clearErrorMarks, nextErrorMark } from '../modelMarks'
 import { placeNow } from '../places'
 import { keepUnkeptSql, loadSql, saveSql, stageSql, unstageSql } from '../state/storage'
 import { registerSqlHelp } from '../sqlHelp'
+import { ONLY_SHOWN, keyNumber, paletteCommands, takenKeys, tidyCommands } from '../paletteCommands'
+import type { PaletteAction } from '../paletteCommands'
 import { suggestionKeys } from '../suggestionKeys'
+import { setCursorPlace } from '../cursorPlace'
 import { duckdbConfiguration, duckdbLanguage } from '../sqlLanguage'
 import { changeBetween } from '../textChange'
 import type { TextChange } from '../textChange'
+import { loadPlaces, savePlaces, viewIn, viewNow } from '../lastPlaces'
+import type { ScriptView } from '../lastPlaces'
 import { acceptTextDrops } from '../textDrops'
+import { typedBrackets } from '../typedBrackets'
 import { CONTRAST_COLOURS, EDITOR_COLOURS, currentTheme, editorTheme, onForcedColorsChange, onThemeChange } from '../theme'
 
 self.MonacoEnvironment = {
@@ -82,8 +89,15 @@ export interface EditorHandle {
    * edited. `script` is the text they were made in. With null, no error is marked any more.
    */
   markErrors(tabId: string, made: { script: string; errors: PlacedError[] } | null): void
-  /** A tab's text as it is now, and a mark for `markSaved` to say that this is what was saved. */
-  snapshot(tabId: string): { text: string; version: number | null }
+  /**
+   * A tab's text as it is now, and a mark for `markSaved` to say that this is what was saved. With `toSave`, what is
+   * typed from here on is a step of its own for Undo, which then goes back to the text as it was saved.
+   */
+  snapshot(tabId: string, toSave?: boolean): { text: string; version: number | null }
+  /** Where the cursor and the view are in a tab's text, for `showAt`; null for a tab that has never been shown. */
+  viewOf(tabId: string): object | null
+  /** Has a tab that is about to be opened shown there: `view` is what `viewOf` gave for the text it had. */
+  showAt(tabId: string, view: object): void
   /** Says the text `snapshot` returned is now what the tab's file holds. */
   markSaved(tabId: string, version: number | null): void
   /**
@@ -133,6 +147,9 @@ export interface FormatOutcome {
 interface Props {
   ref: Ref<EditorHandle>
   tabIds: string[]
+  /** The name of the active tab as its tab shows it, and whether that has the mark of unsaved changes: a screen reader says both. */
+  name: string
+  unsaved: boolean
   activeId: string
   /** Reformats SQL, `pieces` being where in the script it is from. The editor applies the result as one undoable edit. */
   formatSql(sql: string, pieces?: PieceLine[]): Promise<FormatResult>
@@ -144,6 +161,8 @@ interface Props {
   /** The active tab's current schema where that is not main, and its own temporary tables and views. */
   schema?: string
   temporary?: CatalogObject[]
+  /** The columns of the files the active tab has read. */
+  files?: FileColumns
   vocabulary: Vocabulary
   /** Whether a tab had unsaved changes when the app was last closed. Asked once, when its text is first shown. */
   startsDirty(tabId: string): boolean
@@ -151,9 +170,11 @@ interface Props {
   onDirty(tabId: string, dirty: boolean): void
   /** Called when Tab starts or stops moving the keyboard out of the editor, which Ctrl+Shift+M switches. */
   onTabMovesFocus?(on: boolean): void
+  /** Called when an error was to be gone to and none is marked. */
+  onNoError?(): void
   /** Runs the script as F5 does, for Execute on the right-click menu and in the command palette. */
   onExecute?(): void
-  /** Does another of the app's commands, for those of `PALETTE_COMMANDS`, which the command palette then has as well. */
+  /** Does another of the app's commands, for those of `paletteCommands`, which the command palette then has as well. */
   onAppCommand?(command: AppCommand): void
 }
 
@@ -183,20 +204,16 @@ const FORMAT_COMMAND = 'queryworkshop.format'
 /** Tells what the name at the cursor is, as Monaco's own command does, once the list of suggestions is out of its way. */
 const HOVER_COMMAND = 'queryworkshop.showHover'
 
-/** The app's commands the command palette (F1) has besides Execute, as its menus call them. */
-const PALETTE_COMMANDS: [AppCommand, string][] = [
-  ['cancel', 'Cancel Executing Query'],
-  ['estimatedPlan', 'Display Estimated Execution Plan'],
-  ['toggleActualPlan', 'Include Actual Execution Plan'],
-  ['newQuery', 'New Query'],
-  ['openFile', 'Open…'],
-  ['saveFile', 'Save'],
-  ['saveFileAs', 'Save As…'],
-  ['saveResults', 'Save Results As…'],
-  ['toggleResults', 'Results Pane'],
-  ['toggleWordWrap', 'Word Wrap'],
-  ['openDatabase', 'Open Database…']
-]
+/**
+ * What follows a suggestion that wrote the brackets of a function, or a name whose first quote the user typed, given
+ * which of the two characters `(` and `"` that is: what goes in brackets is shown as if they had been typed.
+ */
+const WRITTEN_COMMAND = 'queryworkshop.suggestionWritten'
+const whenTaken = (written: string): monaco.languages.Command | undefined =>
+  written === '' ? undefined : { id: WRITTEN_COMMAND, title: '', arguments: [written] }
+
+/** Goes to the database dropdown. */
+const DATABASE_COMMAND = 'queryworkshop.goToDatabase'
 
 /** Monaco's own commands for those of the menus. */
 const EDITOR_COMMANDS: Record<EditorCommand, string> = {
@@ -228,28 +245,6 @@ interface Formatter {
 }
 
 const LF = monaco.editor.EndOfLinePreference.LF
-
-/**
- * Has the right-click menu and the command palette show Shift+Alt+F beside what it does: Format Selection while text is
- * selected, and otherwise Format Document, which is where Monaco always has it. The page takes the key itself, see
- * `format`, so this only says so. It is told as the selection changes and not by a condition on the key: of a command
- * whose conditions are not met Monaco shows the key all the same.
- */
-function showFormatKey(editor: monaco.editor.IStandaloneCodeEditor): monaco.IDisposable[] {
-  const keybinding = monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyF
-  let selected: boolean | null = null
-  let shown: monaco.IDisposable | undefined
-  const show = (): void => {
-    const now = (editor.getSelections() ?? []).some((selection) => !selection.isEmpty())
-    if (now === selected) return
-    selected = now
-    shown?.dispose()
-    shown = monaco.editor.addKeybindingRule({ keybinding, command: `editor.action.${now ? 'formatSelection' : 'formatDocument'}` })
-  }
-  const removed = monaco.editor.addKeybindingRule({ keybinding, command: '-editor.action.formatDocument' })
-  show()
-  return [removed, editor.onDidChangeCursorSelection(show), editor.onDidChangeModel(show), { dispose: () => shown?.dispose() }]
-}
 
 /**
  * The text of the selections that have any, in the order they are in the script and each on lines
@@ -445,11 +440,13 @@ function across(change: TextChange | null, place: monaco.IPosition): monaco.Posi
 
 /** One Monaco editor showing the active tab; each tab keeps its own model and scroll position. */
 export function Editor(props: Props) {
-  const { ref, tabIds, activeId, formatSql, onFormatted, catalog, database, schema, temporary, vocabulary } = props
+  const { ref, tabIds, activeId, formatSql, onFormatted, catalog, database, schema, temporary, files, vocabulary } = props
   const dirtyRef = useRef({ startsDirty: props.startsDirty, onDirty: props.onDirty })
   dirtyRef.current = { startsDirty: props.startsDirty, onDirty: props.onDirty }
   const tabFocusRef = useRef(props.onTabMovesFocus)
   tabFocusRef.current = props.onTabMovesFocus
+  const noErrorRef = useRef(props.onNoError)
+  noErrorRef.current = props.onNoError
   const commandRef = useRef({ onExecute: props.onExecute, onAppCommand: props.onAppCommand })
   commandRef.current = { onExecute: props.onExecute, onAppCommand: props.onAppCommand }
   /**
@@ -463,17 +460,53 @@ export function Editor(props: Props) {
   const commented = useRef(new WeakSet<monaco.editor.ITextModel>())
   const reportDirty = (tabId: string, model: monaco.editor.ITextModel): void =>
     dirtyRef.current.onDirty(tabId, model.getAlternativeVersionId() !== savedVersions.current.get(tabId))
-  const completionRef = useRef<CompletionContext>({ catalog, database, schema, temporary, vocabulary })
-  completionRef.current = { catalog, database, schema, temporary, vocabulary }
+  const completionRef = useRef<CompletionContext>({ catalog, database, schema, temporary, files, vocabulary })
+  completionRef.current = { catalog, database, schema, temporary, files, vocabulary }
   const formatRef = useRef({ formatSql, onFormatted })
   formatRef.current = { formatSql, onFormatted }
   const hostRef = useRef<HTMLDivElement>(null)
+  const announcedRef = useRef<HTMLSpanElement>(null)
+  const nameRef = useRef('')
+  nameRef.current = props.name + (props.unsaved ? ', unsaved changes' : '')
+  /** Has a screen reader say which query window this is, and the ways out of the editor, as the keyboard comes here. */
+  const describe = (): void => {
+    const key = window.queryWorkshop.platform === 'darwin' ? 'Control' : 'Ctrl'
+    editorRef.current?.updateOptions({
+      ariaLabel: `${nameRef.current}. Query text. Press ${key}+Shift+M to make Tab move out of the editor, or F6 to go to the next pane.`
+    })
+  }
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
   const viewStates = useRef(new Map<string, monaco.editor.ICodeEditorViewState | null>())
   const shownTab = useRef<string | null>(null)
   const suggestingRef = useRef<ReturnType<typeof suggestionKeys> | null>(null)
   /** The mark on the statement that was just run by itself, and when it goes. */
   const ran = useRef<{ mark: monaco.editor.IEditorDecorationsCollection; timer: number } | null>(null)
+  /** Where the last session left the query windows that have not been shown since. */
+  const lastPlaces = useRef<Map<string, ScriptView> | null>(null)
+  lastPlaces.current ??= loadPlaces()
+  /** Where the cursor is in a query window as the editor keeps it, and what is at the top. */
+  const viewOf = (state: monaco.editor.ICodeEditorViewState | null | undefined): ScriptView | undefined => {
+    const at = state?.cursorState[0]?.position
+    return at && { line: at.lineNumber, column: at.column, top: state.viewState.firstPosition.lineNumber }
+  }
+  /** Keeps for the next launch where each query window is. */
+  const keepPlaces = (): void => {
+    const places = new Map(lastPlaces.current)
+    const shown = shownTab.current
+    for (const [tabId, state] of [...viewStates.current, ...(shown ? [[shown, editorRef.current?.saveViewState()] as const] : [])]) {
+      const view = viewOf(state)
+      if (view) places.set(tabId, view)
+    }
+    savePlaces(places)
+  }
+  /** Goes to where the shown query window was left, unless its script is now one that does not go as far. */
+  const goToView = (editor: monaco.editor.IStandaloneCodeEditor, view: ScriptView | undefined): void => {
+    const model = editor.getModel()!
+    const at = viewIn(view, model.getLineCount())
+    if (!at) return
+    editor.setPosition(model.validatePosition({ lineNumber: at.line, column: at.column }))
+    editor.setScrollTop(editor.getTopForLineNumber(at.top), monaco.editor.ScrollType.Immediate)
+  }
   const pendingSaves = useRef(new Map<string, number>())
   /** Text that did not fit when it was last to be kept may fit now, as once another window is closed. */
   const keepUnkept = (): void => keepUnkeptSql((tabId) => monaco.editor.getModel(modelUri(tabId))?.getValue())
@@ -486,6 +519,7 @@ export function Editor(props: Props) {
     }
     saves.clear()
     keepUnkept()
+    keepPlaces()
   }
   /** A tab's model, made from its kept text on first use. */
   const modelOf = (tabId: string): monaco.editor.ITextModel => {
@@ -502,7 +536,9 @@ export function Editor(props: Props) {
         tabId,
         window.setTimeout(() => {
           saves.delete(tabId)
-          if (!created.isDisposed()) saveSql(tabId, created.getValue())
+          if (created.isDisposed()) return
+          saveSql(tabId, created.getValue())
+          keepPlaces()
         }, SAVE_DELAY_MS)
       )
     })
@@ -529,6 +565,19 @@ export function Editor(props: Props) {
     // own. Only what is highlighted is formatted, as only that is run: the cursors beside it are let go first.
     if (target.length < all.length) editor.setSelections(target)
     void editor.getAction('editor.action.formatSelection')?.run()
+  }
+
+  /** Goes to the next error that is marked in the script, or the one before, round its ends, and shows what it says. */
+  const goToError = (editor: monaco.editor.IStandaloneCodeEditor, step: 1 | -1): void => {
+    const model = editor.getModel()
+    const at = editor.getPosition()
+    if (!model || !at) return
+    const place = nextErrorMark(model, at, step)
+    if (!place) return noErrorRef.current?.()
+    editor.setPosition(place)
+    editor.revealPositionInCenterIfOutsideViewport(place)
+    editor.focus()
+    editor.trigger('keyboard', 'editor.action.showHover', { focus: 'noAutoFocus' })
   }
 
   useImperativeHandle(ref, () => ({
@@ -593,10 +642,20 @@ export function Editor(props: Props) {
       const now = text.getValue()
       addErrorMarks(text, errorMarks(made.errors, made.script, now))
     },
-    snapshot(tabId) {
+    snapshot(tabId, toSave = false) {
       const model = monaco.editor.getModel(modelUri(tabId))
+      if (toSave) model?.pushStackElement()
       // A tab that has not been shown since the app started has its text only where it is saved.
       return model ? { text: model.getValue(), version: model.getAlternativeVersionId() } : { text: loadSql(tabId), version: null }
+    },
+    viewOf(tabId) {
+      if (tabId === shownTab.current) return editorRef.current?.saveViewState() ?? null
+      // One not shown since the app started is where the last session left it.
+      return viewStates.current.get(tabId) ?? lastPlaces.current?.get(tabId) ?? null
+    },
+    showAt(tabId, view) {
+      if ('cursorState' in view) viewStates.current.set(tabId, view as monaco.editor.ICodeEditorViewState)
+      else lastPlaces.current?.set(tabId, view as ScriptView)
     },
     markSaved(tabId, version) {
       const model = monaco.editor.getModel(modelUri(tabId))
@@ -616,11 +675,19 @@ export function Editor(props: Props) {
       const model = monaco.editor.getModel(modelUri(tabId))
       // A tab that has not been shown yet gets the text when it is.
       if (!model) {
+        const view = lastPlaces.current?.get(tabId)
+        if (view) lastPlaces.current?.set(tabId, viewNow(view, loadSql(tabId), text))
         stageSql(tabId, text)
         return true
       }
       if (model.getAlternativeVersionId() !== savedVersions.current.get(tabId)) return false
-      if (model.getValue() !== text) model.setValue(text)
+      const before = model.getValue()
+      if (before !== text) {
+        const editor = editorRef.current
+        const view = editor?.getModel() === model ? viewOf(editor.saveViewState()) : undefined
+        model.setValue(text)
+        if (view) goToView(editor!, viewNow(view, before, text))
+      }
       keepAsSaved(tabId, model)
       return true
     },
@@ -734,6 +801,8 @@ export function Editor(props: Props) {
       multiCursorModifier: 'ctrlCmd',
       // Suggestions come from the catalog, not from words that happen to be in the script.
       wordBasedSuggestions: 'off',
+      // Monaco counts a name in double quotes as a string. In one in single quotes there is nothing to suggest.
+      quickSuggestions: { other: true, comments: false, strings: true },
       // Tab takes a suggestion, and Enter starts a new line: a short alias at the end of a line
       // ("FROM orders ord") would otherwise turn into whatever matched it. Only once the user has
       // gone to a suggestion with the arrow keys does Enter take it: see suggestionKeys.
@@ -743,8 +812,6 @@ export function Editor(props: Props) {
       parameterHints: { enabled: true, cycle: false },
       // The app does this itself: see acceptTextDrops.
       dropIntoEditor: { enabled: false },
-      // Read out as the keyboard comes here. Tab is the editor's, so the ways out are told.
-      ariaLabel: `Query text. Press ${mac ? 'Control' : 'Ctrl'}+Shift+M to make Tab move out of the editor, or F6 to go to the next pane.`,
       // U+2028 and U+2029 are kept as the characters they are, as the file and the engine keep
       // them. Monaco would otherwise offer to remove them all, from string literals too, in a
       // dialog that names the editor's own model and not the file.
@@ -761,8 +828,32 @@ export function Editor(props: Props) {
           editor.updateOptions({ wordWrap: wordWrap ? 'on' : 'off' })
           monaco.editor.EditorZoom.setZoomLevel(textZoom)
         })
-      }
+      },
+      {
+        // By itself Monaco does not know of a screen reader, and has no text for one. 'auto' and not 'off' without one:
+        // that has it say that the editor cannot be used with a screen reader.
+        dispose: window.queryWorkshop.onScreenReader((on) => editor.updateOptions({ accessibilitySupport: on ? 'on' : 'auto' }))
+      },
+      // The mark of unsaved changes comes and goes as one types, and would be said in the middle of that.
+      editor.onDidBlurEditorText(describe)
     ]
+    // Said in the status bar once the editor is drawn, and not for each key of several: typing must not wait for it.
+    let saying = 0
+    const sayPlace = (): void => {
+      saying = 0
+      const model = editor.getModel()
+      const at = editor.getPosition()
+      if (!model || !at) return setCursorPlace(null)
+      const selected = (editor.getSelections() ?? []).reduce((sum, range) => sum + model.getValueLengthInRange(range, LF), 0)
+      setCursorPlace({ line: at.lineNumber, column: at.column, selected })
+    }
+    const placeMoved = (): void => void (saying ||= requestAnimationFrame(sayPlace))
+    viewing.push(editor.onDidChangeCursorSelection(placeMoved), editor.onDidChangeModel(placeMoved), {
+      dispose() {
+        cancelAnimationFrame(saying)
+        setCursorPlace(null)
+      }
+    })
     // The user has seen where the cursor is once they move it, or anything else does but the text it is in.
     editor.onDidChangeCursorSelection(({ source }) => {
       const tabId = shownTab.current
@@ -782,8 +873,8 @@ export function Editor(props: Props) {
       if (event.hasChanged(option)) tabFocusRef.current?.(editor.getOption(option))
     })
 
-    // Formatting goes through Monaco's own commands, so Format Document and
-    // Format Selection work from the context menu and undo in one step.
+    // Formatting goes through Monaco's own commands, Format Document and
+    // Format Selection, so that it is undone in one step.
     const formatterOf = (model: monaco.editor.ITextModel): Formatter => ({
       formatSql: (sql, pieces) => formatRef.current.formatSql(sql, pieces),
       onFormatted: (outcome) => formatRef.current.onFormatted({ ...outcome, tabId: tabOf(model) })
@@ -799,13 +890,15 @@ export function Editor(props: Props) {
     })
     suggestingRef.current = suggesting
     const completion = monaco.languages.registerCompletionItemProvider('sql', {
-      triggerCharacters: ['.'],
-      provideCompletionItems(model, position) {
+      triggerCharacters: ['.', '"'],
+      provideCompletionItems(model, position, { triggerCharacter }) {
         // Only the window being typed in has a current database to go by.
         if (model !== editor.getModel()) return { suggestions: [] }
         const text = model.getValue()
         const offset = model.getOffsetAt(position)
         const result = complete(text, offset, completionRef.current)
+        // The second quote ends a name, which is no reason for a list.
+        if (triggerCharacter === '"' && !result.quoted) return { suggestions: [] }
         // Monaco ranks a match in the same letter case above one in another, ahead
         // of the order asked for here. Matching in the case being typed keeps
         // "Name" the column above "nan" the function when "na" is typed.
@@ -824,19 +917,24 @@ export function Editor(props: Props) {
             insertTextRules: item.snippet ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
             detail: item.detail,
             documentation: documented(item),
-            // The brackets come with the name, and nobody types them: what goes in them is shown as if they had.
-            command: item.snippet ? { id: 'editor.action.triggerParameterHints', title: '' } : undefined,
+            command: whenTaken((result.quoted ? '"' : '') + (item.snippet ? '(' : '')),
             filterText: lower ? filterText(item, typed, giving).toLowerCase() : filterText(item, typed, giving).toUpperCase(),
             // What fits the place best first: see `RANK`.
-            sortText: sortText(item),
+            sortText: sortText(item, typed),
             range
           }))
         }
       }
     })
     const shifted = monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift
+    const brackets = typedBrackets(editor)
     const formatters: monaco.IDisposable[] = [
       suggesting,
+      brackets,
+      monaco.editor.registerCommand(WRITTEN_COMMAND, (_accessor, written: string) => {
+        brackets.wrote(written)
+        if (written.endsWith('(')) editor.trigger('keyboard', 'editor.action.triggerParameterHints', null)
+      }),
       completion,
       ...registerSqlHelp(editor, () => completionRef.current),
       // In place of the SQL Monaco comes with, which knows the words of SQL Server.
@@ -865,10 +963,14 @@ export function Editor(props: Props) {
         command: FORMAT_COMMAND,
         when: 'editorTextFocus'
       }),
-      ...showFormatKey(editor),
+      ...takenKeys(mac).map(([key, command]) => monaco.editor.addKeybindingRule({ keybinding: keyNumber(key, mac), command: `-${command}` })),
+      // Enter does the same, but only in the box of Find. Of several keys Monaco shows the last.
+      monaco.editor.addKeybindingRules([
+        { keybinding: keyNumber(mac ? 'Cmd+G' : 'F3', mac), command: 'editor.action.nextMatchFindAction', when: 'editorFocus' },
+        { keybinding: keyNumber(mac ? 'Cmd+Shift+G' : 'Shift+F3', mac), command: 'editor.action.previousMatchFindAction', when: 'editorFocus' }
+      ]),
       // As in SSMS. Monaco has no keys for these, and has Ctrl+Shift+L for selecting every place a word is at.
       monaco.editor.addKeybindingRules([
-        { keybinding: shifted | monaco.KeyCode.KeyL, command: '-editor.action.selectHighlights' },
         { keybinding: shifted | monaco.KeyCode.KeyU, command: EDITOR_COMMANDS.upperCase, when: 'editorTextFocus' },
         { keybinding: shifted | monaco.KeyCode.KeyL, command: EDITOR_COMMANDS.lowerCase, when: 'editorTextFocus' }
       ]),
@@ -891,6 +993,13 @@ export function Editor(props: Props) {
     // Ctrl+Shift+M, so the keyboard alone can still reach the rest of the window.
     if (!mac) {
       formatters.push(
+        // Here and not by the page, which would take the second key of Ctrl+K Ctrl+U. Monaco undoes a move of the cursor
+        // with this one, which F1 still has.
+        monaco.editor.registerCommand(DATABASE_COMMAND, () => commandRef.current.onAppCommand?.('chooseDatabase')),
+        monaco.editor.addKeybindingRules([
+          { keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyU, command: '-cursorUndo' },
+          { keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyU, command: DATABASE_COMMAND }
+        ]),
         monaco.editor.addKeybindingRule({
           keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyM,
           command: 'editor.action.toggleTabFocusMode'
@@ -902,14 +1011,14 @@ export function Editor(props: Props) {
     // it has there, with Execute Statement under it. The keys are the page's, which runs what they are pressed for before
     // the editor hears of it: said here, each is shown beside both. Both are the one action, as Monaco shows a key
     // beside one action only. In the boxes of Find and Replace the keys are for those.
-    const addRun = (name: string, label: string, keybinding: number, contextMenuOrder: number, run: () => void): void => {
+    const addRun = (name: string, label: string, keybinding: number, contextMenuOrder: number, run: () => void, contextMenuGroupId = 'navigation'): void => {
       const keybindingContext = keybinding === monaco.KeyCode.F5 ? undefined : 'editorTextFocus'
       formatters.push(editor.addAction({ id: name, label: `Query Workshop: ${label}`, keybindings: [keybinding], keybindingContext, run }))
       // The menu's item, under the id Monaco gave the action, whose key it then shows. An action of Monaco's as a
       // whole, which its command palette does not have, or Execute would be there twice.
       const id = editor.getAction(name)?.id
       if (id !== undefined) {
-        formatters.push(monaco.editor.addEditorAction({ id, label, contextMenuGroupId: 'navigation', contextMenuOrder, run }))
+        formatters.push(monaco.editor.addEditorAction({ id, label, contextMenuGroupId, contextMenuOrder, run }))
       }
     }
     if (commandRef.current.onExecute) {
@@ -918,11 +1027,47 @@ export function Editor(props: Props) {
     if (commandRef.current.onAppCommand) {
       const key = monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter
       addRun('queryworkshop.executeStatement', 'Execute Statement', key, 0.1, () => commandRef.current.onAppCommand?.('executeStatement'))
-      for (const [command, label] of PALETTE_COMMANDS) {
-        const run = (): void => commandRef.current.onAppCommand?.(command)
-        formatters.push(editor.addAction({ id: `queryworkshop.${command}`, label: `Query Workshop: ${label}`, run }))
+      const inScript = (run: () => void) => (): void => {
+        editor.focus()
+        run()
+      }
+      const actions: Record<PaletteAction, () => void> = {
+        undo: inScript(() => editor.trigger('menu', 'undo', null)),
+        redo: inScript(() => editor.trigger('menu', 'redo', null)),
+        selectAll: inScript(() => editor.setSelection(editor.getModel()!.getFullModelRange())),
+        documentation: () => window.queryWorkshop.openHelp('documentation'),
+        comingFromSqlServer: () => window.queryWorkshop.openHelp('comingFromSqlServer'),
+        reportProblem: () => window.queryWorkshop.openHelp('reportProblem'),
+        logFolder: () => window.queryWorkshop.openHelp('logFolder'),
+        downloads: () => window.queryWorkshop.openHelp('downloads'),
+        toggleDarkMode: () => window.queryWorkshop.setTheme(currentTheme() === 'dark' ? 'light' : 'dark'),
+        zoomIn: () => window.queryWorkshop.zoomWindow('in'),
+        zoomOut: () => window.queryWorkshop.zoomWindow('out'),
+        resetZoom: () => window.queryWorkshop.zoomWindow('reset'),
+        nextError: () => goToError(editor, 1),
+        previousError: () => goToError(editor, -1)
+      }
+      const isAction = (command: string): command is PaletteAction => command in actions
+      for (const { command, label, key: shown } of paletteCommands(window.queryWorkshop.platform)) {
+        formatters.push(
+          editor.addAction({
+            id: `queryworkshop.${command}`,
+            label: `Query Workshop: ${label}`,
+            ...(shown ? { keybindings: [keyNumber(shown, mac)], keybindingContext: ONLY_SHOWN } : {}),
+            run: () => (isAction(command) ? actions[command]() : commandRef.current.onAppCommand?.(command))
+          })
+        )
+      }
+      for (const [command, label, keybinding] of [
+        ['nextError', 'Go to Next Error', monaco.KeyCode.F8],
+        ['previousError', 'Go to Previous Error', monaco.KeyMod.Shift | monaco.KeyCode.F8]
+      ] as const) {
+        const id = `queryworkshop.${command}`
+        formatters.push(editor.addAction({ id, label, keybindings: [keybinding], keybindingContext: 'editorFocus', run: actions[command] }))
       }
     }
+    addRun('queryworkshop.formatSql', 'Format SQL', keyNumber('Shift+Alt+F', mac), 1.3, format, '1_modification')
+    tidyCommands(editor)
 
     // Edit > Select All: the browser's own does not reach the editor's text. Only when the text has
     // the keyboard, and not a box of the editor's such as Find's, whose own text it is for then.
@@ -983,13 +1128,22 @@ export function Editor(props: Props) {
     const editor = editorRef.current
     if (!editor) return
     if (shownTab.current) viewStates.current.set(shownTab.current, editor.saveViewState())
+    // With the keyboard in the text before and after, as with Ctrl+Tab, nothing is read out by itself.
+    announcedRef.current!.textContent = shownTab.current && editor.hasTextFocus() ? nameRef.current : ''
+    describe()
 
     editor.setModel(modelOf(activeId))
     const viewState = viewStates.current.get(activeId)
     if (viewState) editor.restoreViewState(viewState)
+    else goToView(editor, lastPlaces.current?.get(activeId))
+    lastPlaces.current?.delete(activeId)
     shownTab.current = activeId
+    keepPlaces()
     editor.focus()
   }, [activeId])
+
+  // Renamed, or saved under a name.
+  useEffect(describe, [props.name])
 
   // Dispose the models of closed tabs.
   useEffect(() => {
@@ -999,6 +1153,9 @@ export function Editor(props: Props) {
     }
     for (const tabId of [...viewStates.current.keys()]) {
       if (!tabIds.includes(tabId)) viewStates.current.delete(tabId)
+    }
+    for (const tabId of [...lastPlaces.current!.keys()]) {
+      if (!tabIds.includes(tabId)) lastPlaces.current!.delete(tabId)
     }
     for (const tabId of [...savedVersions.current.keys()]) {
       if (!tabIds.includes(tabId)) savedVersions.current.delete(tabId)
@@ -1015,5 +1172,10 @@ export function Editor(props: Props) {
 
   // Monaco gives its colours to elements of this class of its own. Its right-click menu is put here, beside
   // the editor and not in it (`fixedOverflowWidgets`), and without them has no background and black text.
-  return <div className="editor-host monaco-component" ref={hostRef} />
+  return (
+    <>
+      <div className="editor-host monaco-component" ref={hostRef} />
+      <span className="editor-announced" role="status" ref={announcedRef} />
+    </>
+  )
 }

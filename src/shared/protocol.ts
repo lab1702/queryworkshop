@@ -5,6 +5,7 @@
  */
 
 import type { CloseRisks } from './closing'
+import type { FileColumns } from './fileSources'
 
 export type CellValue = null | boolean | number | string | CellValue[] | { [key: string]: CellValue }
 
@@ -44,6 +45,12 @@ export interface CatalogColumn {
   references?: { schema: string; name: string }[]
   /** Set for a generated column, whose value is worked out from others. */
   generated?: true
+  /** Set where a UNIQUE constraint is on this column alone. */
+  unique?: true
+  /** The expression of its DEFAULT, as SQL has it; left out when there is none. */
+  default?: string
+  /** The CHECK constraints it is in, and the UNIQUE ones with others in them, as SQL has them; left out when it is in none. */
+  constraints?: string[]
   /** What COMMENT ON says of it; left out when there is none, here and below. */
   comment?: string
 }
@@ -57,9 +64,30 @@ export interface CatalogIndex {
   comment?: string
 }
 
+/** A trigger, which is made on one table. */
+export interface CatalogTrigger {
+  name: string
+  /** When it fires, as `AFTER UPDATE OF total`. */
+  when: string
+  /** Its CREATE statement, which has what it does. */
+  sql: string
+}
+
 export interface CatalogSequence {
   schema: string
   name: string
+  /** The value it was made to start with, and by how much each is more than the one before it. */
+  start: string
+  increment: string
+  comment?: string
+}
+
+/** A type made with CREATE TYPE. */
+export interface CatalogType {
+  schema: string
+  name: string
+  /** What it is made of, as `ENUM('sad', 'ok')`; cut short where that is very long. */
+  definition: string
   comment?: string
 }
 
@@ -70,6 +98,8 @@ export interface CatalogObject {
   columns: CatalogColumn[]
   /** Left out for a table without any. */
   indexes?: CatalogIndex[]
+  /** Left out for a table without any. */
+  triggers?: CatalogTrigger[]
   comment?: string
 }
 
@@ -111,6 +141,8 @@ export interface CatalogDatabase {
   macros: CatalogMacro[]
   /** Left out when there are none. */
   sequences?: CatalogSequence[]
+  /** Left out when there are none. */
+  types?: CatalogType[]
   /** The names of its schemas but for main, those with nothing in them too; left out when there are none. */
   schemas?: string[]
   /**
@@ -248,6 +280,10 @@ export type ScriptAction = 'selectTop' | 'summarize' | 'create' | 'createOrRepla
 /** The scripts Object Explorer can write for a macro. */
 export type MacroScriptAction = 'create' | 'createOrReplace' | 'select' | 'drop'
 
+/** What else Object Explorer can write a script for, and which. */
+export type PartKind = 'index' | 'trigger' | 'sequence' | 'type' | 'schema'
+export type PartScriptAction = 'create' | 'drop'
+
 /** Requests about databases and connections. Each is answered by one `reply` event. */
 export type AdminRequest =
   | {
@@ -281,10 +317,69 @@ export type AdminRequest =
   | { type: 'script'; action: ScriptAction; database: string; schema: string; name: string }
   /** Answered with the script's text. A table macro and another macro may have the same name: `table` says which. */
   | { type: 'scriptMacro'; action: MacroScriptAction; database: string; schema: string; name: string; table: boolean }
+  /** Answered with the script's text. `table` is that of a trigger. The `schema` of a schema is its own name. */
+  | { type: 'scriptPart'; action: PartScriptAction; kind: PartKind; database: string; schema: string; name: string; table?: string }
+  /**
+   * Makes the triggers of the database `from` again in `to`, to which all else of it has been copied. Answered with the
+   * `LostTrigger`s, those that could not be made.
+   */
+  | { type: 'copyTriggers'; from: string; to: string }
   /** Answered with the `SkippedRows` of a CSV file. */
   | { type: 'skippedRows'; path: string }
+  /**
+   * Finds out how a data file can be read that its preview failed for, or with `padded`, that has rows of different
+   * lengths. Answered with a `FileReading`, or null when no way is known, or none is needed.
+   */
+  | { type: 'fileReading'; path: string; padded: boolean }
+  /**
+   * Finds out what of a data file is not in its preview, though that did not fail, or would not come into a table made of
+   * it. Answered with a `FileKeeping`, or null where there is nothing to say and nothing to do.
+   */
+  | { type: 'fileKeeping'; path: string }
+  /** Answered with the `FilePreview` of a data file, for one whose own query was not come to. */
+  | { type: 'filePreview'; path: string }
+  /** Answered with whether there is nothing but blanks in a text file. */
+  | { type: 'isBlank'; path: string }
   /** Reads the catalog again and sends it, also when nothing has changed. Refused with why, when it cannot be read. */
   | { type: 'refreshCatalog' }
+
+/** How a data file is read that is not as it is. */
+export interface FileReading {
+  /** The options its reader is given for it, such as `encoding = 'latin-1'`, in the order they are written. */
+  options: string[]
+  /** Whether they do for all of the file, and not only for the rows of a preview. */
+  whole: boolean
+  /** What is selected of it in place of `*`, where columns are turned into what they are in the file. */
+  select?: string
+  /** The same for the statement that keeps it as a table, where that is another. */
+  keptSelect?: string
+  /** What there is to know of the rows and values it then has, each a line of a comment. */
+  notes?: string[]
+}
+
+/** What a data file has that its preview does not show, or that a table made of it would lack. */
+export interface FileKeeping {
+  /** What there is to know of the preview as it is, each a line of a comment. */
+  notes: string[]
+  /** What the preview lacks that is in the file, as what comes after its name and a colon. Not where it lacks nothing. */
+  lacks?: string
+  /** How all of the file is read, or null where that is not known. Not where it is as in the preview. */
+  reading?: FileReading | null
+}
+
+/** What the first rows of a data file are. Those of one with several columns are only counted: each is an empty list. */
+export interface FilePreview {
+  columns: string[]
+  rows: string[][]
+}
+
+/** A trigger that could not be made again in a copy of its database. */
+export interface LostTrigger {
+  name: string
+  /** Its table, with the schema. */
+  table: string
+  why: string
+}
 
 /** What DuckDB leaves out at the start of a CSV file. */
 export interface SkippedRows {
@@ -292,6 +387,8 @@ export interface SkippedRows {
   rows: number
   /** Whether what comes after them begins with names for the columns. */
   header: boolean
+  /** What there is to know of what is left out rightly, or may be, each a line of a comment. */
+  notes?: string[]
 }
 
 /** The query a result is of. */
@@ -381,6 +478,8 @@ export interface WindowPlace {
   schema?: string
   /** Its temporary tables and views, which no other window sees; left out when it has none. */
   temporary?: CatalogObject[]
+  /** Set when it has run a SET VARIABLE. */
+  variables?: true
 }
 
 /** What is in the way of a change that failed as another transaction has changed the same rows or table. */
@@ -392,8 +491,11 @@ export interface Conflict {
 }
 
 export type RunEvent =
-  /** `source` is there when the result is of a query that can be run again to write the result to a file. */
-  | (RunScoped & { type: 'resultStart'; resultId: number; columns: ColumnInfo[]; source?: ResultSource })
+  /**
+   * `source` is there when the result is of a query that can be run again to write the result to a file. `explained` is
+   * set for the plan of an EXPLAIN, which a message has too, as it cannot be read in a grid.
+   */
+  | (RunScoped & { type: 'resultStart'; resultId: number; columns: ColumnInfo[]; source?: ResultSource; explained?: true })
   | (RunScoped & { type: 'rows'; resultId: number; rows: CellValue[][] })
   /**
    * `truncated`: the result was cut off at the row limit. `partial`: it ended before its last
@@ -406,17 +508,23 @@ export type RunEvent =
    * cancel it is the statement that was stopped, whose line the text does name.
    *
    * `conflict` is there for an error of a change that another transaction is in the way of: the page says with it which
-   * query windows are to end theirs, as only it knows what they are called.
+   * query windows are to end theirs, as only it knows what they are called. `drawn` is set for a text whose lines are
+   * a drawing, and are not to be broken.
+   *
+   * `places` are those of the other statements that the text names by their lines, each as "line 3", in the same order.
    */
-  | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string; place?: ScriptPlace; conflict?: Conflict })
+  | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string; place?: ScriptPlace; places?: ScriptPlace[]; conflict?: Conflict; drawn?: true })
   /**
    * How far DuckDB is with the statement under way, or a save as Parquet, whose id is then the `runId`: only for one
    * that takes long, and only where DuckDB can tell. Null once that is over. `line` is where the statement is in a
    * script of several.
    */
   | (RunScoped & { type: 'progress'; percent: number | null; line?: number })
-  /** `number` is which statement of the script the plan is of, from 1. Those without a plan are counted too. */
-  | (RunScoped & { type: 'plan'; planId: number; number: number; plan: QueryPlan })
+  /**
+   * `number` is which statement of the script the plan is of, from 1. Those without a plan are counted too. `place` is
+   * where that statement is, in a script of several.
+   */
+  | (RunScoped & { type: 'plan'; planId: number; number: number; place?: ScriptPlace; plan: QueryPlan })
   /**
    * The `WindowPlace` is where the tab is once the run is over; a script may have changed it.
    *
@@ -462,7 +570,10 @@ export type EngineEvent =
    * main one, but for a window that was in the database already, or is back in it. Left out where it is main.
    */
   | { type: 'tabSchema'; tabId: string; database: string; schema?: string }
-  | { type: 'fatal'; text: string }
+  /** The columns of the files the last run of a query window read, some time after the end of that run. */
+  | { type: 'fileColumns'; tabId: string; files: FileColumns }
+  /** `stopped` is set for an engine that had started, and took what was only in it along. */
+  | { type: 'fatal'; text: string; stopped?: true }
   | { type: 'catalog'; catalog: CatalogDatabase[] }
   /** The catalog could not be read, so the page has an old one. The next `catalog` says that it can be again. */
   | { type: 'catalogFailed'; text: string }
@@ -546,6 +657,8 @@ export type AppCommand =
   | 'openFile'
   | 'saveFile'
   | 'saveFileAs'
+  | 'saveAll'
+  | 'chooseDatabase'
   | 'clearRecent'
   | 'estimatedPlan'
   | 'toggleActualPlan'
@@ -578,6 +691,9 @@ export interface ResultNumber {
   number: number
   count?: number
 }
+
+/** What the items of the Help menu open outside the window. */
+export type HelpPage = 'documentation' | 'comingFromSqlServer' | 'reportProblem' | 'logFolder' | 'downloads'
 
 /** Exposed on `window.queryWorkshop` by the preload script. */
 export interface QueryWorkshopApi {
@@ -621,12 +737,20 @@ export interface QueryWorkshopApi {
    * would lose is an open transaction, and committing that first is one of the answers.
    */
   confirmClose(name: string, warnings: string[], mayCommit?: boolean): Promise<CloseAnswer>
+  /** Asks whether to detach a database in memory, although its `tables` tables are gone then. */
+  confirmDetach(name: string, tables: number): Promise<boolean>
   /** Tells the main process whether Query > Include Actual Execution Plan is ticked. */
   setActualPlan(on: boolean): void
   /** Tells the main process whether Tab moves out of the editor, for the tick in the View menu. */
   setTabMovesFocus(on: boolean): void
   /** Tells the main process whether the editor wraps long lines, for the tick in the View menu. */
   setWordWrap(on: boolean): void
+  /** Tells whether a screen reader or the like is in use: at once, and each time that changes. Returns a function that ends it. */
+  onScreenReader(callback: (on: boolean) => void): () => void
+  /** Makes all of the window larger or smaller, or its normal size, as the View menu does. */
+  zoomWindow(way: 'in' | 'out' | 'reset'): void
+  /** Opens what the item of the Help menu does, in the browser or the system's file manager. */
+  openHelp(page: HelpPage): void
   /** Switches the window to light or dark, and keeps it for the next start. */
   setTheme(theme: Theme): void
   /** Tells the main process what File > Open Recent should list, most recent first. */
@@ -642,10 +766,19 @@ export interface QueryWorkshopApi {
    * that cannot be looked at right now, such as one on a drive that is not connected.
    */
   fileIsGone(path: string): Promise<boolean>
+  /** Whether nothing is found at a path, also where its folder is not there either or cannot be reached. */
+  fileIsMissing(path: string): Promise<boolean>
   /** Shows a file in its folder, in the system's file manager. Fails, saying why, when the folder cannot be shown. */
   showInFolder(path: string): Promise<void>
-  /** Puts text on the clipboard. */
+  /** Says that query text, or the list of the query windows, has been stored, which is then sent to disk soon. */
+  storageChanged(): void
+  /** Puts text on the clipboard. `onCopyProblem` tells when that could not be done. */
   copyText(text: string): void
+  /**
+   * Calls `callback` with the reason when text could not be put on the clipboard, and with null once that has been done
+   * after all. Returns a function that stops it.
+   */
+  onCopyProblem(callback: (why: string | null) => void): () => void
   /**
    * Asks where to save results and opens that file for writing. Resolves to
    * null if the user cancelled. The file appears under its name only once

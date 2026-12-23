@@ -65,7 +65,7 @@ class EngineClient {
       this.queue.length = 0
       // How it ended, where that is known, is for whoever is told of the problem.
       const how = why ? ` (${why})` : ''
-      this.emit({ type: 'fatal', text: `The database engine stopped unexpectedly${how}. Run a query to restart it.` })
+      this.emit({ type: 'fatal', text: `The database engine stopped unexpectedly${how}. Run a query to restart it.`, stopped: true })
     })
   }
 

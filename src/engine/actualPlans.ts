@@ -96,9 +96,12 @@ export class ActualPlans {
     await this.stop()
   }
 
-  /** Once a statement has run: puts profiling right for the next one, and sends the plan of this one if there is one. */
-  async finish(type: StatementType, cutOff: boolean): Promise<void> {
-    const { request, run, connection, info, missing, position } = this.script
+  /**
+   * Once a statement has run: puts profiling right for the next one, and sends the plan of this one if there is one.
+   * `changed` is how many rows it changed, where that is all it gave.
+   */
+  async finish(type: StatementType, cutOff: boolean, changed?: number): Promise<void> {
+    const { request, run, connection, info, missing, position, written } = this.script
     // Where this statement's plan is, if it was run for one. Below there may be a new file, for the next statement.
     const profile = this.profile
     // A ROLLBACK may have ended a failed transaction, in which the settings could not be changed:
@@ -127,23 +130,24 @@ export class ActualPlans {
     }
     // One stopped by a cancel has none for that, which is said.
     if (request.plan !== 'actual' || run.stopped) return
-    if (this.aside !== null) missing.add(position, this.aside)
+    if (this.aside !== null) missing.add(position, this.aside, written?.place)
     // Without a file no plans are being taken, and why not has been said.
     else if (profile === null) return
-    else if (cutOff) missing.add(position, 'cutOff')
-    else if (!existsSync(profile)) missing.add(position, 'none')
-    else this.send(profile)
+    else if (cutOff) missing.add(position, 'cutOff', written?.place)
+    else if (!existsSync(profile)) missing.add(position, 'none', written?.place)
+    else this.send(profile, changed)
   }
 
-  private send(profile: string): void {
-    const { request, emit, missing, position } = this.script
+  private send(profile: string, changed: number | undefined): void {
+    const { request, emit, missing, position, written } = this.script
     try {
-      const plan = planFromProfile(readFileSync(profile, 'utf8'), '')
-      emit({ tabId: request.tabId, runId: request.runId, type: 'plan', planId: this.script.nextPlanId++, number: position, plan })
+      const plan = planFromProfile(readFileSync(profile, 'utf8'), written?.text, changed)
+      const { tabId, runId } = request
+      emit({ tabId, runId, type: 'plan', planId: this.script.nextPlanId++, number: position, ...(written?.place ? { place: written.place } : {}), plan })
       missing.gave(position)
     } catch {
       // A profile that cannot be read is no reason to fail a query that ran.
-      missing.add(position, 'unreadable')
+      missing.add(position, 'unreadable', written?.place)
     }
   }
 

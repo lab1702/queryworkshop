@@ -152,13 +152,13 @@ export function queryRuns(
    * Opens a new query window holding `sql`, in `database`, and runs it if asked.
    * Returns whether its text was kept for the next session. Opening the window
    * clears what the status bar said, so it is for the caller to say when it was not.
-   * `ended` is told how the run ended, in which window it was, and what it showed. `named` is what the window is called, if not by the next number.
+   * `ended` is told how the run ended, in which window it was, what it showed, and the first error it had. `named` is what the window is called, if not by the next number.
    */
   const openQueryWindow = (
     sql: string,
     database: string | undefined,
     run: boolean,
-    ended?: (status: RunStatus | 'stopped', tabId: string, results: ShownResult[]) => void,
+    ended?: (status: RunStatus | 'stopped', tabId: string, results: ShownResult[], why?: string) => void,
     named?: { title: string; previewOf?: string }
   ): boolean => {
     const id = crypto.randomUUID()
@@ -169,7 +169,7 @@ export function queryRuns(
       if (ended) {
         const results = (): ShownResult[] =>
           (columns.get(runId) ?? []).map((names, index) => ({ columns: names, rows: rowStore.get(resultKey(runId, index)) ?? [] }))
-        awaited.set(runId, (status) => ended(status, id, results()))
+        awaited.set(runId, (status, why) => ended(status, id, results(), why))
       }
       dispatch({ type: 'runStarted', tabId: id, runId, now: Date.now(), script: sql })
       const file = database === undefined ? undefined : databaseFileOf(state().catalog, database)

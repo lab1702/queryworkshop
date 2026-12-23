@@ -1,4 +1,5 @@
 /** What the page's state is made of. The reducer changes it, and the files beside this one keep, close and fill it. */
+import type { FileColumns } from '../../../shared/fileSources'
 import { editorText } from '../../../shared/files'
 import type {
   CatalogDatabase,
@@ -28,6 +29,8 @@ export interface ResultSet {
   partial?: boolean
   /** The query the result is of, when it can be run again to save all of the result. */
   source?: ResultSource
+  /** Set for the plan of an EXPLAIN, which Messages has in a form that can be read. */
+  explained?: true
 }
 
 export interface LogMessage {
@@ -38,6 +41,10 @@ export interface LogMessage {
    * it names too, or that a count is of, which it does not.
    */
   place?: ScriptPlace
+  /** Where the statements are that the text names by a "line 3" each, in the order it names them. */
+  places?: ScriptPlace[]
+  /** Set for a text whose lines are a drawing, as the plan of an EXPLAIN is, and are not to be broken. */
+  drawn?: true
 }
 
 /** Which of the tabs under the editor is showing. */
@@ -112,7 +119,7 @@ export function openedFile(path: string, read: TextFile): { text: string; file: 
 }
 
 /** A plan, and which statement of the script it is of, from 1. */
-export type NumberedPlan = QueryPlan & { id: number; number: number }
+export type NumberedPlan = QueryPlan & { id: number; number: number; place?: ScriptPlace }
 
 export interface QueryTab {
   id: string
@@ -139,6 +146,12 @@ export interface QueryTab {
   schema?: string
   /** The temporary tables and views of the window, which no other window sees; undefined when it has none. */
   temporary?: CatalogObject[]
+  /** Set when it has run a SET VARIABLE. */
+  variables?: true
+  /** Set once the engine has stopped and this window was told so, until its next run. */
+  stopped?: true
+  /** The columns of the files its runs have read, by how each is written; undefined while none are known. */
+  files?: FileColumns
   runId: string | null
   status: TabStatus
   /**
@@ -207,12 +220,16 @@ export interface Notice {
   places?: { tabId: string; script: string; at: ScriptPlace[] }
   /** Statements to try, which the whole of the notice offers to open in a query window. They are in the detail too. */
   query?: string
+  /** The data files that the query shows, when it is of those alone: its window is named after them. */
+  queryOf?: string[]
   error: boolean
   /**
    * Set for news that also warns, as of a file that was saved but does not hold all of a result:
    * it is not a problem, but stays until the next action as one does, and not only for a moment.
    */
   stays?: true
+  /** Set for the problem that text could not be put on the clipboard, which is taken back once text can. */
+  notCopied?: true
   /**
    * Set for news found as the app gets the keyboard back, of scripts other programs changed meanwhile. The action that
    * brought the user back, a click on a tab or on Execute, likely comes just after it, before it could be read: that
@@ -252,6 +269,13 @@ export interface AppState {
   vocabulary: Vocabulary
   /** Database files that should be open but could not be opened. */
   unavailable: UnavailableDatabase[]
+  /** Set while the database files of the last session are being opened again: one that is not in the catalog may still come. */
+  reopening?: true
+  /**
+   * The databases of query windows that the catalog did not have when it last came. One that a run has just put its window
+   * in is not among them: the catalog with it is still on its way.
+   */
+  absent?: string[]
   /**
    * Whether the engine has said which query windows are inside a transaction, which it does as
    * the page connects. After a reload the engine may have kept a transaction for a window, and
@@ -274,10 +298,13 @@ export interface UnavailableDatabase extends SavedDatabase {
 /** Name of the database every session starts with. */
 export const DEFAULT_DATABASE = 'memory'
 
+/** The name of a new query window, by its number. */
+export const queryTitle = (number: number): string => `SQLQuery${number}.sql`
+
 export function blankTab(id: string, number: number, database = DEFAULT_DATABASE, databaseFile?: string | null): QueryTab {
   return {
     id,
-    title: `SQLQuery${number}.sql`,
+    title: queryTitle(number),
     file: null,
     dirty: false,
     database,

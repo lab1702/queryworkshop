@@ -184,7 +184,7 @@ describe('export', () => {
   })
 
   it('writes tab-separated text', () => {
-    expect(file('tsv', columns, rows)).toBe('id\tname\ttags\n1\tann\t"[""a"",""b""]"\n2\t\t"{""k"":1}"\n3\t"tab\there"\t[]\n')
+    expect(file('tsv', columns, rows)).toBe(BOM + 'id\tname\ttags\n1\tann\t"[""a"",""b""]"\n2\t\t"{""k"":1}"\n3\t"tab\there"\t[]\n')
   })
 
   it('writes JSON as an array of objects, one row per line', () => {
@@ -220,10 +220,11 @@ describe('export', () => {
     )
   })
 
-  it('starts CSV, and only CSV, with the mark that tells Excel it is UTF-8', () => {
+  it('starts CSV and tab-separated text, and nothing else, with the mark that tells Excel it is UTF-8', () => {
     expect(exportStart('csv', columns).startsWith(BOM)).toBe(true)
-    expect(exportStart('tsv', columns).startsWith(BOM)).toBe(false)
+    expect(exportStart('tsv', columns).startsWith(BOM)).toBe(true)
     expect(exportStart('json', columns)).toBe('[')
+    expect(exportStart('ndjson', columns)).toBe('')
   })
 
   it('writes the number a union holds as a number, going by which member it is', () => {

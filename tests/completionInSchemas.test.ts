@@ -86,7 +86,7 @@ describe('the order of tables whose names match alike', () => {
     // Read again, as the setup may have made more.
     return at(sql, { ...context, catalog: await opened().session.catalog() })
       .filter(({ label, bare = label, kind }) => bare === name && kind !== 'column')
-      .sort((a, b) => (sortText(a) < sortText(b) ? -1 : 1))
+      .sort((a, b) => (sortText(a, '') < sortText(b, '') ? -1 : 1))
       .map(({ label }) => label)
   }
 

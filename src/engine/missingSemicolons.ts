@@ -5,6 +5,8 @@
 import type { DuckDBConnection } from '@duckdb/node-api'
 import { statementPieces } from '../shared/plans'
 import { isBlank, isWordChar, scanSql, wordAt } from '../shared/tokens'
+import { isName } from './hintTokens'
+import { setsForSqlServer } from './sqlServerStatements'
 
 const words = (list: string): Set<string> => new Set(list.split(' '))
 const TRANSACTION = words('transaction tran work')
@@ -28,10 +30,35 @@ const STARTS: Record<string, (after: string[]) => boolean> = {
   use: (after) => endsAfter(after, after[1] === '.' ? 3 : 1),
   begin: (after) => endsAfter(after, TRANSACTION.has(after[0]) ? 1 : 0),
   commit: (after) => endsAfter(after, TRANSACTION.has(after[0]) ? 1 : 0),
-  rollback: (after) => endsAfter(after, TRANSACTION.has(after[0]) ? 1 : 0)
+  rollback: (after) => endsAfter(after, TRANSACTION.has(after[0]) ? 1 : 0),
+  set: (after) => ['variable', '@'].includes(after[0]) || setsForSqlServer(after) || (isName(after[0]) && ['=', 'to'].includes(after[1])),
+  show: (after) => endsAfter(after, after[0] === 'all' ? 2 : pastName(after)),
+  describe: (after) => QUERIES.has(after[0]) || endsAfter(after, pastName(after)),
+  summarize: (after) => QUERIES.has(after[0]) || endsAfter(after, pastName(after)),
+  explain: ([next]) => next === 'analyze' || QUERIES.has(next) || CHANGES.has(next),
+  copy: (after) => (after[0] === '(' || isName(after[0])) && (after.includes('to') || after.includes('from')),
+  attach: ([next]) => next === 'database' || next === 'if' || next === 'or' || next?.startsWith("'"),
+  detach: (after) => after[0] === 'database' || after[0] === 'if' || endsAfter(after, 1),
+  pragma: ([next]) => isName(next),
+  call: ([next, following]) => isName(next) && (following === '(' || following === '.'),
+  // Not DuckDB's own: that it does not have them is said once the statement before them has ended.
+  declare: ([next]) => next === '@',
+  exec: ([next]) => isName(next),
+  execute: ([next]) => isName(next),
+  if: ([next]) => next === 'exists' || next === 'not' || next === '@' || isName(next),
+  print: ([next]) => next === '@' || next?.startsWith("'") || isName(next)
 }
+const QUERIES = words('select with from values (')
+const CHANGES = words('insert update delete merge create')
 const DROPPED = words('table view schema index macro function sequence type database')
 const CREATED = new Set([...DROPPED, ...words('or temp temporary unique')])
+
+/** How many tokens the name takes that they begin with, with that of its schema and database. */
+function pastName(tokens: string[]): number {
+  let count = 1
+  while (tokens[count] === '.' && tokens[count + 1] !== undefined) count += 2
+  return count
+}
 
 /** Whether a statement is over after `count` of its tokens: nothing comes after them, or what begins another. */
 function endsAfter(tokens: string[], count: number): boolean {
@@ -82,4 +109,21 @@ export async function semicolonHint(connection: DuckDBConnection, error: string,
     }
   }
   return null
+}
+
+/**
+ * The COMMIT, ROLLBACK or BEGIN on a last line of its own that DuckDB took for another name of what is before it, in a
+ * statement that ran for want of a semicolon: the word, and where it is in the statement. Null where there is none.
+ */
+export async function swallowedWord(connection: DuckDBConnection, text: string): Promise<{ word: string; at: number } | null> {
+  // Most statements have none, and are not looked at any further.
+  if (!/\b(?:commit|rollback|begin)\b/i.test(text)) return null
+  const starts: number[] = []
+  const { tokens } = scanSql(text, starts)
+  const word = tokens.at(-1) ?? ''
+  const at = starts.at(-1) ?? 0
+  if (!['commit', 'rollback', 'begin'].includes(word) || !beginsLine(text, at)) return null
+  if (tokens.length < 2 || [',', '.', 'as'].includes(tokens.at(-2)!)) return null
+  const read = await connection.extractStatements(text.slice(0, at)).catch(() => null)
+  return read?.count === 1 ? { word: word.toUpperCase(), at } : null
 }

@@ -20,6 +20,7 @@ const actions: DatabaseActions = {
   saveToFile: never,
   script: never,
   scriptMacro: never,
+  scriptPart: never,
   retry: never,
   forget: never,
   refresh: never,

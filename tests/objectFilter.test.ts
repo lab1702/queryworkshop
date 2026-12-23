@@ -27,26 +27,28 @@ const catalog = [
       table('orders', ['id', 'amount', 'note'], 'sales', ['by_amount']),
       table('Order Details', ['amount', 'Unit Price']),
       table('say "hi"'),
-      table('stock', ['amount'])
+      { ...table('stock', ['amount']), triggers: [{ name: 'on_low', when: 'AFTER UPDATE', sql: '' }] }
     ],
     {
       macros: [{ schema: 'sales', name: 'vat', table: false, overloads: [[]] }],
-      sequences: [{ schema: 'sales', name: 'numbers' }],
+      sequences: [{ schema: 'sales', name: 'numbers', start: '1', increment: '1' }],
+      types: [{ schema: 'sales', name: 'mood', definition: "ENUM('ok')" }],
       schemas: ['sales', 'fresh']
     }
   ),
   database('small', [])
 ]
 const find = objectFinder(catalog)
-/** What was found, one line to each thing, with the columns and indexes a table was found by. */
+/** What was found, one line to each thing, with the columns, indexes and triggers a table was found by. */
 const found = (text: string): string[] =>
   find(text).flatMap((each: FoundDatabase) => [
     ...(each.named ? [`${each.database.name}!`] : []),
-    ...[...each.tables.listed.slice(0, each.tables.matched)].map(({ object, columns, indexes }) =>
-      [object.name, ...(columns ?? []).map(({ name }) => name), ...(indexes ?? []).map(({ name }) => name)].join(' ')
+    ...[...each.tables.listed.slice(0, each.tables.matched)].map(({ object, columns, indexes, triggers }) =>
+      [object.name, ...[...(columns ?? []), ...(indexes ?? []), ...(triggers ?? [])].map(({ name }) => name)].join(' ')
     ),
     ...each.macros.listed.slice(0, each.macros.matched).map(({ name }) => name),
     ...each.sequences.listed.slice(0, each.sequences.matched).map(({ name }) => name),
+    ...each.types.listed.slice(0, each.types.matched).map(({ name }) => name),
     ...each.schemas.listed.slice(0, each.schemas.matched)
   ])
 
@@ -65,6 +67,8 @@ describe('a name as SQL has it', () => {
     expect(found('warehouse.sales.orders')).toEqual(['orders'])
     expect(found('WAREHOUSE.sales.vat')).toEqual(['vat'])
     expect(found('warehouse.sales.numbers')).toEqual(['numbers'])
+    expect(found('sales.mood')).toEqual(['mood'])
+    expect(found('ON_LOW')).toEqual(['stock on_low'])
     expect(found('warehouse.fresh')).toEqual(['fresh'])
     expect(found('warehouse.sales.by_amount')).toEqual(['orders by_amount'])
     expect(found('sales.by_am')).toEqual(['orders by_amount'])

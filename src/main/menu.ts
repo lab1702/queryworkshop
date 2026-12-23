@@ -1,6 +1,6 @@
 import { app, BrowserWindow, Menu, shell } from 'electron'
 import type { MenuItemConstructorOptions } from 'electron'
-import type { AppCommand } from '../shared/protocol'
+import type { AppCommand, HelpPage } from '../shared/protocol'
 import { problemReportUrl } from './problemReport'
 
 /** Ctrl+M as in SSMS; on macOS that key minimizes the window. */
@@ -27,15 +27,35 @@ const TAB_MOVES_FOCUS_KEY = 'Ctrl+Shift+M'
 const CANCEL_LABEL =
   process.platform === 'darwin' ? '&Cancel Executing Query' : '&Cancel Executing Query (Alt+Break)'
 
+/**
+ * More keys for the zoom, as browsers have them: the + key without Shift, and the number pad's. An item has one key, so
+ * each of these has an item of its own, which is not shown. A hidden item's key works all the same.
+ */
+const ZOOM_KEYS: ['zoomIn' | 'zoomOut' | 'resetZoom', string][] = [
+  ['zoomIn', 'CmdOrCtrl+='],
+  ['zoomIn', 'CmdOrCtrl+numadd'],
+  ['zoomOut', 'CmdOrCtrl+numsub'],
+  ['resetZoom', 'CmdOrCtrl+num0']
+]
+
 /** The project's page. Its releases are all listed under /releases; /releases/latest leaves out the betas. */
 const PROJECT_URL = 'https://github.com/lab1702/queryworkshop'
 
-/** A Help item that opens a page in the browser. */
-const webLink = (label: string, url: string): MenuItemConstructorOptions => ({
-  label,
+/** The address of what a Help item opens in the browser. */
+const HELP_URLS: Record<Exclude<HelpPage, 'logFolder'>, () => string> = {
+  documentation: () => `${PROJECT_URL}/blob/main/docs/guide.md`,
+  comingFromSqlServer: () => `${PROJECT_URL}/blob/main/docs/guide.md#coming-from-sql-server`,
+  reportProblem: () => problemReportUrl(PROJECT_URL, app.getVersion()),
+  downloads: () => `${PROJECT_URL}/releases`
+}
+
+/** Opens what a Help item is for, as its name comes from the page too: any other does nothing. */
+export function openHelp(page: unknown, openLogFolder: () => void): void {
+  if (page === 'logFolder') return openLogFolder()
+  if (typeof page !== 'string' || !Object.hasOwn(HELP_URLS, page)) return
   // Without a browser to open it in there is nothing more to do.
-  click: () => void shell.openExternal(url).catch(() => {})
-})
+  void shell.openExternal(HELP_URLS[page as keyof typeof HELP_URLS]()).catch(() => {})
+}
 
 /** What the Edit menu of a Mac program has below Select All. */
 const MAC_EDIT_ITEMS: MenuItemConstructorOptions[] = [
@@ -92,6 +112,8 @@ export function installMenu(
     click: () => send('app:command', id)
   })
 
+  const help = (label: string, page: HelpPage): MenuItemConstructorOptions => ({ label, click: () => openHelp(page, openLogFolder) })
+
   /**
    * The system's own Select All reaches neither a grid nor the editor, and its Undo, Redo and Delete not the
    * editor, so the page is asked, which knows what has the keyboard. On macOS an open or save dialog takes
@@ -139,6 +161,8 @@ export function installMenu(
         },
         command('&Save', 'saveFile', 'CmdOrCtrl+S'),
         command('Save &As…', 'saveFileAs', 'CmdOrCtrl+Shift+S'),
+        // Without a key: SSMS has it on Ctrl+Shift+S, which is Save As here, as in most programs.
+        command('Sa&ve All', 'saveAll'),
         command('&Close Query', 'closeQuery', CLOSE_QUERY_KEY),
         command('Reopen C&losed Query', 'reopenQuery', 'CmdOrCtrl+Shift+T'),
         { type: 'separator' },
@@ -157,6 +181,7 @@ export function installMenu(
     {
       // The items the role gives by itself, but for those the page does.
       role: 'editMenu',
+      label: '&Edit',
       submenu: [
         edit('Undo', 'undo', 'undo:', 'CmdOrCtrl+Z'),
         edit('Redo', 'redo', 'redo:', process.platform === 'win32' ? 'Ctrl+Y' : 'CmdOrCtrl+Shift+Z'),
@@ -200,7 +225,10 @@ export function installMenu(
           checked: actualPlan
         },
         { type: 'separator' },
-        command('&Format SQL', 'format', 'Shift+Alt+F')
+        command('&Format SQL', 'format', 'Shift+Alt+F'),
+        { type: 'separator' },
+        // As in SSMS. Cmd+U underlines in the programs of a Mac.
+        command('Change &Database', 'chooseDatabase', process.platform === 'darwin' ? undefined : 'Ctrl+U')
       ]
     },
     {
@@ -229,6 +257,7 @@ export function installMenu(
         { role: 'zoomIn', label: 'Zoom Window &In' },
         { role: 'zoomOut', label: 'Zoom Window &Out' },
         { role: 'resetZoom', label: 'Reset Window &Zoom' },
+        ...ZOOM_KEYS.map(([role, accelerator]): MenuItemConstructorOptions => ({ role, accelerator, visible: false })),
         { type: 'separator' },
         { role: 'togglefullscreen' },
         { role: 'toggleDevTools' }
@@ -238,14 +267,15 @@ export function installMenu(
     ...(process.platform === 'darwin' ? [{ role: 'windowMenu' } as MenuItemConstructorOptions] : []),
     {
       role: 'help',
+      label: '&Help',
       submenu: [
         command('&Keyboard Shortcuts', 'showShortcuts'),
-        webLink('Documen&tation', `${PROJECT_URL}/blob/main/docs/guide.md`),
-        webLink('Coming from &SQL Server', `${PROJECT_URL}/blob/main/docs/guide.md#coming-from-sql-server`),
+        help('Documen&tation', 'documentation'),
+        help('Coming from &SQL Server', 'comingFromSqlServer'),
         { type: 'separator' },
-        webLink('&Report a Problem', problemReportUrl(PROJECT_URL, app.getVersion())),
-        { label: 'Open &Log Folder', click: () => openLogFolder() },
-        webLink('&Downloads and Release Notes', `${PROJECT_URL}/releases`),
+        help('&Report a Problem', 'reportProblem'),
+        help('Open &Log Folder', 'logFolder'),
+        help('&Downloads and Release Notes', 'downloads'),
         { type: 'separator' },
         { label: `Query Workshop ${app.getVersion()}`, enabled: false }
       ]

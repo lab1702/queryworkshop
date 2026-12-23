@@ -2,6 +2,7 @@
 import { splitBatches } from '../shared/batches'
 import { LINE_BLANKS, scanSql } from '../shared/tokens'
 import type { AttachedDatabase } from './databases'
+import type { FilesRead } from './filesRead'
 
 /**
  * What a run shows of the databases its statements read. A statement that ran to its end has read what it
@@ -21,6 +22,8 @@ export interface RunTrace {
   held?: string
   /** The database the window was in as the run began, where a name that does not say its database is looked for. */
   database?: string
+  /** The files its statements read as tables, of which the columns are then learnt; left out where there are none. */
+  files?: FilesRead[]
 }
 
 /** A run that shows nothing, as one that never began. */

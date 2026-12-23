@@ -1,6 +1,6 @@
 // A query plan as plain text, as Copy Plan as Text and Copy Operator Details put it on the clipboard.
 import { expect, it } from 'vitest'
-import { operatorAsText, planAsText } from '../src/shared/planText'
+import { operatorAsText, operatorFacts, operatorTip, planAsText } from '../src/shared/planText'
 import type { PlanNode } from '../src/shared/protocol'
 
 const node = (name: string, given: Partial<PlanNode>, ...children: PlanNode[]): PlanNode => ({
@@ -67,4 +67,23 @@ it('has what the panel beside the plan says of one operator', () => {
   expect(operatorAsText(root.children[0], root, true)).toBe(
     'Hash Join\nActual rows: 4,000\nEstimated rows: 5,000\nTime, all threads together: 30.0 ms (75% of the time in operators)\nJoin Type: INNER'
   )
+})
+
+it('leaves out what DuckDB names and leaves empty, in the panel and in what is copied', () => {
+  expect(operatorFacts(root.children[0], 1, true).map(({ key }) => key)).not.toContain('Note')
+})
+
+it('names the line of the statement in a script of several', () => {
+  const plan = { actual: false, number: 7, place: { line: 12, column: 3 }, sql: 'select 1', seconds: null, root: node('SEQ_SCAN', {}) }
+  expect(planAsText(plan)).toMatch(/^Query 7 \(line 12\): estimated plan\n/)
+})
+
+it('says in a tooltip what an operator is, all of what it works on and what is known of it, within bounds', () => {
+  expect(operatorTip(root.children[0].children[0], 0.04, true)).toBe('Seq Scan\nmemory.main.orders\nActual rows: 4,000\nTime, all threads together: 10.0 ms (25% of the time in operators)')
+  const many = node('HASH_GROUP_BY', { details: [{ key: 'Groups', value: 'a\nb' }, { key: 'Aggregates', value: 'x'.repeat(500) }, ...Array.from({ length: 30 }, (_each, n) => ({ key: `K${n}`, value: 'v' }))] })
+  const lines = operatorTip(many, 0, false).split('\n')
+  expect(lines.slice(0, 2)).toEqual(['Hash Group By', 'a, b'])
+  expect(lines).toHaveLength(13)
+  expect(lines.at(-1)).toBe('…')
+  expect(Math.max(...lines.map((line) => line.length))).toBeLessThan(210)
 })

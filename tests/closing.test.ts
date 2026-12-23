@@ -428,6 +428,26 @@ describe('withEngineRisks', () => {
 })
 
 describe('closeWarnings', () => {
+  it('names the query windows each thing is of, and says how many more there are', () => {
+    const names = { running: ['a.sql', 'r.sql (north)'], exporting: ['save.sql'], transactions: ['two\nlines'] }
+    const risks = readCloseRisks({ running: 2, exporting: 1, transactions: 1, unsaved: [], names })
+    const lines = [
+      '2 query windows are running a query: a.sql, r.sql (north). The queries will be cancelled.',
+      'Results are being saved to a file: save.sql. The file will not be written.',
+      '1 query window has an open transaction: two lines. It will be rolled back.'
+    ]
+    expect(closeWarnings(risks)).toEqual(lines)
+    // The engine counts one more than the page knew of, which has no name for it.
+    const more = withEngineRisks({ ...risks, transactionsUnknown: true }, { ...NO_RISKS, transactions: 2 })
+    expect(closeWarnings(more)[2]).toBe('2 query windows have open transactions: two lines and 1 more. They will be rolled back.')
+    const many = Array.from({ length: 8 }, (_each, at) => `q${at}`)
+    expect(closeWarnings({ ...NO_RISKS, running: 8, names: { running: many } })).toEqual([
+      '8 query windows are running a query: q0, q1, q2, q3, q4 and 3 more. The queries will be cancelled.'
+    ])
+    // Names that are none are left out.
+    expect(readCloseRisks({ ...NO_RISKS, names: { running: [1], exporting: 'x', transactions: [] } })).toEqual(NO_RISKS)
+  })
+
   it('says nothing when nothing is at risk', () => {
     expect(closeWarnings(NO_RISKS)).toEqual([])
   })

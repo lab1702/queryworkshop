@@ -1,9 +1,10 @@
 /** What completion puts first where the cursor is, and the columns it knows of the queries inside a statement. */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { EngineSession } from '../src/engine/session'
-import { complete } from '../src/shared/completion'
+import { complete, sortText } from '../src/shared/completion'
 import type { CompletionContext, CompletionItem } from '../src/shared/completion'
 import { NOW, RANK, functionRank } from '../src/shared/completionRanks'
+import { SYNTAX_FUNCTIONS } from '../src/shared/functionHelp'
 
 let session: EngineSession
 let context: CompletionContext
@@ -35,7 +36,7 @@ function first(sql: string): string | undefined {
   const name = (item: CompletionItem): string => item.label.toLowerCase()
   return items
     .filter((item) => name(item).startsWith(typed.toLowerCase()))
-    .sort((a, b) => a.rank - b.rank || (name(a) < name(b) ? -1 : 1))[0]?.label
+    .sort((a, b) => (sortText(a, '') < sortText(b, '') ? -1 : 1))[0]?.label
 }
 
 /** The columns offered, those of the query at the cursor alone unless `all` are asked for. */
@@ -107,7 +108,7 @@ describe('the first suggestion', () => {
     expect(first('select * from orders where a|')).toBe('amount')
     // A star that multiplies is followed by a value, and one that selects everything by a clause.
     expect(first('select 2 * a| from orders')).toBe('amount')
-    expect(first('select co|')).toBe('concat')
+    expect(first('select co|')).toBe('count')
     expect(first('select mi|')).toBe('min')
     expect(first('select di|')).toBe('distinct')
   })
@@ -161,10 +162,12 @@ describe('the first suggestion', () => {
 
   it('only sorts: whatever the place, every keyword and function is still there', () => {
     const { keywords, functions } = context.vocabulary
-    const wanted = keywords.length + functions.filter((fn) => fn.value).length + [...NOW.keys()].filter((name) => !functions.some((fn) => fn.name === name)).length
+    // Each once, also what is both, as nullif is.
+    const values = functions.filter((fn) => fn.value).map(({ name }) => name)
+    const wanted = new Set([...keywords.map(({ name }) => name.toLowerCase()), ...values, ...NOW.keys(), ...SYNTAX_FUNCTIONS.map(({ name }) => name)]).size
     for (const sql of ['|', 'select |', 'select * from orders |', 'select (|', 'select 1 union |']) {
       const kinds = at(sql).items.filter((item) => item.kind === 'keyword' || item.kind === 'function')
-      expect(kinds, sql).toHaveLength(wanted)
+      expect(new Set(kinds.map(({ label }) => label.toLowerCase())).size, sql).toBe(wanted)
     }
   })
 

@@ -7,7 +7,8 @@ import { checkReplaceable, finishFile } from '../main/finishFile'
 import type { Batch } from '../shared/batches'
 import { splitBatches } from '../shared/batches'
 import type { MemoryTables } from '../shared/closing'
-import { foldName, quotedName as ident, sameName } from '../shared/names'
+import type { FileColumns } from '../shared/fileSources'
+import { foldName, quotedName as ident, sameName, unquotedName } from '../shared/names'
 import { firstWord, statementPieces } from '../shared/plans'
 import type {
   AttachResult,
@@ -15,7 +16,11 @@ import type {
   CellValue,
   Conflict,
   ExportResult,
+  FileKeeping,
+  FilePreview,
+  FileReading,
   FormatResult,
+  LostTrigger,
   MacroScriptAction,
   PieceLine,
   ResultSource,
@@ -28,6 +33,7 @@ import type {
   Vocabulary,
   WindowPlace
 } from '../shared/protocol'
+import { scanSql } from '../shared/tokens'
 import { ActualPlans } from './actualPlans'
 import { attachesOf } from './attachOptions'
 import type { AttachOptions } from './attachOptions'
@@ -35,6 +41,7 @@ import { BatchStatements } from './batchStatements'
 import { CatalogReader } from './catalog'
 import type { Asking } from './catalog'
 import { columnTypes, typeHas } from './columnTypes'
+import { copiedDatabase, requireCopyable } from './databaseCopies'
 import {
   attachedDatabases,
   byName,
@@ -48,9 +55,12 @@ import {
   unrepeatable
 } from './databases'
 import type { AttachedDatabase, DatabaseIdentity } from './databases'
-import { errorInScript, whereabouts } from './errorPlaces'
+import { errorInScript, markedPlace, whereabouts } from './errorPlaces'
 import { errorText, inTransactions, isConflict, logFailure, mayBeOwn, movedMeanwhile, notAttached, replacedMeanwhile, untouched } from './errors'
 import { estimatePlans } from './estimates'
+import { findKeeping, findReading, isBlank, oddLine, readPreview } from './fileReading'
+import { MOST_FILES, FileColumnsReader, filesIn, nameMade } from './filesRead'
+import type { FilesRead } from './filesRead'
 import { formatScript } from './formatting'
 import { databaseCopy, MemorySaved } from './homeSaved'
 import { scriptMacro } from './macros'
@@ -58,7 +68,10 @@ import { MissingPlans } from './missingPlans'
 import { countProgress, watchProgress } from './progress'
 import { RECAST_TYPES, WIDE_INTEGER_TYPES, parquetType, retypedColumns } from './parquetTypes'
 import type { RetypedColumn } from './parquetTypes'
+import { scriptPart } from './partScripts'
+import type { PartScriptRequest } from './partScripts'
 import { ConnectionProfiling } from './profiling'
+import { drawsPlan, ranHints, writtenTo } from './ranHints'
 import { RESULT_SETTINGS, refuseChangedDatabase, refuseChangedSetting } from './resultSource'
 import type { SettingValue } from './resultSource'
 import { readRest, sendResult } from './results'
@@ -68,6 +81,7 @@ import { cancelledText, leftUndone, noStatement } from './runEnds'
 import type { ActiveRun, Emit, ScriptRun } from './runs'
 import { scriptObject } from './scripting'
 import { readSkippedRows } from './skippedRows'
+import { NOT_SNIFFED, withOddLine } from './sqlServerHints'
 import { StatementPlaces } from './statementPlaces'
 import {
   CHANGING,
@@ -83,9 +97,11 @@ import {
 } from './statements'
 import { discard } from './tempFiles'
 import { TemporaryTables, mayChangeTemporaryTables } from './temporaryTables'
-import { literal } from './text'
+import { ACTUAL_PLAN_KEY, ESTIMATE_KEY, literal } from './text'
 import { NOTHING_SHOWN, heldByLock } from './touched'
 import type { RunTrace } from './touched'
+import { mistakenChange, refusal } from './variableHints'
+import { copyTriggers } from './triggers'
 import { readVocabulary } from './vocabulary'
 import { ZonedCells, hasInstant } from './zonedCells'
 
@@ -94,6 +110,11 @@ export const DEFAULT_ROW_LIMIT = 200_000
 
 /** How often a cancelled run's query is interrupted again until it has ended: see `stoppable`. */
 const INTERRUPT_AGAIN_MS = 10
+
+/** How long it is looked into how a file can be read that is not read as it is. */
+const MAX_FINDING_MS = 5_000
+/** How long the line that DuckDB could not split a file for is looked for: the error waits for it. */
+const MAX_ODD_LINE_MS = 2_000
 
 /** What DuckDB answers any statement but a ROLLBACK with inside a transaction that has failed. */
 const ABORTED = /Current transaction is aborted/i
@@ -145,6 +166,8 @@ interface Tab {
    * set, null when it is not known.
    */
   strandedPath: string | null
+  /** The variables its scripts have set: the page tells that they go with the engine, should that stop. */
+  readonly variables: Set<string>
   /** Whether the transaction the tab is inside had failed when it was last asked about: see `openTransaction`. */
   transactionFailed?: boolean
 }
@@ -154,8 +177,29 @@ function schemaBesidesMain(schema: string | undefined): { schema?: string } {
   return schema === undefined || sameName(schema, 'main') ? {} : { schema }
 }
 
+/** What is wrong with a batch none of which is run: said with its place in the script, and not as an error of DuckDB's. */
+class RefusedBatch extends Error {
+  constructor(
+    message: string,
+    readonly place: ScriptPlace
+  ) {
+    super(message)
+  }
+}
+
 /** How long putting a saved file in place may go without any of it getting there before it is taken to be stuck. */
 const PLACING_STALL_MS = 30_000
+
+/** Throws where a batch has a change in it that is not run: see `mistakenChange`. Asked before any of the batch is. */
+function refuseMistakenChange(batch: Batch, pieces: PieceLine[] | undefined): void {
+  if (!batch.sql.includes('@')) return
+  for (const { text, start } of statementPieces(batch.sql)) {
+    const found = mistakenChange(text)
+    if (found === null) continue
+    const { shown, place } = markedPlace(batch, start + found.at, found.name.length + 1, pieces)
+    throw new RefusedBatch(refusal(found) + shown, place)
+  }
+}
 
 /**
  * One DuckDB instance: its home database (in memory, unless a file was given)
@@ -207,6 +251,14 @@ export class EngineSession {
   private readonly memorySaved = new MemorySaved()
   private tablesInMemory: MemoryTables[] = []
   private readonly zonedCells = new ZonedCells(() => this.instance.connect())
+  private readonly fileColumns: FileColumnsReader
+  /** What is in the databases, as last read. */
+  private catalogRead: CatalogDatabase[] = []
+  /**
+   * The names of the tables, views and macros made on a connection by the run under way, or in the transaction that is
+   * open there, in which the catalog does not show them.
+   */
+  private readonly namesMade = new WeakMap<DuckDBConnection, string[]>()
   /**
    * The options a script attached a database with that DuckDB does not list for it, by the database's
    * number, as seen in the text of the ATTACH that attached it. Without them that database is not
@@ -221,6 +273,7 @@ export class EngineSession {
     private readonly rowLimit: number
   ) {
     this.memorySaved.watch([database])
+    this.fileColumns = new FileColumnsReader(instance)
   }
 
   static async open(database = ':memory:', options: SessionOptions = {}): Promise<EngineSession> {
@@ -287,8 +340,11 @@ export class EngineSession {
         nextPlanId: 0,
         position: 0,
         missing: new MissingPlans(),
-        done: []
+        done: [],
+        files: []
       }
+      if (this.namesMade.has(connection) && !(await this.inTransaction(connection))) this.namesMade.delete(connection)
+      await this.fileColumns.release(sql)
       if (request.plan === 'estimated') status = await this.estimate(script, batches)
       else await this.runBatches(script, batches)
     } catch (error) {
@@ -302,9 +358,15 @@ export class EngineSession {
         const current: Batch = script?.batch ?? { sql: '', startLine: 1 }
         const { piece, alone = true } = script?.at ?? {}
         const where = whereabouts(current, piece, request.pieces, { alone, onlyBatch: batches.length === 1 })
-        const said = await errorInScript(error, current, request.pieces, where, { statement: piece, connection: run.connection })
+        const said =
+          error instanceof RefusedBatch
+            ? { text: error.message, place: error.place }
+            : await errorInScript(error, current, request.pieces, where, { statement: piece, connection: run.connection })
         const conflict = run.connection && isConflict(failure) ? await this.conflictOf(tabId, run.connection, failure, script?.under) : null
-        emit({ ...scope, type: 'message', severity: 'error', ...said, ...(conflict ? { conflict } : {}) })
+        // DuckDB lists what it tried, and not which line of the file was in the way.
+        const odd = NOT_SNIFFED.test(failure) ? await this.limited(MAX_ODD_LINE_MS, (connection) => oddLine(connection, failure)).catch(() => null) : null
+        const text = odd ? withOddLine(said.text, odd) : said.text
+        emit({ ...scope, type: 'message', severity: 'error', ...said, text, ...(conflict ? { conflict } : {}) })
         const left = script && leftUndone(script, batches)
         if (left) info(left)
       }
@@ -344,7 +406,9 @@ export class EngineSession {
     if (script) {
       const alone = batches.length === 1 && statementPieces(sql).length === 1
       // Not counted above: a script that only makes a view still says that it did.
-      for (const text of script.missing.lines(alone)) emit({ ...scope, type: 'message', severity: 'info', text })
+      for (const { text, places } of script.missing.lines(alone)) {
+        emit({ ...scope, type: 'message', severity: 'info', text, ...(places.length > 0 ? { places } : {}) })
+      }
     }
     if (aborted) info(TRANSACTION_ABORTED)
     const more = {
@@ -353,7 +417,10 @@ export class EngineSession {
       ...(nothing === undefined ? {} : { nothing })
     }
     emit({ ...scope, type: 'runEnd', status, elapsedMs: Math.round(performance.now() - started), ...place, ...more })
-    const database = startedIn === undefined ? {} : { database: startedIn }
+    const database = {
+      ...(startedIn === undefined ? {} : { database: startedIn }),
+      ...(script && script.files.length > 0 ? { files: script.files } : {})
+    }
     // Where the run went to its end without error, all of it did, also a script whose plans were only estimated:
     // those are of what its statements name as it is.
     if (status === 'ok') return { done: [sql], ...database }
@@ -435,6 +502,7 @@ export class EngineSession {
         return
       }
       const statements = await BatchStatements.read(connection, batch, run)
+      refuseMistakenChange(batch, script.request.pieces)
       const only = batches.length === 1 && statements.count === 1
       for (let index = 0; index < statements.count; index++) {
         script.under = statements.textOf(index) ?? batch.sql
@@ -443,7 +511,12 @@ export class EngineSession {
         script.place = piece && !only ? places.of(piece) : undefined
         script.begun = false
         script.more = batchIndex < batches.length - 1 || !(await statements.isLast(index))
-        if (script.request.plan === 'actual') script.position = before + (await statements.writtenAs(index)) + 1
+        if (script.request.plan === 'actual') {
+          script.position = before + (await statements.writtenAs(index)) + 1
+          const written = await statements.writtenPiece(index)
+          const others = batches.length > 1 || statements.written > 1
+          script.written = written && { text: written.text, ...(others ? { place: places.of(written) } : {}) }
+        }
         // A cancel counts only while a statement is still to be run: after the last one it stopped nothing.
         if (run.cancelled || (await this.runStatement(script, statements, index, plans)) === 'stop') {
           run.stopped = true
@@ -504,6 +577,8 @@ export class EngineSession {
       // landed on one of them was swallowed there; and a statement that changes data does its work in
       // stream() itself. So the cancel is honoured here, and not first when its result is read.
       if (run.cancelled) return 'stop'
+      const copied = copiedDatabase(text)
+      if (copied) await this.aside((other) => requireCopyable(other, copied))
       // Forgotten before it runs: one that fails part way may still have made or dropped a macro.
       if (mayChangeTemporaryMacros(type, text)) this.temporaryMacros.delete(connection)
       if (mayChangeTemporaryTables(type, text)) this.temporaryTables.mayChange(connection)
@@ -527,7 +602,7 @@ export class EngineSession {
       }
       if (type === StatementType.ATTACH) await this.watchMemory(connection)
       if (copy && mark !== undefined && (await this.keptInFile(connection, copy.to))) this.memorySaved.copied(copy.from, mark)
-      const { outcome, unwritten, reading } = sent
+      const { outcome, unwritten, reading, count } = sent
       if (unwritten !== null) {
         // Said of what is so now, as for a change a cancel could not stop below.
         const kept = type === StatementType.SELECT ? null : await this.keptWhere(connection)
@@ -562,19 +637,68 @@ export class EngineSession {
             `and ${kept}: the cancel undid none of it. The grid has only the rows that had arrived.`
         )
       }
-      await plans.finish(type, outcome === 'cutOff')
+      if (!run.cancelled) await this.sayMore(script, statements, index, type)
+      await plans.finish(type, outcome === 'cutOff', count)
       // USE is a SET to DuckDB. Recorded at once: if the script goes on to fail inside a
       // transaction, the connection cannot say where it is, and the window would show
       // the database the script left while the next script ran in this one. And what an ATTACH OR REPLACE
       // put under the window's name is recorded now, and not as the run ends: by then another window may
       // have attached another database under it.
       if ((type === StatementType.SET || entering) && !run.cancelled) await this.syncDatabase(tabId, connection, entering)
+      if (text !== undefined && !run.cancelled) await this.noteFiles(script, text)
       return 'next'
     } catch (error) {
       throw asStatementError(statements.placed(index, error), type)
     } finally {
       prepared.destroySync()
     }
+  }
+
+  /** Says what a statement that has run did that does not show, or may not be what was meant: see `ranHints`. */
+  private async sayMore({ connection, batch, request, info }: ScriptRun, statements: BatchStatements, index: number, type: StatementType): Promise<void> {
+    const piece = statements.pieceOf(index)
+    if (piece === undefined) return
+    if (type === StatementType.SET) {
+      const [verb, what, name] = scanSql(piece.text).tokens
+      const variables = this.tabs.get(request.tabId)?.variables
+      if (what === 'variable') variables?.[verb === 'set' ? 'add' : 'delete'](unquotedName(name))
+    }
+    const path = writtenTo(type, piece.text)
+    if (path !== null) info(`Written to ${path}`)
+    for (const { text, at, length } of await ranHints(connection, this.profiling, type, piece.text)) {
+      const { shown, place } = markedPlace(batch, piece.start + at, length, request.pieces)
+      info(text + shown, place)
+    }
+  }
+
+  /**
+   * Notes the files that a statement has read, with what decides which files its names mean, which the next statement
+   * may change. Their columns are learnt once the run is over: see `learnFiles`.
+   */
+  private async noteFiles({ connection, files }: ScriptRun, text: string): Promise<void> {
+    const name = nameMade(text)
+    if (name !== null) this.namesMade.set(connection, [...(this.namesMade.get(connection) ?? []), name])
+    const before = new Set(files.flatMap(({ sources }) => sources.map(({ sql }) => sql)))
+    const sources = filesIn(text).filter(({ sql }) => !before.has(sql)).slice(0, MOST_FILES - before.size)
+    if (sources.length === 0) return
+    try {
+      const temporary = await this.temporaryObjects(connection)
+      if (temporary === null) return
+      const reader = await this.profiling.unprofiled(connection, () =>
+        connection.runAndReadAll("VALUES (system.main.current_setting('file_search_path'), system.main.current_setting('home_directory'))")
+      )
+      const [searchPath, home] = reader.getRows()[0]
+      const own = temporary === '' ? [] : (JSON.parse(temporary) as string[]).map((row) => String((JSON.parse(row) as Json[])[2]))
+      const taken = [...own, ...(this.namesMade.get(connection) ?? [])]
+      files.push({ sources, taken, searchPath: String(searchPath ?? ''), home: String(home ?? '') })
+    } catch {
+      // A cancel landed on it.
+    }
+  }
+
+  /** The columns of the files a run has read, once the catalog has been read after it: see `FileColumnsReader`. */
+  learnFiles(files: FilesRead[]): Promise<FileColumns> {
+    return this.fileColumns.learn(files, this.catalogRead)
   }
 
   /**
@@ -668,7 +792,8 @@ export class EngineSession {
    * DuckDB writes a statement's profile once the statement has run, and fails the statement when it
    * cannot: when the folder is taken away while it runs, say, or the disk is full. What the statement
    * does is done by then, committed outside a transaction, so it is not reported as failed: `unwritten` is that
-   * error, or null, and `reading` whether the rows of a result were arriving when it came.
+   * error, or null, and `reading` whether the rows of a result were arriving when it came. `count` is how many rows
+   * the statement changed, where that is all it gives.
    */
   private async send(
     script: ScriptRun,
@@ -676,7 +801,7 @@ export class EngineSession {
     { source, zone }: Pick<ResultFacts, 'source' | 'zone'>,
     drop: boolean,
     plans: ActualPlans
-  ): Promise<{ outcome: ResultOutcome; unwritten: unknown; reading: boolean }> {
+  ): Promise<{ outcome: ResultOutcome; unwritten: unknown; reading: boolean; count?: number }> {
     const { run, connection } = script
     let result: DuckDBResult
     try {
@@ -692,8 +817,15 @@ export class EngineSession {
     const changing = CHANGING.has(prepared.statementType) || changed
     let outcome: ResultOutcome = 'whole'
     let unwritten: unknown = null
+    let count: number | undefined
+    const plan: CellValue[] = []
+    const explained = drawsPlan(prepared.statementType, script.at?.piece?.text)
+      ? { explained: (rows: CellValue[][]) => void plan.push(...rows.map((row) => row[1])) }
+      : {}
     try {
-      outcome = await sendResult(result, script, { source, zone, query, changing }, this.zonedCells, this.rowLimit)
+      if (!query && result.returnType === ResultReturnType.CHANGED_ROWS) count = result.rowsChanged
+      outcome = await sendResult(result, script, { source, zone, query, changing, ...explained }, this.zonedCells, this.rowLimit)
+      this.sayPlan(script, plan)
       if (outcome === 'cutOff' && !drop) outcome = await readRest(result, run, changing)
     } catch (error) {
       if (!plans.unwritten(error)) throw error
@@ -709,7 +841,18 @@ export class EngineSession {
       result.closeSync()
     }
     if (query) script.nextResultId++
-    return { outcome, unwritten, reading: unwritten !== null && query }
+    return { outcome, unwritten, reading: unwritten !== null && query, ...(count === undefined ? {} : { count }) }
+  }
+
+  /** Gives the plan of an EXPLAIN as a message, where its lines are under each other, as they are not in the cell of a grid. */
+  private sayPlan(script: ScriptRun, plan: CellValue[]): void {
+    const text = plan.filter((each) => typeof each === 'string').join('\n').trimEnd()
+    if (text === '') return
+    const { request, emit, info } = script
+    emit({ tabId: request.tabId, runId: request.runId, type: 'message', severity: 'info', text, drawn: true })
+    if (script.explained) return
+    script.explained = true
+    info(`Query Workshop draws plans too: ${ESTIMATE_KEY} shows the estimated plan of a query, and ${ACTUAL_PLAN_KEY} turns on the actual plan of each query you run.`)
   }
 
   /** Keeps the options that DuckDB does not list for the database an ATTACH has just attached. `before` are those there were. */
@@ -1242,6 +1385,7 @@ export class EngineSession {
 
   /** Cancels every running query but keeps the tabs' connections. */
   cancelAll(): void {
+    this.fileColumns.stop()
     for (const waiting of this.waiting.keys()) waiting.cancelled = true
     for (const run of this.runs.values()) this.stopRun(run)
   }
@@ -1293,6 +1437,7 @@ export class EngineSession {
       const isHome = ({ name }: { name: string }): boolean => name === this.database
       const homeFirst = [...attached.filter(isHome), ...attached.filter((database) => !isHome(database))]
       const catalog = await this.catalogReader.read(connection, homeFirst, asking)
+      this.catalogRead = catalog
       const names = inMemory(homeFirst)
       this.memorySaved.watch(names)
       const before = this.tablesInMemory
@@ -1329,14 +1474,81 @@ export class EngineSession {
     return this.utility((connection) => scriptMacro(connection, request))
   }
 
+  /** Writes a script for an index, a trigger, a sequence, a type or a schema: see `scriptPart` of partScripts.ts. */
+  scriptPart(request: PartScriptRequest): Promise<string> {
+    return this.utility((connection) => scriptPart(connection, request))
+  }
+
+  /** Makes the triggers of a database again in a copy of it: see `copyTriggers` of triggers.ts. */
+  copyTriggers(from: string, to: string): Promise<LostTrigger[]> {
+    // In turn with what detaches a database, and on a connection of its own, which it moves from schema to schema.
+    return this.admin(() => this.aside((connection) => copyTriggers(connection, from, to)))
+  }
+
+  /** Does something on a connection that is there for that alone. */
+  private async aside<T>(task: (connection: DuckDBConnection) => Promise<T>): Promise<T> {
+    const connection = await this.instance.connect()
+    try {
+      return await task(connection)
+    } finally {
+      connection.closeSync()
+    }
+  }
+
   /**
    * What DuckDB leaves out at the start of a CSV file: see `readSkippedRows`. On a connection of its own, so that nothing
    * of a query window is touched, and reading a file from a slow drive does not hold up the catalog.
    */
-  async skippedRows(path: string): Promise<SkippedRows> {
+  skippedRows(path: string): Promise<SkippedRows> {
+    return this.aside((connection) => readSkippedRows(connection, path))
+  }
+
+  /**
+   * How a data file can be read that its preview failed for, or that was misread: see `findReading`. On a connection of
+   * its own too, and not for longer than `MAX_FINDING_MS`, as it can read all of a large file, more than once.
+   */
+  fileReading({ path, padded }: { path: string; padded: boolean }): Promise<FileReading | null> {
+    return this.limited(MAX_FINDING_MS, (connection, stopped) => findReading(connection, path, padded, stopped))
+  }
+
+  /** What a data file has that its preview does not show, or a table of it would lack: see `findKeeping`. As `fileReading`. */
+  fileKeeping(path: string): Promise<FileKeeping | null> {
+    return this.limited(MAX_FINDING_MS, (connection, stopped) => findKeeping(connection, path, stopped))
+  }
+
+  /** The first rows of a data file: see `readPreview`. */
+  filePreview(path: string): Promise<FilePreview> {
+    return this.limited(MAX_FINDING_MS, (connection) => readPreview(connection, path))
+  }
+
+  /**
+   * Does something on a connection of its own, which is interrupted once it takes longer than `most` milliseconds: what is
+   * asked says from then on that it is.
+   */
+  private async limited<T>(most: number, task: (connection: DuckDBConnection, stopped: () => boolean) => Promise<T>): Promise<T> {
+    const connection = await this.instance.connect()
+    let stopped = false
+    // Again and again, as an interrupt that comes between two queries stops neither.
+    let again: ReturnType<typeof setInterval> | undefined
+    const limit = setTimeout(() => {
+      stopped = true
+      connection.interrupt()
+      again = setInterval(() => connection.interrupt(), INTERRUPT_AGAIN_MS)
+    }, most)
+    try {
+      return await task(connection, () => stopped)
+    } finally {
+      clearTimeout(limit)
+      clearInterval(again)
+      connection.closeSync()
+    }
+  }
+
+  /** Whether a text file has nothing in it: see `isBlank`. */
+  async isBlank(path: string): Promise<boolean> {
     const connection = await this.instance.connect()
     try {
-      return await readSkippedRows(connection, path)
+      return await isBlank(connection, path)
     } finally {
       connection.closeSync()
     }
@@ -1604,7 +1816,7 @@ export class EngineSession {
       connection.closeSync()
       throw error
     }
-    this.tabs.set(tabId, { connection, stranded: false, strandedPath: '' })
+    this.tabs.set(tabId, { connection, stranded: false, strandedPath: '', variables: new Set() })
     await this.syncDatabase(tabId, connection)
     return connection
   }
@@ -1783,7 +1995,8 @@ export class EngineSession {
       database: this.databaseOf(tabId),
       ...this.fileOf(tabId),
       ...schemaBesidesMain(tab.schema),
-      ...(temporary.length > 0 ? { temporary } : {})
+      ...(temporary.length > 0 ? { temporary } : {}),
+      ...(tab.variables.size > 0 ? { variables: true } : {})
     }
   }
 

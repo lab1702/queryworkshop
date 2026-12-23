@@ -26,15 +26,16 @@ import { scriptFiles } from './scriptFiles'
 import { MIN_EXPLORER_WIDTH, MIN_RESULTS_HEIGHT, Splitter } from './splitter'
 import { keptConnections, pageCloseRisks, strayTabs } from './state/closing'
 import type { AppState } from './state/model'
-import { STORAGE_FULL, formattedNotice } from './state/notices'
+import { STORAGE_FULL, formattedNotice, notCopiedNotice } from './state/notices'
 import { reducer } from './state/reducer'
 import { keepRows } from './state/rows'
-import { forgetStraySql, initialState, loadSql, saveTabs, sqlStorage } from './state/storage'
+import { shownNames } from './tabNames'
+import { forgetStraySql, initialState, keepClosed, loadClosed, loadSql, saveTabs, sqlStorage } from './state/storage'
 import { databaseSwitches } from './switches'
 import { QueryTabs, tabKeysDone } from './tabStrip'
 import type { TabKeys } from './tabStrip'
 import type { TabActions } from './tabMenu'
-import { Toolbar, databaseChoices, runButtons } from './toolbar'
+import { Toolbar, databaseBox, runButtons } from './toolbar'
 import { useFileDrop } from './useFileDrop'
 import { usePaneSizes } from './usePaneSizes'
 import { windowClosing } from './windowClosing'
@@ -89,9 +90,9 @@ export function App() {
         })
       )
     })
-    const closed = closedQueries()
+    const closed = closedQueries({ start: loadClosed(), changed: keepClosed })
     const runs = queryRuns(page, { isClosing: (tabId) => closing.isClosing(tabId), onWaiting: setWaitingTabs })
-    const databases = attachedDatabases(page, runs.waits)
+    const databases = attachedDatabases(page, runs.waits, (name) => explorerRef.current?.showDatabase(name))
     const scripts = scriptFiles(page, closed)
     const startingTabIds = new Set(state.tabs.map((tab) => tab.id))
     const closing = windowClosing(page, { closed, startingTabIds, runs, databases, scripts })
@@ -108,6 +109,7 @@ export function App() {
       exports,
       resultsPart,
       panes: () => ({ editor: editorPartRef.current, results: resultsRef.current, explorer: explorerPartRef.current }),
+      databaseBox: () => toolbarRef.current?.querySelector<HTMLElement>('.database-box') ?? null,
       filterExplorer: () => {
         explorerRef.current?.focusFilter()
         return explorerRef.current !== null
@@ -183,6 +185,15 @@ export function App() {
     return () => window.removeEventListener('focus', onFocus)
   }, [scripts])
 
+  useEffect(
+    () =>
+      window.queryWorkshop.onCopyProblem((why) => {
+        if (why !== null) dispatch({ type: 'notice', notice: notCopiedNotice(why) })
+        else if (stateRef.current.notice?.notCopied) dispatch({ type: 'notice', notice: null })
+      }),
+    []
+  )
+
   const onDropped = useCallback((paths: string[]) => void files.openFiles(paths, stateRef.current.activeId), [files])
   const onNothingDropped = useCallback(
     () => dispatch({ type: 'notice', notice: { text: 'Only files on this computer can be dropped here.', error: true } }),
@@ -198,8 +209,13 @@ export function App() {
 
   useEffect(() => {
     sqlStorage.onFull = () => dispatch({ type: 'notice', notice: STORAGE_FULL })
+    // The browser may keep it to itself for a minute, and a crash would take that with it.
+    sqlStorage.onStored = window.queryWorkshop.storageChanged
+    // What was stored as the page started, before this.
+    window.queryWorkshop.storageChanged()
     return () => {
       sqlStorage.onFull = null
+      sqlStorage.onStored = null
     }
   }, [])
 
@@ -255,10 +271,7 @@ export function App() {
 
   // While a switch is pending the box shows the database chosen, where what is run next will run,
   // and not the one the window is leaving. It goes back if the switch fails.
-  const databaseBox = databaseChoices(
-    state.catalog.map((database) => database.name),
-    switching.get(activeTab.id) ?? activeTab.database
-  )
+  const box = databaseBox(state, switching.get(activeTab.id) ?? activeTab.database)
   // A run waiting for the window's switches can be called off from the toolbar too.
   const buttons = runButtons(activeTab, waitingTabs.has(activeTab.id))
   // Looked at as the window comes in front and as its text is first changed, or changed back: often enough to say how to
@@ -300,7 +313,7 @@ export function App() {
     <div className="app">
       <Toolbar
         ref={toolbarRef}
-        database={databaseBox}
+        database={box}
         running={running}
         buttons={buttons}
         actualPlan={actualPlan}
@@ -340,9 +353,11 @@ export function App() {
             panelId={panelId}
             tabIdOf={tabIdOf}
             onActivate={(id, byKeys) => {
-              // The tab that is showing already keeps the keyboard: the editor does not take it.
+              // Gone to with the keys, the tab that is showing already keeps the keyboard: the editor does not take it.
               tabKeys.current = byKeys && id !== activeTab.id ? { activated: id } : null
               dispatch({ type: 'activate', id })
+              // A click is to go on with the query, also on the tab that is showing, for which the editor does nothing.
+              if (!byKeys && id === activeTab.id) editorRef.current?.focus()
             }}
             onClose={(id, byKeys) => {
               tabKeys.current = null
@@ -362,16 +377,20 @@ export function App() {
               ref={editorRef}
               tabIds={stableTabIds.current}
               activeId={state.activeId}
+              name={shownNames(state.tabs).get(activeTab.id) ?? activeTab.title}
+              unsaved={activeTab.file !== null && activeTab.dirty}
               formatSql={formatSql}
               onFormatted={onFormatted}
               catalog={state.namedCatalog}
               database={activeTab.database}
               schema={activeTab.schema}
               temporary={activeTab.temporary}
+              files={activeTab.files}
               vocabulary={state.vocabulary}
               startsDirty={startsDirty}
               onDirty={onDirty}
               onTabMovesFocus={onTabMovesFocus}
+              onNoError={() => dispatch({ type: 'notice', notice: { text: 'No error is marked in this script.', error: false } })}
               onExecute={onExecute}
               onAppCommand={(command) => commands.run(command, 'button')}
             />
@@ -406,10 +425,12 @@ export function App() {
           <StatusBar
             engine={state.engine}
             tab={activeTab}
+            databaseMissing={databaseBox(state, activeTab.database).missing}
             notice={state.notice}
             tabMovesFocus={state.tabMovesFocus}
             waitingFor={waitingTabs.has(activeTab.id) ? switching.get(activeTab.id) : undefined}
             onKeyboardLost={() => editorRef.current?.focus()}
+            onGoToLine={() => editorRef.current?.command('goToLine')}
             onOpenQuery={files.openOffered}
             isOpen={(id) => state.tabs.some((tab) => tab.id === id)}
             onPlace={(place, script, id) => {

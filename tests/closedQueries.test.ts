@@ -21,13 +21,13 @@ describe('the closed queries kept', () => {
   })
 
   it('are the last ones, up to a number', () => {
-    const closed = closedQueries(2)
+    const closed = closedQueries({ most: 2 })
     for (const sql of ['a', 'b', 'c']) closed.add(query(sql))
     expect([closed.take(), closed.take(), closed.take()]).toEqual([query('c'), query('b'), undefined])
   })
 
   it('are no more than fit in the room for their text, but always the last one', () => {
-    const closed = closedQueries(20, 10)
+    const closed = closedQueries({ mostCharacters: 10 })
     closed.add(query('aaaa'))
     closed.add(query('bbbb'))
     closed.add(query('cccc'))
@@ -46,10 +46,10 @@ describe('the closed scripts, which are in their files', () => {
   })
 
   it('go before a query whose text is nowhere else', () => {
-    const closed = closedQueries(2)
+    const closed = closedQueries({ most: 2 })
     for (const each of [query('a'), script('x.sql'), script('y.sql')]) closed.add(each)
     expect([closed.take(), closed.take(), closed.take()]).toEqual([script('y.sql'), query('a'), undefined])
-    const small = closedQueries(20, 10)
+    const small = closedQueries({ mostCharacters: 10 })
     for (const each of [query('aaaa'), script('x.sql', 'bbbb'), query('cccc')]) small.add(each)
     expect([small.take(), small.take(), small.take()]).toEqual([query('cccc'), query('aaaa'), undefined])
   })
@@ -90,7 +90,7 @@ describe('a query window that is reopened', () => {
     let state = initialState()
     for (const id of ['1', '2', '3']) state = reducer(state, { type: 'reopenTab', id, closed })
     expect(state.tabs.slice(-3).map((tab) => tab.title)).toEqual([title, second, third])
-    // What Save As suggests has the extension once.
-    expect(scriptFileName(second)).toBe(second.endsWith('.sql') ? second : `${second}.sql`)
+    // What Save As suggests has the extension once, and not that of a data file.
+    expect(scriptFileName(second)).toBe(second.endsWith('.sql') ? second : `${second.replace('.csv', '')}.sql`)
   })
 })

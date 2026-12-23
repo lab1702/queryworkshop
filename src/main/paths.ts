@@ -12,8 +12,9 @@ import { fileKind } from '../shared/files'
  * The files among the arguments the app was started with, as full paths:
  * scripts, databases and data files, and also those of kinds it does not open,
  * which the page says so of. "Open with" can be made to open any file with it.
+ * So are names of nothing that is there, which may be mistyped, for the page to say.
  * Everything else is left out: switches, the folder a development build is
- * started from, names that are not files, and the files in `own`, which are the
+ * started from, any other folder, and the files in `own`, which are the
  * app's: its program can be among the arguments too, and nobody asks to open that.
  *
  * A file may be given by its address, `file:///home/me/report.sql`: that is
@@ -31,11 +32,12 @@ export async function launchFiles(args: readonly string[], workingDirectory: str
     const arg = /^file:/i.test(given) ? localPath(given) : given
     if (arg === null) continue
     const path = realPath(resolve(workingDirectory, arg))
-    const isFile = await stat(path).then(
+    // One that cannot be looked at is not left out either: opening it says why.
+    const opens = await stat(path).then(
       (stats) => stats.isFile(),
-      () => false
+      () => true
     )
-    if (isFile && !files.includes(path) && !ownFiles.includes(path)) files.push(path)
+    if (opens && !files.includes(path) && !ownFiles.includes(path)) files.push(path)
   }
   const databases = files.filter((path) => fileKind(path) === 'database')
   return [...databases, ...files.filter((path) => !databases.includes(path))]

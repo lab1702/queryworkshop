@@ -270,6 +270,34 @@ describe('a status bar with little room', () => {
     }
   })
 
+  it('says where the cursor is and how much is selected, but as the first item not where it is narrow', async () => {
+    const place = page.locator('.status-bar .status-item.is-place')
+    await view(1280, 800, 1)
+    await run('select 1 as one;')
+    await expect.poll(() => place.innerText()).toBe('Ln 1, Col 17')
+    await page.keyboard.press('Enter')
+    await page.keyboard.insertText('from')
+    await expect.poll(() => place.innerText()).toBe('Ln 2, Col 5')
+    // A line break is one character, as in the file or not.
+    await page.keyboard.press('ControlOrMeta+A')
+    await expect.poll(() => place.innerText()).toBe('Ln 2, Col 5 (21 selected)')
+    expect(await place.getAttribute('title')).toContain('Line 2, column 5 (21 selected)')
+    // Nothing of it is read out as it changes.
+    expect(await place.evaluate((item) => item.closest('[role="status"], [aria-live]'))).toBeNull()
+    await place.locator('button').click()
+    const box = page.locator('.quick-input-widget input')
+    await box.waitFor()
+    await expect.poll(() => keyboardIn('.quick-input-widget')).toBe(true)
+    await page.keyboard.type('1:8')
+    await page.keyboard.press('Enter')
+    await expect.poll(() => place.innerText()).toBe('Ln 1, Col 8')
+    expect(await keyboardIn('.monaco-editor')).toBe(true)
+    await view(720, 400, 1)
+    await expect.poll(() => place.isVisible()).toBe(false)
+    expect(await page.locator('.status-bar .status-item.is-database').isVisible()).toBe(true)
+    await view(1280, 800, 1)
+  })
+
   it('leaves it its room when Object Explorer is made as wide as it goes, and says how wide that is', async () => {
     const splitter = page.getByRole('separator', { name: 'Object Explorer width' })
     const before = Number(await splitter.getAttribute('aria-valuenow'))

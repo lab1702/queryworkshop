@@ -55,6 +55,7 @@ describe('the main process', () => {
     expect(await refused('dialog:confirmSave', 'a.sql')).toBe('cancel')
     expect(await refused('dialog:confirmOverwrite', 'a.sql')).toBe('cancel')
     expect(await refused('dialog:confirmClose', 'a.sql', [])).toBe('cancel')
+    expect(await refused('dialog:confirmDetach', 'scratch', 1)).toBe(false)
     await expect(refused('file:read', path)).rejects.toThrow('Not allowed.')
     await expect(refused('file:write', path, 'x', 'utf8')).rejects.toThrow('Not allowed.')
     expect(readFileSync(path, 'utf8')).toBe('select 1;')
@@ -88,6 +89,13 @@ describe('the Open dialog', () => {
   })
 })
 
+it('a file is missing also where its folder is, which is not to say that it is gone', async () => {
+  writeFileSync(join(real, 'a.sql'), '')
+  const paths = [join(real, 'a.sql'), join(real, 'b.sql'), join(real, 'none', 'c.sql')]
+  expect(await Promise.all(paths.map((path) => ask('file:missing', path)))).toEqual([false, true, true])
+  expect(await Promise.all(paths.map((path) => ask('file:gone', path)))).toEqual([false, true, false])
+})
+
 describe('the Save As dialog', () => {
   it('gives the real path, also of a file that is not there yet, and nothing on Cancel', async () => {
     dialogs.picked = [join(link, 'new.sql')]
@@ -112,6 +120,17 @@ describe('the New Database dialog', () => {
 })
 
 describe('the Open Database dialog', () => {
+  it('shows databases first, and on request the data files that are shown from there as well, workbooks too', async () => {
+    await ask('dialog:database', 'open')
+    const [{ filters }] = dialogs.opened
+    expect(filters!.map(({ name }) => name)).toEqual(['DuckDB Database', 'Data Files', 'All Files'])
+    expect(filters![1].extensions).toEqual(expect.arrayContaining(['csv', 'txt', 'parquet', 'json', 'xlsx', 'gz']))
+    for (const other of ['sql', 'duckdb', 'db']) expect(filters![1].extensions).not.toContain(other)
+    // A new one cannot be a data file.
+    await ask('dialog:database', 'create')
+    expect(dialogs.saved[0].filters!.map(({ name }) => name)).toEqual(['DuckDB Database', 'All Files'])
+  })
+
   it('gives the real path of a data file, which is opened as Open opens it', async () => {
     writeFileSync(join(real, 'people.csv'), 'a')
     dialogs.picked = [join(link, 'people.csv')]
@@ -186,6 +205,23 @@ describe('the question before a query window with something under way closes', (
     dialogs.response = button
     expect(await ask('dialog:confirmClose', 'a.sql', ['It is open.'], true)).toBe(answer)
     expect(dialogs.boxes[0]).toMatchObject({ buttons: ['Commit and Close', 'Roll Back and Close', 'Cancel'], defaultId: 2, cancelId: 2 })
+  })
+})
+
+describe('the question before a database in memory is detached', () => {
+  it.each([[0, true], [1, false]])('answers button %i with %s', async (button, answer) => {
+    dialogs.response = button
+    expect(await ask('dialog:confirmDetach', 'scratch', 1)).toBe(answer)
+  })
+
+  it('says how many tables are lost, and keeps them on Enter and Escape', async () => {
+    await ask('dialog:confirmDetach', 'scratch', 1)
+    await ask('dialog:confirmDetach', 'scratch', 1200)
+    expect(dialogs.boxes[0]).toMatchObject({ message: 'Detach scratch?', buttons: ['Detach', 'Cancel'], defaultId: 1, cancelId: 1 })
+    expect(dialogs.boxes.map(({ detail }) => detail)).toEqual([
+      'It is only in memory, and its table is lost when it is detached. To keep it, choose Save to Database File on its right-click menu first.',
+      'It is only in memory, and its 1,200 tables are lost when it is detached. To keep them, choose Save to Database File on its right-click menu first.'
+    ])
   })
 })
 

@@ -18,11 +18,15 @@ import type {
   CatalogMacro,
   CatalogObject,
   CatalogSequence,
+  CatalogTrigger,
+  CatalogType,
   MacroScriptAction,
+  PartKind,
+  PartScriptAction,
   ScriptAction,
   Vocabulary
 } from '../../../shared/protocol'
-import { asksForMenu, letterOf } from '../keys'
+import { asksForMenu, keyHint, letterOf } from '../keys'
 import { countFound, databaseIsNamed, everythingIn, objectFinder } from '../objectFilter'
 import type { FoundDatabase, FoundIn, FoundObject } from '../objectFilter'
 import { loadOpenNodes, saveOpenNodes, withChoice } from '../openNodes'
@@ -30,6 +34,15 @@ import type { OpenNodes } from '../openNodes'
 import type { EngineInfo, UnavailableDatabase } from '../state/model'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem, MenuState } from './ContextMenu'
+
+/** What a script is written for that is neither a table, a view nor a macro. The `schema` of a schema is its own name. */
+export interface ScriptedPart {
+  kind: PartKind
+  schema: string
+  name: string
+  /** The table of a trigger. */
+  table?: string
+}
 
 export interface DatabaseActions {
   open(mode: 'open' | 'readOnly' | 'create'): void
@@ -42,6 +55,8 @@ export interface DatabaseActions {
   script(action: ScriptAction, database: string, object: CatalogObject): void
   /** Writes a script for a macro into a new query window. */
   scriptMacro(action: MacroScriptAction, database: string, macro: CatalogMacro): void
+  /** Writes a script for an index, a trigger, a sequence, a type or a schema into a new query window. */
+  scriptPart(action: PartScriptAction, database: string, part: ScriptedPart): void
   /** Tries again to open a database file that could not be opened. */
   retry(database: UnavailableDatabase): void
   /** Stops trying to open it on each launch. */
@@ -54,6 +69,11 @@ export interface DatabaseActions {
 export interface ObjectExplorerHandle {
   /** Puts the keyboard in the filter box, for Edit > Find while the keyboard is in Object Explorer. */
   focusFilter(): void
+  /**
+   * Brings the row of a database that was just opened near the top of the tree and marks it, as soon as it is there. The
+   * keyboard stays where it is, unless that is on another row.
+   */
+  showDatabase(name: string): void
 }
 
 interface Props {
@@ -119,12 +139,12 @@ interface Typed {
 const TYPING_PAUSE = 1000
 
 /**
- * A folder of more tables, sequences or schemas than this starts closed: open, it would push everything after it out of sight. That is
+ * A folder of more tables, sequences, types or schemas than this starts closed: open, it would push everything after it out of sight. That is
  * worked out as the folder first shows, and not again as they are made or dropped, which would take away or bring
  * back all the rows the user was working with.
  */
 const MANY_TABLES = 100
-const FOLDERS_OF_MANY = ['tables', 'sequences', 'schemas']
+const FOLDERS_OF_MANY = ['tables', 'sequences', 'types', 'schemas']
 
 /**
  * Which row of the tree the Tab key stops at: the one that last had the
@@ -441,16 +461,27 @@ export function macroSignature(macro: CatalogMacro, parameters: CatalogMacro['ov
   return `${macro.name}(${list.join(', ')})`
 }
 
-/** What is said of a column after its name: its part in the keys first, as SSMS has it, then its type. */
+/** What is said of a column after its name: its part in the keys first, as SSMS has it, then whether it is unique, and its type. */
 export function columnDetail(column: CatalogColumn): string {
   const keys = (column.references ?? []).map(({ schema, name }) => `FK -> ${schema}.${name}`)
   return [
     ...(column.primaryKey ? ['PK'] : []),
     ...keys,
+    ...(column.unique ? ['unique'] : []),
     ...(column.generated ? ['generated'] : []),
     column.type,
     column.nullable ? 'null' : 'not null'
   ].join(', ')
+}
+
+/** What there is to say of a column that its row has no room for: its comment, its default and the constraints it is in. */
+export function columnTitle(column: CatalogColumn): string | undefined {
+  const lines = [
+    ...(column.comment === undefined ? [] : [column.comment]),
+    ...(column.default === undefined ? [] : [`DEFAULT ${column.default}`]),
+    ...(column.constraints ?? [])
+  ]
+  return lines.length > 0 ? lines.join('\n') : undefined
 }
 
 /** What is said of an index after its name: whether it is unique, and what it is on, where that is known. */
@@ -464,7 +495,7 @@ const inWords = (count: number): string => count.toLocaleString('en-US')
 /** Whether a database's path is one of a file on this computer or its network, and not an address such as https:// or md:. */
 const isFilePath = (path: string): boolean => /^(?:[a-z]:)?[\\/]/i.test(path)
 
-/** The SSMS-style tree on the left: connection, databases, tables, views and macros, columns and indexes. */
+/** The SSMS-style tree on the left: connection, databases, tables, views and macros, columns, indexes and triggers. */
 export function ObjectExplorer(props: Props) {
   const { engine, catalog, unavailable, actions, catalogProblem, vocabulary, currentDatabase, currentSchema, temporary, ref } = props
   // What the user has opened and closed, from the last launch on.
@@ -477,6 +508,8 @@ export function ObjectExplorer(props: Props) {
   }, [choices])
 
   const [text, setText] = useState('')
+  /** The database to bring into view, until it is there. */
+  const [showing, setShowing] = useState<string | null>(null)
   const latestText = useRef(text)
   latestText.current = text
   // The box shows each letter at once, and the tree what it finds as soon as there is time to draw that.
@@ -496,7 +529,7 @@ export function ObjectExplorer(props: Props) {
   }
 
   /**
-   * Whether the folder of tables, sequences or schemas of each database started closed, as it first showed with any in it since the
+   * Whether the folder of tables, sequences, types or schemas of each database started closed, as it first showed with any in it since the
    * database came. One that goes, as a file is detached, is forgotten: attached again, it may hold other tables.
    */
   const startedClosed = useRef(new Map<string, boolean>())
@@ -543,6 +576,7 @@ export function ObjectExplorer(props: Props) {
   }
   const copyItem = (name: () => string): MenuItem => ({
     label: 'Copy Name',
+    shortcut: keyHint('Mod+C'),
     run: () => window.queryWorkshop.copyText(name())
   })
   /** What there is for the file of a database, also of one that could not be opened. */
@@ -580,8 +614,14 @@ export function ObjectExplorer(props: Props) {
         { label: 'Detach (Release File)', run: () => act().detach(database.name) }
       )
     }
-    if (database.path === null) items.push('separator', { label: 'Save to Database File…', run: () => act().saveToFile(database.name) })
-    items.push('separator', copyItem(name), ...(database.path === null ? [] : fileItems(database.path)))
+    if (database.path === null) {
+      items.push(
+        'separator',
+        { label: 'Save to Database File…', run: () => act().saveToFile(database.name) },
+        ...(database.name === engine.database ? [] : [{ label: 'Detach', run: () => act().detach(database.name) }])
+      )
+    }
+    items.push('separator', copyItem(name), ...(database.path === null ? [] : fileItems(database.path)), 'separator', refreshItem)
     return items
   }
 
@@ -661,52 +701,104 @@ export function ObjectExplorer(props: Props) {
     )
   }
 
-  /** The folder of a table's indexes, after its columns: of those in `found` where it was found by its parts. */
-  const indexFolder = (
-    database: string,
-    object: CatalogObject,
-    objectId: string,
-    found: CatalogIndex[] | null,
-    position: number
+  /**
+   * The folder of a table's indexes or of its triggers, after its columns: of those in `found` where it was found by its parts.
+   */
+  const partFolder = <T extends { name: string }>(
+    kind: 'indexes' | 'triggers',
+    { objectId, position, of }: { objectId: string; position: number; of: number },
+    all: T[],
+    found: T[] | null,
+    node: (part: T, position: number, of: number) => ReactNode
   ): ReactNode => {
-    const id = nodeId('indexes', objectId)
-    const all = object.indexes ?? []
-    const indexes = found ?? all
+    const id = nodeId(kind, objectId)
+    const parts = found ?? all
     return (
       <TreeNode
-        key="indexes"
+        key={kind}
         id={id}
         depth={4}
         position={position}
-        of={position}
+        of={of}
         icon="folder"
-        label="Indexes"
+        label={kind === 'indexes' ? 'Indexes' : 'Triggers'}
         detail={found ? `${inWords(found.length)} of ${inWords(all.length)}` : inWords(all.length)}
         menu={folderMenu}
         {...common}
       >
-        {isOpen(id)
-          ? indexes.map((index, at) => {
-              const sqlName = (): string => objectInSql(database, object.schema, index.name)
-              return (
-                <TreeNode
-                  key={index.name}
-                  id={nodeId('index', objectId, index.name)}
-                  depth={5}
-                  position={at + 1}
-                  of={indexes.length}
-                  icon="index"
-                  label={index.name}
-                  detail={indexDetail(index)}
-                  title={index.comment}
-                  sqlName={sqlName}
-                  menu={() => [copyItem(sqlName)]}
-                  {...common}
-                />
-              )
-            })
-          : null}
+        {isOpen(id) ? parts.map((part, at) => node(part, at + 1, parts.length)) : null}
       </TreeNode>
+    )
+  }
+
+  /** The scripts there are for what is neither a table, a view nor a macro, and its name to copy. */
+  const partMenu = (database: string, part: ScriptedPart, name: () => string): MenuItem[] => [
+    { label: 'Script as CREATE', run: () => act().scriptPart('create', database, part) },
+    { label: 'Script as DROP', run: () => act().scriptPart('drop', database, part) },
+    'separator',
+    copyItem(name)
+  ]
+
+  const indexNode = (database: string, object: CatalogObject, objectId: string) => (index: CatalogIndex, position: number, of: number) => {
+    const sqlName = (): string => objectInSql(database, object.schema, index.name)
+    return (
+      <TreeNode
+        key={index.name}
+        id={nodeId('index', objectId, index.name)}
+        depth={5}
+        position={position}
+        of={of}
+        icon="index"
+        label={index.name}
+        detail={indexDetail(index)}
+        title={index.comment}
+        sqlName={sqlName}
+        menu={() => partMenu(database, { kind: 'index', schema: object.schema, name: index.name }, sqlName)}
+        {...common}
+      />
+    )
+  }
+
+  const triggerNode = (database: string, object: CatalogObject, objectId: string) => (trigger: CatalogTrigger, position: number, of: number) => {
+    // A trigger is named with its table after it in SQL, and never with a schema.
+    const sqlName = (): string => inSql(trigger.name)
+    return (
+      <TreeNode
+        key={trigger.name}
+        id={nodeId('trigger', objectId, trigger.name)}
+        depth={5}
+        position={position}
+        of={of}
+        icon="trigger"
+        label={trigger.name}
+        detail={trigger.when}
+        title={trigger.sql}
+        sqlName={sqlName}
+        menu={() => partMenu(database, { kind: 'trigger', schema: object.schema, name: trigger.name, table: object.name }, sqlName)}
+        {...common}
+      />
+    )
+  }
+
+  const typeNode = (database: string, type: CatalogType, position: number, of: number): ReactNode => {
+    const id = nodeId('type', database, type.schema, type.name)
+    const sqlName = (): string => objectInSql(database, type.schema, type.name)
+    return (
+      <TreeNode
+        key={id}
+        id={id}
+        depth={3}
+        position={position}
+        of={of}
+        icon="type"
+        label={`${type.schema}.${type.name}`}
+        name={type.name}
+        detail={type.definition}
+        title={type.comment}
+        sqlName={sqlName}
+        menu={() => partMenu(database, { kind: 'type', schema: type.schema, name: type.name }, sqlName)}
+        {...common}
+      />
     )
   }
 
@@ -723,9 +815,10 @@ export function ObjectExplorer(props: Props) {
         icon="sequence"
         label={`${sequence.schema}.${sequence.name}`}
         name={sequence.name}
+        detail={`start ${sequence.start}, increment ${sequence.increment}`}
         title={sequence.comment}
         sqlName={sqlName}
-        menu={() => [copyItem(sqlName)]}
+        menu={() => partMenu(database, { kind: 'sequence', schema: sequence.schema, name: sequence.name }, sqlName)}
         {...common}
       />
     )
@@ -748,20 +841,23 @@ export function ObjectExplorer(props: Props) {
         icon="schema"
         label={schema}
         sqlName={sqlName}
-        menu={() => [copyItem(sqlName)]}
+        menu={() => partMenu(database, { kind: 'schema', schema, name: schema }, sqlName)}
         {...common}
       />
     )
   }
 
-  const objectNode = (database: string, { object, columns, indexes }: FoundObject, position: number, of: number): ReactNode => {
+  const objectNode = (database: string, { object, columns, indexes, triggers }: FoundObject, position: number, of: number): ReactNode => {
     const id = nodeId('object', database, object.kind, object.schema, object.name)
     const sqlName = (): string => objectInSql(database, object.schema, object.name, true)
-    // Found by its columns or indexes, it shows those, and is open for them to be seen.
+    // Found by its columns, indexes or triggers, it shows those, and is open for them to be seen.
     const startsClosed = columns === null
     const shown = columns ?? object.columns
     const shownIndexes = indexes ?? object.indexes ?? []
-    const parts = shown.length + (shownIndexes.length > 0 ? 1 : 0)
+    const shownTriggers = triggers ?? object.triggers ?? []
+    // DuckDB lists no columns for some views, as those of a SQLite file, which an empty view would not say.
+    const unlisted = object.kind === 'view' && object.columns.length === 0
+    const parts = shown.length + (unlisted ? 1 : 0) + (shownIndexes.length > 0 ? 1 : 0) + (shownTriggers.length > 0 ? 1 : 0)
     return (
       <TreeNode
         key={id}
@@ -793,21 +889,48 @@ export function ObjectExplorer(props: Props) {
                   icon="column"
                   label={column.name}
                   detail={columnDetail(column)}
-                  title={column.comment}
+                  title={columnTitle(column)}
                   sqlName={columnName}
                   menu={() => [copyItem(columnName)]}
                   {...common}
                 />
               )
             })}
-            {shownIndexes.length > 0 && indexFolder(database, object, id, indexes, parts)}
+            {unlisted && (
+              <TreeNode
+                id={nodeId('unlisted', id)}
+                depth={4}
+                position={1}
+                of={parts}
+                icon="none"
+                label="DuckDB does not list its columns"
+                title="Select Top 1000 Rows shows them."
+                {...common}
+              />
+            )}
+            {shownIndexes.length > 0 &&
+              partFolder(
+                'indexes',
+                { objectId: id, position: parts - (shownTriggers.length > 0 ? 1 : 0), of: parts },
+                object.indexes ?? [],
+                indexes,
+                indexNode(database, object, id)
+              )}
+            {shownTriggers.length > 0 &&
+              partFolder(
+                'triggers',
+                { objectId: id, position: parts, of: parts },
+                object.triggers ?? [],
+                triggers,
+                triggerNode(database, object, id)
+              )}
           </>
         ) : null}
       </TreeNode>
     )
   }
 
-  const folderNodes = ({ database, whole, tables, views, macros, sequences, schemas }: FoundDatabase): ReactNode => {
+  const folderNodes = ({ database, whole, tables, views, macros, sequences, types, schemas }: FoundDatabase): ReactNode => {
     // With all that is in it, also while filtering, where the database was found by its own name.
     const partly = filtering && !whole
     interface Folder {
@@ -857,6 +980,15 @@ export function ObjectExplorer(props: Props) {
         found: sequences,
         nodes: (of) => sequences.listed.map((sequence, index) => sequenceNode(database.name, sequence, index + 1, of)),
         startsClosed: ofMany('sequences', sequences),
+        ifAny: true
+      },
+      {
+        kind: 'types',
+        label: 'Types',
+        total: database.types?.length ?? 0,
+        found: types,
+        nodes: (of) => types.listed.map((type, index) => typeNode(database.name, type, index + 1, of)),
+        startsClosed: ofMany('types', types),
         ifAny: true
       },
       {
@@ -1065,6 +1197,21 @@ export function ObjectExplorer(props: Props) {
     if (hadFocus.current && standsIn.current && document.activeElement === document.body) goTo(keyboardRow.current)
   }, [tree, menu])
 
+  // The catalog with a database just opened comes with the answer that it is, or a moment before or after.
+  useLayoutEffect(() => {
+    const scroller = treeRef.current
+    if (showing === null || filtering || !scroller) return
+    const id = nodeId('database', showing)
+    const row = Array.from(scroller.querySelectorAll<HTMLElement>('.tree-row')).find((each) => each.dataset.id === id)
+    if (!row) return
+    setShowing(null)
+    if (treeRef.current?.contains(document.activeElement)) row.focus({ preventScroll: true })
+    else tabStop.move(id)
+    // With the row above it still there, to show that there is more. Its tables come after it, and are what it is opened for.
+    scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - row.offsetHeight
+    scroller.scrollLeft = 0
+  }, [tree, showing, filtering, tabStop])
+
   /** Puts the keyboard on the row it is on its way to. */
   const focusTree = (): void => {
     const to = goingToTree.current
@@ -1096,7 +1243,15 @@ export function ObjectExplorer(props: Props) {
     filterRef.current?.focus()
     filterRef.current?.select()
   }
-  useImperativeHandle(ref, () => ({ focusFilter }), [])
+  const showDatabase = (name: string): void => {
+    setShowing(name)
+    // What was looked for would leave it out, and so would a tree that is closed at its top.
+    goingToTree.current = null
+    setText('')
+    const top = nodeId('connection')
+    setChoices((prev) => (prev.get(top) === false ? withChoice(prev, top, true) : prev))
+  }
+  useImperativeHandle(ref, () => ({ focusFilter, showDatabase }), [])
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     const mac = window.queryWorkshop.platform === 'darwin'
     const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
@@ -1157,7 +1312,7 @@ export function ObjectExplorer(props: Props) {
           aria-label="Filter objects"
           aria-controls={treeId}
           placeholder="Filter objects"
-          title={'Shows the databases, tables, views, macros, sequences and schemas with this in their names, and the tables and views with it in the name of a column or an index. Names can have quotes, and dots between them, as in sales."Order Details"'}
+          title={'Shows the databases, tables, views, macros, sequences, types and schemas with this in their names, and the tables and views with it in the name of a column, an index or a trigger. Names can have quotes, and dots between them, as in sales."Order Details"'}
           autoComplete="off"
           spellCheck={false}
           onChange={(event) => {
@@ -1167,6 +1322,7 @@ export function ObjectExplorer(props: Props) {
               beforeFilter.current = stop === null ? [] : [stop]
             }
             goingToTree.current = null
+            setShowing(null)
             setText(event.target.value)
           }}
           onKeyDown={onFilterKey}

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp, runToEnd, succeeded } from './app'
+import { closeAndRemove, closeForRelaunch, END_OF_SCRIPT, launchApp, runToEnd, START_OF_SCRIPT, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -40,9 +40,7 @@ async function fileMenu(label: string): Promise<void> {
   }, label)
 }
 
-beforeAll(async () => {
-  userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
-  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-kept-'))
+async function launch(): Promise<void> {
   app = await launchApp({
     args: [root],
     cwd: root,
@@ -51,6 +49,12 @@ beforeAll(async () => {
   page = await app.firstWindow()
   await page.locator('.monaco-editor').first().waitFor()
   await status('DuckDB v')
+}
+
+beforeAll(async () => {
+  userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-kept-'))
+  await launch()
 })
 
 afterAll(() => closeAndRemove(app, userData, dir))
@@ -172,6 +176,38 @@ describe('Reopen Closed Query', () => {
   })
 })
 
+it('a query that was closed before it was shown in this launch comes back with the cursor where the last one left it', async () => {
+  const place = (): Promise<string> => page.locator('.status-item.is-place').innerText()
+  const names = ['first.sql', 'second.sql']
+  for (const name of names) writeFileSync(join(dir, name), Array.from({ length: 60 }, (_, line) => `select ${line + 1};`).join('\n'))
+  await app.evaluate(({ dialog }, filePaths) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths })
+  }, names.map((name) => join(dir, name)))
+  await page.keyboard.press('ControlOrMeta+O')
+  await expect.poll(tabTitles).toEqual(expect.arrayContaining(names))
+  const tab = (name: string) => page.locator('.doc-tab', { hasText: name })
+  await tab('second.sql').click()
+  await page.locator('.doc-tab.is-active', { hasText: 'second.sql' }).waitFor()
+  await expect.poll(place).toBe('Ln 1, Col 1')
+  await page.locator('.monaco-editor .view-lines').first().click()
+  await page.keyboard.press(END_OF_SCRIPT)
+  await expect.poll(place).toBe('Ln 60, Col 11')
+  await tab('first.sql').click()
+  await page.locator('.doc-tab.is-active', { hasText: 'first.sql' }).waitFor()
+  await closeForRelaunch(app)
+  await launch()
+  await page.locator('.doc-tab.is-active', { hasText: 'first.sql' }).waitFor()
+  await tab('second.sql').click({ button: 'middle' })
+  await expect.poll(tabTitles).not.toContain('second.sql')
+  await page.keyboard.press('ControlOrMeta+Shift+T')
+  await page.locator('.doc-tab.is-active', { hasText: 'second.sql' }).waitFor()
+  await expect.poll(place).toBe('Ln 60, Col 11')
+  for (const name of names) {
+    await tab(name).click({ button: 'middle' })
+    await expect.poll(tabTitles).not.toContain(name)
+  }
+})
+
 describe('the in-memory database', () => {
   const row = () => page.locator('.tree-row', { has: page.locator('.tree-label', { hasText: /^memory$/ }) })
 
@@ -181,7 +217,8 @@ describe('the in-memory database', () => {
 
   it('is copied to a new database file from its menu, in a query window that shows how', async () => {
     const path = join(dir, 'kept.duckdb')
-    await run("create table people as select 7 as id, 'Ada' as name; create view names as select name from people")
+    await run("create table people as select 7 as id, 'Ada' as name; create view names as select name from people; " +
+      'create table log(what varchar); create trigger noted after insert on people for each statement insert into log select \'added\'')
     await app.evaluate(({ dialog }, filePath) => {
       dialog.showSaveDialog = async () => ({ canceled: false, filePath })
     }, path)
@@ -192,6 +229,9 @@ describe('the in-memory database', () => {
     expect(existsSync(path)).toBe(true)
     await run('select * from kept.main.people')
     await expect.poll(cells).toEqual(['7', 'Ada'])
+    // The trigger is there too, and did not fire on the rows that were copied.
+    await run("use kept; insert into people values (8, 'Bo'); select count(*) as fired from kept.main.log")
+    await expect.poll(cells).toEqual(['1'])
     // A database that has a file has nothing to be saved to.
     await page.locator('.tree-row', { has: page.locator('.tree-label', { hasText: /^kept$/ }) }).click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'New Query' }).waitFor()
@@ -218,6 +258,24 @@ describe('the in-memory database', () => {
     expect(await page.locator('.messages-body').innerText()).toContain('foreign key')
   })
 
+  it('is still there where DuckDB would fail for good on copying it, and Messages says what to do', async () => {
+    const path = join(dir, 'moods.duckdb')
+    await page.getByLabel('Current database').selectOption('memory')
+    await run("drop table if exists staff; create type mood as enum('ok'); create type all_moods as mood[]; create table felt(x all_moods); insert into felt values (['ok'])")
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+    }, path)
+    await row().click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Save to Database File…' }).click()
+    await status('Nothing was saved to "moods.duckdb": the copy failed, as Messages says. The new file was deleted.')
+    expect(existsSync(path)).toBe(false)
+    expect(await page.locator('.messages-body').innerText()).toContain('CREATE TABLE moods.main.felt AS FROM memory.main.felt;')
+    await page.getByLabel('Current database').selectOption('memory')
+    await run('select count(*) + 40 as felt from memory.main.felt')
+    await expect.poll(cells).toEqual(['41'])
+    await run('drop table felt; drop type all_moods; drop type mood')
+  })
+
   it('is said not to have been copied when the engine stops meanwhile', async () => {
     const path = join(dir, 'stopped.duckdb')
     await page.getByLabel('Current database').selectOption('memory')
@@ -235,4 +293,29 @@ describe('the in-memory database', () => {
     })
     await status('The database engine stopped before the copy to "stopped.duckdb" was done.')
   })
+})
+
+it('brings back a query that was closed before the app was, at its place and with the cursor where it was', async () => {
+  const before = await tabTitles()
+  await page.keyboard.press('ControlOrMeta+N')
+  await expect.poll(async () => (await tabTitles()).length).toBe(before.length + 1)
+  const title = (await tabTitles()).at(-1)!
+  await type(Array.from({ length: 60 }, (_each, at) => `select ${at + 1};`).join('\n'))
+  await page.keyboard.press(START_OF_SCRIPT)
+  for (let line = 1; line < 40; line++) await page.keyboard.press('ArrowDown')
+  // Two more after it, so that its place is not the last.
+  for (const more of [2, 3]) {
+    await page.keyboard.press('ControlOrMeta+N')
+    await expect.poll(async () => (await tabTitles()).length).toBe(before.length + more)
+  }
+  await page.getByTitle(`Close ${title}`).click()
+  await expect.poll(tabTitles).not.toContain(title)
+  const left = await tabTitles()
+  await closeForRelaunch(app)
+  await launch()
+  expect(await tabTitles()).toEqual(left)
+  await page.keyboard.press('ControlOrMeta+Shift+T')
+  await expect.poll(tabTitles).toEqual(left.toSpliced(before.length, 0, title))
+  await expect.poll(editorText).toContain('select 40;')
+  await expect.poll(() => page.locator('.monaco-editor .line-numbers.active-line-number').first().innerText()).toBe('40')
 })

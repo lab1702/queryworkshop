@@ -445,6 +445,16 @@ describe('the details beside a plan', () => {
     expect(names.slice(0, 3)).toEqual(['Details of Projection', 'Details of Hash Join', 'Details of Seq Scan'])
   })
 
+  it('begin at the top for another operator, and stay where they are for the same one', () => {
+    show(planOf(joined()))
+    const [first, second] = host.querySelectorAll<HTMLElement>('.plan-node')
+    one('.plan-details').scrollTop = 50
+    press(first)
+    expect(one('.plan-details').scrollTop).toBe(50)
+    press(second)
+    expect(one('.plan-details').scrollTop).toBe(0)
+  })
+
   it('describe the operator by what is in them, not by their name', () => {
     show(planOf(joined()))
     const described = document.getElementById(one('.plan-node.is-selected').getAttribute('aria-describedby')!)!
@@ -544,12 +554,34 @@ describe('what a plan says of itself', () => {
     expect([...host.querySelectorAll('.plan')].map((each) => each.getAttribute('aria-label'))).toEqual(['Query 2, actual plan', 'Query 5, actual plan'])
   })
 
+  it('names the line of its statement, which goes there with a click and with Enter', () => {
+    const place = { line: 12, column: 3 }
+    const onPlace = vi.fn()
+    const plans = [{ ...planOf(joined()), number: 7, place }]
+    act(() => root.render(createElement(PlanView, { tabId, plans, onPlace })))
+    expect(one('.plan-head-title').textContent).toBe('Query 7 (line 12): actual plan')
+    const link = one('.plan-head-title [role="link"]')
+    expect([link.textContent, link.tabIndex]).toEqual(['line 12', 0])
+    press(link)
+    act(() => void link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+    expect(onPlace.mock.calls).toEqual([[place], [place]])
+    // While another run is under way the script is that one's, and the line is no more than told.
+    act(() => root.render(createElement(PlanView, { tabId, plans, onPlace, earlier: true })))
+    expect(one('.plan-head-title').textContent).toBe('Query 7 (line 12): actual plan')
+    expect(one('.plan-head-title [role="link"]')).toBeNull()
+  })
+
+  it('shows no heading in the details with nothing under it', () => {
+    show(planOf({ ...operator('SEQ_SCAN', 0.1), details: [{ key: 'Projections', value: '' }, { key: 'Filters', value: '(id = 5)' }] }))
+    expect([...host.querySelectorAll('.plan-details dt')].map((each) => each.textContent)).toEqual(['Actual rows', 'Estimated rows', 'Time, all threads together', 'Filters'])
+  })
+
   it('tells the time the query took from the time of an operator, which is of all threads', () => {
     show({ ...planOf(joined()), seconds: 0.196 })
     expect(one('.plan-head-title').textContent).toBe('Query 1: actual plan, 196 ms elapsed')
     const join = [...host.querySelectorAll<HTMLElement>('.plan-node')].find((each) => each.textContent!.startsWith('Hash Join'))!
     expect(join.getAttribute('aria-label')).toBe('Hash Join, 10 rows, 470 ms over all threads, input to Projection')
-    expect(join.querySelector('.plan-node-rows')!.getAttribute('title')).toContain('all threads')
+    expect(join.title).toContain('Time, all threads together: 470 ms')
     expect(one('.plan-slowest').title).toContain('all threads')
     press(join)
     expect(one('.plan-details').textContent).toContain('Time, all threads together470 ms (47% of the time in operators)')
@@ -564,7 +596,7 @@ describe('what a plan says of itself', () => {
     const uncounted = { ...operator('UPDATE', 0.1), rows: null, estimatedRows: null }
     show(planOf(operator('MERGE_INTO', 0.1, { ...operator('EMPTY_RESULT', 0.1), rows: 0 }, uncounted)))
     const said = [...host.querySelectorAll('.plan-node-rows')].map((each) => each.textContent)
-    expect(said).toEqual(['10 rows · 100 ms', '0 rows · 100 ms', ' · 100 ms'])
+    expect(said).toEqual(['10 rows · 100 ms', '0 rows · 100 ms', '100 ms'])
   })
 })
 

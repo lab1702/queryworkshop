@@ -38,8 +38,8 @@ export class CatalogReader {
    */
   private readonly unreadable = new Map<string, { problem: string; until: number }>()
 
-  /** The keys and indexes as they were last read, by DuckDB's number for the database each is in. */
-  private keys: KeyRows = { keys: [], indexes: [] }
+  /** The keys, indexes and triggers as they were last read, by DuckDB's number for the database each is in. */
+  private keys: KeyRows = { keys: [], indexes: [], triggers: [] }
 
   /**
    * The databases with their tables, views and columns, and their macros. `asking` says which of those that have
@@ -159,7 +159,7 @@ async function readContents(
   // is given up after one wait and not two.
   const columns = await query(
     connection,
-    `SELECT database_name, schema_name, table_name, column_name, data_type, is_nullable, is_generated, comment
+    `SELECT database_name, schema_name, table_name, column_name, data_type, is_nullable, is_generated, comment, column_default
      FROM system.main.duckdb_columns() WHERE ${where}
      ORDER BY database_name ASC, schema_name ASC, table_name ASC, column_index ASC`
   )
@@ -186,12 +186,12 @@ async function readContents(
     byObject.set(key(database, schema, name), object)
     if (object.kind === 'table' && numbered.has(String(database))) oids.set(object, String(oid))
   }
-  for (const [database, schema, table, column, type, nullable, generated, comment] of columns) {
+  for (const [database, schema, table, column, type, nullable, generated, comment, byDefault] of columns) {
     byObject.get(key(database, schema, table))?.columns.push({
       name: String(column),
       type: String(type),
       nullable: nullable === true,
-      ...(generated === true ? { generated } : {}),
+      ...(generated === true ? { generated } : typeof byDefault === 'string' ? { default: byDefault } : {}),
       ...commented(comment)
     })
   }
