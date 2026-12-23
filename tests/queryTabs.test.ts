@@ -124,6 +124,19 @@ describe('a right-click menu', () => {
   })
 })
 
+it('the wheel’s button on a tab is not for the browser, which would scroll the strip with it and close nothing', async () => {
+  const app = await withTabs(scratch('a', 'b'))
+  const left = (on: Element, button: number): boolean =>
+    on.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button }))
+  expect(left(tabOf(app, 'b'), 1)).toBe(false)
+  expect(left(app.one('.doc-tabs'), 1)).toBe(false)
+  expect(left(tabOf(app, 'b'), 0)).toBe(true)
+  tabOf(app, 'a').focus()
+  await app.press('F2')
+  // On Linux it pastes there.
+  expect(left(renameBox(app)!, 1)).toBe(true)
+})
+
 describe('closing several queries', () => {
   it('keeps all of them for Reopen Closed Query, however many, and says so', async () => {
     const ids = Array.from({ length: 30 }, (_each, at) => `q${at}`)
@@ -382,9 +395,14 @@ describe('a run that ended while another query was in front', () => {
     await app.click(app.one('.doc-tab-list'))
     expect(items(app)).toEqual([`a.sql (${said.toLowerCase()})`, 'b.sql'])
     await app.press('Escape')
+    // To a screen reader too, once, and not of what is in front.
+    const announced = (): string => app.one('.doc-tabs-announced').textContent!
+    expect(app.one('.doc-tabs-announced').getAttribute('role')).toBe('status')
+    expect(announced()).toBe(`a.sql: ${said.toLowerCase()}`)
     // Nothing of it is kept for the next launch.
     expect(app.kept.get('queryworkshop.tabs')).not.toContain('unseen')
     await app.goTo('a')
+    expect(announced()).toBe('')
     await app.goTo('b')
     expect(mark(app, 'a')).toBeUndefined()
   })

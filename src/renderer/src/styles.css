@@ -2049,7 +2049,8 @@ button {
   text-overflow: ellipsis;
 }
 
-/* What a screen reader is told, in place of what is said and with more of how a run went. */
+/* What a screen reader is told, in place of what is said and with more of how a run went, and of runs in other windows. */
+.doc-tabs-announced,
 .status-announced {
   position: absolute;
   width: 1px;
