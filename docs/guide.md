@@ -126,7 +126,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   out as the query DuckDB's SUMMARIZE runs, with DuckDB's own functions named in full, so a macro
   named min, avg or the like cannot answer in their place
 - An index, trigger, sequence, type or schema has Script as CREATE and Script as DROP. That of a
-  sequence that has been used starts with the value that comes next, and says so
+  sequence that has been used starts with the value that comes next, and says so; that of one with no
+  value left starts from its first value again, and says that
 - Macros made with `CREATE MACRO` are listed under each database's Macros folder, table macros
   marked as such; open one to see how it is called. Right-click it for Script as CREATE, CREATE OR
   REPLACE, SELECT or DROP; the first two set its comment again too. DuckDB's catalog does not keep a

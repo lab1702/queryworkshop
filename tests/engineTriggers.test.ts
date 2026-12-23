@@ -31,6 +31,19 @@ describe('the CREATE statement of a trigger', () => {
     expect(withoutDatabase('INSERT INTO sales.memory.log SELECT 1', 'memory')).toBe('INSERT INTO sales.memory.log SELECT 1')
   })
 
+  it('keeps a database before a schema that has the name of one, and is given it where it had none', () => {
+    const around = { databases: ['memory', 'sales'], tables: [{ schema: 'sales', name: 'log' }, { schema: 'main', name: 'other' }], written: 'sales' }
+    const into = (name: string, database = 'memory'): string => withoutDatabase(`INSERT INTO ${name} SELECT 1`, database, around)
+    expect(into('memory.sales.log')).toBe('INSERT INTO sales.sales.log SELECT 1')
+    expect(into('sales.log')).toBe('INSERT INTO sales.sales.log SELECT 1')
+    expect(into('sales.sales.log', 'sales')).toBe('INSERT INTO sales.sales.log SELECT 1')
+    expect(into('sales.log', 'sales')).toBe('INSERT INTO sales.sales.log SELECT 1')
+    expect(into('sales.other', 'sales')).toBe('INSERT INTO other SELECT 1')
+    expect(into('memory.main.other')).toBe('INSERT INTO main.other SELECT 1')
+    const alias = 'INSERT INTO other SELECT 1, sales.log FROM u AS sales'
+    expect(withoutDatabase(alias, 'memory', around)).toBe(alias)
+  })
+
   it('is parted where what it does begins', () => {
     expect(triggerParts('CREATE TRIGGER x AFTER INSERT ON o FOR EACH ROW INSERT INTO log SELECT 1')).toEqual([
       'CREATE TRIGGER x AFTER INSERT ON o FOR EACH ROW',
@@ -58,6 +71,19 @@ describe('the triggers of a copied database', () => {
     expect(rowsOf(await run('select what from file.sales.log'))).toEqual([['two']])
     expect(rowsOf(await run('select what from file.sales.gone'))).toEqual([['three']])
     expect(await value('select count(*) from memory.main.log')).toBe('0')
+  })
+
+  it('are made in a copy that has the name of a schema, whether they name their database or not', async () => {
+    await made(
+      `create schema sales; create table sales.t(i int); create table sales.log(i int);
+       create trigger one after insert on sales.t for each statement insert into memory.sales.log select 1;
+       create trigger two after insert on sales.t for each statement insert into sales.log select 2;
+       attach ':memory:' as sales; copy from database memory to sales`
+    )
+    expect(await session.copyTriggers('memory', 'sales')).toEqual([])
+    await made('insert into sales.sales.t values (0)')
+    expect(rowsOf(await run('select i from sales.sales.log order by i'))).toEqual([[1], [2]])
+    expect(await value('select count(*) from memory.sales.log')).toBe('0')
   })
 
   it('are told of where DuckDB would not make them, and the others are made', async () => {
