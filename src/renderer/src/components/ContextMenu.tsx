@@ -16,6 +16,13 @@ export interface MenuState {
   items: MenuItem[]
 }
 
+/** Whether the keyboard was used last, and not the mouse: a menu it opens shows where the keyboard is in it. */
+let keysLast = false
+if (typeof window !== 'undefined') {
+  window.addEventListener('keydown', () => (keysLast = true), true)
+  window.addEventListener('pointerdown', () => (keysLast = false), true)
+}
+
 /** The nearest thing around `element` that scrolls, itself included. */
 function scrollerOf(element: Element | null): Element | null {
   for (let each = element; each; each = each.parentElement) {
@@ -79,6 +86,7 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): voi
   useLayoutEffect(() => {
     const element = ref.current!
     returnFocus.current = document.activeElement
+    element.classList.toggle('is-by-keys', keysLast)
     // Keep the whole menu inside the window.
     setPosition({
       left: Math.max(0, Math.min(menu.x, window.innerWidth - element.offsetWidth - 4)),
@@ -147,12 +155,19 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): voi
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])
     const index = items.indexOf(document.activeElement as HTMLElement)
+    ref.current?.classList.add('is-by-keys')
     if (event.key === 'Escape' || event.key === 'Tab') close()
     else if (event.key === 'ArrowDown') items[(index + 1) % items.length]?.focus()
     else if (event.key === 'ArrowUp') items[(index - 1 + items.length) % items.length]?.focus()
     else if (event.key === 'Home') items[0]?.focus()
     else if (event.key === 'End') items.at(-1)?.focus()
-    else return
+    // A letter goes to the next item that begins with it, as in the menus of the system. It is the menu's also where none
+    // does: what it was opened on, such as Object Explorer, looks for names by their letters too.
+    else if (event.key.length === 1 && event.key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const letter = event.key.toLowerCase()
+      const after = [...items.slice(index + 1), ...items.slice(0, index + 1)]
+      after.find((item) => item.textContent!.toLowerCase().startsWith(letter))?.focus()
+    } else return
     event.preventDefault()
     event.stopPropagation()
   }
@@ -189,6 +204,7 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose(): voi
             // The item pointed at has the keyboard, so that one item is marked and Enter runs that one. Only once the pointer
             // moves: a menu that opens under it, or scrolls under it for the arrow keys, leaves the keyboard where it is.
             onPointerMove={(event) => {
+              ref.current?.classList.remove('is-by-keys')
               if (document.activeElement !== event.currentTarget) event.currentTarget.focus({ preventScroll: true })
             }}
             onClick={() => {

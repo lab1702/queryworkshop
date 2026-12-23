@@ -592,7 +592,8 @@ differences met first:
   height, whatever the size of the window. In a grid, Alt+Right and Alt+Left widen and narrow the
   column of the active cell, and Alt+Enter fits it to its values. Shift+F10 or the Menu key opens
   the right-click menu of the row the keyboard is on in Object Explorer, of the active cell in a
-  grid, or of the query tab the keyboard is on, on macOS too. When that row goes, as after Detach,
+  grid, or of the query tab the keyboard is on, on macOS too. In such a menu a letter goes to the next
+  item that begins with it. When that row goes, as after Detach,
   the keyboard moves to the row next to it, or the one it was under.
 - On macOS the shortcuts above are pressed with Cmd where they say Ctrl (Cmd+O, Cmd+L, Cmd+K Cmd+D
   and so on), and with Option where they say Alt, with these exceptions: Ctrl+Tab and Ctrl+Shift+Tab

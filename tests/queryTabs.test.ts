@@ -85,6 +85,45 @@ describe('the right-click menu of a query tab', () => {
   })
 })
 
+describe('a right-click menu', () => {
+  const focused = (): string | null => document.activeElement!.textContent
+  const byKeys = (app: StartedPage): boolean => app.one('.context-menu').classList.contains('is-by-keys')
+
+  it('has a letter go to the next item that begins with it, round again, which runs nothing', async () => {
+    const app = await withTabs(scratch('a', 'b'))
+    await openMenu(app, 'a')
+    expect(items(app).filter((item) => /^c/i.test(item))).toEqual(['Close', 'Close Others', 'Close All'])
+    const heard = vi.fn()
+    app.host.addEventListener('keydown', heard)
+    for (const [key, item] of [['r', 'Rename'], ['c', 'Close'], ['C', 'Close Others'], ['c', 'Close All'], ['c', 'Close'], ['q', 'Close']]) {
+      await app.press(key)
+      expect(focused(), key).toBe(item)
+    }
+    expect(titles(app)).toEqual(['a.sql', 'b.sql'])
+    // Not even one that no item begins with is for what is behind the menu.
+    expect(heard.mock.calls.filter(([event]) => !(event as KeyboardEvent).defaultPrevented)).toEqual([])
+    await app.press('Enter')
+    expect(await app.press('r', { ctrlKey: true })).toBe(false)
+  })
+
+  it('marks the item that has the keyboard more clearly for the keys than for the mouse', async () => {
+    const app = await withTabs(scratch('a', 'b'))
+    window.dispatchEvent(new Event('pointerdown'))
+    await openMenu(app, 'a')
+    expect(byKeys(app)).toBe(false)
+    await app.press('ArrowDown')
+    expect(byKeys(app)).toBe(true)
+    app.host.querySelectorAll('[role="menuitem"]')[2].dispatchEvent(new Event('pointermove', { bubbles: true }))
+    await settle()
+    expect(byKeys(app)).toBe(false)
+    await app.press('Escape')
+    // Opened with the keys, it is so from the start.
+    tabOf(app, 'a').focus()
+    await app.press('F10', { shiftKey: true })
+    expect(byKeys(app)).toBe(true)
+  })
+})
+
 describe('closing several queries', () => {
   it('keeps all of them for Reopen Closed Query, however many, and says so', async () => {
     const ids = Array.from({ length: 30 }, (_each, at) => `q${at}`)
