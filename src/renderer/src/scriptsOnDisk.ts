@@ -450,10 +450,10 @@ export function scriptsOnDisk(page: Page, { fileNow, saving, took }: ScriptSaves
       // Said only if it is not UTF-8: see `diskNotice`.
       return { path: opened.file.path, what: 'reloaded', ...(file.converted ? { converted: true } : {}) }
     }
-    const looks = state().tabs.map(({ id, file }) =>
-      // One whose file was gone or emptied in the last session counts as changed for that alone, until the file is found
-      // to have a text again.
-      turns(id, () => (file?.gone || file?.emptied ? look(id, false) : refresh(id))).catch(() => null)
+    const looks = state().tabs.map(({ id, file, dirty }) =>
+      // One with changes keeps them, and is only told of. One whose file was gone or emptied in the last session counts
+      // as changed for that alone, until the file is found to have a text again.
+      turns(id, () => (file && dirty ? look(id, false) : refresh(id))).catch(() => null)
     )
     // In one notice once all are looked at, as when the user comes back, whatever order they were read in.
     void Promise.all(looks).then((news) => {

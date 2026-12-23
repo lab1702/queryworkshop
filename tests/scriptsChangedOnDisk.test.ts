@@ -88,6 +88,14 @@ describe('coming back to the app after another program has changed an open scrip
     expect(app.notice()?.text).toBe(`"a.sql" ${KEEPS}`)
   })
 
+  it('tells of it at the start of the app too, where the window has changes, and as it is without', async () => {
+    const files = { fileStamp: async () => ({ mtimeMs: 5, size: 9 }) }
+    const { app, text, tab } = await onDisk(['a', 'b'], files, ['a'])
+    expect(app.notice()?.text).toBe(`"a.sql" ${KEEPS}`)
+    expect(text('a')).toBe('select 1')
+    expect(tab('a')).toMatchObject({ dirty: true, file: { stamp: opened } })
+  })
+
   it('keeps the news through the click that brought the user back, and says it beside a problem that is shown', async () => {
     const { app, change } = await onDisk(['a', 'b'])
     change('a', 'select 2')
