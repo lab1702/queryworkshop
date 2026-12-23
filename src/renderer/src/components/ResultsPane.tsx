@@ -13,6 +13,7 @@ import { ContextMenu } from './ContextMenu'
 import type { MenuItem, MenuState } from './ContextMenu'
 import { FindBar, goesToMatch } from './FindBar'
 import type { FindRequest } from './FindBar'
+import { gridOf as gridIn } from '../panes'
 import { resultNumber } from '../resultNames'
 import { timeTaken } from '../runSummary'
 import { Grid, naturalGridHeight } from './Grid'
@@ -385,10 +386,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
   const found = pane === 'results' && finding ? tab.results.find((result) => result.key === finding.key) : undefined
   searching.current = found ? { key: found.key, text: findText } : null
   /** The grid that shows a result. */
-  const gridOf = (key: string): HTMLElement | null => {
-    const slots = [...(rootRef.current?.querySelectorAll<HTMLElement>('.result-slot') ?? [])]
-    return slots.find((slot) => slot.dataset.result === key)?.querySelector<HTMLElement>('.grid') ?? null
-  }
+  const gridOf = (key: string | undefined): HTMLElement | null => gridIn(rootRef.current, key)
   /**
    * The result whose grid `target` is in, or if that is in the find bar, the one that is searched. The pane's tabs are
    * for no result of their own: from those, while the results show, it is the one whose grid was used last, or the first.
@@ -438,6 +436,14 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
   }
 
   const onTabsKey = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    // On to the grid in use, as F6 goes, where the browser would go to the first. The find bar comes before any.
+    const inUse = event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && pane === 'results' && !found
+    const grid = inUse ? gridOf(usedResult(tab)?.key) : null
+    if (grid) {
+      event.preventDefault()
+      grid.focus()
+      return
+    }
     onTabKey(event)
     onFindKey(event)
   }
