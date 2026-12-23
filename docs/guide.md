@@ -473,15 +473,20 @@ differences met first:
   script: a device, a pipe or a folder, or a link to one, is refused, and so is a file larger than
   64 MiB, even one that grows past that while it is being read
 - Two windows with the same name have the folder of their file after it, as in `report.sql (north)`,
-  also when closing one asks about it. Where no folder tells them apart, a preview of data files or a
-  query brought back with Reopen Closed Query gets a number instead, as in `monthly (2).sql`. A window
+  also when closing one asks about it. Where no folder tells them apart, a preview of data files, or a
+  query that was renamed or brought back with Reopen Closed Query, gets a number instead, as in
+  `monthly (2).sql`. A window
   without a file can be given a name: double-click its tab, press F2 on it, or choose Rename from its
   right-click menu. It keeps that name for the next launch, and Save suggests it, also while it is
   still being typed
 - Right-click a tab, or press Shift+F10 on it, for Save, Rename, Close, Close Others and Close All,
   and for a window on a file Copy Full Path and Open Containing Folder. Close Others and Close All ask
-  about each window that has something to lose, and Cancel leaves that one and the rest open. Drag a
+  about each window that has something to lose, and Cancel leaves that one and the rest open. The
+  window that a question is about is in front while it is asked. Drag a
   tab to move it, or press Alt+Left and Alt+Right on it; the tabs are in that order at the next launch
+- File > Save All saves every window on a file that has unsaved changes, and says how many it saved. It
+  asks where Save would, and where you choose Cancel it goes on with the next. It has no key, as
+  Ctrl+Shift+S is Save As
 - A file that another program changed is not saved over without asking: Overwrite keeps the text in
   the window, and Reload from Disk takes what the file holds now. Undo brings the replaced text
   back. When you come back to Query Workshop or open the file again, a window with no changes of its

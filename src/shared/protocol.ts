@@ -546,6 +546,7 @@ export type AppCommand =
   | 'openFile'
   | 'saveFile'
   | 'saveFileAs'
+  | 'saveAll'
   | 'clearRecent'
   | 'estimatedPlan'
   | 'toggleActualPlan'

@@ -1,5 +1,6 @@
 import type { CloseAnswer } from '../../shared/protocol'
 import { trimBlanks } from '../../shared/tokens'
+import { askInFront } from './askInFront'
 import type { ClosedQueries } from './closedQueries'
 import type { Databases } from './databases'
 import { forgetFindText } from './findTexts'
@@ -244,9 +245,12 @@ export function windowClosing(
         return { ...now, dirty: true, file: { ...file, [lost]: true } }
       }
       const close = await askToCloseTab(find, heard, {
-        confirmClose: (title, warnings, mayCommit) => api.confirmClose(names.get(tabId) ?? title, warnings, alone && mayCommit),
+        confirmClose: (title, warnings, mayCommit) =>
+          askInFront(page, tabId, () => api.confirmClose(names.get(tabId) ?? title, warnings, alone && mayCommit)),
         confirmSave: (title, incomplete, gone, emptied) =>
-          api.confirmSave(names.get(tabId) ?? title, incomplete, ...(emptied ? [gone === true, true] : gone ? [true] : [])),
+          askInFront(page, tabId, () =>
+            api.confirmSave(names.get(tabId) ?? title, incomplete, ...(emptied ? [gone === true, true] : gone ? [true] : []))
+          ),
         save: () => scripts.save(tabId, false),
         commit: () => {
           const now = windowNow(tabId)

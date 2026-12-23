@@ -127,6 +127,20 @@ describe('closing several queries', () => {
     expect(confirmClose.mock.calls.map(([name]) => name)).toEqual(['r.sql (s)'])
   })
 
+  it('has the window in front that is asked about, and then the one again that was', async () => {
+    const seen: string[] = []
+    let app: StartedPage | undefined
+    const confirmSave = async (name: string): Promise<'discard'> => (seen.push(`${name}: ${app!.active()}`), 'discard')
+    const file = (id: string): Kept => ({ id, title: `${id}.sql`, path: `C:\\${id}.sql`, sql: 'x', dirty: true })
+    app = await withTabs([...scratch('a'), file('b'), file('c')], { confirmSave })
+    // With the button on its tab, which does not go to it.
+    await app.click(closeButton(app, 'b'))
+    expect([app.active(), seen]).toEqual(['a', ['b.sql: b']])
+    await openMenu(app, 'a')
+    await choose(app, 'Close Others')
+    expect([app.active(), seen]).toEqual(['a', ['b.sql: b', 'c.sql: c']])
+  })
+
   it('leaves an empty query when all are closed', async () => {
     const app = await withTabs(scratch('a', 'b'))
     await openMenu(app, 'a')
@@ -254,6 +268,26 @@ describe('renaming a query', () => {
     renameBox(app)!.value = 'c'
     await app.press('Enter')
     expect(document.activeElement).toBe(tabOf(app, 'a'))
+  })
+
+  it('gives a name that another query has a number, and a new query one that no query has', async () => {
+    const app = await withTabs(scratch('a', 'b'))
+    const rename = async (id: string, name: string): Promise<void> => {
+      tabOf(app, id).focus()
+      await app.press('F2')
+      renameBox(app)!.value = name
+      await app.press('Enter')
+    }
+    await rename('a', 'work.sql')
+    await rename('b', 'work.sql')
+    expect(titles(app)).toEqual(['work.sql', 'work (2).sql'])
+    // Its own name is not another's.
+    await rename('a', 'work.sql')
+    expect(titles(app)).toEqual(['work.sql', 'work (2).sql'])
+    await rename('a', 'SQLQuery9.sql')
+    await app.command('newQuery')
+    await app.command('newQuery')
+    expect(titles(app)).toEqual(['SQLQuery9.sql', 'work (2).sql', 'SQLQuery10.sql', 'SQLQuery11.sql'])
   })
 
   it('is not for a query on a file, which has the name of that', async () => {

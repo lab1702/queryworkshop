@@ -192,6 +192,7 @@ const PALETTE_COMMANDS: [AppCommand, string][] = [
   ['openFile', 'Open…'],
   ['saveFile', 'Save'],
   ['saveFileAs', 'Save As…'],
+  ['saveAll', 'Save All'],
   ['saveResults', 'Save Results As…'],
   ['toggleResults', 'Results Pane'],
   ['toggleWordWrap', 'Word Wrap'],

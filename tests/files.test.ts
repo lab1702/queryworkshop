@@ -12,6 +12,7 @@ import {
   fileKind,
   fileName,
   lineEnding,
+  namedInFolder,
   oneColumnOnly,
   paddedStatement,
   previewScript,
@@ -356,5 +357,18 @@ describe('line endings', () => {
     expect(editorText('a\nb\nc\nd\re\r\nf\r')).toEqual({ text: 'a\nb\nc\nd\ne\nf\n', cr: false })
     expect(editorText('a\r\nb\r\nc\rd\n')).toEqual({ text: 'a\r\nb\r\nc\r\nd\r\n', cr: false })
     expect(editorText('a\rb\rc\rd\ne\r\n')).toEqual({ text: 'a\nb\nc\nd\ne\n', cr: true })
+  })
+})
+
+describe('namedInFolder', () => {
+  it.each([
+    ['C:\\scripts\\2026\\a.sql', '"a.sql" in C:\\scripts\\2026'],
+    ['C:\\a.sql', '"a.sql" in C:\\'],
+    ['\\\\server\\share\\a.sql', '"a.sql" in \\\\server\\share'],
+    ['/home/me/a.sql', '"a.sql" in /home/me'],
+    ['/a.sql', '"a.sql" in /'],
+    ['a.sql', '"a.sql"']
+  ])('has the name first, and then the folder: %s', (path, said) => {
+    expect(namedInFolder(path)).toBe(said)
   })
 })

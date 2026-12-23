@@ -274,10 +274,13 @@ export interface UnavailableDatabase extends SavedDatabase {
 /** Name of the database every session starts with. */
 export const DEFAULT_DATABASE = 'memory'
 
+/** The name of a new query window, by its number. */
+export const queryTitle = (number: number): string => `SQLQuery${number}.sql`
+
 export function blankTab(id: string, number: number, database = DEFAULT_DATABASE, databaseFile?: string | null): QueryTab {
   return {
     id,
-    title: `SQLQuery${number}.sql`,
+    title: queryTitle(number),
     file: null,
     dirty: false,
     database,

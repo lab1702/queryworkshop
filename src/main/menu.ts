@@ -150,6 +150,8 @@ export function installMenu(
         },
         command('&Save', 'saveFile', 'CmdOrCtrl+S'),
         command('Save &As…', 'saveFileAs', 'CmdOrCtrl+Shift+S'),
+        // Without a key: SSMS has it on Ctrl+Shift+S, which is Save As here, as in most programs.
+        command('Sa&ve All', 'saveAll'),
         command('&Close Query', 'closeQuery', CLOSE_QUERY_KEY),
         command('Reopen C&losed Query', 'reopenQuery', 'CmdOrCtrl+Shift+T'),
         { type: 'separator' },
