@@ -1,11 +1,12 @@
 import { fileName, isDataFile } from '../../shared/files'
-import { quotedName, sameName } from '../../shared/names'
+import { sameName } from '../../shared/names'
 import type { AttachResult, LostTrigger, RunStatus } from '../../shared/protocol'
 import type { DatabaseActions } from './components/ObjectExplorer'
 import type { OpenMode } from './databaseOpening'
 import type { Databases } from './databases'
 import type { FileOpening } from './fileOpening'
 import { uncommittedNames, whyNotClosed } from './openTransactions'
+import { memoryCopyScript } from './memoryCopy'
 import type { Page } from './page'
 import { errorText } from './problems'
 import { noteDatabase, noteRecent } from './recent'
@@ -100,11 +101,7 @@ export function databaseActions(
         }
         // Run in a query window, where it can be seen and cancelled, and says what went wrong.
         const triggers = state().catalog.some((database) => sameName(database.name, name) && database.objects.some((object) => object.triggers))
-        const sql =
-          '-- Copies the in-memory database to the new database file. What you change in memory after this is not in the file.\n' +
-          (triggers ? '-- DuckDB leaves out the triggers: Query Workshop makes them again in the file once this is done.\n' : '') +
-          (open.length > 0 ? `-- Not copied: what is not committed yet in the open transaction of ${open.join(', ')}.\n` : '') +
-          `COPY FROM DATABASE ${quotedName(name)} TO ${quotedName(result.name)};\n`
+        const sql = memoryCopyScript({ from: name, to: result.name, triggers, open })
         const kept = openQueryWindow(sql, result.name, true, (status, tabId) => void ended(status, tabId))
         if (!kept) dispatch({ type: 'notice', notice: STORAGE_FULL })
         else if (open.length > 0) {

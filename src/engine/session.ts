@@ -570,7 +570,7 @@ export class EngineSession {
       // stream() itself. So the cancel is honoured here, and not first when its result is read.
       if (run.cancelled) return 'stop'
       const copied = copiedDatabase(text)
-      if (copied !== undefined) await this.aside((other) => requireCopyable(other, copied))
+      if (copied) await this.aside((other) => requireCopyable(other, copied))
       // Forgotten before it runs: one that fails part way may still have made or dropped a macro.
       if (mayChangeTemporaryMacros(type, text)) this.temporaryMacros.delete(connection)
       if (mayChangeTemporaryTables(type, text)) this.temporaryTables.mayChange(connection)

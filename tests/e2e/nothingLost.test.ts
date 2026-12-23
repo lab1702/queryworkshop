@@ -226,6 +226,24 @@ describe('the in-memory database', () => {
     expect(await page.locator('.messages-body').innerText()).toContain('foreign key')
   })
 
+  it('is still there where DuckDB would fail for good on copying it, and Messages says what to do', async () => {
+    const path = join(dir, 'moods.duckdb')
+    await page.getByLabel('Current database').selectOption('memory')
+    await run("drop table if exists staff; create type mood as enum('ok'); create type all_moods as mood[]; create table felt(x all_moods); insert into felt values (['ok'])")
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+    }, path)
+    await row().click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Save to Database File…' }).click()
+    await status('Nothing was saved to "moods.duckdb": the copy failed, as Messages says. The new file was deleted.')
+    expect(existsSync(path)).toBe(false)
+    expect(await page.locator('.messages-body').innerText()).toContain('CREATE TABLE moods.main.felt AS FROM memory.main.felt;')
+    await page.getByLabel('Current database').selectOption('memory')
+    await run('select count(*) + 40 as felt from memory.main.felt')
+    await expect.poll(cells).toEqual(['41'])
+    await run('drop table felt; drop type all_moods; drop type mood')
+  })
+
   it('is said not to have been copied when the engine stops meanwhile', async () => {
     const path = join(dir, 'stopped.duckdb')
     await page.getByLabel('Current database').selectOption('memory')
