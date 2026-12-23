@@ -16,8 +16,13 @@ export interface CloseRisks {
   exporting: number
   /** Query windows with an open transaction. */
   transactions: number
-  /** Titles of the query windows whose changes could not be kept for the next launch. */
+  /** The names of the query windows whose changes could not be kept for the next launch. */
   unsaved: string[]
+  /**
+   * The names of the windows that the first three count. Only the page knows them: there are none where the engine
+   * had to say, and fewer than are counted where it knows of more. Absent when there are none.
+   */
+  names?: { running?: string[]; exporting?: string[]; transactions?: string[] }
   /**
    * Database files being opened or closed, by Open Database, Detach or a switch between
    * read-only and read-write. DuckDB cannot be stopped in the middle of one, so quitting
@@ -44,6 +49,19 @@ export const NO_RISKS: CloseRisks = { running: 0, exporting: 0, transactions: 0,
 /** The most titles the question names; a question must stay short enough to read. */
 const NAMED_TITLES = 5
 
+/** Those of a list that are text; none where it is not a list. */
+const texts = (value: unknown): string[] => (Array.isArray(value) ? value.filter((each): each is string => typeof each === 'string') : [])
+
+/** The names in an answer, without the lists that have none; undefined when no list has any. */
+function readNames(value: unknown): CloseRisks['names'] {
+  if (typeof value !== 'object' || value === null) return undefined
+  const lists = (['running', 'exporting', 'transactions'] as const).flatMap((key) => {
+    const names = texts((value as { [key: string]: unknown })[key])
+    return names.length > 0 ? [[key, names] as const] : []
+  })
+  return lists.length > 0 ? Object.fromEntries(lists) : undefined
+}
+
 /**
  * Reads the page's or the engine's answer. Anything that is not an answer counts
  * as nothing at risk: one that cannot say must not keep the window open. A page
@@ -60,13 +78,13 @@ export function readCloseRisks(value: unknown): CloseRisks {
     const { database, tables } = entry as { [key: string]: unknown }
     return typeof database === 'string' && count(tables) > 0 ? [{ database, tables: count(tables) }] : []
   })
+  const names = readNames(answer.names)
   return {
     running: count(answer.running),
     exporting: count(answer.exporting),
     transactions: count(answer.transactions),
-    unsaved: Array.isArray(answer.unsaved)
-      ? answer.unsaved.filter((title): title is string => typeof title === 'string')
-      : [],
+    unsaved: texts(answer.unsaved),
+    ...(names ? { names } : {}),
     ...(databases > 0 ? { databases } : {}),
     ...(memoryTables.length > 0 ? { memoryTables } : {}),
     ...(answer.transactionsUnknown === true ? { transactionsUnknown: true } : {})
@@ -96,7 +114,7 @@ export function isCloseAnswer(value: unknown): boolean {
 
 /**
  * Puts the engine's answer into the page's, for a page that could not count the transactions.
- * The titles of windows whose changes were not kept are the page's alone. The engine counts the
+ * The names of windows are the page's alone, and so is whose changes were not kept. The engine counts the
  * transactions, and the runs and Parquet saves, also those it still has from the page before
  * this one; the page may know of a run or a save the engine has not been sent yet. Each count is
  * the larger of the two, as one counts the same windows as the other: better a window warned of
@@ -110,7 +128,8 @@ export function withEngineRisks(page: CloseRisks, engine: CloseRisks | null): Cl
       running: Math.max(page.running, engine.running),
       exporting: Math.max(page.exporting, engine.exporting),
       transactions: Math.max(page.transactions, engine.transactions),
-      unsaved: page.unsaved
+      unsaved: page.unsaved,
+      ...(page.names ? { names: page.names } : {})
     },
     Math.max(page.databases ?? 0, engine.databases ?? 0)
   )
@@ -162,17 +181,29 @@ function memoryWarning(memory: MemoryTables[]): string {
   )
 }
 
+/** The first names of `count` windows, and how many more there are: "a.sql, b.sql and 2 more". */
+function listed(names: string[], count = names.length): string {
+  // As in `memoryWarning`: a name that has a line break in it is still on one line.
+  const shown = names.slice(0, NAMED_TITLES).map((name) => name.replace(/[\r\n]+/g, ' '))
+  return shown.join(', ') + (count > shown.length ? ` and ${count - shown.length} more` : '')
+}
+
 /** One line for each thing closing would lose; none when nothing is at risk. */
 export function closeWarnings(risks: CloseRisks): string[] {
   const lines: string[] = []
+  /** What follows on what is said of the windows: which they are, where the page could say. */
+  const which = (key: 'running' | 'exporting' | 'transactions'): string => {
+    const names = risks.names?.[key]
+    return names?.length ? `: ${listed(names, risks[key])}` : ''
+  }
   if (risks.running > 0) {
     lines.push(
       risks.running === 1
-        ? '1 query window is running a query. It will be cancelled.'
-        : `${risks.running} query windows are running a query. The queries will be cancelled.`
+        ? `1 query window is running a query${which('running')}. It will be cancelled.`
+        : `${risks.running} query windows are running a query${which('running')}. The queries will be cancelled.`
     )
   }
-  if (risks.exporting > 0) lines.push(EXPORT_WARNING)
+  if (risks.exporting > 0) lines.push(EXPORT_WARNING.replace('.', () => `${which('exporting')}.`))
   const databases = risks.databases ?? 0
   if (databases > 0) {
     lines.push(
@@ -183,15 +214,13 @@ export function closeWarnings(risks: CloseRisks): string[] {
   if (risks.transactions > 0) {
     lines.push(
       risks.transactions === 1
-        ? '1 query window has an open transaction. It will be rolled back.'
-        : `${risks.transactions} query windows have open transactions. They will be rolled back.`
+        ? `1 query window has an open transaction${which('transactions')}. It will be rolled back.`
+        : `${risks.transactions} query windows have open transactions${which('transactions')}. They will be rolled back.`
     )
   }
   if (risks.memoryTables?.length) lines.push(memoryWarning(risks.memoryTables))
   if (risks.unsaved.length > 0) {
-    const named = risks.unsaved.slice(0, NAMED_TITLES).join(', ')
-    const more = risks.unsaved.length > NAMED_TITLES ? ` and ${risks.unsaved.length - NAMED_TITLES} more` : ''
-    lines.push(`Changes that are too large to keep between sessions will be lost: ${named}${more}. Save them to a file first.`)
+    lines.push(`Changes that are too large to keep between sessions will be lost: ${listed(risks.unsaved)}. Save them to a file first.`)
   }
   return lines
 }

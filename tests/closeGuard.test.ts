@@ -190,7 +190,9 @@ describe('closeRisks', () => {
       // Running again: whether its transaction is still open is not known until it ends.
       tab({ id: 'e', status: 'running', transaction: true })
     ]
-    expect(closeRisks(tabs)).toEqual({ running: 2, exporting: 1, transactions: 2, unsaved: [] })
+    const named = tabs.map((each) => ({ ...each, title: `${each.id}.sql` }))
+    const names = { running: ['a.sql', 'e.sql'], exporting: ['b.sql'], transactions: ['c.sql', 'd.sql'] }
+    expect(closeRisks(named)).toEqual({ running: 2, exporting: 1, transactions: 2, unsaved: [], names })
   })
 
   it('names a query window whose changes did not fit in storage', () => {

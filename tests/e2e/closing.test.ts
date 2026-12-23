@@ -79,6 +79,7 @@ async function start(buttons: number[], profile: string, asksAboutMemory: boolea
   await page.locator('.status-bar', { hasText: 'DuckDB v' }).waitFor()
 }
 
+const frontTitle = (): Promise<string> => page.locator('.doc-tab.is-active .doc-tab-name').innerText()
 const asked = (): Promise<{ message: string; detail: string }[]> => app.evaluate(() => (globalThis as Asked).asked ?? [])
 
 async function typeScript(sql: string): Promise<void> {
@@ -209,7 +210,7 @@ describe('closing the app', () => {
     await expect.poll(async () => (await asked()).length).toBe(1)
     const [question] = await asked()
     expect(question.message).toBe('Close Query Workshop?')
-    expect(question.detail).toBe('1 query window has an open transaction. It will be rolled back.')
+    expect(question.detail).toBe(`1 query window has an open transaction: ${await frontTitle()}. It will be rolled back.`)
     expect(await windowCount()).toBe(1)
 
     // The transaction is still there to be committed.
@@ -236,7 +237,7 @@ describe('closing the app', () => {
     await typeScript('select count(*) from range(10000000000000) t(i) where i % 7 = 3')
     await page.keyboard.press('F5')
     await page.locator('.status-bar', { hasText: 'Executing query…' }).waitFor()
-    const question = { message: 'Close Query Workshop?', detail: '1 query window is running a query. It will be cancelled.' }
+    const question = { message: 'Close Query Workshop?', detail: `1 query window is running a query: ${await frontTitle()}. It will be cancelled.` }
     await closeWindow()
     await expect.poll(async () => (await asked()).length).toBe(1)
     expect(await asked()).toEqual([question])

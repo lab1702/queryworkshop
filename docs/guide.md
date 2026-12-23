@@ -624,7 +624,7 @@ differences met first:
   is being opened or closed, a query window has an open transaction, the `memory` database or
   another one in memory, as from `ATTACH ':memory:' AS scratch`, has tables, or there are changes
   too large to keep for the next launch, and also when the window is too busy to say; otherwise it
-  closes without a word
+  closes without a word. The question names the query windows it is about
 - Tables in `memory` are not asked about once all of it is saved with Save to Database File, until
   something there may have changed again, and so it is with each other database in memory. "Don't
   ask again about tables in memory" has closing leave them out from then on. To be asked again,
