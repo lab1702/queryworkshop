@@ -1,5 +1,5 @@
 /** How a data file can be read that its preview fails for, or misreads, tried on real files: what is offered then reads all of it. */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
@@ -162,6 +162,23 @@ describe('the statement that keeps a file as a table', () => {
     } finally {
       connection.closeSync()
     }
+  })
+
+  it('does not have DuckDB look at all rows of a large file, which nothing stops', async () => {
+    const path = made('large.csv', 'id,name\n')
+    const wide = 'x'.repeat(100_000)
+    // Read quickly, as it is, and larger than what is looked at.
+    for (let part = 0; part < 27; part++) appendFileSync(path, `${lines(100, (at) => `${part * 1000 + at},${wide}`)}\n${lines(900, (at) => `${part * 1000 + at},n`)}\n`)
+    appendFileSync(path, '1.75,last\n')
+    expect((await session.fileKeeping(path))?.reading).toEqual({ options: ['sample_size = -1', 'header = true', "comment = ''"], whole: true })
+  }, 60_000)
+
+  it('has no line break of a name in its options', async () => {
+    const path = made('broken name.csv', `id,"a\nb"\n${lines(25_000, (at) => `${at},2024-01-01`)}\n1,2024-01-01 10:00:00+02:00\n`)
+    const { options } = (await session.fileKeeping(path))!.reading!
+    const script = previewScript([path], null, new Map([[path, { kept: options }]]))
+    expect(await kept(path, script)).toEqual({ rows: 25_001, columns: 2 })
+    expect(rowsOf(await run('SELECT "a b" FROM kept OFFSET 25000'))).toEqual([['2024-01-01 10:00:00+02:00']])
   })
 
   it('names the line that is of another length than those before it, and fills it or the others', async () => {
