@@ -6,6 +6,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { gzipSync, zstdCompressSync } from 'node:zlib'
 import { DuckDBInstance } from '@duckdb/node-api'
 import type { DuckDBConnection } from '@duckdb/node-api'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -178,6 +179,12 @@ describe('the statement that keeps a CSV file as a table, once its preview is sh
     ['2024-01-01', '2024-01-01 10:30:00+02:00', true],
     ['2024-01-01', 'later', false],
     ['2024-01-01 10:00:00', '2024-01-01 10:30:00+02:00', true],
+    ['2024-01-01 10:00:00', '2024-01-01 10:30:00 UTC', true],
+    ['2024-01-01 10:00:00', '2024-01-01 10:30:00.1234567', true],
+    // Which no type for times has room for that has as many decimals.
+    ['2024-01-01 10:00:00', '9999-12-31 23:59:59.9999999', true],
+    ['2024-01-01T10:00:00Z', '2024-01-01T10:30:00', true],
+    ['10:00:00', '10:30:00.1234567', true],
     ['10:00:00', '2024-01-01 10:00:00', true],
     ['10:00:00', '25:00:00', false]
   ]
@@ -192,11 +199,90 @@ describe('the statement that keeps a CSV file as a table, once its preview is sh
         await tables.run(`CREATE OR REPLACE TABLE kept ${/^-- CREATE TABLE .*? (AS SELECT .*)$/m.exec(text)![1]}`)
         const [[count, value]] = await rowsOf('SELECT count(*)::INTEGER, max(v) FILTER (id = 25000) FROM (SELECT id, v::VARCHAR AS v FROM kept AS t(id, v))')
         if (count !== 25_001 || value !== last) problems.push(`${last} after ${first}${names ? '' : ' without names'}: ${String(count)} rows, ${String(value)}\n${text}`)
-        if (text.includes(`Further down, column ${names ? 'v' : 'column1'} has values that DuckDB changes`) !== silent) problems.push(`${last} after ${first}: said wrongly\n${text}`)
+        if (text.includes(`DuckDB changes values in column ${names ? 'v' : 'column1'} to fit`) !== silent) problems.push(`${last} after ${first}: said wrongly\n${text}`)
       }
     }
     expect(problems.join('\n\n')).toBe('')
   }, 120_000)
+
+  /** A file with these lines, opened, and the rows of the table that its statement makes. */
+  const tableOf = async (name: string, content: string | Buffer): Promise<{ text: string; notice: string; create: string; rows: unknown[][] }> => {
+    const path = join(dir, name)
+    writeFileSync(path, content)
+    const { text, offered, preview, notice } = await opened(session, [path], name)
+    const create = /^-- CREATE TABLE .*? (AS SELECT .*)$/m.exec(preview === undefined ? offered! : text)![1]
+    await tables.run(`CREATE OR REPLACE TABLE kept ${create}`)
+    return { text, notice, create, rows: await rowsOf('SELECT COLUMNS(*)::VARCHAR FROM kept') }
+  }
+  const many = (count: number, line: (at: number) => string): string => Array.from({ length: count }, (_each, at) => `${line(at)}\n`).join('')
+
+  it('has times as they are in the file also where DuckDB looks at all of it', async () => {
+    const zoned = await tableOf('zoned.csv', `n,t\n${many(20_470, (at) => `${at},2024-01-01 10:00:00`)}930,2024-01-01 10:30:00+02:00\n`)
+    expect(zoned.rows.at(-1)).toEqual(['930', '2024-01-01 10:30:00+02:00'])
+    // As SQL Server writes those of datetime2, with a type that has all of its decimals.
+    const exact = await tableOf('exact.csv', 'n,t\n1,2024-01-01 10:00:00.1234567\n2,2024-01-01 10:00:00.0000000\n')
+    expect(exact.rows.map(([, time]) => time)).toEqual(['2024-01-01 10:00:00.1234567', '2024-01-01 10:00:00'])
+    expect(exact.create).toContain("exact.csv', types = {'t': 'TIMESTAMP_NS'})")
+    expect(exact.text).toContain('DuckDB changes values in column t to fit')
+    expect((await tableOf('zeros.csv', 'n,t\n1,2024-01-01 10:00:00.0000000\n')).create).toContain("zeros.csv')")
+  })
+
+  it('has a file in UTF-16 with commas in quotes, which DuckDB reads as if it were in UTF-8', async () => {
+    const lines = many(23_000, (at) => `${at},"Smith, John",${at % 2 === 0}`)
+    const { text, notice, create, rows } = await tableOf('wide.csv', ENCODINGS.utf16(`id,name,ok\n${lines}`))
+    expect(create).toContain("wide.csv', encoding = 'utf-16')")
+    expect(rows).toHaveLength(23_000)
+    expect(rows[1]).toEqual(['1', 'Smith, John', 'false'])
+    expect(notice).toContain('"wide.csv": it is in UTF-16, and was read as if it were not.')
+    expect(text).not.toContain('changes values')
+    // Compressed, with the ends of lines of Windows, DuckDB finds no way to split it.
+    for (const [name, pack] of [['wide.csv.gz', gzipSync], ['wide.csv.zst', zstdCompressSync]] as const) {
+      const packed = await tableOf(name, pack(ENCODINGS.utf16(`id,name,ok\n${lines}`.replaceAll('\n', '\r\n'))))
+      expect(packed.rows, name).toEqual(rows)
+    }
+  })
+
+  it('has names that differ only by a line break told from each other', async () => {
+    const { create, rows } = await tableOf('names.csv', `id,"a\nb","A b"\n${many(25_000, (at) => `${at},2024-01-01 10:00:00,5`)}1,2024-01-01 10:00:00+02:00,1.75\n`)
+    expect(create).toContain("names = ['id', 'a b', 'A b_1']")
+    expect(rows.at(-1)).toEqual(['1', '2024-01-01 10:00:00+02:00', '1.75'])
+  })
+
+  it('has the rows of a file from Excel with a line break in a name, which does not end as they do', async () => {
+    const { create, rows } = await tableOf('excel.csv', 'id,"a\nb"\r\n1,x\r\n2,"y\nz"\r\n')
+    expect(create).toContain("new_line = '\\r\\n'")
+    expect(rows).toEqual([['1', 'x'], ['2', 'y\nz']])
+  })
+
+  it('leaves out a title above the names where rows differ in length too, as the preview does', async () => {
+    const lines = many(23_000, (at) => `${at},5,x`)
+    for (const [name, last, columns] of [['short', '1,2', 3], ['long', '1,2,3,4', 4]] as const) {
+      const { create, rows } = await tableOf(`title ${name}.csv`, `Report 2024\n\nid,v,w\n${lines}${last}\n`)
+      expect(create, name).toContain('skip = 2')
+      expect(rows, name).toHaveLength(23_001)
+      expect(rows[0], name).toHaveLength(columns)
+      expect(await rowsOf('SELECT column_name FROM (DESCRIBE kept) LIMIT 3'), name).toEqual([['id'], ['v'], ['w']])
+    }
+    const early = await tableOf('title early.csv', 'Report 2024\n\nid,v,w\n1,5,x\n2,5,x\n3,5\n')
+    expect(early.rows).toEqual([['1', '5', 'x'], ['2', '5', 'x'], ['3', '5', null]])
+    expect(early.notice).toContain('skip = 2 leaves out what is above the names of the columns, as a title: 1 line.')
+    // The first line of a name in quotes is no title.
+    const broken = await tableOf('no title.csv', '"x\ny",v\n1,5\n2,5\n3\n')
+    expect(broken.rows).toEqual([['1', '5'], ['2', '5'], ['3', null]])
+  })
+
+  it('has rows that DuckDB would split inside of quotes, as one of them is short', async () => {
+    const { notice, rows } = await tableOf('quoted.csv', `id|name|v|w\n${many(1500, (at) => `${at}|"a, ""b"" ${at}"|0.5|1`)}1500|"a, ""b"" 1500"|0.5\n`)
+    expect(notice).toContain('its rows were split inside of quotes')
+    expect(rows).toHaveLength(1501)
+    expect(rows.at(-1)).toEqual(['1500', 'a, "b" 1500', '0.5', null])
+  })
+
+  it('is said to lack rows that are left out also where lines end in more than one way', async () => {
+    const { text, rows } = await tableOf('two ends.csv', `Report 2024\n\n"x\ny";"x\r\ny";v\n${many(1500, (at) => `${at};5;x`)}1;5;x;more\n`)
+    expect(text).toContain('DuckDB left out its first')
+    expect(rows.filter((row) => row[2] === 'x')).toHaveLength(1501)
+  })
 
   it('has them so too in a file that is awkward in another way', async () => {
     const whole = Array.from({ length: 25_000 }, (_each, at) => `${at},5,n${at}`).join('\n')

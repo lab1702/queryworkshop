@@ -150,6 +150,12 @@ export function previewStatement(path: string, options: readonly string[] = [], 
   return rows === null ? null : `SELECT ${select} FROM ${rows}\nLIMIT ${PREVIEW_ROWS};`
 }
 
+/**
+ * Whether a CSV file was read in another encoding than it is in, going by its columns and rows: one in UTF-16 has a zero
+ * byte beside each letter, which DuckDB can read as if they were letters too, and no other text has.
+ */
+export const inWrongEncoding = (columns: string[], rows: unknown[][]): boolean => [...columns, ...(rows[0] ?? [])].some((value) => typeof value === 'string' && value.includes('\0'))
+
 /** What can separate the columns of a CSV file. */
 const SEPARATORS = [',', ';', '\t', '|']
 

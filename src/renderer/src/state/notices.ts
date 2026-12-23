@@ -192,6 +192,7 @@ function whyFailed(options: string[]): string {
   const why = [
     ...(has('encoding') ? ['it is not in UTF-8'] : []),
     ...(has('null_padding') ? ['its rows differ in length'] : []),
+    ...(has('new_line') ? ['it has line breaks of two kinds'] : []),
     ...(has('sample_size', 'empty_as_varchar', 'all_varchar') ? ['a column has values of more than one type'] : [])
   ]
   return why.join(' and ') || 'it needs an option'
@@ -217,9 +218,13 @@ const WHAT_OPTIONS_DO: [name: RegExp, does: string][] = [
     /^encoding = 'windows-1252'/,
     "The file is in the encoding of Windows, as many from Excel are: encoding = 'windows-1252' in read_csv reads it. DuckDB downloads an extension for that the first time."
   ],
+  [/^encoding = 'utf-16'/, "The file is in UTF-16, as what Windows calls Unicode text is: encoding = 'utf-16' in read_csv reads it."],
   [/^encoding/, 'The file is not in UTF-8, as many from Excel and other Windows programs are not: the encoding in read_csv says what it is in.'],
+  [/^new_line/, 'A name of a column has a line break of another kind than those at the ends of the rows, as in files from Excel: new_line in read_csv says how the rows end.'],
+  [/^skip/, 'The skip in read_csv leaves out the title above the names of the columns.'],
   [/^names/, 'The names in read_csv make room for the longest rows, as DuckDB goes by the length of the first ones.'],
   [/^sample_size/, 'With sample_size = -1 in read_csv, DuckDB looks at all rows for the types of the columns, and not only at the first.'],
+  [/^types/, 'The types in read_csv are ones that keep the values as they are in the file.'],
   [/^empty_as_varchar/, 'DuckDB takes a column for one of numbers where the first row has nothing in it. With empty_as_varchar = true in read_xlsx, it is one of text.'],
   [/^comment/, "With comment = '' in read_csv, no character begins a comment."],
   [/^range/, 'The range in read_xlsx says which cells are read: without it, DuckDB goes by the first row for how many columns there are.'],

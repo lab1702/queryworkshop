@@ -175,7 +175,8 @@ describe('the statement that keeps a file as a table', () => {
     // Read quickly, as it is, and larger than what is looked at.
     for (let part = 0; part < 27; part++) appendFileSync(path, `${lines(100, (at) => `${part * 1000 + at},${wide}`)}\n${lines(900, (at) => `${part * 1000 + at},n`)}\n`)
     appendFileSync(path, '1.75,last\n')
-    expect((await session.fileKeeping(path))?.reading).toEqual({ options: ['sample_size = -1', 'header = true', "comment = ''"], whole: true })
+    // What the values of a column are is known from one look at them, and that text keeps them.
+    expect((await session.fileKeeping(path))?.reading).toEqual({ options: ['sample_size = -1', 'header = true', "types = {'id': 'VARCHAR'}", "comment = ''"], whole: true })
   }, 60_000)
 
   it('has no line break of a name in its options', async () => {
@@ -347,6 +348,50 @@ describe('an Excel workbook', () => {
     const { keeping: early } = await offeredOf('mac dates.xlsx', workbook({ S: [['d'], [{ day: 43001 }]] }, facts))
     expect(early?.lacks).toBe('dates in it were read four years too early')
     expect(await session.fileKeeping(made('not mac.xlsx', workbook({ S: [['d'], [{ day: 43001 }]] }, '<workbookPr date1904="0"/>')))).toBeNull()
+  })
+
+  it('has numbers beside an empty text or one that is the number, however the numbers are written', async ({ skip }) => {
+    if (!there) return skip()
+    // As Excel writes hours, and small numbers.
+    const cells = (last: string): Record<string, string> => ({
+      'xl/worksheets/sheet1.xml':
+        `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">${['who', 'took'].map((name, at) => `<c r="${'AB'[at]}1" t="inlineStr"><is><t>${name}</t></is></c>`).join('')}</row>` +
+        `<row r="2"><c r="A2"><v>1</v></c><c r="B2" s="3"><v>0.33333333333333331</v></c></row><row r="3"><c r="A3"><v>2</v></c><c r="B3" s="3"><v>4.1666666666666664E-2</v></c></row>` +
+        `<row r="4"><c r="A4"><v>3</v></c><c r="B4" t="inlineStr"><is><t>${last}</t></is></c></row></sheetData></worksheet>`,
+      'xl/styles.xml': `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs>${[0, 0, 0, 46].map((format) => `<xf numFmtId="${format}"/>`).join('')}</cellXfs></styleSheet>`
+    })
+    for (const last of ['', '5']) {
+      const { keeping, table } = await offeredOf('hours.xlsx', workbook({ S: [['who']] }, '', cells(last)))
+      expect(keeping?.lacks, last).toBeUndefined()
+      expect(keeping?.reading, last).toBeUndefined()
+      expect(table.map(([who]) => who), last).toEqual([1, 2, 3])
+    }
+  })
+
+  it('has dates that are written as dates as they are, also in a workbook that counts its days from 1904', async ({ skip }) => {
+    if (!there) return skip()
+    const sheet = (more: string): Record<string, string> => ({
+      'xl/worksheets/sheet1.xml':
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>d</t></is></c></row>' +
+        `<row r="2"><c r="A2" s="1" t="d"><v>2021-09-24</v></c></row>${more}</sheetData></worksheet>`
+    })
+    const facts = '<workbookPr date1904="1"/>'
+    const { keeping, table } = await offeredOf('written.xlsx', workbook({ S: [['d']] }, facts, sheet('')))
+    expect(table).toEqual([['2021-09-24']])
+    expect(keeping).toBeNull()
+    // One that is a number too is not taken for a day four years earlier.
+    const both = await offeredOf('both kinds.xlsx', workbook({ S: [['d']] }, facts, sheet('<row r="3"><c r="A3" s="1"><v>43001</v></c></row>')))
+    expect(both.table).toEqual([['2021-09-24'], ['2021-09-24']])
+    // The same may be said with other quotes.
+    const quoted = await offeredOf('other quotes.xlsx', workbook({ S: [['d'], [{ day: 43001 }]] }, "<workbookPr date1904='1'/>"))
+    expect(quoted.table).toEqual([['2021-09-24']])
+  })
+
+  it('is said to have days before March 1900 a day off, and no times of day where there are none', async ({ skip }) => {
+    if (!there) return skip()
+    const { keeping } = await offeredOf('early.xlsx', workbook({ S: [['paid'], [{ day: 45292 }], [{ day: 0 }]] }))
+    expect(keeping).toEqual({ notes: [expect.stringMatching(/^Dates before 1 March 1900 in column paid are a day earlier than in Excel/)] })
+    expect((await offeredOf('noon.xlsx', workbook({ S: [['paid'], [{ day: 45292 }], [{ day: 45293.5 }]] }))).keeping).toEqual({ notes: [expect.stringContaining('The times of day in column paid')] })
   })
 
   it('is said to lack the dates where the first row has only a time of day', async ({ skip }) => {

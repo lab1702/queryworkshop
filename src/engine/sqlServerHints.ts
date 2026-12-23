@@ -5,6 +5,7 @@
  */
 import { closeSync, openSync, readSync, statSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
+import { constants, gunzipSync, zstdDecompressSync } from 'node:zlib'
 import { NO_EXCEL, withoutExcel } from '../shared/hints'
 import { LINE_BLANKS, scanSql } from '../shared/tokens'
 import { argumentCount, isName, ofStatement } from './hintTokens'
@@ -412,16 +413,38 @@ export function inUtf16(error: string): 'little' | 'other' | null {
   if (/\nOriginal Line: [^\\\n]\\0/.test(error)) return 'little'
   // Where it could not even split the file, for the line breaks of Windows, it names it another way.
   const path = /\n {2}file = ([^\r\n]+)/.exec(error)?.[1] ?? SNIFFED_FILE.exec(error)?.[1]
-  const start = Buffer.alloc(4)
+  return path === undefined ? null : utf16Of(path)
+}
+
+/** How much is read of a file to see how it begins: a block of zstd is not unpacked without all of it. */
+const START_OF_FILE = 140_000
+/** The most that is unpacked of it. */
+const MOST_UNPACKED = 16 * 1024 * 1024
+
+/** The first bytes of what is in a file, unpacked where that is compressed. Fails where they cannot be read. */
+function startOf(path: string): Buffer {
+  // Of anything but a file, such as a pipe, a read could wait for ever.
+  if (!statSync(path).isFile()) throw new Error('No file')
+  const file = openSync(path, 'r')
+  const buffer = Buffer.alloc(START_OF_FILE)
+  let start: Buffer
   try {
-    // Of anything but a file, such as a pipe, a read could wait for ever.
-    if (path === undefined || !statSync(path).isFile()) return null
-    const file = openSync(path, 'r')
-    try {
-      readSync(file, start, 0, 4, 0)
-    } finally {
-      closeSync(file)
-    }
+    start = buffer.subarray(0, readSync(file, buffer, 0, START_OF_FILE, 0))
+  } finally {
+    closeSync(file)
+  }
+  const kind = start.toString('hex', 0, 4)
+  // What is unpacked ends before the file does.
+  if (kind.startsWith('1f8b')) return gunzipSync(start, { finishFlush: constants.Z_SYNC_FLUSH, maxOutputLength: MOST_UNPACKED })
+  if (kind === '28b52ffd') return zstdDecompressSync(start, { finishFlush: constants.ZSTD_e_flush, maxOutputLength: MOST_UNPACKED })
+  return start
+}
+
+/** The same going by how the file at a path begins. */
+export function utf16Of(path: string): 'little' | 'other' | null {
+  let start: Buffer
+  try {
+    start = startOf(path).subarray(0, 4)
   } catch {
     return null
   }

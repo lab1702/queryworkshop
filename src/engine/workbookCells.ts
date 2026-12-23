@@ -7,21 +7,25 @@ import { open } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { createInflateRaw, inflateRawSync } from 'node:zlib'
 
-/** `other` is a number shown as a time of the day or as how long something took, or a date before 1900 begins. */
-type CellKind = 'number' | 'day' | 'moment' | 'other' | 'text' | 'boolean'
+/**
+ * `other` is a number shown as a time of the day or as how long something took. `early` is a day before March 1900, where
+ * Excel is a day off, as it has a 29 February there. `written` is a date that is not a number, but written as one.
+ */
+type CellKind = 'number' | 'day' | 'moment' | 'other' | 'early' | 'written' | 'text' | 'boolean'
 
-/** How many cells of each kind are in a column. */
-export type ColumnCells = Record<CellKind, number>
+/** How many cells of each kind are in a column, and how many of its numbers are `odd`: see `ODD_NUMBER`. */
+export type ColumnCells = Record<CellKind | 'odd', number>
 
 /** A row by its number in the sheet, with the kinds of its cells by their columns, counted from 1 for A. */
 interface SheetRow {
   row: number
-  cells: Map<number, CellKind>
+  cells: Map<number, { kind: CellKind; odd: boolean }>
 }
 
 /**
  * A number written in a way that is not kept by the number: with zeros before it, a sign, a zero at the end of its decimals,
- * an exponent or a blank, or with more digits than a number has. As DuckDB understands it too.
+ * an exponent or a blank, or with more digits than a number has. As DuckDB understands it too. With a program other than
+ * Excel, any number can be, and Excel has an exponent for small ones.
  */
 export const ODD_NUMBER = /^[-+]?0\d|^\+|\.\d*0$|\.$|[eE_]|\s|^-?\d{16,}$/
 
@@ -34,8 +38,6 @@ export interface SheetCells {
   right: number
   /** Whether the days of the dates are counted from 1904. */
   from1904: boolean
-  /** How many numbers in each column are written as in `ODD_NUMBER`: with a program other than Excel, any can be. */
-  oddNumbers: ReadonlyMap<number, number>
   /** The cells by their columns, from the row `from` on, which is one of `head`. */
   columnsFrom(from: number): Map<number, ColumnCells>
 }
@@ -173,7 +175,12 @@ export const columnName = (column: number): string =>
 /** What is read of a sheet: where rows and cells begin, and what is in the cells. */
 const PARTS_OF_SHEET = /<(?:\w+:)?(row|c|v|is)(?=[\s/>])([^<>]*)>([^<]*)/g
 
-const noCells = (): ColumnCells => ({ number: 0, day: 0, moment: 0, other: 0, text: 0, boolean: 0 })
+const count = (columns: Map<number, ColumnCells>, column: number, kind: CellKind, odd: boolean): void => {
+  if (!columns.has(column)) columns.set(column, { number: 0, day: 0, moment: 0, other: 0, early: 0, written: 0, text: 0, boolean: 0, odd: 0 })
+  const cells = columns.get(column)!
+  cells[kind]++
+  if (odd) cells.odd++
+}
 
 /** The cells of the first sheet of a workbook, or null where there are none or that was `stopped`. Fails for what is no workbook. */
 export async function readCells(path: string, stopped: () => boolean): Promise<SheetCells | null> {
@@ -186,40 +193,39 @@ export async function readCells(path: string, stopped: () => boolean): Promise<S
     const styles = await kindsByStyle(file, parts)
     const head: SheetRow[] = []
     const columns = new Map<number, ColumnCells>()
-    const oddNumbers = new Map<number, number>()
     const found = { lastRow: 0, left: Infinity, right: 0 }
     let row = 0
     let cell = { column: 0, type: '', style: 0 }
-    const add = (kind: CellKind): void => {
+    const add = (kind: CellKind, odd = false): void => {
       const { column } = cell
       if (column > MOST_COLUMNS) throw new Error('Too many columns')
       found.lastRow = row
       found.left = Math.min(found.left, column)
       found.right = Math.max(found.right, column)
       if (head.at(-1)?.row !== row && head.length < HEAD_ROWS) head.push({ row, cells: new Map() })
-      if (head.at(-1)!.row === row) return void head.at(-1)!.cells.set(column, kind)
-      if (!columns.has(column)) columns.set(column, noCells())
-      columns.get(column)![kind]++
+      if (head.at(-1)!.row === row) return void head.at(-1)!.cells.set(column, { kind, odd })
+      count(columns, column, kind, odd)
     }
     const take = (xml: string): void => {
       for (const [, name, inside, text] of xml.matchAll(PARTS_OF_SHEET)) {
         if (name === 'row') {
-          row = Number(/\br="(\d+)"/.exec(inside)?.[1] ?? row + 1)
+          row = Number(/\br=["'](\d+)/.exec(inside)?.[1] ?? row + 1)
           cell = { column: 0, type: '', style: 0 }
         } else if (name === 'c') {
-          const at = /\br="([A-Z]+)/.exec(inside)?.[1]
+          const at = /\br=["']([A-Z]+)/.exec(inside)?.[1]
           const column = at === undefined ? cell.column + 1 : columnOf(at)
-          cell = { column, type: /\bt="(\w+)"/.exec(inside)?.[1] ?? 'n', style: Number(/\bs="(\d+)"/.exec(inside)?.[1] ?? 0) }
+          cell = { column, type: /\bt=["'](\w+)/.exec(inside)?.[1] ?? 'n', style: Number(/\bs=["'](\d+)/.exec(inside)?.[1] ?? 0) }
         } else if (name === 'is') add('text')
         else if (text !== '') {
-          if (cell.type !== 'n') add(cell.type === 'b' ? 'boolean' : 'text')
+          if (cell.type !== 'n') add(cell.type === 'b' ? 'boolean' : cell.type === 'd' ? 'written' : 'text')
           else {
             const kind = styles[cell.style] ?? 'number'
             const value = Number(text)
-            if (kind === 'number' && ODD_NUMBER.test(text)) oddNumbers.set(cell.column, (oddNumbers.get(cell.column) ?? 0) + 1)
-            // The first two months of 1900 are a day off in Excel, which has a 29 February there.
-            if (kind !== 'day' && kind !== 'moment') add(kind)
-            else add(value < 61 && !from1904 ? 'other' : Number.isInteger(value) ? kind : 'moment')
+            const odd = ODD_NUMBER.test(text)
+            if (kind !== 'day' && kind !== 'moment') add(kind, odd)
+            // Without a day, it is a time of the day in the format of a date.
+            else if (value < 61 && !from1904) add(value > 0 && value < 1 ? 'other' : 'early', odd)
+            else add(Number.isInteger(value) ? kind : 'moment', odd)
           }
         }
       }
@@ -250,15 +256,11 @@ export async function readCells(path: string, stopped: () => boolean): Promise<S
       head,
       ...found,
       from1904,
-      oddNumbers,
       columnsFrom: (from) => {
         const all = new Map([...columns].map(([column, cells]) => [column, { ...cells }]))
         for (const { row: number, cells } of head) {
           if (number < from) continue
-          for (const [column, kind] of cells) {
-            if (!all.has(column)) all.set(column, noCells())
-            all.get(column)![kind]++
-          }
+          for (const [column, { kind, odd }] of cells) count(all, column, kind, odd)
         }
         return all
       }

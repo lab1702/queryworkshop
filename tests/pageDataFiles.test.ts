@@ -109,6 +109,7 @@ describe('the preview of a CSV file that DuckDB did not split', () => {
     // Asked of the CSV file with several columns alone, and said once that is known.
     expect(app.sent.filter(({ type }) => type === 'skippedRows')).toMatchObject([{ path: 'C:\\data\\good.csv' }])
     await app.answer('skippedRows', { rows: 0, header: true })
+    await app.answer('fileKeeping', null)
     await app.answer('fileReading', PADDED)
     expect(app.notice()?.text).toMatch(/^"people\.csv" was read as one column/)
   })
@@ -292,6 +293,7 @@ describe('the preview of a data file that fails', () => {
     expect(app.sent.at(-1)).toMatchObject({ type: 'fileReading', path: bad })
     await app.answer('fileReading', readWith(['all_varchar = true']))
     await app.answer('skippedRows', { rows: 0, header: true })
+    await app.answer('fileKeeping', null)
     expect(app.notice()?.text).toBe('"bad.xlsx" could not be read as it is: a column has values of more than one type. Click here for a query to try.')
     await takeOffer(app)
     expect(textOf(app)).toBe(`${offeredFor(bad, ['all_varchar = true'])}\n${previewScript([last])}`)
@@ -377,13 +379,13 @@ describe('a data file whose preview shows not all that is known of it', () => {
     expect(app.notice()).toBeNull()
   })
 
-  it('has what was left out above its rows in a comment, and is not asked about further where all of it is shown', async () => {
+  it('has what was left out above its rows in a comment, and is asked about also where all of it is shown', async () => {
     const app = await startPage()
     await shows(app, csv, ['id', 'name'], [[1, 'a']])
     await app.answer('skippedRows', { rows: 0, header: true, notes: ['A title.'] })
+    await app.answer('fileKeeping', null)
     expect(textOf(app)).toContain('\n-- A title.\nSELECT * FROM')
     expect(textOf(app)).toContain(`AS SELECT * FROM system.main.read_csv('${csv}');\n`)
-    expect(sentTypes(app)).not.toContain('fileKeeping')
     expect(app.notice()).toBeNull()
   })
 
@@ -403,7 +405,7 @@ describe('a data file whose preview shows not all that is known of it', () => {
   it('has no statement that would lose what it lacks where no way is known to read it', async () => {
     const app = await startPage()
     await shows(app, csv, ['id', 'name'], [[1, 'a']])
-    await app.answer('skippedRows', { rows: 0, header: true, comments: true })
+    await app.answer('skippedRows', { rows: 0, header: true })
     await app.answer('fileKeeping', { notes: ['Some are left out.'], lacks: 'some were left out', reading: null })
     expect(app.notice()?.text).toBe('"people.csv": some were left out.')
     expect(textOf(app)).toContain('-- Some are left out.')

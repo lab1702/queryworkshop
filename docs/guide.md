@@ -676,44 +676,51 @@ differences met first:
   as one column, leave out the rows before the first long one, as if they were a title, or not read
   it at all. Nor does it read one that Excel or another Windows program has not written in UTF-8
   until it is given the encoding. The status bar then says so, and a click there has the preview as
-  it should be: with `null_padding = true`, which fills the short rows with NULL, or
-  `encoding = 'latin-1'`, or whatever else the file needs, in its query and in its `CREATE TABLE`.
-  Open in New Query puts it in a query window, where you can read it before you run it. Where the
-  file has characters that latin-1 has not, such as € or curly quotes, the encoding is
-  `windows-1252`, for which DuckDB downloads an extension the first time. Query Workshop tries the
-  file to find this out, for five seconds at most. In the window that lacks rows, or has them as one
-  column, a comment says so too, and its `CREATE TABLE` is changed to keep all of them, unless you
-  have edited the text by then. In queries of your own, the error has a hint with the option
+  it should be: with `null_padding = true`, which fills the short rows with NULL, or `encoding =
+  'latin-1'`, or whatever else the file needs, in its query and in its `CREATE TABLE`. Open in New
+  Query puts it in a query window, where you can read it before you run it. Where the file has
+  characters that latin-1 has not, such as € or curly quotes, the encoding is `windows-1252`, for
+  which DuckDB downloads an extension the first time. A file in UTF-16, which Windows calls Unicode
+  text, has `encoding = 'utf-16'`, also where it is compressed. A title above the names of the
+  columns is left out with `skip` where short rows are filled, and a file with a line break in a
+  name that is not one of Windows, as Excel writes it, has `new_line = '\r\n'`. Query Workshop tries
+  the file to find this out, for five seconds at most. In the window that lacks rows, or has them as
+  one column, a comment says so too, and its `CREATE TABLE` is changed to keep all of them, unless
+  you have edited the text by then. In queries of your own, the error has a hint with the option
 - Once a CSV file is shown, Query Workshop goes through all of it, for five seconds at most, and
-  changes the `CREATE TABLE` where the rows further down need it: with `sample_size = -1` where a
-  column of numbers has a text far down, and then `header`, so that the first row is still taken for
-  what it is in the preview. So it does where DuckDB would change values without an error, as it
-  rounds decimals that first come after 20,480 rows of whole numbers, cuts the time off what comes
-  after dates, and leaves out the zeros of `00123`; a comment then names the columns. Where no other
-  type keeps the values, as for times with and without a zone in one column, the column is read as
-  text, with `types`. It has `null_padding = true` where a row has more or fewer values than
-  those before it, with the number of that line in a comment. A comment also says what DuckDB left
-  out: a title above the rows, and lines that begin with `#`, which it takes for comments. Where
-  that is more than comments, as in `item #5`, the status bar says so too and has the query with
-  `comment = ''`. Where all columns are of text, DuckDB cannot tell names from a first row and
-  takes it for the names: the comment says to add `header = false` if it is a row
+  changes the `CREATE TABLE` where the rows need it: with `sample_size = -1` where a column of
+  numbers has a text far down, and then `header`, so that the first row is still taken for what it
+  is in the preview. So it does where DuckDB would change values without an error, as it rounds
+  decimals that first come after 20,480 rows of whole numbers, cuts the time off what comes after
+  dates, and leaves out the zeros of `00123`; a comment then names the columns. This is looked for
+  in small files too. Where no other type keeps the values, as for times with and without a zone in
+  one column, the column is read as text, with `types`. Times with seven to nine decimals, as those
+  of `datetime2` in SQL Server, are read as `TIMESTAMP_NS`, which has room for them. In a file of
+  more than 256 MB, the other columns with such values are read as text. It has `null_padding =
+  true` where a row has more or fewer values than those before it, with the number of that line in a
+  comment. A comment also says what DuckDB left out: a title above the rows, and lines that begin
+  with `#`, which it takes for comments. Where that is more than comments, as in `item #5`, the
+  status bar says so too and has the query with `comment = ''`. Where all columns are of text,
+  DuckDB cannot tell names from a first row and takes it for the names: the comment says to add
+  `header = false` if it is a row
 - Of an Excel workbook the first sheet is read. For another, give its name in both statements, as in
   `read_xlsx('sales.xlsx', sheet = 'March', stop_at_empty = false)`; `range = 'A3:F100'` reads a
   part of a sheet, as where a title is above the table. `stop_at_empty = false` is there because
   DuckDB would otherwise end at the first empty row; an empty row is one of NULLs. A column gets its
   type from the first row, so where a cell further down does not fit, as `n/a` among numbers, the
-  status bar has a query that reads every column as text. So it has where a column that begins
-  with a number has texts that are no longer the same as numbers, such as the code `00456`. DuckDB
-  then gives dates as numbers, the days since 1899-12-30, and so it does where the first row has
-  no date in their column: the query turns them into dates again, with `REPLACE`, where all
-  numbers of the column are dates, and else a comment says so. A workbook that counts its days
-  from 1904, as those of Excel for Mac once did, has its dates put right in the same way. Where
-  the first row has only a time of day, a comment says that the dates further down are left out.
-  DuckDB also reads no more columns than the first row has. Where there are cells beside those, as
-  under a title or in a column without a heading, the status bar says that they were left out and
-  has a query with the `range` of all of them, and so has the `CREATE TABLE`. DuckDB downloads its
-  extension for workbooks the first time, and where it cannot, the status bar says so. Old Excel
-  workbooks (`.xls`) cannot be read: save them as `.xlsx` or `.csv`
+  status bar has a query that reads every column as text. So it has where a column that begins with
+  a number has texts that are no longer the same as numbers, such as the code `00456`. DuckDB then
+  gives dates as numbers, the days since 1899-12-30, and so it does where the first row has no date
+  in their column: the query turns them into dates again, with `REPLACE`, where all numbers of the
+  column are dates, and else a comment says so. A workbook that counts its days from 1904, as those
+  of Excel for Mac once did, has its dates put right in the same way. Dates before 1 March 1900 are
+  a day earlier than in Excel, which has a 29 February 1900, and a comment says so. Where the first
+  row has only a time of day, a comment says that the dates further down are left out. DuckDB also
+  reads no more columns than the first row has. Where there are cells beside those, as under a title
+  or in a column without a heading, the status bar says that they were left out and has a query with
+  the `range` of all of them, and so has the `CREATE TABLE`. DuckDB downloads its extension for
+  workbooks the first time, and where it cannot, the status bar says so. Old Excel workbooks
+  (`.xls`) cannot be read: save them as `.xlsx` or `.csv`
 - For a file of another kind, click what the status bar says for a query to try
 - `.sql`, data and database files given on the command line, or through "Open with", are opened,
   also when Query Workshop is already running; the rows of a data file are shown as when you drop it
