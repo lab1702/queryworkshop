@@ -19,6 +19,12 @@ interface SheetRow {
   cells: Map<number, CellKind>
 }
 
+/**
+ * A number written in a way that is not kept by the number: with zeros before it, a sign, a zero at the end of its decimals,
+ * an exponent or a blank, or with more digits than a number has. As DuckDB understands it too.
+ */
+export const ODD_NUMBER = /^[-+]?0\d|^\+|\.\d*0$|\.$|[eE_]|\s|^-?\d{16,}$/
+
 export interface SheetCells {
   /** The first rows with something in them, among which the names of the columns are looked for. */
   head: SheetRow[]
@@ -26,6 +32,10 @@ export interface SheetCells {
   lastRow: number
   left: number
   right: number
+  /** Whether the days of the dates are counted from 1904. */
+  from1904: boolean
+  /** How many numbers in each column are written as in `ODD_NUMBER`: with a program other than Excel, any can be. */
+  oddNumbers: ReadonlyMap<number, number>
   /** The cells by their columns, from the row `from` on, which is one of `head`. */
   columnsFrom(from: number): Map<number, ColumnCells>
 }
@@ -34,6 +44,12 @@ export interface SheetCells {
 const HEAD_ROWS = 50
 /** The most there is read at once of a part that is not a sheet: they are small, and a file can say of itself what it likes. */
 const MAX_PART = 64 * 1024 * 1024
+/** The most elements of one name that are read of such a part: Excel has no more formats of cells than this. */
+const MOST_ELEMENTS = 65_536
+/** The most columns that a sheet can have. */
+const MOST_COLUMNS = 16_384
+/** The most there can be between the starts of two elements of a sheet: a cell holds 32,767 characters, some of them written with several. */
+const MAX_BETWEEN = 1024 * 1024
 
 interface Part {
   at: number
@@ -80,18 +96,39 @@ async function textOf(file: FileHandle, part: Part | undefined): Promise<string>
   return (part.deflated ? inflateRawSync(raw, { maxOutputLength: MAX_PART }) : raw).toString('utf8')
 }
 
-/** The attributes of an element by their names, which are the same with or without the name of a namespace before them. */
-const attributes = (text: string): Map<string, string> =>
-  new Map([...text.matchAll(/(?:\w+:)?(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].map(([, name, one, other]) => [name, one ?? other]))
-const elements = (xml: string, name: string): Map<string, string>[] =>
-  [...xml.matchAll(new RegExp(`<(?:\\w+:)?${name}\\b([^>]*)>`, 'g'))].map(([, inside]) => attributes(inside))
+/*
+ * A workbook can be made to hang what reads it, on the only thread the engine has. So none of the patterns here looks on
+ * from a place to the end of the text where it could do so again from the next one: each stops where what it looks for
+ * would begin anew.
+ */
 
-/** The path of the first sheet in the zip file. */
-async function firstSheet(file: FileHandle, parts: Map<string, Part>): Promise<string> {
-  const [sheet] = elements(await textOf(file, parts.get('xl/workbook.xml')), 'sheet')
-  const links = elements(await textOf(file, parts.get('xl/_rels/workbook.xml.rels')), 'Relationship')
-  const target = links.find((link) => link.get('Id') === sheet?.get('id'))?.get('Target') ?? 'worksheets/sheet1.xml'
-  return target.startsWith('/') ? target.slice(1) : `xl/${target}`
+/** The attributes of an element by their names, which are the same with or without the name of a namespace before them. */
+const attributes = (text: string): Map<string, string> => {
+  const found = new Map<string, string>()
+  for (const [, name, one, other] of text.matchAll(/(?<![\w:])(?:\w+:)?(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) found.set(name, one ?? other)
+  return found
+}
+/** The first elements of a name, by their attributes. */
+function* elements(xml: string, name: string): Generator<Map<string, string>> {
+  let count = 0
+  for (const [, inside] of xml.matchAll(new RegExp(`<(?:\\w+:)?${name}\\b([^<>]*)>`, 'g'))) {
+    if (++count > MOST_ELEMENTS) return
+    yield attributes(inside)
+  }
+}
+
+/** The path of the first sheet in the zip file, and whether the workbook counts its days from 1904. */
+async function firstSheet(file: FileHandle, parts: Map<string, Part>): Promise<{ path: string; from1904: boolean }> {
+  const workbook = await textOf(file, parts.get('xl/workbook.xml'))
+  const [sheet] = elements(workbook, 'sheet')
+  const [facts] = elements(workbook, 'workbookPr')
+  let target = 'worksheets/sheet1.xml'
+  for (const link of elements(await textOf(file, parts.get('xl/_rels/workbook.xml.rels')), 'Relationship')) {
+    if (link.get('Id') !== sheet?.get('id')) continue
+    target = link.get('Target') ?? target
+    break
+  }
+  return { path: target.startsWith('/') ? target.slice(1) : `xl/${target}`, from1904: /^(?:1|true|on)$/.test(facts?.get('date1904') ?? '') }
 }
 
 /** What a number is in the format a cell has: Excel has dates and times as numbers, and only this tells them from others. */
@@ -102,7 +139,7 @@ function kindIn(format: number, code: string | undefined): CellKind {
   // Text in quotes, a character after a backslash and a colour or a language in brackets are no part of the pattern.
   const pattern = code?.replace(/"[^"]*"|\\.|_.|\*./g, '').split(';', 1)[0] ?? ''
   if (/\[[hms]+\]/i.test(pattern)) return 'other'
-  const plain = pattern.replace(/\[[^\]]*\]/g, '').replace(/general|am\/pm|a\/p/gi, '')
+  const plain = pattern.replace(/\[[^[\]]*\]/g, '').replace(/general|am\/pm|a\/p/gi, '')
   if (/[yd]/i.test(plain) || (/m/i.test(plain) && !/[hs]/i.test(plain))) return /[hs]/i.test(plain) ? 'moment' : 'day'
   return /[hs]/i.test(plain) ? 'other' : 'number'
 }
@@ -110,12 +147,20 @@ function kindIn(format: number, code: string | undefined): CellKind {
 /** What numbers are in the cells of each style. */
 async function kindsByStyle(file: FileHandle, parts: Map<string, Part>): Promise<CellKind[]> {
   const xml = await textOf(file, parts.get('xl/styles.xml'))
-  const codes = new Map(elements(xml, 'numFmt').map((format) => [Number(format.get('numFmtId')), format.get('formatCode')?.replaceAll('&quot;', '"')]))
-  const used = /<(?:\w+:)?cellXfs\b[^]*?<\/(?:\w+:)?cellXfs>/.exec(xml)?.[0] ?? ''
-  return elements(used, 'xf').map((style) => {
+  const codes = new Map<number, string | undefined>()
+  for (const format of elements(xml, 'numFmt')) codes.set(Number(format.get('numFmtId')), format.get('formatCode')?.replaceAll('&quot;', '"'))
+  const from = xml.search(/<(?:\w+:)?cellXfs\b/)
+  const used = from === -1 ? '' : xml.slice(from)
+  const to = used.search(/<\/(?:\w+:)?cellXfs>/)
+  // Many cells can have one format, which can be a long one.
+  const kinds = new Map<number, CellKind>()
+  const styles: CellKind[] = []
+  for (const style of elements(to === -1 ? '' : used.slice(0, to), 'xf')) {
     const format = Number(style.get('numFmtId') ?? 0)
-    return kindIn(format, codes.get(format))
-  })
+    if (!kinds.has(format)) kinds.set(format, kindIn(format, codes.get(format)))
+    styles.push(kinds.get(format)!)
+  }
+  return styles
 }
 
 /** The number of the column that the name of a cell such as `AB12` begins with. */
@@ -126,7 +171,7 @@ export const columnName = (column: number): string =>
   column <= 26 ? String.fromCharCode(64 + column) : columnName(Math.floor((column - 1) / 26)) + columnName(((column - 1) % 26) + 1)
 
 /** What is read of a sheet: where rows and cells begin, and what is in the cells. */
-const PARTS_OF_SHEET = /<(?:\w+:)?(row|c|v|is)(?=[\s/>])([^>]*)>([^<]*)/g
+const PARTS_OF_SHEET = /<(?:\w+:)?(row|c|v|is)(?=[\s/>])([^<>]*)>([^<]*)/g
 
 const noCells = (): ColumnCells => ({ number: 0, day: 0, moment: 0, other: 0, text: 0, boolean: 0 })
 
@@ -135,16 +180,19 @@ export async function readCells(path: string, stopped: () => boolean): Promise<S
   const file = await open(path)
   try {
     const parts = await partsOf(file)
-    const part = parts.get(await firstSheet(file, parts))
+    const { path: sheet, from1904 } = await firstSheet(file, parts)
+    const part = parts.get(sheet)
     if (!part) return null
     const styles = await kindsByStyle(file, parts)
     const head: SheetRow[] = []
     const columns = new Map<number, ColumnCells>()
+    const oddNumbers = new Map<number, number>()
     const found = { lastRow: 0, left: Infinity, right: 0 }
     let row = 0
     let cell = { column: 0, type: '', style: 0 }
     const add = (kind: CellKind): void => {
       const { column } = cell
+      if (column > MOST_COLUMNS) throw new Error('Too many columns')
       found.lastRow = row
       found.left = Math.min(found.left, column)
       found.right = Math.max(found.right, column)
@@ -168,9 +216,10 @@ export async function readCells(path: string, stopped: () => boolean): Promise<S
           else {
             const kind = styles[cell.style] ?? 'number'
             const value = Number(text)
+            if (kind === 'number' && ODD_NUMBER.test(text)) oddNumbers.set(cell.column, (oddNumbers.get(cell.column) ?? 0) + 1)
             // The first two months of 1900 are a day off in Excel, which has a 29 February there.
             if (kind !== 'day' && kind !== 'moment') add(kind)
-            else add(value < 61 ? 'other' : Number.isInteger(value) ? kind : 'moment')
+            else add(value < 61 && !from1904 ? 'other' : Number.isInteger(value) ? kind : 'moment')
           }
         }
       }
@@ -187,6 +236,7 @@ export async function readCells(path: string, stopped: () => boolean): Promise<S
         const text = rest + (chunk as Buffer).toString('latin1')
         // Up to where an element begins that may go on in what comes next.
         const whole = text.lastIndexOf('<')
+        if (text.length - whole > MAX_BETWEEN) throw new Error('Too large')
         if (whole === -1) rest = text
         else {
           take(text.slice(0, whole))
@@ -199,6 +249,8 @@ export async function readCells(path: string, stopped: () => boolean): Promise<S
     return {
       head,
       ...found,
+      from1904,
+      oddNumbers,
       columnsFrom: (from) => {
         const all = new Map([...columns].map(([column, cells]) => [column, { ...cells }]))
         for (const { row: number, cells } of head) {

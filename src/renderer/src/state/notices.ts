@@ -293,7 +293,7 @@ export function misreadNotice(files: Misread[], reserved: ReadonlySet<string> | 
 /** How the preview is written that shows a file as it is, once it is known how it can be read. */
 function optionsOf({ reading, keeping, notes = [] }: Misread): PreviewOptions {
   if (!reading) return keptAs(keeping, notes)
-  return { ...keptAs(reading, reading.notes ?? []), shown: reading.options, selected: { shown: reading.select, kept: reading.select } }
+  return { ...keptAs(reading, reading.notes ?? []), shown: reading.options, selected: { shown: reading.select, kept: reading.keptSelect ?? reading.select } }
 }
 
 /** Of a file for which no statement is known that keeps all of it. */
@@ -301,7 +301,7 @@ export const NOT_KEPT: FileReading = { options: [], whole: false }
 
 /** How the statement is written that keeps a file as a table, which reads it so, or as it is where nothing is given. */
 function keptAs(reading: FileReading | undefined, notes: string[]): PreviewOptions {
-  return { kept: reading ? (reading.whole ? reading.options : null) : [], selected: { kept: reading?.select }, notes }
+  return { kept: reading ? (reading.whole ? reading.options : null) : [], selected: { kept: reading?.keptSelect ?? reading?.select }, notes }
 }
 
 /**

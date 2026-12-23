@@ -115,13 +115,21 @@ const ALL_ROWS_OF_SHEET = 'stop_at_empty = false'
  */
 const ALL_ROWS_FOR_TYPES = 'sample_size = -1'
 
+/**
+ * What the readers are told of a file in a folder with a name such as `year=2024`. DuckDB would take that for a column of
+ * the file, also in place of one the file has, whose own values would be gone without a word.
+ */
+const NOT_FROM_FOLDERS = 'hive_partitioning = false'
+const NAMED_AS_VALUE = /[\\/][^\\/]*=[^\\/]*[\\/]/
+
 /** How the rows of a data file are read in a query, with these options of its reader, or null if the file is not a data file. */
 export function readerCall(path: string, options: readonly string[] = []): string | null {
   const kind = fileKind(path)
   if (kind === null || kind === 'database' || kind === 'sql') return null
   // Of the readers, only that of workbooks takes no pattern.
   const file = (kind === 'excel' ? path : literalPattern(path)).replaceAll("'", "''")
-  return `${READERS[kind]}(${[`'${file}'`, ...options, ...(kind === 'excel' ? [ALL_ROWS_OF_SHEET] : [])].join(', ')})`
+  const always = kind === 'excel' ? [ALL_ROWS_OF_SHEET] : NAMED_AS_VALUE.test(path) ? [NOT_FROM_FOLDERS] : []
+  return `${READERS[kind]}(${[`'${file}'`, ...options, ...always].join(', ')})`
 }
 
 /**
@@ -179,16 +187,15 @@ export const rowsCutOff = (left: { rows: number; header: boolean }, shown: { col
 
 /** What would end a line comment, or a line in the editor. A file name may hold anything, even a line break. */
 const LINE_BREAKERS = /[\u0000-\u001f\u007f\u2028\u2029]/g
-const onOneLine = (name: string): string => name.replace(LINE_BREAKERS, ' ')
+export const onOneLine = (name: string): string => name.replace(LINE_BREAKERS, ' ')
 
 /**
  * The statement that keeps all rows of a data file as a table named after it, as a comment under its preview. Null for a
  * path a comment cannot hold: what comes after a line break in it would be run. `reserved` is as for `nameInSql`.
  */
 function keepAsTable(path: string, reserved: ReadonlySet<string> | null, options: readonly string[], select: string): string | null {
-  // What is selected has names of the file in it, which can have a line break too.
-  if (select.search(LINE_BREAKERS) !== -1) return null
-  if (path.search(LINE_BREAKERS) !== -1) return null
+  // What is selected and the options have names of the file in them, which can have a line break too.
+  if ([path, select, ...options].some((text) => text.search(LINE_BREAKERS) !== -1)) return null
   return `-- To keep it as a table, select from CREATE to the end of the line and press F5:\n-- CREATE TABLE ${nameInSql(nameWithoutKind(path), reserved)} AS SELECT ${select} FROM ${wholeReaderCall(path, options)};`
 }
 

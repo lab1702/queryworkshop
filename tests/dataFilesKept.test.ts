@@ -3,7 +3,7 @@
  * been shown: every row and value, under the names of the preview, or else the window says what is missing. Tried on the
  * real DuckDB with files that are awkward in one or more ways, through what the page does with them.
  */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DuckDBInstance } from '@duckdb/node-api'
@@ -158,5 +158,101 @@ describe('the statement that keeps a CSV file as a table, once its preview is sh
     ['a late long row, a late text and no names', `${Array.from({ length: 25_000 }, (_each, at) => `${at},n`).join('\n')}\nA12,b\n1,b,c\n`, [['0', 'n'], ['A12', 'b'], ['1', 'b', 'c']]]
   ])('has all of a file with %s', async (_name, text, rows) => {
     expect(await wrong(rows, Buffer.from(text))).toBeNull()
+  })
+
+  // What the first rows have, what comes after those that DuckDB looks at, and whether it would be changed without an error.
+  const late: [first: string, last: string, silent: boolean][] = [
+    ['5', '1.75', true],
+    ['5', '00123', true],
+    ['5', '-0012', true],
+    ['5', '12345678901234567890', false],
+    ['5', '+5', true],
+    ['5', 'true', false],
+    ['5', 'A12', false],
+    ['1.5', '0012.5', true],
+    ['1.5', '12345678901234567890', true],
+    ['1.5', 'n/a', false],
+    ['true', '0', true],
+    ['true', 'maybe', false],
+    ['2024-01-01', '2024-01-01 10:30:00', true],
+    ['2024-01-01', '2024-01-01 10:30:00+02:00', true],
+    ['2024-01-01', 'later', false],
+    ['2024-01-01 10:00:00', '2024-01-01 10:30:00+02:00', true],
+    ['10:00:00', '2024-01-01 10:00:00', true],
+    ['10:00:00', '25:00:00', false]
+  ]
+  it('has values of a wider type as they are in the file where they first come after the rows DuckDB looks at', async () => {
+    const problems: string[] = []
+    for (const [first, last, silent] of late) {
+      for (const names of [true, false]) {
+        const table = `file${++files}`
+        const path = join(dir, `${table}.csv`)
+        writeFileSync(path, `${names ? 'id,v\n' : ''}${Array.from({ length: 25_000 }, (_each, at) => `${at},${first}`).join('\n')}\n25000,${last}\n`)
+        const { text } = await opened(session, [path], table)
+        await tables.run(`CREATE OR REPLACE TABLE kept ${/^-- CREATE TABLE .*? (AS SELECT .*)$/m.exec(text)![1]}`)
+        const [[count, value]] = await rowsOf('SELECT count(*)::INTEGER, max(v) FILTER (id = 25000) FROM (SELECT id, v::VARCHAR AS v FROM kept AS t(id, v))')
+        if (count !== 25_001 || value !== last) problems.push(`${last} after ${first}${names ? '' : ' without names'}: ${String(count)} rows, ${String(value)}\n${text}`)
+        if (text.includes(`Further down, column ${names ? 'v' : 'column1'} has values that DuckDB changes`) !== silent) problems.push(`${last} after ${first}: said wrongly\n${text}`)
+      }
+    }
+    expect(problems.join('\n\n')).toBe('')
+  }, 120_000)
+
+  it('has them so too in a file that is awkward in another way', async () => {
+    const whole = Array.from({ length: 25_000 }, (_each, at) => `${at},5,n${at}`).join('\n')
+    const files: [name: string, content: string | Buffer, rows: number][] = [
+      ['title', `Report of 2024\n\nid,v,name\n${whole}\n25000,1.75,x\n`, 25_001],
+      ['comment', `id,v,name\n1,5,a\n# by hand\n${whole}\n25000,1.75,x\n`, 25_002],
+      ['early quotes', `id,v,name\n1,5,"a, ""b"""\n${whole}\n25000,1.75,"x, y"\n`, 25_002],
+      ['late quotes', `id,v,name\n${whole}\n25000,1.75,"x, y"\n`, 25_001],
+      ['line breaks', `id,v,name\n1,5,"a\nb"\n${whole}\n25000,1.75,"x\ny"\n`, 25_002],
+      ['short row', `id,v,name\n${whole}\n25000,1.75\n`, 25_001],
+      ['long row', `id,v,name\n${whole}\n25000,1.75,x,more\n`, 25_001],
+      ['encoding', Buffer.from(`id,v,name\n1,5,M\u00fcller\n${whole}\n25000,1.75,x\n`, 'latin1'), 25_002],
+      ['a text too', `id,v,name\n${whole}\n25000,1.75,x\nA12,5,x\n`, 25_002]
+    ]
+    for (const [name, content, rows] of files) {
+      const path = join(dir, `late with ${name}.csv`)
+      writeFileSync(path, content)
+      const { text, offered } = await opened(session, [path], name)
+      // The query that is offered where the preview could not be shown.
+      const create = /^-- CREATE TABLE .*? (AS SELECT .*)$/m.exec(name === 'encoding' ? offered! : text)![1]
+      await tables.run(`CREATE OR REPLACE TABLE kept ${create}`)
+      expect(await rowsOf("SELECT count(*)::INTEGER, max(v::VARCHAR) FILTER (id::VARCHAR = '25000') FROM kept"), `${name}: ${create}`).toEqual([[rows, '1.75']])
+    }
+  })
+
+  it('keeps whole numbers that a decimal further down would round', async () => {
+    const [long, short] = ['9007199254740993', '1.5']
+    const path = join(dir, 'long.csv')
+    writeFileSync(path, `id,v\n${Array.from({ length: 25_000 }, (_each, at) => `${at},${long}`).join('\n')}\n25000,${short}\n`)
+    const { text } = await opened(session, [path], 'long')
+    await tables.run(`CREATE OR REPLACE TABLE kept ${/^-- CREATE TABLE .*? (AS SELECT .*)$/m.exec(text)![1]}`)
+    expect(await rowsOf('SELECT DISTINCT v::VARCHAR FROM kept ORDER BY ALL')).toEqual([[short], [long]])
+  })
+
+  it('has no options for a file that DuckDB looks at all of, or that has nothing it would change', async () => {
+    const lines = (count: number): string => Array.from({ length: count }, (_each, at) => `${at},5,1.5,true,2024-01-01,2024-01-01 10:00:00,10:00:00,2024-01-01T10:00:00Z,x`).join('\n')
+    const names = 'id,whole,part,yes,day,moment,time,zoned,text\n'
+    for (const [name, content] of [['inside', `${names}${lines(20_000)}\n9,1.75,0012,0,2024-01-01 10:00:00,,,,\n`], ['even', `${names}${lines(30_000)}\n`]]) {
+      const path = join(dir, `${name}.csv`)
+      writeFileSync(path, content)
+      const { text } = await opened(session, [path], name)
+      expect(text, name).toContain(`${name}.csv');`)
+      expect(text.match(/^-- (?!CREATE)/gm), name).toHaveLength(2)
+    }
+  })
+
+  it('has the values of the file, and not of the folder it is in', async () => {
+    const folder = join(dir, 'year=2020')
+    mkdirSync(folder)
+    for (const [name, content] of [['a.csv', 'id,year\n1,1999\n'], ['a.json', '{"id":1,"year":1999}\n']]) {
+      const path = join(folder, name)
+      writeFileSync(path, content)
+      const { text, preview } = await opened(session, [path], name)
+      expect(preview?.rows.map((row) => row.map(Number)), name).toEqual([[1, 1999]])
+      await tables.run(`CREATE OR REPLACE TABLE kept ${/^-- CREATE TABLE .*? (AS SELECT .*)$/m.exec(text)![1]}`)
+      expect((await rowsOf('SELECT * FROM kept')).map((row) => row.map(Number)), name).toEqual([[1, 1999]])
+    }
   })
 })

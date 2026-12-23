@@ -1,18 +1,24 @@
 /** How a data file can be read that DuckDB does not read as it is, or not all of. */
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import type { DuckDBConnection } from '@duckdb/node-api'
-import { PREVIEW_ROWS, fileKind, literalPattern, oneColumnOnly, readerCall, rowsCutOff } from '../shared/files'
+import { PREVIEW_ROWS, fileKind, literalPattern, onOneLine, oneColumnOnly, readerCall, rowsCutOff } from '../shared/files'
 import { quotedName } from '../shared/names'
 import type { FileKeeping, FilePreview, FileReading } from '../shared/protocol'
 import { errorText } from './errors'
 import { NOT_LATIN1, NOT_SNIFFED, NOT_UTF8, SNIFFED_FILE, UNKNOWN_ENCODING, UNREAD_CELL, inUtf16 } from './sqlServerHints'
 import { firstRowNote, ofLines, readSkippedRows, sniff } from './skippedRows'
+import type { Sniffed } from './skippedRows'
 import { literal, plural } from './text'
-import { columnName, readCells } from './workbookCells'
+import { ODD_NUMBER, columnName, readCells } from './workbookCells'
 import type { ColumnCells, SheetCells } from './workbookCells'
 
 /** How often a file is tried again with one more option. No file needs all of them, but one with ever longer rows could go on. */
 const MAX_TRIES = 12
+
+/** How many rows DuckDB looks at to find the types of the columns, where it is not told otherwise. */
+const SAMPLE_ROWS = 20_480
+/** The largest file of which DuckDB is had look at all rows here: it does so in one go, which no interrupt stops. */
+const MOST_SAMPLED = 256 * 1024 * 1024
 
 /** The options found so far, each with its value as SQL has it, in the order they were found in. */
 type Options = Map<string, string>
@@ -45,7 +51,8 @@ async function allForTypes(connection: DuckDBConnection, path: string, options: 
 async function namesFor(connection: DuckDBConnection, path: string, options: Options, count: number): Promise<[string, string][]> {
   const plain = forNames(options)
   const reader = await connection.runAndReadAll(`SELECT * FROM ${readerCall(path, plain)} LIMIT 0`)
-  const names = reader.columnNames()
+  // The line with CREATE TABLE is a comment, in which a name cannot have a line break.
+  const names = reader.columnNames().map(onOneLine)
   const { header } = await sniff(connection, path, plain)
   while (names.length < count) {
     let name = `column${names.length}`
@@ -56,6 +63,13 @@ async function namesFor(connection: DuckDBConnection, path: string, options: Opt
     ['names', `[${names.map(literal).join(', ')}]`],
     ['header', String(header)]
   ]
+}
+
+/** Has DuckDB read a column as text, besides those that it is told to already. */
+function asText(options: Options, column: string): void {
+  const types = options.get('types')
+  const type = `${literal(column)}: 'VARCHAR'`
+  options.set('types', types === undefined ? `{${type}}` : `${types.slice(0, -1)}, ${type}}`)
 }
 
 /** The options that may do about an error what the ones so far did not, or null when there are none. */
@@ -90,10 +104,9 @@ async function remedy(connection: DuckDBConnection, path: string, error: string,
   if (!options.has('sample_size')) return allForTypes(connection, path, options)
   // Of a row that DuckDB looked at as one it has no columns for, it did not take the types.
   const column = /\nError when converting column "([^\n]*)"\. Could not convert/.exec(error)?.[1]
-  const type = column === undefined ? '' : `${literal(column)}: 'VARCHAR'`
-  const types = options.get('types')
-  if (type === '' || types?.includes(type)) return null
-  return [['types', types === undefined ? `{${type}}` : `${types.slice(0, -1)}, ${type}}`]]
+  if (column === undefined || options.get('types')?.includes(`${literal(column)}: 'VARCHAR'`)) return null
+  asText(options, column)
+  return []
 }
 
 /**
@@ -131,47 +144,101 @@ async function readWith(
   return null
 }
 
+/**
+ * What tells that a value, as it is in the file, is another one in a column of a type: DuckDB rounds a decimal in a column
+ * of whole numbers, and cuts off the time of a date, the zeros before a number and the zone of a time, without an error.
+ */
+const CHANGED: [type: RegExp, (value: string) => string][] = [
+  [/INT|^BIGNUM/, (value) => `NOT regexp_full_match(${value}, '\\s*-?(0|[1-9]\\d*)\\s*')`],
+  [
+    /^DOUBLE$/,
+    (value) =>
+      `regexp_matches(${value}, '^\\s*(\\+|-?0[\\dxX])|_') OR ` +
+      // From 2^53 on, it does not have every whole number.
+      `(regexp_full_match(${value}, '\\s*-?\\d{16,}\\s*') AND abs(TRY_CAST(${value} AS DOUBLE)) >= 9007199254740992)`
+  ],
+  [/^BOOLEAN$/, (value) => `NOT regexp_full_match(${value}, '\\s*[A-Za-z]+\\s*')`],
+  [/^DATE$/, (value) => `regexp_matches(${value}, ':|^\\s*\\d+-\\d+-\\d+[ T]+\\d')`],
+  [/^TIME$/, (value) => `NOT regexp_full_match(${value}, '[\\d:.\\s]+')`],
+  [/^TIMESTAMP$/, (value) => `regexp_matches(${value}, ':\\d+(\\.\\d+)?\\s*([-+]\\d|Z|[A-Za-z_]+/)')`]
+]
+
+/** The columns of a CSV file with values that DuckDB would change to have them in the types it found, by their places. */
+async function changedColumns(connection: DuckDBConnection, path: string, options: Options, { separator, quote, comment, skipped, header, columns }: Sniffed): Promise<number[]> {
+  const checks = columns.flatMap(({ type }, index) => {
+    const changed = CHANGED.find(([types]) => types.test(type))?.[1]
+    return changed ? [{ index, sql: `bool_or(${changed(`c${index}`)})` }] : []
+  })
+  if (checks.length === 0) return []
+  const asIs: Options = new Map([['delim', literal(separator)], ['quote', literal(quote)], ['comment', literal(comment)], ['skip', String(skipped)], ...options, ['header', String(header)], ['all_varchar', 'true']])
+  asIs.delete('types')
+  asIs.delete('sample_size')
+  const reader = await connection.runAndReadAll(`SELECT ${checks.map(({ sql }) => sql).join(', ')} FROM ${readerCall(path, written(asIs))} AS t(${columns.map((_column, index) => `c${index}`).join(', ')})`)
+  const [row] = reader.getRows()
+  return checks.filter((_check, at) => row[at] === true).map(({ index }) => index)
+}
+
 /** Whether a value begins with a quote, which is then a part of it. */
 const QUOTED = `'^"'`
 
 /**
  * With `options`, what else it takes to read all of a CSV file whose preview is read with them, or null where that is not
  * known. That was `stopped` for taking too long: it is then taken to do, with what is safe whatever comes further down.
+ * Tells `failed` of each error, and `changed` of the columns that DuckDB would read other values in than the file has.
  */
 async function readWhole(
   connection: DuckDBConnection,
   path: string,
   options: Options,
   stopped: () => boolean,
-  failed?: (error: string) => void
+  { failed, changed }: { failed?: (error: string) => void; changed?: (columns: string[]) => void } = {}
 ): Promise<Options | null> {
   // Known before there is no more time for it.
   const shown = await sniff(connection, path, forNames(options))
   const header = String(shown.header)
-  const all = (some: string[]): string => `SELECT count(COLUMNS(*)), bool_or(regexp_matches(COLUMNS(*)::VARCHAR, ${QUOTED})) FROM ${readerCall(path, some)}`
-  const whole = new Map(options)
-  const read = await readWith(connection, path, whole, all, stopped, failed)
+  const all = (some: string[]): string => `SELECT count(COLUMNS(*)), bool_or(regexp_matches(COLUMNS(*)::VARCHAR, ${QUOTED})), count(*) FROM ${readerCall(path, some)}`
+  const large = statSync(path).size > MOST_SAMPLED
+  /** Whether that is as far as it is gone into, with these options. */
+  const enough = (some: Options): boolean => stopped() || (large && some.has('sample_size'))
+  let whole = new Map(options)
+  let read = await readWith(connection, path, whole, all, () => enough(whole), failed)
   // Quotes that come only after the rows DuckDB looks at are taken for a part of the values, and what separates values in
   // them for that. That they are none is told only where the file is not read with them for what they are.
-  if (!stopped() && !whole.has('quote') && (read === null || read.rows.some((row) => row.includes(true)))) {
+  if (!enough(whole) && !whole.has('quote') && (read === null || read.rows.some((row) => row.includes(true)))) {
     const quoted = new Map([...options, ['quote', `'"'`], ['header', header]])
-    const anew = await readWith(connection, path, quoted, all, stopped)
+    const anew = await readWith(connection, path, quoted, all, () => enough(quoted))
     // Two for each column. A quote that is none can leave the rows as they are, in a single one.
-    if (anew && !stopped() && anew.names.length >= shown.columns.length * 2) return quoted
+    if (anew && !stopped() && anew.names.length > shown.columns.length * 2) [whole, read] = [quoted, anew]
   }
-  if (stopped()) {
+  // What the first rows are of, all others are read as: what that changes is no error.
+  // There is no row where DuckDB lacks what it needs for the encoding.
+  if (read !== null && !whole.has('sample_size') && read.rows.some((row) => Number(row.at(-1)) > SAMPLE_ROWS)) {
+    const { columns } = await sniff(connection, path, forNames(whole))
+    // Where it cannot be told, it is taken to be so.
+    const places = await changedColumns(connection, path, whole, { ...shown, columns }).catch(() => null)
+    if (places === null || places.length > 0) whole.set('sample_size', '-1').set('header', header)
+    if (places !== null && places.length > 0) changed?.(places.map((place) => columns[place].name))
+  }
+  if (enough(whole)) {
     if (!whole.has('sample_size')) whole.set('sample_size', '-1')
     if (!whole.has('header')) whole.set('header', header)
     if (!whole.has('comment')) whole.set('comment', literal(shown.comment))
+    if (shown.skipped > 0) whole.set('skip', String(shown.skipped))
     return whole
   }
   if (read === null) return null
+  if (!whole.has('sample_size')) return whole
   // What DuckDB takes for a comment or a title, it finds out from as many rows as the types.
-  if (whole.has('sample_size')) {
-    const kept = await sniff(connection, path, written(whole)).catch(() => null)
-    if (kept && kept.comment !== shown.comment) whole.set('comment', literal(shown.comment))
-    if (kept && kept.skipped !== shown.skipped) whole.set('skip', String(shown.skipped))
+  const kept = await sniff(connection, path, written(whole)).catch(() => null)
+  if (kept === null) return whole
+  if (kept.comment !== shown.comment) whole.set('comment', literal(shown.comment))
+  if (kept.skipped !== shown.skipped) whole.set('skip', String(shown.skipped))
+  // Not all that is changed has DuckDB find another type, as a time with a zone among others without one.
+  const places = await changedColumns(connection, path, whole, { ...shown, columns: kept.columns }).catch(() => [])
+  if (places.length > 0 && !whole.has('names') && places.some((place) => onOneLine(kept.columns[place].name) !== kept.columns[place].name)) {
+    for (const [name, value] of await namesFor(connection, path, whole, kept.columns.length)) whole.set(name, value)
   }
+  for (const place of places) asText(whole, onOneLine(kept.columns[place].name))
   return whole
 }
 
@@ -256,6 +323,8 @@ export async function findReading(connection: DuckDBConnection, path: string, pa
   return failed ? ((await findInWorkbook(connection, path, stopped))?.reading ?? null) : null
 }
 
+const inColumns = (names: string[]): string => `${names.length === 1 ? 'column' : 'columns'} ${names.join(', ')}`
+
 /** What a CSV file that DuckDB reads has that is not in its preview: see `FileKeeping`. */
 async function findInCsv(connection: DuckDBConnection, path: string, stopped: () => boolean): Promise<FileKeeping | null> {
   const notes: string[] = []
@@ -272,8 +341,15 @@ async function findInCsv(connection: DuckDBConnection, path: string, stopped: ()
   }
   if (comments) notes.push(`${comments.said} ${AS_ROWS}`)
   let odd: string | undefined
-  const whole = await readWhole(connection, path, new Map(), stopped, (error) => {
-    odd ??= /^Invalid Input Error: CSV Error on Line: (\d+)\n[^]*\nExpected Number of Columns: \d+ Found: \d+/.exec(error)?.[1]
+  const whole = await readWhole(connection, path, new Map(), stopped, {
+    failed: (error) => {
+      odd ??= /^Invalid Input Error: CSV Error on Line: (\d+)\n[^]*\nExpected Number of Columns: \d+ Found: \d+/.exec(error)?.[1]
+    },
+    changed: (columns) =>
+      notes.push(
+        `Further down, ${inColumns(columns)} ${columns.length === 1 ? 'has' : 'have'} values that DuckDB changes to the type of the first ones, as it rounds decimals after whole numbers. ` +
+          'To read all of the file with the query, give it the options of the line with CREATE TABLE.'
+      )
   })
   if (whole === null) return odd === undefined && notes.length === 0 ? null : { notes: [...notes, ...(odd === undefined ? [] : [`Line ${odd} has more or fewer values than those before it, so all of the file is not read as it is.`])] }
   if (whole.has('null_padding') && odd !== undefined) {
@@ -295,19 +371,63 @@ function allCells({ head, left, right, lastRow }: SheetCells): { range: string; 
   return { range: `${columnName(left)}${row}:${columnName(right)}${lastRow}`, from: row, header: [...cells.values()].every((kind) => kind === 'text') && (start > 0 || lastRow > row), above: start }
 }
 
+/** The day that Excel counts the days from, and the one it does in a workbook that has them from 1904, as those of Excel for Mac once did. */
+const FIRST_DAY = '1899-12-30'
+const FIRST_DAY_1904 = '1904-01-01'
+/** How many days are between them. */
+const DAYS_TO_1904 = 1462
+
 /**
  * What a column is turned into that has dates which DuckDB gives as numbers, where all numbers in it are dates, or one with
- * nothing but TRUE and FALSE. Null where there is nothing to turn, or that would turn something else too.
+ * nothing but TRUE and FALSE, or one of dates that DuckDB counts from the wrong day. Null where there is nothing to turn, or
+ * that would turn something else too. `column` is how SQL calls it.
  */
-function turned(name: string, type: string, cells: ColumnCells): string | null {
+function turned(column: string, type: string, cells: ColumnCells, from1904: boolean): string | null {
   const { number, day, moment, other, text, boolean } = cells
-  const column = quotedName(name)
-  if (day + moment > 0 && number + other + boolean === 0) {
+  if (type === 'DATE') return from1904 ? `${column} + ${DAYS_TO_1904}` : null
+  if (type.startsWith('TIMESTAMP')) return from1904 ? `${column} + to_days(${DAYS_TO_1904})` : null
+  if (day + moment > 0 && number + other + boolean === 0 && type !== 'TIME') {
+    const first = from1904 ? FIRST_DAY_1904 : FIRST_DAY
     const value = type === 'VARCHAR' ? `TRY_CAST(${column} AS DOUBLE)` : column
-    const date = moment > 0 ? `TIMESTAMP '1899-12-30' + to_seconds(round(${value} * 86400))` : `DATE '1899-12-30' + ${value}::INTEGER`
-    return text > 0 ? `coalesce((${date})::VARCHAR, ${column}) AS ${column}` : `${date} AS ${column}`
+    const date = moment > 0 ? `TIMESTAMP '${first}' + to_seconds(round(${value} * 86400))` : `DATE '${first}' + ${value}::INTEGER`
+    return text > 0 ? `coalesce((${date})::VARCHAR, ${column})` : date
   }
-  return boolean > 0 && number + day + moment + other + text === 0 && type !== 'BOOLEAN' ? `${column}::INTEGER = 1 AS ${column}` : null
+  return boolean > 0 && number + day + moment + other + text === 0 && type !== 'BOOLEAN' ? `${column}::INTEGER = 1` : null
+}
+
+/** A column of a workbook by its place among those that are read, and its cells below the first row. */
+interface Counted {
+  place: number
+  column: number
+  count: ColumnCells
+}
+
+/**
+ * The columns of a workbook with texts that DuckDB makes numbers or dates of, as the first row has one there, which are not
+ * what they were: `00123`, or more digits than a number has. They are told from the numbers beside them by how many there are.
+ */
+async function textsAsNumbers(
+  connection: DuckDBConnection,
+  path: string,
+  options: Options,
+  columns: { name: string; type: string }[],
+  counts: Counted[],
+  { oddNumbers, columnsFrom }: SheetCells,
+  from: number
+): Promise<string[]> {
+  const all = columnsFrom(from)
+  const checks = counts.flatMap(({ place, column, count }) => {
+    const { name, type } = columns[place]
+    if (count.text === 0 || !/^(?:DOUBLE|DATE|TIME)/.test(type)) return []
+    if (type === 'DOUBLE') return [{ name, sql: `regexp_matches(${quotedName(name)}, ${literal(ODD_NUMBER.source)})`, numbers: oddNumbers.get(column) ?? 0 }]
+    const { number, day, moment, other, boolean } = all.get(column)!
+    return [{ name, sql: `TRY_CAST(${quotedName(name)} AS DOUBLE) IS NOT NULL`, numbers: number + day + moment + other + boolean }]
+  })
+  if (checks.length === 0) return []
+  const texts = new Map([...options].filter(([name]) => name !== 'empty_as_varchar')).set('all_varchar', 'true')
+  const reader = await connection.runAndReadAll(`SELECT ${checks.map(({ sql }) => `count(*) FILTER (${sql})`).join(', ')} FROM ${readerCall(path, written(texts))}`)
+  const [row] = reader.getRows()
+  return checks.filter(({ numbers }, at) => Number(row[at]) > numbers).map(({ name }) => name)
 }
 
 /** What is in the first sheet of a workbook that DuckDB does not read as it is: see `FileKeeping`. */
@@ -342,22 +462,40 @@ async function findInWorkbook(connection: DuckDBConnection, path: string, stoppe
   // A hint is in the error where nothing is known that reads it.
   if (read === null && !stopped()) return about.length === 0 ? null : { notes: about, ...(lacks === undefined ? {} : { lacks, reading: null }) }
   if (stopped()) return about.length === 0 ? null : { notes: about, ...(lacks === undefined ? {} : { lacks, reading: { options: written(options), whole: true, notes } }) }
-  const columns = await described(options)
-  const select: string[] = []
+  let columns = await described(options)
+  const counts: Counted[] = [...(cells?.columnsFrom(from + 1) ?? [])].flatMap(([column, count]) => {
+    const place = column - first
+    return columns[place] === undefined ? [] : [{ place, column, count }]
+  })
+  if (cells && !options.has('all_varchar')) {
+    const asNumbers = await textsAsNumbers(connection, path, options, columns, counts, cells, from).catch(() => [])
+    if (asNumbers.length > 0) {
+      options.delete('empty_as_varchar')
+      options.set('all_varchar', 'true')
+      columns = await described(options)
+      about.push(`DuckDB reads texts in ${inColumns(asNumbers)} as numbers or dates, as the first row has one there, and so without the zeros they begin with or their last digits.`)
+      lacks ??= 'texts in it were read as numbers'
+      notes.push('With all_varchar = true, every column is read as text, as it is in the workbook.')
+    }
+  }
+  const from1904 = cells?.from1904 ?? false
+  const select = new Map<number, string>()
   const numbers: string[] = []
   const turnedDates: string[] = []
   const switches: string[] = []
   const days: string[] = []
   const times: string[] = []
-  for (const [column, count] of cells?.columnsFrom(from + 1) ?? []) {
-    const { name, type } = columns[column - first] ?? {}
-    if (name === undefined || type === undefined) continue
+  const timesOnly: string[] = []
+  const early: string[] = []
+  for (const { place, count } of counts) {
+    const { name, type } = columns[place]
     const dated = /^(?:DATE|TIME)/.test(type)
     const dates = count.day + count.moment > 0 && !dated
     if (dated && count.number > 0) days.push(name)
     if (type === 'DATE' && count.moment + count.other > 0) times.push(name)
-    let change = turned(name, type, count)
-    if (!dates && count.boolean === 0) change = null
+    if (type === 'TIME' && count.day + count.moment > 0) timesOnly.push(name)
+    let change = turned(quotedName(name), type, count, from1904)
+    if (change !== null && dated) early.push(name)
     // A text that looks like a number would be turned too.
     if (change !== null && dates && count.text > 0) {
       const like = await connection
@@ -365,34 +503,50 @@ async function findInWorkbook(connection: DuckDBConnection, path: string, stoppe
         .then((reader) => reader.getRows()[0][0], () => null)
       if (like !== count.day + count.moment) change = null
     }
-    if (change !== null) select.push(change)
+    if (change !== null) select.set(place, change)
     if (dates) (change === null ? numbers : turnedDates).push(name)
     else if (count.other > 0 && !dated) numbers.push(name)
     if (count.boolean > 0 && type !== 'BOOLEAN' && change === null) switches.push(name)
   }
-  const inColumns = (names: string[]): string => `${names.length === 1 ? 'column' : 'columns'} ${names.join(', ')}`
+  const firstDay = from1904 ? FIRST_DAY_1904 : FIRST_DAY
+  // The line with CREATE TABLE is a comment, in which a name cannot have a line break: there the columns are listed instead.
+  const broken = [...select.keys()].filter((place) => onOneLine(columns[place].name) !== columns[place].name)
+  const inComment = (name: string): string => quotedName(onOneLine(name))
+  const listed = columns.map(({ name, type }, place) => {
+    const change = select.get(place)
+    if (onOneLine(name) === name) return change === undefined ? quotedName(name) : `${change} AS ${quotedName(name)}`
+    // By its place, as its name cannot be written.
+    const count = counts.find((each) => each.place === place)?.count
+    return `${change === undefined ? `#${place + 1}` : turned(`#${place + 1}`, type, count!, from1904)} AS ${inComment(name)}`
+  })
   const nowRead = [
-    ...(turnedDates.length > 0 ? [`DuckDB gives the dates in ${inColumns(turnedDates)} as numbers, the days since 1899-12-30: REPLACE makes dates of them again.`] : []),
+    ...(turnedDates.length > 0 ? [`DuckDB gives the dates in ${inColumns(turnedDates)} as numbers, the days since ${firstDay}: REPLACE makes dates of them again.`] : []),
     ...(numbers.length > 0
-      ? [`Dates or times in ${inColumns(numbers)} are given as numbers, the days since 1899-12-30: DATE '1899-12-30' + n::INTEGER is the date of n.`]
+      ? [`Dates or times in ${inColumns(numbers)} are given as numbers, the days since ${firstDay}: DATE '${firstDay}' + n::INTEGER is the date of n.`]
       : []),
+    ...(early.length > 0 ? [`This workbook counts its days from 1904, which DuckDB does not know: REPLACE makes the dates in ${inColumns(early)} four years later, as they are in Excel.`] : []),
+    ...(broken.length > 0 ? ['The line with CREATE TABLE lists the columns in place of REPLACE, as a comment cannot have the line breaks that are in names of them: they are spaces there.'] : []),
     ...(days.length > 0 ? [`Numbers in ${inColumns(days)} are given as dates, as the first row has a date there.`] : []),
     ...(times.length > 0 ? [`The times of day in ${inColumns(times)} are left out, as the first row has a date without one there.`] : []),
+    ...(timesOnly.length > 0 ? [`The dates in ${inColumns(timesOnly)} are left out, as the first row has only a time of day there.`] : []),
     ...(switches.length > 0 ? [`TRUE and FALSE in ${inColumns(switches)} are given as 1 and 0.`] : [])
   ]
-  if (options.size === 0 && cells && nowRead.length === 0 && select.length === 0) {
+  if (options.size === 0 && cells && nowRead.length === 0 && select.size === 0) {
     const names = firstRowNote({ header: cells.head[0].cells.size === plain.length && hasNames(cells.head[0].cells) && plain[0].name !== `${columnName(first)}${from}`, columns: plain })
     return names.length === 0 ? null : { notes: names }
   }
   const reading: FileReading = {
     options: written(options),
     whole: true,
-    ...(select.length > 0 ? { select: `* REPLACE (${select.join(', ')})` } : {}),
+    ...(select.size > 0 ? { select: `* REPLACE (${[...select].map(([place, change]) => `${change} AS ${quotedName(columns[place].name)}`).join(', ')})` } : {}),
+    ...(broken.length > 0 ? { keptSelect: listed.join(', ') } : {}),
     ...(notes.length + nowRead.length > 0 ? { notes: [...notes, ...nowRead] } : {})
   }
-  if (lacks === undefined && select.length > 0) lacks = turnedDates.length > 0 ? 'dates in it were read as numbers' : 'TRUE and FALSE in it were read as 1 and 0'
+  if (lacks === undefined && select.size > 0) {
+    lacks = turnedDates.length > 0 ? 'dates in it were read as numbers' : early.length > 0 ? 'dates in it were read four years too early' : 'TRUE and FALSE in it were read as 1 and 0'
+  }
   // Without anything that is better, there is only what to know of it.
-  if (options.size === 0 && select.length === 0) return { notes: [...about, ...nowRead] }
+  if (options.size === 0 && select.size === 0) return { notes: [...about, ...nowRead] }
   return { notes: about, ...(lacks === undefined ? {} : { lacks }), reading }
 }
 
