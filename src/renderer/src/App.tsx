@@ -30,7 +30,7 @@ import { STORAGE_FULL, formattedNotice, notCopiedNotice } from './state/notices'
 import { reducer } from './state/reducer'
 import { keepRows } from './state/rows'
 import { shownNames } from './tabNames'
-import { forgetStraySql, initialState, loadSql, saveTabs, sqlStorage } from './state/storage'
+import { forgetStraySql, initialState, keepClosed, loadClosed, loadSql, saveTabs, sqlStorage } from './state/storage'
 import { databaseSwitches } from './switches'
 import { QueryTabs, tabKeysDone } from './tabStrip'
 import type { TabKeys } from './tabStrip'
@@ -90,7 +90,7 @@ export function App() {
         })
       )
     })
-    const closed = closedQueries()
+    const closed = closedQueries({ start: loadClosed(), changed: keepClosed })
     const runs = queryRuns(page, { isClosing: (tabId) => closing.isClosing(tabId), onWaiting: setWaitingTabs })
     const databases = attachedDatabases(page, runs.waits, (name) => explorerRef.current?.showDatabase(name))
     const scripts = scriptFiles(page, closed)
@@ -109,6 +109,7 @@ export function App() {
       exports,
       resultsPart,
       panes: () => ({ editor: editorPartRef.current, results: resultsRef.current, explorer: explorerPartRef.current }),
+      databaseBox: () => toolbarRef.current?.querySelector<HTMLElement>('.database-box') ?? null,
       filterExplorer: () => {
         explorerRef.current?.focusFilter()
         return explorerRef.current !== null
@@ -208,8 +209,13 @@ export function App() {
 
   useEffect(() => {
     sqlStorage.onFull = () => dispatch({ type: 'notice', notice: STORAGE_FULL })
+    // The browser may keep it to itself for a minute, and a crash would take that with it.
+    sqlStorage.onStored = window.queryWorkshop.storageChanged
+    // What was stored as the page started, before this.
+    window.queryWorkshop.storageChanged()
     return () => {
       sqlStorage.onFull = null
+      sqlStorage.onStored = null
     }
   }, [])
 

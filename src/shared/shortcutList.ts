@@ -84,7 +84,7 @@ export const SHORTCUTS: Shortcut[] = [
     ['Open a script, data file or database', ['Ctrl+O'], ['Cmd+O']],
     ['Save', ['Ctrl+S'], ['Cmd+S']],
     ['Save as', ['Ctrl+Shift+S'], ['Cmd+Shift+S']],
-    ['Close the query', ['Ctrl+F4'], ['Cmd+W']],
+    ['Close the query', ['Ctrl+F4', 'Ctrl+W'], ['Cmd+W']],
     ['Reopen the query closed last', ['Ctrl+Shift+T'], ['Cmd+Shift+T']],
     ['Next query', ['Ctrl+Tab']],
     ['Previous query', ['Ctrl+Shift+Tab']],
@@ -120,6 +120,7 @@ export const SHORTCUTS: Shortcut[] = [
   ...group('Moving around', [
     ['Next pane', ['F6']],
     ['Previous pane', ['Shift+F6']],
+    ['Go to the database dropdown', ['Ctrl+U'], []],
     ['Let Tab leave the editor, or indent again', ['Ctrl+Shift+M']],
     ['Open the right-click menu', ['Shift+F10', 'Menu'], ['Shift+F10']],
     ['Filter Object Explorer, when the keyboard is in it', ['Ctrl+F'], ['Cmd+F']],
@@ -128,7 +129,7 @@ export const SHORTCUTS: Shortcut[] = [
     ['In Object Explorer: open or close a node', ['Enter', 'Right', 'Left']],
     ['In Object Explorer: copy the name', ['Ctrl+C'], ['Cmd+C']],
     ['On a splitter: move it', ['Arrow keys', 'Home', 'End']],
-    ['Larger or smaller text in the whole window', ['Ctrl+Plus', 'Ctrl+-'], ['Cmd+Plus', 'Cmd+-']],
+    ['Larger or smaller text in the whole window', ['Ctrl+Plus', 'Ctrl+=', 'Ctrl+-'], ['Cmd+Plus', 'Cmd+=', 'Cmd+-']],
     ['Text at its normal size', ['Ctrl+0'], ['Cmd+0']],
     ['Full screen', ['F11'], ['Ctrl+Cmd+F']]
   ]),

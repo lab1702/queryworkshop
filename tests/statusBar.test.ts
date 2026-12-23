@@ -119,6 +119,7 @@ describe('a failed save of results', () => {
 
 describe('what the status bar has no room for', () => {
   const path = 'C:\\Users\\someone\\Documents\\Quarterly Sales Reporting\\results.csv'
+  const saved = 'Saved 3 rows to "results.csv" in C:\\Users\\someone\\Documents\\Quarterly Sales Reporting.'
   const files = { startExport: async () => ({ id: 1, path }), writeExport: async () => undefined, endExport: async () => undefined }
   /** Saves a result of three rows, cut off when `truncated` says so, and gives what the status bar then says. */
   const save = async (app: StartedPage, truncated: boolean): Promise<ShownNotice | null> => {
@@ -144,7 +145,7 @@ describe('what the status bar has no room for', () => {
 
   it('is in its tooltip, with whatever more there is to say', async () => {
     const app = await startPage({ main: files })
-    const news: Notice = { text: `Saved 3 rows to ${path}.`, error: false }
+    const news: Notice = { text: saved, error: false }
     await save(app, false)
     const { text, title } = { text: app.status(), title: app.one('.status-text').getAttribute('title') }
     expect({ text, title }).toEqual({ text: news.text, title: news.text })
@@ -152,7 +153,7 @@ describe('what the status bar has no room for', () => {
     const { initialState } = await import('../src/renderer/src/state/storage')
     const { engine, tabs } = initialState()
     const bar = renderToStaticMarkup(createElement(StatusBar, { engine, tab: tabs[0], notice: { ...news, detail: 'More.' }, tabMovesFocus: false }))
-    expect(bar).toContain(`title="${news.text}\n\nMore."`)
+    expect(bar).toContain(`title="${news.text.replaceAll('"', '&quot;')}\n\nMore."`)
   })
 
   it('is not the warning that a file lacks a part of the result', async () => {
@@ -163,7 +164,7 @@ describe('what the status bar has no room for', () => {
       error: false
     })
     // One without a warning says where the file is.
-    expect(await save(app, false)).toEqual({ text: `Saved 3 rows to ${path}.`, error: false })
+    expect(await save(app, false)).toEqual({ text: saved, error: false })
   })
 
   it('is not the types a Parquet file has other than the result', async () => {

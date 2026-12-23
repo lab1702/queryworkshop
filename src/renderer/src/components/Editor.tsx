@@ -94,6 +94,10 @@ export interface EditorHandle {
    * typed from here on is a step of its own for Undo, which then goes back to the text as it was saved.
    */
   snapshot(tabId: string, toSave?: boolean): { text: string; version: number | null }
+  /** Where the cursor and the view are in a tab's text, for `showAt`; null for a tab that has not been shown. */
+  viewOf(tabId: string): object | null
+  /** Has a tab that is about to be opened shown there: `view` is what `viewOf` gave for the text it had. */
+  showAt(tabId: string, view: object): void
   /** Says the text `snapshot` returned is now what the tab's file holds. */
   markSaved(tabId: string, version: number | null): void
   /**
@@ -202,6 +206,8 @@ const HOVER_COMMAND = 'queryworkshop.showHover'
 
 /** What follows a suggestion that wrote the brackets of a function: what goes in them is shown as if they had been typed. */
 const BRACKETS_COMMAND = 'queryworkshop.bracketsWritten'
+/** Goes to the database dropdown. */
+const DATABASE_COMMAND = 'queryworkshop.goToDatabase'
 
 /** Monaco's own commands for those of the menus. */
 const EDITOR_COMMANDS: Record<EditorCommand, string> = {
@@ -636,6 +642,12 @@ export function Editor(props: Props) {
       // A tab that has not been shown since the app started has its text only where it is saved.
       return model ? { text: model.getValue(), version: model.getAlternativeVersionId() } : { text: loadSql(tabId), version: null }
     },
+    viewOf(tabId) {
+      return (tabId === shownTab.current ? editorRef.current?.saveViewState() : viewStates.current.get(tabId)) ?? null
+    },
+    showAt(tabId, view) {
+      viewStates.current.set(tabId, view as monaco.editor.ICodeEditorViewState)
+    },
     markSaved(tabId, version) {
       const model = monaco.editor.getModel(modelUri(tabId))
       if (!model) return dirtyRef.current.onDirty(tabId, false)
@@ -972,6 +984,13 @@ export function Editor(props: Props) {
     // Ctrl+Shift+M, so the keyboard alone can still reach the rest of the window.
     if (!mac) {
       formatters.push(
+        // Here and not by the page, which would take the second key of Ctrl+K Ctrl+U. Monaco undoes a move of the cursor
+        // with this one, which F1 still has.
+        monaco.editor.registerCommand(DATABASE_COMMAND, () => commandRef.current.onAppCommand?.('chooseDatabase')),
+        monaco.editor.addKeybindingRules([
+          { keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyU, command: '-cursorUndo' },
+          { keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyU, command: DATABASE_COMMAND }
+        ]),
         monaco.editor.addKeybindingRule({
           keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyM,
           command: 'editor.action.toggleTabFocusMode'

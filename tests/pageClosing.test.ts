@@ -17,7 +17,7 @@ describe('what the page tells the main process that closing the app would lose',
     const app = await startPage({ stored, transactions: null })
     expect(app.told.close!()).toEqual({ running: 0, exporting: 0, transactions: 0, unsaved: [], transactionsUnknown: true })
     await app.say({ type: 'transactions', tabIds: ['kept'] })
-    expect(app.told.close!()).toEqual({ running: 0, exporting: 0, transactions: 1, unsaved: [] })
+    expect(app.told.close!()).toEqual({ running: 0, exporting: 0, transactions: 1, unsaved: [], names: { running: [], exporting: [], transactions: ['kept.sql'] } })
   })
 
   it('keeps what was typed and the list of query windows as they are now, first', async () => {

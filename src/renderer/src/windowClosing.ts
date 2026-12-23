@@ -1,5 +1,6 @@
 import type { CloseAnswer } from '../../shared/protocol'
 import { trimBlanks } from '../../shared/tokens'
+import { askInFront } from './askInFront'
 import type { ClosedQueries } from './closedQueries'
 import type { Databases } from './databases'
 import { forgetFindText } from './findTexts'
@@ -209,6 +210,8 @@ export function windowClosing(
   }
 
   const closing = new Set<string>()
+  /** The windows that were closed, which the page may not have been drawn without yet. */
+  const closedIds = new Set<string>()
   /**
    * Closes a query window, once what it would lose has been asked about. `onClosed` is called as it is closed. Resolves
    * to false when it stays open. `many` counts those closed together with it that can be brought back.
@@ -244,9 +247,12 @@ export function windowClosing(
         return { ...now, dirty: true, file: { ...file, [lost]: true } }
       }
       const close = await askToCloseTab(find, heard, {
-        confirmClose: (title, warnings, mayCommit) => api.confirmClose(names.get(tabId) ?? title, warnings, alone && mayCommit),
+        confirmClose: (title, warnings, mayCommit) =>
+          askInFront(page, tabId, () => api.confirmClose(names.get(tabId) ?? title, warnings, alone && mayCommit)),
         confirmSave: (title, incomplete, gone, emptied) =>
-          api.confirmSave(names.get(tabId) ?? title, incomplete, ...(emptied ? [gone === true, true] : gone ? [true] : [])),
+          askInFront(page, tabId, () =>
+            api.confirmSave(names.get(tabId) ?? title, incomplete, ...(emptied ? [gone === true, true] : gone ? [true] : []))
+          ),
         save: () => scripts.save(tabId, false),
         commit: () => {
           const now = windowNow(tabId)
@@ -267,6 +273,12 @@ export function windowClosing(
     const sql = page.editor()?.snapshot(tabId).text ?? ''
     const { title, previewOf, file, dirty } = current
     const scratch = file === null && trimBlanks(sql) !== ''
+    const view = page.editor()?.viewOf(tabId) ?? undefined
+    // Among those still there: closed together, the windows are brought back one by one from the last.
+    const at = state().tabs.filter(({ id }) => !closedIds.has(id)).findIndex(({ id }) => id === tabId)
+    closedIds.add(tabId)
+    // Its own text makes room first.
+    forgetSql(tabId)
     if (file !== null || scratch) {
       const place =
         database === undefined
@@ -274,7 +286,7 @@ export function windowClosing(
           : { database, databaseFile: databaseFileOf(state().catalog, database) }
       many.kept++
       if (scratch) many.scratch = true
-      closed.add({ title, previewOf, dirty, sql, ...place, ...(file ? { path: file.path, file } : {}) }, many.kept)
+      closed.add({ title, previewOf, dirty, sql, at, view, ...place, ...(file ? { path: file.path, file } : {}) }, many.kept)
     }
     runs.forget(tabId)
     switches.close(tabId)
@@ -284,7 +296,6 @@ export function windowClosing(
     forgetWidths(tabId)
     forgetPlanViews(tabId)
     forgetFindText(tabId)
-    forgetSql(tabId)
     scripts.forget(tabId)
     onClosed?.()
     // Its text is nowhere else, and it was closed without a question.

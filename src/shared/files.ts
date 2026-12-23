@@ -58,6 +58,14 @@ export function fileName(path: string): string {
   return path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1)
 }
 
+/** A file by its name, and then the folder it is in: `"a.sql" in C:\\scripts`. A whole path has the name at its end, where it is cut off. */
+export function namedInFolder(path: string): string {
+  const name = fileName(path)
+  const folder = path.slice(0, path.length - name.length)
+  // The slash after it says nothing, but for the top of a drive or of everything.
+  return folder === '' ? `"${name}"` : `"${name}" in ${/^([a-z]:)?[\\/]$/i.test(folder) ? folder : folder.slice(0, -1)}`
+}
+
 /** How many scripts and database files File > Open Recent lists. */
 export const MAX_RECENT_FILES = 10
 /** How many data files it lists beside those: counted apart, a day of looking at CSV files pushes no script out. */

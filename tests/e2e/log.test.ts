@@ -77,7 +77,7 @@ afterAll(() => closeAndRemove(app, userData))
 describe('the menu as the system shows it', () => {
   it.skipIf(process.platform === 'darwin')('has no letter twice in a menu, those of the items Electron names included', async () => {
     const menus = await app.evaluate(({ Menu }) =>
-      Menu.getApplicationMenu()!.items.map((menu) => ({ menu: menu.label, labels: menu.submenu!.items.map((item) => item.label) }))
+      Menu.getApplicationMenu()!.items.map((menu) => ({ menu: menu.label, labels: menu.submenu!.items.filter((item) => item.visible).map((item) => item.label) }))
     )
     const letter = (label: string): string | undefined => /(?:^|[^&])(?:&&)*&([^&])/.exec(label)?.[1].toLowerCase()
     expect(menus.length).toBeGreaterThanOrEqual(5)

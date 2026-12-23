@@ -1,4 +1,4 @@
-import { fileName, otherWayToRead, previewScript, whyNotRead } from '../../../shared/files'
+import { fileName, namedInFolder, otherWayToRead, previewScript, whyNotRead } from '../../../shared/files'
 import type { PreviewOptions } from '../../../shared/files'
 import { NO_EXCEL } from '../../../shared/hints'
 import type { FileReading, LostTrigger } from '../../../shared/protocol'
@@ -126,6 +126,26 @@ export function savedMemoryNotice(
     detail: [path, ...open].join('\n'),
     error: false,
     ...(stays ? { stays } : {})
+  }
+}
+
+/**
+ * What is said once Save All is done: of `changed` query windows on a file, the `saved` files, and what each of the
+ * others had to say for itself, which one that was called off does not. Null when all were called off.
+ */
+export function savedAllNotice(changed: number, saved: string[], others: Notice[]): Notice | null {
+  if (changed === 0) return { text: 'No file has unsaved changes.', error: false }
+  if (saved.length === 0 && others.length <= 1) return others[0] ?? null
+  if (saved.length === changed) {
+    return changed === 1
+      ? { text: `Saved ${namedInFolder(saved[0])}.`, error: false }
+      : { text: `Saved ${changed} files.`, detail: saved.join('\n'), error: false }
+  }
+  return {
+    text: [`Saved ${saved.length} of ${changed} files.`, ...others.slice(0, 1).map(({ text }) => text)].join(' '),
+    detail: [...(saved.length > 0 ? [`Saved:\n${saved.join('\n')}`] : []), ...others.map(({ text, detail }) => detail ?? text)].join('\n\n'),
+    error: others.some(({ error }) => error),
+    stays: true
   }
 }
 

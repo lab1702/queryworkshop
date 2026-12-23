@@ -62,6 +62,7 @@ const api: QueryWorkshopApi = {
   },
   fileIsGone: (path) => invoke('file:gone', path),
   fileIsMissing: (path) => invoke('file:missing', path),
+  storageChanged: () => ipcRenderer.send('storage:changed'),
   copyText: (text) => ipcRenderer.send('clipboard:write', text),
   onCopyProblem: (callback) => {
     const listener = (_event: unknown, why: string | null): void => callback(why)

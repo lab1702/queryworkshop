@@ -626,6 +626,8 @@ export type AppCommand =
   | 'openFile'
   | 'saveFile'
   | 'saveFileAs'
+  | 'saveAll'
+  | 'chooseDatabase'
   | 'clearRecent'
   | 'estimatedPlan'
   | 'toggleActualPlan'
@@ -732,6 +734,8 @@ export interface QueryWorkshopApi {
   fileIsMissing(path: string): Promise<boolean>
   /** Shows a file in its folder, in the system's file manager. Fails, saying why, when the folder cannot be shown. */
   showInFolder(path: string): Promise<void>
+  /** Says that query text, or the list of the query windows, has been stored, which is then sent to disk soon. */
+  storageChanged(): void
   /** Puts text on the clipboard. `onCopyProblem` tells when that could not be done. */
   copyText(text: string): void
   /**

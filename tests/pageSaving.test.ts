@@ -130,7 +130,7 @@ describe('a file another program has changed', () => {
     expect(writes[2]).toMatchObject({ path: PATH, text: 'select 2', expected: undefined })
     await writes[2].answer({ written: true, stamp: { mtimeMs: 7, size: 8 } })
     expect(tab()).toMatchObject({ dirty: false, file: { stamp: { mtimeMs: 7, size: 8 } } })
-    expect(app.notice()).toEqual({ text: `Saved ${PATH}.`, error: false })
+    expect(app.notice()).toEqual({ text: 'Saved "q.sql" in C:\\scripts.', error: false })
   })
 })
 
@@ -170,10 +170,8 @@ describe('what is typed while the file is being written', () => {
   })
 
   it('is kept and stays unsaved in a window the editor first shows while its file is written', async () => {
-    const answers: ('save' | 'cancel')[] = ['save', 'cancel']
-    const confirmSave = vi.fn(async () => answers.shift()!)
-    const { app, writes, tab } = await onFile({ confirmSave }, two)
-    await closeBehind(app)
+    const { app, writes, tab } = await onFile({}, two)
+    await app.command('saveAll')
     expect(writes[0]).toMatchObject({ path: OTHER, text: 'select 7' })
     await app.goTo('behind')
     app.editor.type('behind', 'select 7 -- and more')
@@ -181,7 +179,6 @@ describe('what is typed while the file is being written', () => {
     // Its text from before it was shown has no version the editor knows, so it is not marked as saved.
     expect(app.editor.handle.markSaved).not.toHaveBeenCalled()
     expect(app.editor.handle.markUnsaved).toHaveBeenCalledWith('behind')
-    expect(confirmSave).toHaveBeenCalledTimes(2)
     expect(tab('behind')!.dirty).toBe(true)
     expect(app.kept.get('queryworkshop.sql.behind')).toBe('select 7 -- and more')
   })
@@ -192,6 +189,62 @@ describe('what is typed while the file is being written', () => {
     await app.goTo('behind')
     await writes[0].answer(written)
     expect(tab('behind')).toBeUndefined()
+  })
+})
+
+describe('Save All', () => {
+  const three = kept(
+    { id: 'q', path: PATH, sql: 'select 1', dirty: true },
+    { id: 'same', path: 'C:\\scripts\\same.sql', sql: 'select 2' },
+    { id: 'behind', path: OTHER, sql: 'select 7', dirty: true }
+  )
+  const written: WriteOutcome = { written: true, stamp: { mtimeMs: 2, size: 8 } }
+
+  it('saves each window on a file that has changes, wherever it is, and says so once', async () => {
+    const { app, writes, tab } = await onFile({}, three)
+    await app.command('newQuery')
+    const scratch = app.active()
+    app.editor.type(scratch, 'select 9')
+    await app.command('saveAll')
+    await writes[0].answer(written)
+    await writes[1].answer(written)
+    expect(writes.map(({ path, text }) => [path, text])).toEqual([
+      [PATH, 'select 1'],
+      [OTHER, 'select 7']
+    ])
+    expect([tab('q')!.dirty, tab('behind')!.dirty]).toEqual([false, false])
+    // The query without a file has no place to go to, and is not asked about.
+    expect(tab(scratch)).toMatchObject({ file: null })
+    expect(app.active()).toBe(scratch)
+    expect(app.notice()).toEqual({ text: 'Saved 2 files.', detail: `${PATH}\n${OTHER}`, error: false })
+    await app.command('saveAll')
+    expect(app.notice()).toEqual({ text: 'No file has unsaved changes.', error: false })
+    app.editor.type('q', 'select 3')
+    await settle()
+    await app.command('saveAll')
+    await writes[2].answer(written)
+    expect(app.notice()).toEqual({ text: 'Saved "q.sql" in C:\\scripts.', error: false })
+  })
+
+  it('goes on after one that could not be saved, or was called off, and says how many there were', async () => {
+    const shown: string[] = []
+    const { app, writes, tab } = await onFile({ confirmOverwrite: async (name) => (shown.push(`${name}: ${app.active()}`), 'cancel') }, three)
+    await app.goTo('same')
+    await app.command('saveAll')
+    await writes[0].answer({ written: false })
+    await writes[1].answer(written)
+    // The window it was asked about was in front, and the one before it is again.
+    expect(shown).toEqual(['q.sql: q'])
+    expect(app.active()).toBe('same')
+    expect(tab('q')!.dirty).toBe(true)
+    expect(app.notice()).toMatchObject({ text: 'Saved 1 of 2 files.', error: false })
+    await app.goTo('behind')
+    app.editor.type('behind', 'select 8')
+    await settle()
+    await app.command('saveAll')
+    await writes[2].answer(written)
+    await writes[3].answer({ written: false, incomplete: 'The disk is full.' })
+    expect(app.notice()).toMatchObject({ text: expect.stringMatching(/^Saved 1 of 2 files\. Could not save "other\.sql", and the file/), error: true })
   })
 })
 

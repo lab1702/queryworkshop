@@ -234,7 +234,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   key, as Option+Z types a letter on some keyboards: it is in the View menu and in the F1 list
 - Ctrl and the mouse wheel (Cmd or Ctrl on macOS) make the text of the queries larger or smaller, and
   so does View > Query Text Size, which has Normal too. That size is kept for the next launch. Zoom
-  Window In and Out, in the same menu, are for everything in the window
+  Window In and Out, in the same menu, are for everything in the window, as are Ctrl+Plus and Ctrl+-,
+  also without Shift and on the number pad; Ctrl+0 takes the window back to its normal size
 
 ## Running queries
 
@@ -573,15 +574,20 @@ differences met first:
   script: a device, a pipe or a folder, or a link to one, is refused, and so is a file larger than
   64 MiB, even one that grows past that while it is being read
 - Two windows with the same name have the folder of their file after it, as in `report.sql (north)`,
-  also when closing one asks about it. Where no folder tells them apart, a preview of data files or a
-  query brought back with Reopen Closed Query gets a number instead, as in `monthly (2).sql`. A window
+  also when closing one asks about it. Where no folder tells them apart, a preview of data files, or a
+  query that was renamed or brought back with Reopen Closed Query, gets a number instead, as in
+  `monthly (2).sql`. A window
   without a file can be given a name: double-click its tab, press F2 on it, or choose Rename from its
   right-click menu. It keeps that name for the next launch, and Save suggests it, also while it is
   still being typed
 - Right-click a tab, or press Shift+F10 on it, for Save, Rename, Close, Close Others and Close All,
   and for a window on a file Copy Full Path and Open Containing Folder. Close Others and Close All ask
-  about each window that has something to lose, and Cancel leaves that one and the rest open. Drag a
+  about each window that has something to lose, and Cancel leaves that one and the rest open. The
+  window that a question is about is in front while it is asked. Drag a
   tab to move it, or press Alt+Left and Alt+Right on it; the tabs are in that order at the next launch
+- File > Save All saves every window on a file that has unsaved changes, and says how many it saved. It
+  asks where Save would, and where you choose Cancel it goes on with the next. It has no key, as
+  Ctrl+Shift+S is Save As
 - A file that another program changed is not saved over without asking: Overwrite keeps the text in
   the window, and Reload from Disk takes what the file holds now. Undo brings the replaced text
   back. When you come back to Query Workshop or open the file again, a window with no changes of its
@@ -614,14 +620,19 @@ differences met first:
   five data files you opened or dropped on the window. A data file chosen there is shown in a new
   query window, as Open shows it; a database that was open read-only is opened read-only again
 - Query text is saved as you type and restored on the next launch, whether or not it is in a file,
-  with the cursor and the view where you left them; a query that was never saved to a file closes
-  without asking about its text. A save is a step for Undo: after typing on, one Ctrl+Z goes back to
-  what was saved. File > Reopen Closed Query (Ctrl+Shift+T) brings back the one closed last, and then
-  those before it, up to 20 of them, and all that were closed together with Close Others or Close
-  All, until Query Workshop closes: one that was never saved with the text it had, and a script from
-  its file, or with the text it had if the file is gone or has been emptied, each in the database it
-  was in. Closing a query window that is running a query or saving results, or that has an open
-  transaction, asks first, since the query would be cancelled and the transaction rolled back
+  with the cursor and the view where you left them. Where Query Workshop was ended without warning,
+  as by a power cut, all but the last few seconds of it is there. A query that was never saved to a
+  file closes without asking about its text. A save is a step for Undo: after typing on, one Ctrl+Z
+  goes back to what was saved
+- File > Reopen Closed Query (Ctrl+Shift+T) brings back the one closed last, and then those before
+  it, up to 20 of them, and all that were closed together with Close Others or Close All: one that
+  was never saved with the text it had, and a script from its file, or with the text it had if the
+  file is gone or has been emptied, each in the database it was in, at its place among the tabs and
+  with the cursor where it was. Those that were never saved can be brought back at the next launch
+  too, as far as there is room for their text (about a million characters in all, or less where the
+  open windows need it). Closing a query window that is running a query or saving results, or that
+  has an open transaction, asks first, since the query would be cancelled and the transaction rolled
+  back
 - When you close one query window with an open transaction, Commit and Close commits it first. Only
   the `COMMIT` is run, not what is in the window, and only once you have answered whether to save the
   window's text too. If the commit fails, the window stays open, and the status bar and Messages say
@@ -683,7 +694,8 @@ differences met first:
 ## The window and the keyboard
 
 - Ctrl+Tab and Ctrl+Shift+Tab move between query tabs. F6 and Shift+F6 go from the editor to the
-  results, to Object Explorer and round again. In the editor Tab indents, so to leave the editor
+  results, to Object Explorer and round again. Ctrl+U goes to the database dropdown, as in SSMS, where
+  the arrow keys choose another database, and F6 goes back to the editor. In the editor Tab indents, so to leave the editor
   with the keyboard press Ctrl+Shift+M: Tab and Shift+Tab then move to the rest of the window, and
   the status bar says so, until Ctrl+Shift+M is pressed again. Ctrl+Shift+M, and the keys of Find,
   Replace, Go to Line, Toggle Line Comment, Make Uppercase and Make Lowercase, work from wherever
@@ -699,13 +711,14 @@ differences met first:
   the window. In a grid, Alt+Right and Alt+Left widen and narrow the column of the active cell, and
   Alt+Enter fits it to its values. Shift+F10 or the Menu key opens the right-click menu of the row
   the keyboard is on in Object Explorer, of the active cell in a grid, of the messages, or of the
-  query tab the keyboard is on, on macOS too. When that row goes, as after Detach, the keyboard moves
-  to the row next to it, or the one it was under.
+  query tab the keyboard is on, on macOS too. In such a menu a letter goes to the next item
+  that begins with it. When that row goes, as after Detach, the keyboard moves to the row next to it,
+  or the one it was under.
 - On macOS the shortcuts above are pressed with Cmd where they say Ctrl (Cmd+O, Cmd+L, Cmd+K Cmd+D
   and so on), and with Option where they say Alt, with these exceptions: Ctrl+Tab and Ctrl+Shift+Tab
   stay as they are, and so do Ctrl+Shift+M and Ctrl+Space (or Cmd+I in a script); Include Actual
   Execution Plan is Cmd+Shift+M, because Cmd+M minimizes the window; Close Query is Cmd+W; Word Wrap
-  has no key; on the query tabs the key labelled delete closes the one that has the keyboard, as
+  and Change Database have no key; on the query tabs the key labelled delete closes the one that has the keyboard, as
   Delete does; and since a Mac keyboard has no Break key, a query is cancelled from the toolbar or
   the Query menu.
 - In a narrow window, as at a large zoom, the buttons of the toolbar are icons alone: first New Query
@@ -715,6 +728,8 @@ differences met first:
 - A screen reader reads the script, with the name of its query, as the keyboard comes to the editor,
   and says the name of each query you go to with Ctrl+Tab. The editor gets this ready when Windows or
   macOS tells of a screen reader, also one that is started later
+- The window opens where it was when you closed it, as large as it was, and maximized if it was. Where
+  the screen it was on is not there any more, it opens on the main one, no larger than fits
 - The title of the window, which the taskbar and Alt+Tab show, is the query tab in front and its
   database, as in `report.sql* - sales - Query Workshop`, with the `*` of unsaved changes
 - The status bar says where the cursor is in the script, as `Ln 4, Col 12`, and how many characters
@@ -734,7 +749,7 @@ differences met first:
   is being opened or closed, a query window has an open transaction, the `memory` database or
   another one in memory, as from `ATTACH ':memory:' AS scratch`, has tables, or there are changes
   too large to keep for the next launch, and also when the window is too busy to say; otherwise it
-  closes without a word
+  closes without a word. The question names the query windows it is about
 - Tables in `memory` are not asked about once all of it is saved with Save to Database File, until
   something there may have changed again, and so it is with each other database in memory. "Don't
   ask again about tables in memory" has closing leave them out from then on. To be asked again,

@@ -105,7 +105,7 @@ export function Toolbar({ ref, database, running, buttons, actualPlan, onCommand
       <span className="toolbar-separator" />
       <select
         className={'database-box' + (database.missing ? ' is-missing' : '')}
-        title={boxTitle(database)}
+        title={`${boxTitle(database)}${isMac() ? '' : ' (Ctrl+U)'}`}
         aria-label="Current database"
         value={database.value}
         // Only while the window is busy, and not while a switch is pending: a box that is disabled

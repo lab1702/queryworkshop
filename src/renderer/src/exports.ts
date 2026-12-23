@@ -1,4 +1,4 @@
-import { fileName, resultsFileName } from '../../shared/files'
+import { fileName, namedInFolder, resultsFileName } from '../../shared/files'
 import { sameName } from '../../shared/names'
 import type { ExportResult } from '../../shared/protocol'
 import { exportEnd, exportRows, exportStart, formatOf, parquetNotice, resultText, savedNotice } from '../../shared/results'
@@ -59,7 +59,7 @@ export function resultExports(page: Page) {
       const warns = !saved.cancelled && (saved.retyped?.length ?? 0) > 0
       const notice: Notice = warns
         ? { text: parquetNotice(saved, fileName(path), which), detail: path, error: false, stays: true }
-        : { text: parquetNotice(saved, path, which), error: false }
+        : { text: parquetNotice(saved, namedInFolder(path), which), error: false }
       dispatch({ type: 'notice', notice })
     } catch (error) {
       failed(`Could not save ${which ?? 'the results'} to "${fileName(path)}"`, error, path, part)
@@ -119,7 +119,7 @@ export function resultExports(page: Page) {
     // One that warns is told as in `saveParquet`.
     const notice: Notice = short
       ? { text: savedNotice(rows.length, fileName(target.path), short, which), detail: target.path, error: false, stays: true }
-      : { text: savedNotice(rows.length, target.path, undefined, which), error: false }
+      : { text: savedNotice(rows.length, namedInFolder(target.path), undefined, which), error: false }
     dispatch({ type: 'notice', notice })
   }
 

@@ -5,7 +5,7 @@ import type { CatalogDatabase, EngineEvent, WindowPlace } from '../../../shared/
 import { databaseFileOf, notAttached, withLastRead } from './databaseLists'
 import { withConflict } from '../openTransactions'
 import { lostInMemory, lostInWindow } from './lostWithEngine'
-import { blankTab, updateTab } from './model'
+import { blankTab, queryTitle, updateTab } from './model'
 import type { AppState, LogMessage, Notice, QueryTab, ResultPane, TabFile, UnavailableDatabase } from './model'
 import { joinedNotice, noPlanNotice } from './notices'
 import { isLocalPath, samePath } from './paths'
@@ -14,9 +14,9 @@ import { resultKey } from './rows'
 export type Action =
   | { type: 'engine'; event: EngineEvent; now: number }
   /** `databaseFile` is the file of `database`, where that is known and need not be the one the catalog has under its name. */
-  | { type: 'newTab'; id: string; database?: string; databaseFile?: string | null; file?: TabFile; title?: string; previewOf?: string }
-  /** A query window that was closed, as it was then. */
-  | { type: 'reopenTab'; id: string; closed: Pick<QueryTab, 'title' | 'previewOf' | 'database' | 'databaseFile' | 'dirty'> }
+  | { type: 'newTab'; id: string; database?: string; databaseFile?: string | null; file?: TabFile; title?: string; previewOf?: string; at?: number }
+  /** A query window that was closed, as it was then. `at` is the place it had among the others, as in `newTab`; the last one if not given. */
+  | { type: 'reopenTab'; id: string; closed: Pick<QueryTab, 'title' | 'previewOf' | 'database' | 'databaseFile' | 'dirty'>; at?: number }
   | { type: 'tabFile'; tabId: string; file: TabFile }
   | { type: 'tabDirty'; tabId: string; dirty: boolean }
   | { type: 'exporting'; tabId: string; runId: string; now: number }
@@ -37,7 +37,8 @@ export type Action =
    * `notice` is news of the closing, which does not cover what the window then in front is busy with.
    */
   | { type: 'closeTab'; id: string; replacementId: string; database?: string; notice?: Notice }
-  | { type: 'activate'; id: string }
+  /** With `quietly`, what the status bar says stays: it is not the user who goes there. */
+  | { type: 'activate'; id: string; quietly?: true }
   /** `to` is the place the window has once it is moved. */
   | { type: 'moveTab'; id: string; to: number }
   /** Only a window without a file: one on a file has the file's name. */
@@ -135,6 +136,11 @@ function freeTitle(tabs: QueryTab[], title: string, previewOf: string | undefine
   let number = 2
   while (taken(`${bare} (${number})${extension}`)) number++
   return `${bare} (${number})${extension}`
+}
+
+/** The query windows with one more, which has the place `at` among them, or as near to it as there is one. */
+function withTab(tabs: QueryTab[], tab: QueryTab, at = tabs.length): QueryTab[] {
+  return tabs.toSpliced(Math.max(0, at), 0, tab)
 }
 
 function applyEngineEvent(state: AppState, event: EngineEvent, now: number): AppState {
@@ -396,16 +402,23 @@ export function reducer(state: AppState, action: Action): AppState {
       const placed = action.databaseFile === undefined ? named : { ...named, databaseFile: action.databaseFile }
       // Nor does one that is given a name.
       const { title, previewOf } = action
-      const tab = title === undefined ? placed : { ...placed, title: freeTitle(state.tabs, title, previewOf), previewOf }
-      const nextNumber = state.nextNumber + (action.file || title !== undefined ? 0 : 1)
-      return { ...state, notice: afterAction(state.notice), tabs: [...state.tabs, tab], activeId: tab.id, nextNumber }
+      if (action.file || title !== undefined) {
+        const tab = title === undefined ? placed : { ...placed, title: freeTitle(state.tabs, title, previewOf), previewOf }
+        return { ...state, notice: afterAction(state.notice), tabs: withTab(state.tabs, tab, action.at), activeId: tab.id }
+      }
+      // The user may have given another window the name with this number.
+      let number = state.nextNumber
+      while (state.tabs.some((each) => !each.file && each.title === queryTitle(number))) number++
+      const tab = { ...placed, title: queryTitle(number) }
+      const nextNumber = number + 1
+      return { ...state, notice: afterAction(state.notice), tabs: withTab(state.tabs, tab, action.at), activeId: tab.id, nextNumber }
     }
     case 'reopenTab': {
       // Under its own name, unless a window has been given that since, and in the database it was in: as when
       // the app starts, one that is gone by now is told of when something is run in it.
       const { title, previewOf, database, databaseFile, dirty } = action.closed
       const tab = { ...blankTab(action.id, 0, database, databaseFile), title: freeTitle(state.tabs, title, previewOf), previewOf, dirty }
-      return { ...state, notice: afterAction(state.notice), tabs: [...state.tabs, tab], activeId: tab.id }
+      return { ...state, notice: afterAction(state.notice), tabs: withTab(state.tabs, tab, action.at), activeId: tab.id }
     }
     case 'closeTab': {
       const index = state.tabs.findIndex((tab) => tab.id === action.id)
@@ -438,7 +451,10 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, tabs }
     }
     case 'renameTab':
-      return updateTab(state, action.id, (tab) => (tab.file ? tab : { ...tab, title: action.title, previewOf: undefined }))
+      return updateTab(state, action.id, (tab) => {
+        const others = state.tabs.filter((each) => each !== tab)
+        return tab.file ? tab : { ...tab, title: freeTitle(others, action.title, undefined), previewOf: undefined }
+      })
     case 'exporting':
       return {
         ...updateTab(state, action.tabId, (tab) => ({
@@ -463,7 +479,7 @@ export function reducer(state: AppState, action: Action): AppState {
         : state
     case 'activate':
       return state.tabs.some((tab) => tab.id === action.id)
-        ? frontSeen({ ...state, notice: afterAction(state.notice), activeId: action.id })
+        ? frontSeen({ ...state, notice: action.quietly ? state.notice : afterAction(state.notice), activeId: action.id })
         : state
     case 'runStarted':
       return {

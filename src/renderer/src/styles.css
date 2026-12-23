@@ -335,6 +335,12 @@ button {
   outline: none;
 }
 
+/* The background alone is hard to tell from that of the menu: it is enough only where the pointer is there too. */
+.context-menu.is-by-keys .context-menu-item:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .context-menu-item[aria-current] {
   font-weight: 600;
 }
@@ -2166,7 +2172,9 @@ button {
   text-overflow: ellipsis;
 }
 
-/* What a screen reader is told, in place of what is said and with more of how a run went, and of the query window gone to. */
+/* What a screen reader is told, in place of what is said and with more of how a run went, of the query window gone to, and
+   of runs in other windows. */
+.doc-tabs-announced,
 .status-announced,
 .editor-announced {
   position: absolute;
