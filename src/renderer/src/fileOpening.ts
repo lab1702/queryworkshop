@@ -1,8 +1,8 @@
-import { fileKind, fileName, isDataFile, oneColumnOnly, previewName, previewScript } from '../../shared/files'
+import { PREVIEW_ROWS, fileKind, fileName, isDataFile, oneColumnOnly, previewName, previewScript, rowsCutOff } from '../../shared/files'
 import { sameName } from '../../shared/names'
 import { recentAttachMode } from './databaseOpening'
 import { withoutExcel } from '../../shared/hints'
-import type { FileReading, SkippedRows } from '../../shared/protocol'
+import type { FileKeeping, FilePreview, FileReading, SkippedRows } from '../../shared/protocol'
 import type { Databases } from './databases'
 import { dialogOpen, dialogsClosed } from './dialogs'
 import type { Page } from './page'
@@ -10,7 +10,7 @@ import { forgetRecent, noteRecent, recentKind, recentReadOnly } from './recent'
 import type { QueryRuns, ShownResult } from './runs'
 import type { ScriptFiles } from './scriptFiles'
 import type { Notice } from './state/model'
-import { STORAGE_FULL, combinedNotice, mendedPreview, misreadNotice, noticesInTurns, unknownFilesNotice } from './state/notices'
+import { NOT_KEPT, STORAGE_FULL, combinedNotice, mendedPreview, misreadNotice, noticesInTurns, unknownFilesNotice } from './state/notices'
 import type { Misread } from './state/notices'
 import { tabOnFile } from './state/storage'
 import { inTurns } from './turns'
@@ -56,10 +56,34 @@ export function fileOpening(
   const readingOf = (path: string, padded: boolean): Promise<FileReading | null> =>
     engine.request<FileReading | null>({ type: 'fileReading', path, padded }).catch(() => null)
 
+  /** What a file has that is not in its preview, or would not be in a table of it, with `known` of it, or null for nothing. */
+  const keepingOf = async (path: string, known: string[] = []): Promise<Misread | null> => {
+    const { notes = [], lacks, reading } = (await engine.request<FileKeeping | null>({ type: 'fileKeeping', path }).catch(() => null)) ?? {}
+    const all = [...known, ...notes]
+    if (lacks !== undefined) return { path, how: 'partly', lacks, reading, notes: all }
+    return all.length === 0 && !reading ? null : { path, how: 'shown', notes: all, ...(reading ? { keeping: reading } : {}) }
+  }
+
+  /** How a file is to be read whose own query was not come to, so that the one offered for it does not fail or lack anything. */
+  const waitingAs = async (path: string): Promise<Misread> => {
+    const kind = fileKind(path)
+    const waiting: Misread = { path, how: 'waiting' }
+    if (kind !== 'csv' && kind !== 'excel') return waiting
+    const reading = await readingOf(path, false)
+    if (reading) return { ...waiting, reading }
+    const shown = await engine.request<FilePreview>({ type: 'filePreview', path }).catch(() => undefined)
+    const found = await misreadAs(path, shown)
+    // What it would lack is said with its query where there is none that lacks nothing.
+    if (found && !found.reading && found.how !== 'shown') return { ...waiting, keeping: NOT_KEPT, notes: [...(mendedPreview(found)?.notes ?? [])] }
+    return { ...found, ...waiting }
+  }
+
   /** What is wrong with the preview of a file that DuckDB read without an error, or null. */
   const misreadAs = async (path: string, preview: ShownResult | undefined): Promise<Misread | null> => {
     const kind = fileKind(path)
-    if ((kind !== 'csv' && kind !== 'json') || !preview) return null
+    if (!preview) return null
+    if (kind === 'excel') return keepingOf(path)
+    if (kind !== 'csv' && kind !== 'json') return null
     const { columns, rows } = preview
     // The column that DuckDB makes up for a file without anything in it. Another can be called that, and have no rows.
     if (rows.length === 0 && columns.length === 1 && columns[0] === (kind === 'csv' ? 'column0' : 'json')) {
@@ -67,18 +91,19 @@ export function fileOpening(
     }
     if (kind !== 'csv') return null
     if (oneColumnOnly(columns, rows)) return { path, how: 'unsplit', reading: await readingOf(path, true) }
-    // One column has no separators, by which rows are told from a title.
-    if (columns.length < 2) return null
     // The preview is there whether or not this can be told.
     const left = await engine.request<SkippedRows>({ type: 'skippedRows', path }).catch(() => null)
-    // With names above the rows, a few left out are taken for a title of several cells, as of a report.
-    if (!left || left.rows === 0 || (left.header && left.rows <= rows.length)) return null
+    const { notes = [], comments = false } = left ?? {}
+    if (left === null || !rowsCutOff(left, preview)) {
+      // What the preview has all of, DuckDB has read all of.
+      return comments || rows.length >= PREVIEW_ROWS ? keepingOf(path, notes) : notes.length === 0 ? null : { path, how: 'shown', notes }
+    }
     return { path, how: 'cut', skipped: left.rows, reading: await readingOf(path, true) }
   }
 
   /**
    * What is wrong with the previews of files whose run ended with the error `why`: those before the one it is of are as
-   * after a run without one, and those behind it were not come to.
+   * after a run without one, and those behind it were not come to: see `waitingAs`.
    */
   const failedAs = async (paths: string[], results: ShownResult[], why: string): Promise<(Misread | null)[]> => {
     // The last result can be all of its file's, or what there was of the one with the error.
@@ -91,7 +116,7 @@ export function fileOpening(
       if (!missing && !reading) continue
       const before = await Promise.all(paths.slice(0, at).map((each, index) => misreadAs(each, results[index])))
       // Without the extension the next workbook fails too, and trying again is for the window that is there.
-      const behind = missing ? [] : paths.slice(at + 1).map((each): Misread => ({ path: each, how: 'waiting' }))
+      const behind = missing ? [] : await Promise.all(paths.slice(at + 1).map(waitingAs))
       return [...before, { path, how: missing ? 'noExcel' : 'failed', reading }, ...behind]
     }
     return Promise.all(paths.slice(0, results.length).map((each, index) => misreadAs(each, results[index])))
@@ -145,7 +170,8 @@ export function fileOpening(
       void told.then((all) => {
         const found = all.filter((each) => each !== null)
         mend(tabId, sql, paths, found, reserved)
-        read(found)
+        // One whose window alone has more to say is as it was asked for.
+        read(found.filter(({ how }) => how !== 'shown'))
       })
     }
     return openQueryWindow(sql, database, true, ended, previewName(paths))

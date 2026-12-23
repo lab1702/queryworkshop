@@ -166,18 +166,24 @@ export function unknownFilesNotice(paths: string[]): Notice {
   }
 }
 
-/** A data file whose preview does not show it as it is, or that has none. */
+/** A data file whose preview does not show it as it is, or that has none, or that there is something to know of. */
 export interface Misread {
   path: string
   /**
    * What was made of it: `unsplit`, one column for all that is in a line; `cut`, the rows at its start left out, as many
    * as `skipped` says; `failed`, an error; `noExcel`, an error for want of what DuckDB reads workbooks with; `blank`,
-   * nothing, as there is nothing in it. `waiting` is one that was not come to, as a file before it failed.
+   * nothing, as there is nothing in it; `partly`, all but what `lacks` says. `waiting` is one that was not come to, as a
+   * file before it failed. One that is `shown` is as it is: only its window has more to say, or another CREATE TABLE.
    */
-  how: 'unsplit' | 'cut' | 'failed' | 'noExcel' | 'blank' | 'waiting'
+  how: 'unsplit' | 'cut' | 'failed' | 'noExcel' | 'blank' | 'partly' | 'waiting' | 'shown'
   skipped?: number
+  lacks?: string
   /** How it can be read, where that is known. */
   reading?: FileReading | null
+  /** How all of it is kept as a table, where its preview needs nothing. */
+  keeping?: FileReading
+  /** What there is to know of it as it is read without any options, each a line of a comment. */
+  notes?: string[]
 }
 
 /** What stands in the way of reading a file, by the options that do away with it, as the end of a sentence. */
@@ -215,6 +221,8 @@ const WHAT_OPTIONS_DO: [name: RegExp, does: string][] = [
   [/^names/, 'The names in read_csv make room for the longest rows, as DuckDB goes by the length of the first ones.'],
   [/^sample_size/, 'With sample_size = -1 in read_csv, DuckDB looks at all rows for the types of the columns, and not only at the first.'],
   [/^empty_as_varchar/, 'DuckDB takes a column for one of numbers where the first row has nothing in it. With empty_as_varchar = true in read_xlsx, it is one of text.'],
+  [/^comment/, "With comment = '' in read_csv, no character begins a comment."],
+  [/^range/, 'The range in read_xlsx says which cells are read: without it, DuckDB goes by the first row for how many columns there are.'],
   [/^all_varchar/, 'DuckDB goes by the first row for the types of the columns, and a cell further down does not fit. With all_varchar = true in read_xlsx, every column is text.']
 ]
 const whatTheyDo = (options: string[]): string[] => options.flatMap((option) => WHAT_OPTIONS_DO.find(([name]) => name.test(option))?.[1] ?? [])
@@ -259,6 +267,12 @@ export function misreadNotice(files: Misread[], reserved: ReadonlySet<string> | 
     const does = whatTheyDo(reading?.options ?? [])
     if (does.length > 0) why.push(`${path}\n\n${does.join(' ')}`)
   }
+  for (const { path, lacks, notes = [], reading } of of('partly')) {
+    text.push(`"${fileName(path)}": ${lacks}.`)
+    why.push(`${path}\n\n${[...notes, ...whatTheyDo(reading?.options ?? []), ...(reading?.notes ?? [])].join(' ')}`)
+  }
+  // What the query does not do for it is said before it is opened too.
+  for (const { path, reading } of of('failed')) if (reading?.notes) why.push(`${path}\n\n${reading.notes.join(' ')}`)
   const blank = of('blank')
   if (blank.length > 0) {
     text.push(blank.length === 1 ? `"${fileName(blank[0].path)}" is empty.` : `${blank.length} of the files are empty.`)
@@ -277,21 +291,33 @@ export function misreadNotice(files: Misread[], reserved: ReadonlySet<string> | 
 }
 
 /** How the preview is written that shows a file as it is, once it is known how it can be read. */
-function optionsOf({ reading }: Misread): PreviewOptions {
-  return reading ? { shown: reading.options, kept: reading.whole ? reading.options : null } : {}
+function optionsOf({ reading, keeping, notes = [] }: Misread): PreviewOptions {
+  if (!reading) return keptAs(keeping, notes)
+  return { ...keptAs(reading, reading.notes ?? []), shown: reading.options, selected: { shown: reading.select, kept: reading.select } }
+}
+
+/** Of a file for which no statement is known that keeps all of it. */
+export const NOT_KEPT: FileReading = { options: [], whole: false }
+
+/** How the statement is written that keeps a file as a table, which reads it so, or as it is where nothing is given. */
+function keptAs(reading: FileReading | undefined, notes: string[]): PreviewOptions {
+  return { kept: reading ? (reading.whole ? reading.options : null) : [], selected: { kept: reading?.select }, notes }
 }
 
 /**
  * How the preview of a file is written that DuckDB did not split, or left rows out of, for the window that shows it so:
  * the query stays as it was run, and the statement that keeps it as a table keeps all rows. Null where there is nothing better.
  */
-export function mendedPreview({ how, skipped = 0, reading }: Misread): PreviewOptions | null {
+export function mendedPreview({ how, skipped = 0, reading, keeping, notes = [] }: Misread): PreviewOptions | null {
+  // The table has what the preview lacks, or there is no statement for one.
+  if (how === 'partly') return keptAs(reading ?? NOT_KEPT, [...notes, ...(reading?.notes ?? [])])
+  if (how === 'shown') return keptAs(keeping, notes)
   if (how !== 'unsplit' && how !== 'cut') return null
   if (!reading && how === 'unsplit') return null
   const kept = reading?.whole ? reading.options : null
   const rows = skipped === 1 ? 'its first row, which differs' : `its first ${skipped.toLocaleString('en-US')} rows, which differ`
   const done = how === 'unsplit' ? 'DuckDB read it as one column, as its rows differ in length.' : `DuckDB left out ${rows} in length from the rest.`
-  return { kept, notes: kept === null ? [done] : [done, `With null_padding = true, as in the line with CREATE TABLE, it ${how === 'cut' ? 'reads them too' : 'splits them'}.`] }
+  return { kept, notes: kept === null ? [done] : [done, `With null_padding = true, as in the line with CREATE TABLE, it ${how === 'cut' ? 'reads them too' : 'splits them'}.`, ...(reading?.notes ?? [])] }
 }
 
 /**

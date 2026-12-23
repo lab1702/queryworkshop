@@ -3,12 +3,15 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
+import { DuckDBInstance } from '@duckdb/node-api'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { findKeeping } from '../src/engine/fileReading'
 import { EngineSession } from '../src/engine/session'
 import { previewScript } from '../src/shared/files'
-import type { FileReading } from '../src/shared/protocol'
-import { end, errors, inSession, rowsOf } from './helpers/engineSession'
+import type { FileKeeping, FileReading } from '../src/shared/protocol'
+import { errors, inSession, rowsOf } from './helpers/engineSession'
 import { workbook } from './helpers/workbook'
+import type { Cell } from './helpers/workbook'
 
 let session: EngineSession
 let dir: string
@@ -67,9 +70,9 @@ describe('a CSV file whose rows differ in length', () => {
     expect(options).toEqual([
       'null_padding = true',
       'sample_size = -1',
+      'header = true',
       "types = {'id': 'VARCHAR'}",
-      "names = ['id', 'name', 'column2', 'column3', 'column4']",
-      'header = true'
+      "names = ['id', 'name', 'column2', 'column3', 'column4']"
     ])
     // One without names has a first row like any other, which is not taken for the names.
     const bare = await offered(made('bare.csv', `${lines(3000, (at) => `${at},b${at}`)}\n3001,y,z\n`), false, { rows: 3001, columns: 3 })
@@ -138,23 +141,63 @@ it('nothing is found for a file that has nothing in its way, one that is not the
 })
 
 describe('the statement that keeps a file as a table', () => {
-  it('has the types of all rows, and not of the first', async () => {
-    const csv = made('late type.csv', `id,code\n${lines(30_000, (at) => `${at},${at}`)}\n30001,A12\n`)
-    expect(await kept(csv, previewScript([csv]))).toEqual({ rows: 30_001, columns: 2 })
+  /** The options the statement for a CSV file needs, whose preview is fine, and what there is to know of it. */
+  const keeping = async (name: string, content: string | Buffer): Promise<FileKeeping | null> => session.fileKeeping(made(name, content))
+
+  it('has the types of all rows, and still the names that the first ones give', async () => {
+    const late = lines(30_000, (at) => `${at},n${at}`)
+    // Looking at all rows, DuckDB would take the first one for the names of the columns.
+    expect(await keeping('bare late.csv', `${late}\nA12,last\n`)).toEqual({ notes: [], reading: { options: ['sample_size = -1', 'header = false'], whole: true } })
+    expect(await keeping('named late.csv', `id,name\n${late}\nA12,last\n`)).toEqual({ notes: [], reading: { options: ['sample_size = -1', 'header = true'], whole: true } })
+    expect(await keeping('even.csv', `id,name\n${late}\n`)).toBeNull()
     const json = made('late type.jsonl', `${lines(30_000, (at) => `{"id":${at},"c":${at}}`)}\n{"id":1,"c":"A12","more":1}\n`)
     expect(await kept(json, previewScript([json]))).toEqual({ rows: 30_001, columns: 3 })
   })
 
-  it('fails and leaves no table without some of the rows where a row further down is of another length', async () => {
-    for (const [name, odd] of [['far long.csv', '30001,x,y'], ['far short.csv', '30001']]) {
-      const path = made(name, `id,name\n${lines(30_000, (at) => `${at},n${at}`)}\n${odd}\n`)
-      const script = previewScript([path])
-      expect(errors(await run(script)), name).toEqual([])
-      const events = await run(/^-- (CREATE TABLE .*)$/m.exec(script)![1])
-      expect(end(events).status, name).toBe('error')
-      expect(errors(events)[0], name).toMatch(/^Invalid Input Error: Error when sniffing file [^\n]*\nHint: a row may have more or fewer values/)
+  it('is safe for whatever comes further down where there was no time to look at all of a file', async () => {
+    const connection = await (await DuckDBInstance.create(':memory:')).connect()
+    try {
+      const found = await findKeeping(connection, made('slow.csv', `${lines(30_000, (at) => `${at},n${at}`)}\nA12,last\n`), () => true)
+      expect(found).toEqual({ notes: [], reading: { options: ['sample_size = -1', 'header = false', "comment = ''"], whole: true } })
+    } finally {
+      connection.closeSync()
     }
   })
+
+  it('names the line that is of another length than those before it, and fills it or the others', async () => {
+    const rows = lines(30_000, (at) => `${at},n${at}`)
+    for (const [name, odd, columns] of [['far long.csv', '30001,x,y', 3], ['far short.csv', '30001', 2]] as const) {
+      const path = made(name, `id,name\n${rows}\n${odd}\n`)
+      const found = await session.fileKeeping(path)
+      expect(found?.notes[0], name).toMatch(/^Line 30002 has more or fewer values than those before it\./)
+      expect(await kept(path, previewScript([path], null, new Map([[path, { kept: found!.reading!.options }]]))), name).toEqual({ rows: 30_001, columns })
+    }
+  })
+
+  it('has quotes that come late for what they are', async () => {
+    const found = await keeping('late quotes.csv', `id,name\n${lines(30_000, (at) => `${at},n${at}`)}\n1,"a, ""b"" x"\n`)
+    expect(found).toEqual({ notes: [], reading: { options: [`quote = '"'`, 'header = true'], whole: true } })
+  })
+
+  it('keeps what DuckDB takes for a comment where it is none, and only tells of it where it is one', async () => {
+    const values = await keeping('hash.csv', 'id,name\n1,a\n# note\n2,x#y\n3,c\n')
+    expect(values).toMatchObject({
+      notes: [expect.stringContaining('left out the 1 line that begins with it and what comes after it in 1 other line.'), expect.any(String)],
+      lacks: 'what comes after a # was left out, as if it were a comment',
+      reading: { options: ["comment = ''", 'null_padding = true'], whole: true }
+    })
+    const comments = await keeping('comments.csv', 'id,name\n1,a\n# note\n3,c\n')
+    expect(comments).toEqual({ notes: [expect.stringContaining('left out the 1 line that begins with it.')] })
+  })
+})
+
+it('a file that cannot be split is said to be so with the line that is in the way, or with its encoding', async () => {
+  const path = made('odd.csv', `id,name\n${lines(30_000, (at) => `${at},n${at}`)}\nx,y,oops\n`)
+  const [error] = errors(await run(`SELECT * FROM read_csv('${path.replaceAll("'", "''")}', sample_size = -1)`))
+  expect(error).toMatch(/^Invalid Input Error: Error when sniffing file [^\n]*\nHint: line 30002 of the file has 3 values and not 2: read_csv\('...', null_padding = true\)/)
+  const wide = made('wide windows.csv', Buffer.from('\ufeffid;name\r\n1;b\r\n', 'utf16le'))
+  expect(errors(await run(`SELECT * FROM read_csv('${wide.replaceAll("'", "''")}')`))[0]).toContain("Hint: this file is in UTF-16: give its encoding, as in read_csv('...', encoding = 'utf-16').")
+  expect(await offered(wide, false, { rows: 1, columns: 2 })).toEqual(["encoding = 'utf-16'"])
 })
 
 it('a text file is blank with nothing in it, or nothing but blanks', async () => {
@@ -191,6 +234,55 @@ describe('an Excel workbook', () => {
     const late = made('late.xlsx', workbook({ S: [['id', 'n'], [1, null], [2, 'late']] }))
     expect(await offered(late, false, { rows: 2, columns: 2 })).toEqual(['empty_as_varchar = true'])
     expect(rowsOf(await run('SELECT typeof(id), n FROM kept'))).toEqual([['DOUBLE', null], ['DOUBLE', 'late']])
+  })
+
+  it('has the cells beside its first row told of and kept, and a title above a table left out of that', async ({ skip }) => {
+    if (!there) return skip()
+    const cases: [string, Cell[][], string, string, { rows: number; columns: number }][] = [
+      ['no heading', [['id', 'name'], [1, 'a', 99], [2, 'b', 98]], 'A1:C3', 'columns A to B', { rows: 2, columns: 3 }],
+      ['title', [['Report 2024'], [], ['id', 'name', 'x'], [1, 'a', 2], [2, 'b', 3]], 'A3:C5', 'column A', { rows: 2, columns: 3 }],
+      ['left', [[null, 'id', 'name'], [7, 1, 'a']], 'A1:C2', 'columns B to C', { rows: 1, columns: 3 }],
+      ['numbers', [[1, 2], [3, 4, 5]], 'A1:C2', 'columns A to B', { rows: 2, columns: 3 }]
+    ]
+    for (const [name, rows, range, spans, all] of cases) {
+      const path = made(`${name}.xlsx`, workbook({ S: rows }))
+      const found = await session.fileKeeping(path)
+      expect(found, name).toMatchObject({ notes: [expect.stringContaining(`here ${spans}:`)], lacks: 'cells beside the columns of its first row were left out' })
+      const { options, notes } = found!.reading!
+      expect(options[0], name).toBe(`range = '${range}'`)
+      expect(notes![0].includes('but the title above row 3'), name).toBe(name === 'title')
+      expect(await kept(path, previewScript([path], null, new Map([[path, { kept: options }]]))), name).toEqual(all)
+    }
+    expect(await session.fileKeeping(made('whole.xlsx', workbook({ S: [['id', 'name'], [1, 'a'], [], [2]] })))).toBeNull()
+  })
+
+  it('has its dates as dates also where DuckDB gives them as numbers, or is told that they are numbers', async ({ skip }) => {
+    if (!there) return skip()
+    const [day, next] = [{ day: 45292 }, { day: 45293 }]
+    const shown = async (name: string, rows: Cell[][]): Promise<{ values: unknown[][]; reading: FileReading; keeping: FileKeeping | null }> => {
+      const path = made(name, workbook({ S: rows }))
+      const keeping = await session.fileKeeping(path)
+      const reading = (await session.fileReading({ path, padded: false })) ?? keeping?.reading ?? { options: [], whole: true }
+      const { options, select } = reading
+      const events = await run(previewScript([path], null, new Map([[path, { shown: options, kept: options, selected: { shown: select, kept: select } }]])))
+      expect(errors(events), name).toEqual([])
+      return { values: rowsOf(events), reading, keeping }
+    }
+    const mixed = await shown('mixed dates.xlsx', [['id', 'shipped', 'paid'], [1, day, true], [2, 'TBD', false]])
+    expect(mixed.values).toEqual([['1', '2024-01-01', true], ['2', 'TBD', false]])
+    expect(mixed.reading.notes).toEqual([expect.stringContaining('the dates in column shipped as numbers')])
+    expect((await shown('spoilt dates.xlsx', [['shipped', 'n'], [day, 1], [next, 'n/a']])).values).toEqual([['2024-01-01', '1'], ['2024-01-02', 'n/a']])
+    // The preview does not fail for want of a date in the first row.
+    const late = await shown('late date.xlsx', [['id', 'shipped'], [1, null], [2, { day: 45292.5 }]])
+    expect(late.keeping).toMatchObject({ lacks: 'dates in it were read as numbers' })
+    expect(late.values).toEqual([[1, null], [2, '2024-01-01 12:00:00']])
+    // Which of them are dates is not known where others are not, and a text can look like one.
+    for (const other of [5, '45000']) {
+      const { reading, keeping } = await shown(`some ${typeof other}.xlsx`, [['id', 'shipped'], [1, other], [2, day]])
+      expect(reading.select).toBeUndefined()
+      expect(keeping?.reading?.notes ?? keeping?.notes).toEqual([expect.stringContaining("DATE '1899-12-30' + n::INTEGER is the date of n")])
+    }
+    expect((await shown('numbers.xlsx', [['shipped'], [day], [5]])).keeping?.notes).toEqual([expect.stringContaining('Numbers in column shipped are given as dates')])
   })
 
   it('says what is wrong with one without rows, or that is none', async ({ skip }) => {

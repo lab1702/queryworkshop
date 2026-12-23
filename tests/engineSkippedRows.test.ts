@@ -55,6 +55,21 @@ describe('the rows left out at the start of a CSV file', () => {
     expect(await skipped('Contacts\n1,Ann\n2,Bob\n')).toMatchObject({ rows: 0 })
   })
 
+  it('are counted where the letters in them are not in UTF-8, which DuckDB does not say of rows it leaves out', async () => {
+    for (const letter of [0xfc, 0x80]) {
+      const text = 'id,name\n1,M~ller\n2,M~ller\n3,Meyer\n4,Meyer,Berlin\n'
+      const content = Buffer.from([...text].map((character) => (character === '~' ? letter : character.charCodeAt(0))))
+      expect(await session.skippedRows(made('letters.csv', content))).toMatchObject({ rows: 4, header: false })
+    }
+  })
+
+  it('are noted where they are a title, and so is a first row that may be one of values', async () => {
+    expect((await skipped('Sales report\n\nid,name\n1,Ann\n')).notes).toEqual(['DuckDB left out what is above the names of the columns, as a title: 1 line.'])
+    const [note] = (await skipped('Ann,Oslo\nBob,Rome\n')).notes!
+    expect(note).toMatch(/^DuckDB took the first line for the names of the columns, and not for a row\./)
+    expect((await skipped('id,name\n1,Ann\n')).notes).toBeUndefined()
+  })
+
   it('are looked for without touching what a query window has open or was writing', async () => {
     const path = made('long.csv', LAST_TOO_LONG)
     const profile = join(dir, 'profile.json')

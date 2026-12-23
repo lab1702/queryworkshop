@@ -288,10 +288,10 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - Running, or asking for a plan, closes the list of suggestions
 - Under an error that a habit from SQL Server makes, such as `TOP 10`, `[name]`, `GETDATE()` or no
   semicolon between two statements, a line that starts with "Hint:" says how DuckDB has it, or may
-  have it. So it does for a CSV file that is not in UTF-8 or whose rows differ in length, for an
-  Excel workbook that DuckDB does not read as it is, and for a change that another transaction is in
-  the way of, where it names the query windows that have one open. The hint is Query Workshop's, the
-  rest DuckDB's
+  have it. So it does for a CSV file that is not in UTF-8 or whose rows differ in length, with the
+  first line that does where it is known, for an Excel workbook that DuckDB does not read as it is,
+  and for a change that another transaction is in the way of, where it names the query windows that
+  have one open. The hint is Query Workshop's, the rest DuckDB's
 - A statement that ran can have a hint too, where DuckDB takes it for something else than SQL Server
   does: an `@id` that is compared with a column, an `UPDATE` that names its own table again in
   `FROM`, and a `COMMIT`, `ROLLBACK` or `BEGIN` on the last line that was taken for a name, for want
@@ -647,8 +647,8 @@ differences met first:
   DuckDB database file to open it. The query shows the first 1,000 rows at most, as the comment above
   it says: take out `LIMIT 1000` to read all of the file. Under it is a `CREATE TABLE ... AS` for all
   of its rows, as a comment: select it from `CREATE` to the end of the line and press F5 to keep the
-  file as a table. For a CSV or JSON file it has `sample_size = -1`, with which DuckDB looks at all
-  rows for the types of the columns, and not only at the first. With only comments selected, F5 says
+  file as a table. For a JSON file it has `sample_size = -1`, with which DuckDB looks at all rows for
+  the types of the columns, and not only at the first. With only comments selected, F5 says
   that nothing was run. The window is named after the file but is not on it: Save asks for the name
   of a `.sql` file. `.txt` and `.tab` files are read as CSV, and DuckDB finds out what separates
   their columns. Line-delimited JSON (`.jsonl`, `.ndjson`) and `.parq` count too, and so do CSV, TSV
@@ -667,14 +667,28 @@ differences met first:
   file to find this out, for five seconds at most. In the window that lacks rows, or has them as one
   column, a comment says so too, and its `CREATE TABLE` is changed to keep all of them, unless you
   have edited the text by then. In queries of your own, the error has a hint with the option
+- Once a CSV file is shown, Query Workshop goes through all of it, for five seconds at most, and
+  changes the `CREATE TABLE` where the rows further down need it: with `sample_size = -1` where a
+  column of numbers has a text far down, and then `header`, so that the first row is still taken for
+  what it is in the preview; with `null_padding = true` where a row has more or fewer values than
+  those before it, with the number of that line in a comment. A comment also says what DuckDB left
+  out: a title above the rows, and lines that begin with `#`, which it takes for comments. Where that
+  is more than comments, as in `item #5`, the status bar says so too and has the query with
+  `comment = ''`. Where all columns are of text, DuckDB cannot tell names from a first row and takes
+  it for the names: the comment says to add `header = false` if it is a row
 - Of an Excel workbook the first sheet is read. For another, give its name in both statements, as in
-  `read_xlsx('sales.xlsx', sheet = 'March', stop_at_empty = false)`; `range = 'A3:F100'` reads a part
-  of a sheet, as where a title is above the table. `stop_at_empty = false` is there because DuckDB
-  would otherwise end at the first empty row; an empty row is one of NULLs. A column gets its type
-  from the first row, so where a cell further down does not fit, as `n/a` among numbers, the status
-  bar has a query that reads every column as text. DuckDB downloads its extension for workbooks the
-  first time, and where it cannot, the status bar says so. Old Excel workbooks (`.xls`) cannot be
-  read: save them as `.xlsx` or `.csv`
+  `read_xlsx('sales.xlsx', sheet = 'March', stop_at_empty = false)`; `range = 'A3:F100'` reads a
+  part of a sheet, as where a title is above the table. `stop_at_empty = false` is there because
+  DuckDB would otherwise end at the first empty row; an empty row is one of NULLs. A column gets its
+  type from the first row, so where a cell further down does not fit, as `n/a` among numbers, the
+  status bar has a query that reads every column as text. DuckDB then gives dates as numbers, the
+  days since 1899-12-30, and so it does where the first row has no date in their column: the query
+  turns them into dates again, with `REPLACE`, where all numbers of the column are dates, and else a
+  comment says so. DuckDB also reads no more columns than the first row has. Where there are cells
+  beside those, as under a title or in a column without a heading, the status bar says that they
+  were left out and has a query with the `range` of all of them, and so has the `CREATE TABLE`.
+  DuckDB downloads its extension for workbooks the first time, and where it cannot, the status bar
+  says so. Old Excel workbooks (`.xls`) cannot be read: save them as `.xlsx` or `.csv`
 - For a file of another kind, click what the status bar says for a query to try
 - `.sql`, data and database files given on the command line, or through "Open with", are opened,
   also when Query Workshop is already running; the rows of a data file are shown as when you drop it
