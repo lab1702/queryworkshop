@@ -911,7 +911,7 @@ export function Editor(props: Props) {
             command: item.snippet ? { id: BRACKETS_COMMAND, title: '' } : undefined,
             filterText: lower ? filterText(item, typed, giving).toLowerCase() : filterText(item, typed, giving).toUpperCase(),
             // What fits the place best first: see `RANK`.
-            sortText: sortText(item),
+            sortText: sortText(item, typed),
             range
           }))
         }

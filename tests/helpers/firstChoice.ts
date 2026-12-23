@@ -24,7 +24,7 @@ export function shownItems(sql: string, context: CompletionContext, asked = fals
   const items = asked ? result.items : offeredUnasked(result, typed)
   const giving = givingWay(items)
   return items
-    .map((item) => ({ item, matched: typed === '' ? 0 : score(typed, filterText(item, typed, giving).toLowerCase()), order: sortText(item) }))
+    .map((item) => ({ item, matched: typed === '' ? 0 : score(typed, filterText(item, typed, giving).toLowerCase()), order: sortText(item, typed) }))
     .filter((each) => each.matched !== undefined)
     .sort((a, b) => b.matched! - a.matched! || (a.order < b.order ? -1 : 1))
     .map(({ item }) => item)

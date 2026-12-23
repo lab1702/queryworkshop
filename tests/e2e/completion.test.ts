@@ -291,6 +291,22 @@ describe('completion', () => {
     await type('select * from brand')
     expect(await suggestions()).toContain('brand_new_table')
   })
+
+  it('puts a column of the name typed before one that only its table brings, and the one the select list has in ORDER BY', async () => {
+    await type('create table tickets(id integer, ticket_no integer)')
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('F5')
+    await page.locator('.tree-row', { hasText: 'main.tickets' }).waitFor()
+    const join = 'from tickets join people on tickets.id = people.id'
+    await type(`select * ${join} where tick`)
+    // A list from before the last letters may still be drawn, so what it says in the end is waited for.
+    await expect.poll(async () => (await suggestions())[0]).toBe('ticket_no')
+    await page.keyboard.press('Tab')
+    await expect.poll(editorText).toBe(`select * ${join} where ticket_no`)
+    await type(`select tickets.id ${join} group by tickets.id order by i`)
+    await expect.poll(async () => (await suggestions()).slice(0, 3)).toEqual(['id', 'tickets.id', 'people.id'])
+  })
+
   it('knows a temporary table and its columns from the run that makes it to the one that drops it', async () => {
     await type('create temp table bigtemp as select 1 as customer_id, 5 as total_qty')
     await page.keyboard.press('Escape')

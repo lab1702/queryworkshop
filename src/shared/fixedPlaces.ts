@@ -27,15 +27,15 @@ const FRAMES = new Set(['rows', 'range', 'groups'])
 
 /**
  * The words that fit after token `before` of the statement that starts at `start`; null where any may. `first` is the
- * word the statement starts with after its WITH list, `follows` whether what is before is finished, and `unit` whether
- * the unit of an INTERVAL is still to come.
+ * word the statement starts with after its WITH list, `follows` whether what is before is finished, `inCase` whether a
+ * CASE in the same brackets has not ended, and `unit` whether the unit of an INTERVAL is still to come.
  */
 export function fixedWords(
   tokens: Token[],
   inside: Int32Array,
   start: number,
   before: number,
-  { first, follows, unit }: { first: string; follows: boolean; unit: boolean }
+  { first, follows, inCase, unit }: { first: string; follows: boolean; inCase: boolean; unit: boolean }
 ): FixedWords | null {
   if (before < start) return null
   if (unit) return only(UNITS)
@@ -44,7 +44,10 @@ export function fixedWords(
   if (open > start) {
     const caller = tokens[open - 1].word
     if (isWindow(tokens, inside, start, open)) return frameWords(tokens, inside, open, before, follows)
-    if ((caller === 'cast' || caller === 'try_cast') && follows && !between(tokens, inside, open, before, 'as')) return only('as')
+    if ((caller === 'cast' || caller === 'try_cast') && follows && !between(tokens, inside, open, before, 'as')) {
+      // What is cast may go on, and has to in CASE a WHEN 1 and in a BETWEEN 1.
+      return inCase || awaitsAnd(tokens, inside, open, before) ? null : also('as')
+    }
     if (caller === 'extract' && before === open) return also(UNITS)
     if (caller === 'extract' && before === open + 1) return only('from')
   }
@@ -70,6 +73,13 @@ export function fixedWords(
 function between(tokens: Token[], inside: Int32Array, from: number, to: number, word: string): boolean {
   for (let k = to; k > from; k--) if (inside[k] === inside[to] && tokens[k].word === word) return true
   return false
+}
+
+/** Whether the AND of a BETWEEN in the brackets at `open` is still to come after token `before`. */
+function awaitsAnd(tokens: Token[], inside: Int32Array, open: number, before: number): boolean {
+  let k = before
+  while (k > open && !(inside[k] === open && (tokens[k].word === 'and' || tokens[k].word === 'between'))) k--
+  return k > open && tokens[k].word === 'between'
 }
 
 /** Whether the bracket at `open` describes a window: OVER (...), WINDOW w AS (...) or WINDOW v AS (...), w AS (...). */
@@ -206,7 +216,11 @@ function createWords(tokens: Token[], inside: Int32Array, start: number, before:
   let k = start + 1
   while (BEFORE_KIND.has(tokens[k]?.word ?? '')) k++
   const kind = tokens[k]?.word ?? ''
-  if (tokens[k + 1]?.word === 'if' && tokens[k + 3]?.word === 'exists') k += 3
+  if (tokens[k + 1]?.word === 'if') {
+    // CREATE TABLE IF: NOT EXISTS comes next, and then the name.
+    if (before <= k + 2) return null
+    if (tokens[k + 3]?.word === 'exists') k += 3
+  }
   k++
   // The name, which may have its schema in front.
   if (k > before || !isName(tokens[k])) return null

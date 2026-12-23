@@ -6,7 +6,7 @@ import { afterTab, shownItems } from './helpers/firstChoice'
 
 const { at, labels, opened } = completionOver(`
   create table customers(customer_id integer, first_name varchar, city varchar);
-  create table orders(order_id integer, customer_id integer, order_date date, total double);
+  create table orders(order_id integer, customer_id integer, order_date date, total double, notes varchar[]);
   create table products(product_id integer, name varchar);
   create schema sales;
   create table sales.regions(id integer, region varchar);
@@ -63,6 +63,26 @@ describe('the word that belongs in a fixed place', () => {
     ['comment on table orders i', 'is']
   ])('is first after the name of what is made: %s', (sql, wanted) => expect(word(sql)).toBe(wanted))
 
+  it.each(['table', 'view', 'index', 'unique index', 'temp table', 'sequence', 'schema'])('is the NOT of CREATE %s IF NOT EXISTS', (kind) => {
+    for (const typed of ['n', 'no', 'not']) expect(word(`create ${kind} if ${typed}`), typed).toBe('not')
+    expect(word(`create ${kind} if not e`)).toBe('exists')
+  })
+
+  it.each([
+    ['select cast(case when total > 1 t', 'then'],
+    ['select cast(case when total > 1 then 1 e', 'else'],
+    ['select cast(case when total > 1 then 1 el', 'else'],
+    ['select try_cast(case when total > 1 then 1 else 0 en', 'end'],
+    ['select cast(row_number() ov', 'over'],
+    ['select cast(total b', 'between'],
+    ['select cast(total between 1 a', 'and'],
+    ['select cast(total between 1 and 2 a', 'as'],
+    ['select cast(total > 1 o', 'offset'],
+    ['select cast(total > 1 or', 'or'],
+    ['select cast(first_name li', 'like'],
+    ['select cast(case when total > 1 then 1 end a', 'as']
+  ])('is first in CAST, where the value may go on before its AS: %s', (sql, wanted) => expect(word(`${sql}| from orders`)?.split(' ')[0]).toBe(wanted))
+
   it.each([
     ['select interval 1 da', 'day'],
     ['select interval 3 mo', 'month'],
@@ -81,6 +101,12 @@ describe('the word that belongs in a fixed place', () => {
     [`${MERGE} when not matched by s`, 'source'],
     [`${MERGE} w`, 'when']
   ])('is first in MERGE: %s', (sql, wanted) => expect(word(sql)).toBe(wanted))
+
+  it('is the number in the brackets of an interval, and the unit after them', () => {
+    expect(word('select now() - interval (t|) day from orders')).toBe('(total) day from orders')
+    expect(word('select now() - interval (o|) day from orders')).toBe('(order_date) day from orders')
+    expect(word('select now() - interval (total) d| from orders')).toBe('day from orders')
+  })
 
   it('leaves the same words of other places alone', () => {
     expect(word('select case when ma| from orders')).toBe('max() from orders')
@@ -130,14 +156,14 @@ describe('the columns of the table that is filled or changed', () => {
     `${MERGE} when matched then update set |`,
     `${MERGE} when not matched then insert (|`
   ])('are the only ones offered: %s', (sql) => {
-    expect(labels(sql, 'column')).toEqual(['order_id', 'customer_id', 'order_date', 'total'])
+    expect(labels(sql, 'column')).toEqual(['order_id', 'customer_id', 'order_date', 'total', 'notes'])
     expect(labels(sql, 'function')).toEqual([])
     expect(labels(sql, 'alias')).toEqual([])
   })
 
   it('are no longer offered once named', () => {
-    expect(labels('insert into orders (order_id, total, |', 'column')).toEqual(['customer_id', 'order_date'])
-    expect(labels('update orders set total = round(total, 2), |', 'column')).toEqual(['order_id', 'customer_id', 'order_date'])
+    expect(labels('insert into orders (order_id, total, |', 'column')).toEqual(['customer_id', 'order_date', 'notes'])
+    expect(labels('update orders set total = round(total, 2), |', 'column')).toEqual(['order_id', 'customer_id', 'order_date', 'notes'])
     // The one being typed is.
     expect(labels('insert into orders (order_id, total|', 'column')).toContain('total')
   })
@@ -145,6 +171,19 @@ describe('the columns of the table that is filled or changed', () => {
   it('leave room for a query in the brackets', () => {
     expect(word('insert into orders (se')).toBe('(select')
     expect(shown('insert into orders (order_id, se')).toEqual([])
+  })
+
+  it.each([
+    'update orders set notes = [first_name, up',
+    "update orders set notes = {'a': 1, 'b': up",
+    `${INSERT} on conflict do update set notes = [total, up`,
+    `${MERGE} when matched then update set notes = [total, up`
+  ])('are not all there is after a comma in a list or a struct: %s', (sql) => {
+    expect(word(sql)).toBe('upper()')
+  })
+
+  it('are again what comes after that list', () => {
+    expect(labels('update orders set notes = [total, 1], |', 'column')).toEqual(['order_id', 'customer_id', 'order_date', 'total'])
   })
 
   it('do not hide what can stand after the =, or in a table that is not known', () => {
