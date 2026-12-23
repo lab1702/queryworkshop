@@ -522,9 +522,12 @@ differences met first:
   Query Workshop was ended without warning, as by a power cut, all but the last few seconds of it is
   there. A query that was never saved to a file closes without asking about its text. File > Reopen Closed
   Query (Ctrl+Shift+T) brings back the one closed last, and then those before it, up to 20 of them,
-  and all that were closed together with Close Others or Close All, until Query Workshop closes: one
+  and all that were closed together with Close Others or Close All: one
   that was never saved with the text it had, and a script from its file, or with the text it had if
-  the file is gone or has been emptied, each in the database it was in. Closing a query window that
+  the file is gone or has been emptied, each in the database it was in, at its place among the tabs and
+  with the cursor where it was. Those that were never saved can be brought back at the next launch too,
+  as far as there is room for their text (about a million characters in all, or less where the open
+  windows need it). Closing a query window that
   is running a query or saving results, or that has an open transaction, asks first, since the query
   would be cancelled and the transaction rolled back
 - When you close one query window with an open transaction, Commit and Close commits it first. Only

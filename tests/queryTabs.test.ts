@@ -141,6 +141,17 @@ describe('closing several queries', () => {
     expect([app.active(), seen]).toEqual(['a', ['b.sql: b', 'c.sql: c']])
   })
 
+  it('brings them back in the order they were in, each with its cursor', async () => {
+    const app = await withTabs(scratch('a', 'b', 'c', 'd'))
+    await app.goTo('b')
+    app.editor.views.set('b', { cursor: 3 })
+    await openMenu(app, 'c')
+    await choose(app, 'Close Others')
+    for (let each = 0; each < 3; each++) await app.command('reopenQuery')
+    expect(titles(app)).toEqual(['a.sql', 'b.sql', 'c.sql', 'd.sql'])
+    expect(app.editor.views.get(app.tabs()[1].id)).toEqual({ cursor: 3 })
+  })
+
   it('leaves an empty query when all are closed', async () => {
     const app = await withTabs(scratch('a', 'b'))
     await openMenu(app, 'a')
@@ -392,7 +403,8 @@ describe('the name of a preview', () => {
     await app.drop('C:\\n\\orders.csv')
     await app.end()
     await app.command('reopenQuery')
-    expect(titles(app).slice(3)).toEqual(['orders.csv', 'orders.csv (2)', 'orders.csv (3)'])
+    // At the place it had.
+    expect(titles(app).slice(3)).toEqual(['orders.csv', 'orders.csv (3)', 'orders.csv (2)'])
   })
 
   it('is not the name of a file it is saved to, nor that of the window once it is saved or renamed', async () => {

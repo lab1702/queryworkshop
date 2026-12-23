@@ -275,7 +275,8 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
       const place = was
         ? { database: was.database, databaseFile: was.databaseFile }
         : { database: switches.chosen(state().activeId) }
-      dispatch({ type: 'newTab', id, file: opened.file, ...place })
+      if (was?.view) page.editor()?.showAt(id, was.view)
+      dispatch({ type: 'newTab', id, file: opened.file, at: was?.at, ...place })
       if (emptied) dispatch({ type: 'tabDirty', tabId: id, dirty: true })
       noteScript(given, path)
       if (!kept) {
@@ -302,7 +303,8 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
       if (was === undefined || trimBlanks(was.sql) === '') return problem
       const id = crypto.randomUUID()
       const kept = stageSql(id, was.sql)
-      dispatch({ type: 'reopenTab', id, closed: { ...was, dirty: true } })
+      if (was.view) page.editor()?.showAt(id, was.view)
+      dispatch({ type: 'reopenTab', id, closed: { ...was, dirty: true }, at: was.at })
       // Said by itself: that it could not be opened is no news of a file that is not there any more.
       const said = (await api.fileIsGone(given).catch(() => false))
         ? `${was.title} was opened with the text it had, as its file is no longer there. Save writes a new one.`
@@ -331,16 +333,17 @@ export function scriptFiles(page: Page, closed: ClosedQueries) {
     }
     const id = crypto.randomUUID()
     const kept = stageSql(id, last.sql)
-    dispatch({ type: 'reopenTab', id, closed: last })
+    if (last.view) page.editor()?.showAt(id, last.view)
+    dispatch({ type: 'reopenTab', id, closed: last, at: last.at })
     if (!kept) dispatch({ type: 'notice', notice: STORAGE_FULL })
   }
 
   return {
     save,
+    saveAll,
     open,
     reopenClosed,
     refreshAll: disk.refreshAll,
-    saveAll,
     lookAtDisk: disk.lookAtAll,
     noteLost: disk.noteLost,
     /** Forgets what is known of a query window that is being closed. */

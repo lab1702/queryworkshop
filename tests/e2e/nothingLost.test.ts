@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, launchApp, runToEnd, succeeded } from './app'
+import { closeAndRemove, closeForRelaunch, launchApp, runToEnd, START_OF_SCRIPT, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -40,9 +40,7 @@ async function fileMenu(label: string): Promise<void> {
   }, label)
 }
 
-beforeAll(async () => {
-  userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
-  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-kept-'))
+async function launch(): Promise<void> {
   app = await launchApp({
     args: [root],
     cwd: root,
@@ -51,6 +49,12 @@ beforeAll(async () => {
   page = await app.firstWindow()
   await page.locator('.monaco-editor').first().waitFor()
   await status('DuckDB v')
+}
+
+beforeAll(async () => {
+  userData = mkdtempSync(join(tmpdir(), 'queryworkshop-e2e-'))
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-kept-'))
+  await launch()
 })
 
 afterAll(() => closeAndRemove(app, userData, dir))
@@ -235,4 +239,29 @@ describe('the in-memory database', () => {
     })
     await status('The database engine stopped before the copy to "stopped.duckdb" was done.')
   })
+})
+
+it('brings back a query that was closed before the app was, at its place and with the cursor where it was', async () => {
+  const before = await tabTitles()
+  await page.keyboard.press('ControlOrMeta+N')
+  await expect.poll(async () => (await tabTitles()).length).toBe(before.length + 1)
+  const title = (await tabTitles()).at(-1)!
+  await type(Array.from({ length: 60 }, (_each, at) => `select ${at + 1};`).join('\n'))
+  await page.keyboard.press(START_OF_SCRIPT)
+  for (let line = 1; line < 40; line++) await page.keyboard.press('ArrowDown')
+  // Two more after it, so that its place is not the last.
+  for (const more of [2, 3]) {
+    await page.keyboard.press('ControlOrMeta+N')
+    await expect.poll(async () => (await tabTitles()).length).toBe(before.length + more)
+  }
+  await page.getByTitle(`Close ${title}`).click()
+  await expect.poll(tabTitles).not.toContain(title)
+  const left = await tabTitles()
+  await closeForRelaunch(app)
+  await launch()
+  expect(await tabTitles()).toEqual(left)
+  await page.keyboard.press('ControlOrMeta+Shift+T')
+  await expect.poll(tabTitles).toEqual(left.toSpliced(before.length, 0, title))
+  await expect.poll(editorText).toContain('select 40;')
+  await expect.poll(() => page.locator('.monaco-editor .line-numbers.active-line-number').first().innerText()).toBe('40')
 })

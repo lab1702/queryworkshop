@@ -145,6 +145,8 @@ function fakeEditor(state: { loadSql(tabId: string): string; keepUnkeptSql(textO
   const models = new Map<string, Model>()
   /** The query windows that have text selected, which any other text of their file would change. */
   const selected = new Set<string>()
+  /** Where the cursor is in each query window, where a test says so. */
+  const views = new Map<string, object>()
   /** Per query window, the newer text of its file it was given last, and its text and version before that. */
   const newer = new Map<string, { before: Model; after: Model; undone?: (back: boolean) => void }>()
   let props: EditorProps | null = null
@@ -166,6 +168,8 @@ function fakeEditor(state: { loadSql(tabId: string): string; keepUnkeptSql(textO
       const model = models.get(tabId)
       return model ? { text: model.text, version: model.version } : { text: state.loadSql(tabId), version: null }
     },
+    viewOf: (tabId: string) => views.get(tabId) ?? null,
+    showAt: (tabId: string, view: object) => void views.set(tabId, view),
     markSaved: vi.fn((tabId: string, version: number | null) => {
       const model = models.get(tabId)
       if (!model) return current().onDirty(tabId, false)
@@ -223,6 +227,7 @@ function fakeEditor(state: { loadSql(tabId: string): string; keepUnkeptSql(textO
   return {
     Editor,
     handle,
+    views,
     props: current,
     /** Types over the whole text of a query window that has been shown. */
     type: (tabId: string, text: string): void => {

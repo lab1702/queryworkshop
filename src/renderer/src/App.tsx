@@ -29,7 +29,7 @@ import type { AppState } from './state/model'
 import { STORAGE_FULL, formattedNotice } from './state/notices'
 import { reducer } from './state/reducer'
 import { keepRows } from './state/rows'
-import { forgetStraySql, initialState, loadSql, saveTabs, sqlStorage } from './state/storage'
+import { forgetStraySql, initialState, keepClosed, loadClosed, loadSql, saveTabs, sqlStorage } from './state/storage'
 import { databaseSwitches } from './switches'
 import { QueryTabs, tabKeysDone } from './tabStrip'
 import type { TabKeys } from './tabStrip'
@@ -89,7 +89,7 @@ export function App() {
         })
       )
     })
-    const closed = closedQueries()
+    const closed = closedQueries({ start: loadClosed(), changed: keepClosed })
     const runs = queryRuns(page, { isClosing: (tabId) => closing.isClosing(tabId), onWaiting: setWaitingTabs })
     const databases = attachedDatabases(page, runs.waits)
     const scripts = scriptFiles(page, closed)

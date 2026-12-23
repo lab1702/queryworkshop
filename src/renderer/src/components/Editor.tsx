@@ -84,6 +84,10 @@ export interface EditorHandle {
   markErrors(tabId: string, made: { script: string; errors: PlacedError[] } | null): void
   /** A tab's text as it is now, and a mark for `markSaved` to say that this is what was saved. */
   snapshot(tabId: string): { text: string; version: number | null }
+  /** Where the cursor and the view are in a tab's text, for `showAt`; null for a tab that has not been shown. */
+  viewOf(tabId: string): object | null
+  /** Has a tab that is about to be opened shown there: `view` is what `viewOf` gave for the text it had. */
+  showAt(tabId: string, view: object): void
   /** Says the text `snapshot` returned is now what the tab's file holds. */
   markSaved(tabId: string, version: number | null): void
   /**
@@ -598,6 +602,12 @@ export function Editor(props: Props) {
       const model = monaco.editor.getModel(modelUri(tabId))
       // A tab that has not been shown since the app started has its text only where it is saved.
       return model ? { text: model.getValue(), version: model.getAlternativeVersionId() } : { text: loadSql(tabId), version: null }
+    },
+    viewOf(tabId) {
+      return (tabId === shownTab.current ? editorRef.current?.saveViewState() : viewStates.current.get(tabId)) ?? null
+    },
+    showAt(tabId, view) {
+      viewStates.current.set(tabId, view as monaco.editor.ICodeEditorViewState)
     },
     markSaved(tabId, version) {
       const model = monaco.editor.getModel(modelUri(tabId))
