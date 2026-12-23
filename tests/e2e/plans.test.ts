@@ -184,9 +184,14 @@ describe('Execution plans', () => {
         const [diagram, details] = ['.plan-diagram', '.plan-details'].map((part) => plan.querySelector(part)!.getBoundingClientRect())
         return details.top >= diagram.bottom - 1
       })
+    // The highest the results can be, which the page works out anew after the window has another size: only then do the
+    // plans have the height that they keep.
+    const most = (): Promise<string | null> => page.getByRole('separator', { name: 'Results height' }).getAttribute('aria-valuemax')
+    const mostBefore = await most()
     expect(await isUnder()).toBe(false)
     await zoom(500)
     await expect.poll(isUnder).toBe(true)
+    await expect.poll(most).not.toBe(mostBefore)
     const heights = (): Promise<number[]> => page.locator('.plan').evaluateAll((plans) => plans.map((plan) => (plan as HTMLElement).offsetHeight))
     const before = await heights()
     const nodes = second.locator('.plan-node')
@@ -198,6 +203,8 @@ describe('Execution plans', () => {
     }
     await zoom(null)
     await expect.poll(isUnder).toBe(false)
+    // A click of the next test would otherwise land in what is still being moved.
+    await expect.poll(most).toBe(mostBefore)
   })
 
   it('says in the status bar when a run gave no plan at all', async () => {
