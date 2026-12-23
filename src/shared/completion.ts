@@ -40,8 +40,11 @@ export interface CompletionItem {
    * Which comes first of those of one rank, as DuckDB looks for a bare name in the query window: 0 for its temporary
    * tables, 1 for what is in its current schema where that is not main. Left out for the others, which come after. Of
    * keywords and options it is 0 for those the very place is for or that are written most, and of functions 1 for the aggregates written most.
+   * Of columns it is 0 for those a join is most likely made by.
    */
   near?: 0 | 1
+  /** Of a column that is written with its table: whether the query has chosen this one of those of its name, which then comes before the others. */
+  chosen?: true
 }
 
 export interface Completion {
@@ -457,6 +460,11 @@ const OPENERS = new Map([
   [']', '['],
   ['}', '{']
 ])
+
+/** Whether `name` in front of a dot means the table of a reference, by its alias where it has one. */
+function means(name: string, reference: TableReference): boolean {
+  return reference.alias === null ? isCalled(reference, name) : same(reference.alias, name)
+}
 
 /** The index of the bracket that closes the one at `open`; `end` if it is never closed. */
 function closingBracket(tokens: Token[], open: number, end: number): number {
@@ -915,9 +923,15 @@ export class Suggestions {
 
   /**
    * Those without a name, as `count(*)` of a subquery is, are left out. `path` is what is written in front of each,
-   * where its name alone would not say which is meant.
+   * where its name alone would not say which is meant, and `more` what else there is to say of one of those.
    */
-  columns(columns: CatalogColumn[], owner: string, rank: number, path: string[] = []): void {
+  columns(
+    columns: CatalogColumn[],
+    owner: string,
+    rank: number,
+    path: string[] = [],
+    more?: (name: string) => Pick<CompletionItem, 'near' | 'chosen'>
+  ): void {
     for (const column of columns) {
       if (column.name === '') continue
       const name = [...path, column.name]
@@ -925,7 +939,7 @@ export class Suggestions {
         label: name.join('.'),
         kind: 'column',
         insertText: name.map((part) => this.quote(part)).join('.'),
-        ...(path.length > 0 ? { bare: column.name } : {}),
+        ...(path.length > 0 ? { bare: column.name, ...more?.(column.name) } : {}),
         // The type of what a query works out is not known here.
         detail: column.type === '' ? owner : `${column.type} · ${owner}`,
         rank
@@ -1279,6 +1293,8 @@ export interface Scope {
    * around it. A query of a WITH list sees nothing around it.
    */
   sees(ref: TableReference): boolean
+  /** Whether the cursor comes after the last query of a UNION that a table is read in, as in its ORDER BY. That is of what all of them give. */
+  follows(ref: TableReference): boolean
 }
 
 /**
@@ -1348,6 +1364,10 @@ export function scopeAt(
     sees(ref) {
       const level = levels.get(inside[ref.at])
       return level !== undefined && level.distance <= horizon && sameBranch(ref, level.position)
+    },
+    follows(ref) {
+      const position = levels.get(inside[ref.at])?.position ?? -1
+      return position !== -1 && branch(position) === EVERY_BRANCH
     }
   }
 }
@@ -1461,6 +1481,28 @@ export class QueryColumns {
   /** The same of each name that means something at token `index`. */
   allDefined(index: number): KnownColumns[] {
     return [...this.commonTables.keys()].flatMap((name) => this.defined(name, index) ?? [])
+  }
+
+  /**
+   * The columns that are items by themselves of the list that starts at token `from`, that of a SELECT or of GROUP BY,
+   * where they are written with their table: o.status and, `renamed`, o.status AS s. `name` is null for o.* and *.
+   */
+  itemsOf(from: number): ListedColumn[] {
+    const { tokens } = this
+    return this.items(from, this.closeOf(this.inside[from - 1])).flatMap((item): ListedColumn[] => {
+      let k = tokens[item[0]]?.word === 'distinct' ? 1 : 0
+      let table: string | null = null
+      while (isName(tokens[item[k]]) && isPunct(tokens[item[k + 1]], '.')) {
+        table = tokens[item[k]].value
+        k += 2
+      }
+      const column = tokens[item[k]]
+      if (isPunct(column, '*')) return [{ table, name: null, renamed: false }]
+      if (table === null || !isName(column)) return []
+      const after = item.length - 1 - k
+      const renamed = (after === 2 && tokens[item[k + 1]].word === 'as') || (after === 1 && isName(tokens[item[k + 1]]))
+      return after === 0 || renamed ? [{ table, name: column.value, renamed }] : []
+    })
   }
 
   /** The index of the bracket that closes the one at `open`; the end of the statement if it is never closed. */
@@ -1665,7 +1707,7 @@ export class QueryColumns {
 
   /** The tables a name in front of a dot can mean. */
   private owners(name: string, sources: TableReference[]): TableReference[] {
-    return sources.filter((ref) => (ref.alias === null ? isCalled(ref, name) : same(ref.alias, name)))
+    return sources.filter((ref) => means(name, ref))
   }
 
   /** The column an item of a select list gives, by the name it has there; undefined when it has none one would write. */
@@ -2189,7 +2231,12 @@ export function complete(sql: string, offset: number, context: CompletionContext
         const label = alias ?? owner ?? 'subquery'
         const { path, names, hidden } = shared?.get(reference) ?? {}
         suggestions.columns(columns.filter(({ name }) => !names?.has(foldName(name)) && !hidden?.has(foldName(name))), label, rank)
-        if (names && path) suggestions.columns(columns.filter(({ name }) => names.has(foldName(name))), label, rank, path)
+        if (names && path) {
+          suggestions.columns(columns.filter(({ name }) => names.has(foldName(name))), label, rank, path, (name) => ({
+            ...(joins(reference, name) ? { near: 0 as const } : {}),
+            ...(chosen?.picks(reference, name) ? { chosen: true as const } : {})
+          }))
+        }
       }
       return known.length > 0 && known.every(({ complete }) => complete)
     }
@@ -2217,7 +2264,26 @@ export function complete(sql: string, offset: number, context: CompletionContext
     const filled =
       position.first === 'insert' && tokens.some(({ word }, i) => i > start && i <= before && inside[i] === -1 && (word === 'conflict' || word === 'returning'))
     const alone = filled || STAR_WORDS.has(opener) || tokens[before]?.word === 'exclude'
-    const complete = offer(seen, RANK.column, alone ? undefined : sharedColumns(tokens, inside, seen, queries, tokens[clause]?.word === 'on'))
+    const shared = alone ? undefined : sharedColumns(tokens, inside, seen, queries, scope, tokens[clause]?.word === 'on')
+    const several = new Set([...(shared?.values() ?? [])].flatMap(({ names }) => [...names]))
+    // JOIN b ON: a column both tables have is what most joins are made by. After ON a.id = it is that of the other table.
+    const compared = isPunct(previous, '=') && isName(tokens[before - 1]) ? tokens[before - 1].value : null
+    const comparedOf = isPunct(tokens[before - 2], '.') && isName(tokens[before - 3]) ? tokens[before - 3].value : null
+    const joins = (reference: TableReference, name: string): boolean => {
+      if (tokens[clause]?.word !== 'on') return false
+      if (before === clause) return true
+      return compared !== null && same(name, compared) && (comparedOf === null || !means(comparedOf, reference))
+    }
+    const keyword = (word: string): boolean => context.vocabulary.keywords.some(({ name }) => name === word)
+    const given = selectAliases(tokens, inside, start, before, typed, keyword)
+    const chosen = several.size > 0 ? chosenColumns(tokens, inside, start, before, seen, queries) : null
+    // SELECT o.status ... ORDER BY status: by itself, the name of a column of the select list is that column.
+    if (chosen?.ordered) {
+      suggestions.names(given.filter((name) => several.has(foldName(name))), 'alias in SELECT', RANK.column)
+      const aliased = new Set(given.map(foldName))
+      suggestions.columns(chosen.ordered.filter(({ name }) => several.has(foldName(name)) && !aliased.has(foldName(name))), 'in SELECT', RANK.column)
+    }
+    const complete = offer(seen, RANK.column, shared)
     unread = selects !== -1 && !reads
     unknown = unread || (selects !== -1 && !complete)
     // CREATE TABLE t (a integer CHECK (a > 0), PRIMARY KEY (a)): the columns it defines.
@@ -2233,8 +2299,7 @@ export function complete(sql: string, offset: number, context: CompletionContext
     }
     if (!reads || !complete) offer(others, RANK.alias)
     aliases(seen, RANK.alias)
-    const keyword = (word: string): boolean => context.vocabulary.keywords.some(({ name }) => name === word)
-    suggestions.names(selectAliases(tokens, inside, start, before, typed, keyword), 'alias in SELECT', RANK.alias)
+    suggestions.names(given, 'alias in SELECT', RANK.alias)
     aliases(others, RANK.clause)
     suggestions.names(cteNames, 'defined in WITH', RANK.alias)
     suggestions.currentObjects(RANK.object)
@@ -2322,6 +2387,13 @@ export function complete(sql: string, offset: number, context: CompletionContext
   }
 }
 
+/** A column in the list of a SELECT or of GROUP BY: see `itemsOf`. */
+interface ListedColumn {
+  table: string | null
+  name: string | null
+  renamed: boolean
+}
+
 /** Of a table: the columns to be written with `path` in front, and those another table's hide. By `foldName`. */
 type SharedColumns = Map<TableReference, { path: string[] | null; names: Set<string>; hidden: Set<string> }>
 
@@ -2329,9 +2401,17 @@ type SharedColumns = Map<TableReference, { path: string[] | null; names: Set<str
  * Which columns of the tables a query sees have the name of a column of another of its tables, by which alone DuckDB
  * would not know which is meant. A join with USING or a NATURAL one makes one column of the two. The columns of a
  * query hide those of the same name of the query around it. `joining` says whether the cursor is in the condition of a
- * join: only there does a SEMI or ANTI JOIN show the columns of the table it names.
+ * join: only there does a SEMI or ANTI JOIN show the columns of the table it names. After a UNION, ORDER BY sorts what
+ * the queries give, which has no table.
  */
-function sharedColumns(tokens: Token[], inside: Int32Array, seen: TableReference[], queries: QueryColumns, joining: boolean): SharedColumns {
+function sharedColumns(
+  tokens: Token[],
+  inside: Int32Array,
+  seen: TableReference[],
+  queries: QueryColumns,
+  scope: Scope,
+  joining: boolean
+): SharedColumns {
   const shared: SharedColumns = new Map()
   const levels = new Map<number, TableReference[]>()
   for (const reference of seen) {
@@ -2348,7 +2428,7 @@ function sharedColumns(tokens: Token[], inside: Int32Array, seen: TableReference
       const names = new Set(queries.of(reference).columns.map(({ name }) => foldName(name)))
       // The row ON CONFLICT could not insert is known by its name alone, and INSERT INTO t SELECT does not read t.
       const [before, first] = [tokens[reference.written - 1]?.word, tokens[reference.written - 2]?.word]
-      const apart = reference.alias === 'excluded' || (before === 'into' && first !== 'merge')
+      const apart = reference.alias === 'excluded' || (before === 'into' && first !== 'merge') || scope.follows(reference)
       const path = apart ? null : pathTo(reference, level)
       if (path) {
         const joined = joinedBy(tokens, inside, reference, joining)
@@ -2363,6 +2443,65 @@ function sharedColumns(tokens: Token[], inside: Int32Array, seen: TableReference
     }
   }
   return shared
+}
+
+/**
+ * What the query the cursor is in says elsewhere of which of several tables a column is meant of. `picks` tells whether
+ * it is this one: in its select list the one GROUP BY names, in GROUP BY the one the select list has, and after that
+ * either, as a grouped query can use no other. `ordered` are the columns of the select list where the cursor is at an
+ * item of ORDER BY, which can be one of those by its name alone, though not inside an expression; null anywhere else.
+ * Null where nothing is known.
+ */
+function chosenColumns(
+  tokens: Token[],
+  inside: Int32Array,
+  start: number,
+  before: number,
+  seen: TableReference[],
+  queries: QueryColumns
+): { picks: (reference: TableReference, name: string) => boolean; ordered: CatalogColumn[] | null } | null {
+  // Out of the brackets of functions and windows, to those of the query.
+  let at = before
+  let [clause, select] = [-1, -1]
+  for (; at >= start; at = cursorBracket(tokens, inside, start, at) - 1) {
+    clause = clauseBefore(tokens, inside, start, at)
+    const bracket = cursorBracket(tokens, inside, start, at)
+    select = clause
+    while (select > bracket && select >= start && !(inside[select] === bracket && tokens[select].word === 'select')) select--
+    if (clause !== -1 && select > bracket && select >= start) break
+    if (bracket === -1) return null
+  }
+  if (at < start) return null
+  const by = (k: number, word: string): boolean => tokens[k].word === 'by' && tokens[k - 1]?.word === word
+  const later = by(clause, 'order') || ['having', 'qualify', 'window'].includes(tokens[clause].word)
+  const lists: number[] = []
+  if (later || by(clause, 'group')) lists.push(select + 1)
+  if (later || clause === select) {
+    const bracket = inside[select]
+    for (let k = select + 1; k < tokens.length && inside[k] >= bracket && !isPunct(tokens[k], ';'); k++) {
+      if (inside[k] !== bracket) continue
+      if (SET_OPERATORS.has(tokens[k].word) && joinsQueries(tokens, k)) break
+      if (by(k, 'group')) lists.push(k + 1)
+    }
+  }
+  const named = lists.map((from) => queries.itemsOf(from))
+  // A list may have the same one many times over.
+  const listed = [...new Map(named.flat().map((each) => [`${each.table}\n${each.name}`, each])).values()]
+  const picks = (reference: TableReference, name: string): boolean =>
+    listed.some((each) => each.table !== null && means(each.table, reference) && (each.name === null || same(each.name, name)))
+  const begins = before === clause || (isPunct(tokens[before], ',') && !inLiteral(tokens, inside, start, before))
+  if (at !== before || !by(clause, 'order') || !begins) return { picks, ordered: null }
+  // Of two of one name in the select list, as with o.*, DuckDB would not know which is meant.
+  const plain = named[0].filter(({ renamed }) => !renamed)
+  const counts = new Map<string, number>()
+  for (const { name } of plain) if (name !== null) counts.set(foldName(name), (counts.get(foldName(name)) ?? 0) + 1)
+  const starred = plain.some(({ name }) => name === null)
+  const ordered = starred ? [] : plain.filter(({ name }) => counts.get(foldName(name!)) === 1)
+  const columnOf = (item: ListedColumn): CatalogColumn[] => {
+    const reference = seen.find((each) => inside[each.at] === inside[select] && means(item.table!, each))
+    return reference ? queries.of(reference).columns.filter(({ name }) => same(name, item.name!)) : []
+  }
+  return { picks, ordered: ordered.flatMap(columnOf) }
 }
 
 /** What to write in front of a column of a table, so that it is no other's; null for one that has no name. */
@@ -2415,7 +2554,7 @@ export function fieldsAt(references: TableReference[], queries: QueryColumns, sc
   }
   if (path.length > 1) {
     const [owner, name, ...rest] = path
-    const of = references.filter((reference) => (reference.alias === null ? isCalled(reference, owner) : same(reference.alias, owner)))
+    const of = references.filter((reference) => means(owner, reference))
     const found = column(of, name)
     if (found) return fieldsAlong(found.type, rest, same)
   }
@@ -2434,9 +2573,13 @@ export function filterText(item: CompletionItem, typed: string, giving?: Readonl
   if (typed.startsWith('"')) return `"${filterText(item, typed.slice(1), giving)}`
   const { label, bare } = item
   if (bare === undefined) return giving?.has(item) ? `${label} ` : label
+  return byPath(item, typed) ? label : `${bare} ${label}`
+}
+
+/** Whether what is typed starts what is in front of a name, its schema or its table, and not the name. */
+function byPath({ label, bare }: CompletionItem, typed: string): boolean {
   const start = typed.toLowerCase()
-  const bySchema = !bare.toLowerCase().startsWith(start) && label.toLowerCase().startsWith(start)
-  return bySchema ? label : `${bare} ${label}`
+  return bare !== undefined && !bare.toLowerCase().startsWith(start) && label.toLowerCase().startsWith(start)
 }
 
 /** What a query can read by name. */
@@ -2481,11 +2624,18 @@ export function givingWay(items: readonly CompletionItem[]): ReadonlySet<Complet
   return giving
 }
 
-/** What Monaco puts the suggestions in order by that match what is typed as well as each other: see `RANK`. */
-export function sortText({ rank, near, label, kind, bare }: CompletionItem): string {
-  // A column that is written with its table stays where its own name has it.
-  const name = kind === 'column' && bare !== undefined ? `${bare} ${label}` : label
-  return `${rank}${near ?? 2}${name.toLowerCase()}`
+/**
+ * What Monaco puts the suggestions in order by that match what is typed as well as each other: see `RANK`. `typed` is
+ * that when the list is made.
+ */
+export function sortText(item: CompletionItem, typed: string): string {
+  const { rank, near, label, kind, bare, chosen } = item
+  if (kind !== 'column' || bare === undefined) return `${rank}${near ?? 2}${label.toLowerCase()}`
+  // A column that is written with its table stays where its own name has it, and where only its table starts with what
+  // is typed it comes after all that do so themselves: "ord" is order_date, or the table orders, before
+  // orders.customer_id. In a join by that column it comes only after the others the join can be made by.
+  const place = !byPath(item, typed.replace(/^"/, '')) ? `${rank}${near ?? 2}` : near === 0 ? `${rank}1` : `${RANK.object}3`
+  return `${place}${bare} ${chosen ? 0 : 1}${label}`.toLowerCase()
 }
 
 /** What there is to say of a suggestion besides its detail, as Markdown; undefined when there is nothing. */

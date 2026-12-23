@@ -49,7 +49,7 @@ const labels = (sql: string, kind?: CompletionItem['kind'], overrides?: Partial<
 
 /** Labels in the order the editor would show them. */
 const ranked = (sql: string): string[] =>
-  [...at(sql).items].sort((a, b) => (sortText(a) < sortText(b) ? -1 : 1)).map((item) => item.label)
+  [...at(sql).items].sort((a, b) => (sortText(a, '') < sortText(b, '') ? -1 : 1)).map((item) => item.label)
 
 describe('the engine vocabulary', () => {
   it('lists keywords and functions by kind', () => {

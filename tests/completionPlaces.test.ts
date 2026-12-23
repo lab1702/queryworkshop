@@ -36,7 +36,7 @@ function first(sql: string): string | undefined {
   const name = (item: CompletionItem): string => item.label.toLowerCase()
   return items
     .filter((item) => name(item).startsWith(typed.toLowerCase()))
-    .sort((a, b) => (sortText(a) < sortText(b) ? -1 : 1))[0]?.label
+    .sort((a, b) => (sortText(a, '') < sortText(b, '') ? -1 : 1))[0]?.label
 }
 
 /** The columns offered, those of the query at the cursor alone unless `all` are asked for. */

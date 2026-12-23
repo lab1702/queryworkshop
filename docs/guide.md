@@ -170,7 +170,12 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   database is suggested with its database, as Copy Name writes it
 - A column that more than one table of the query has is listed once for each, as `o.customer_id` and
   `c.customer_id`, since DuckDB would not know which one the name alone means. After a join with
-  `USING` or a `NATURAL` one it is a single column again. In the columns `INSERT INTO t (` lists, and
+  `USING` or a `NATURAL` one it is a single column again. Columns that start with what is typed
+  themselves come before one of which only the table does: `ord` is `order_date` before
+  `orders.customer_id`, but right after `ON`, where the column both tables have is first. The one
+  that the query groups by comes before the others of its name, and in `ORDER BY` the name alone comes
+  first where the select list has that column, as DuckDB then takes it for that one. `ORDER BY` after a
+  `UNION` has the plain names. In the columns `INSERT INTO t (` lists, and
   before the `=` in `UPDATE t SET`, only the columns of `t` that are not named yet are offered
 - Type `"` for a name that needs quotes, and the columns, tables, schemas and databases whose names
   fit are listed. Tab puts the whole name in the quotes. A dot after a struct column lists its fields,
