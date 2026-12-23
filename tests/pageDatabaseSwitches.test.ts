@@ -272,3 +272,24 @@ describe('closing a query window while its database switches are pending', () =>
     expect(app.runs()).toEqual([])
   })
 })
+
+describe('Change Database', () => {
+  it('goes to the dropdown, and says why where that is not to be used', async () => {
+    const app = await start()
+    const box = app.one<HTMLSelectElement>('.database-box')
+    expect(document.activeElement).not.toBe(box)
+    await app.command('chooseDatabase')
+    expect(document.activeElement).toBe(box)
+    await app.press('F6')
+    expect(document.activeElement).not.toBe(box)
+    // From anywhere but the editor by the page itself.
+    app.one<HTMLElement>('.doc-tab-title').focus()
+    await app.press('u', { ctrlKey: true, code: 'KeyU' })
+    expect(document.activeElement).toBe(box)
+    await app.press('F6')
+    await app.command('execute')
+    await app.command('chooseDatabase')
+    expect(document.activeElement).not.toBe(box)
+    expect(app.notice()?.text).toBe('The database can be changed once the query has finished.')
+  })
+})

@@ -72,13 +72,14 @@ The [guide](docs/guide.md) has all of it in detail.
 | New query | `Ctrl+N` | `Cmd+N` |
 | Open a script, data file or database | `Ctrl+O` | `Cmd+O` |
 | Save | `Ctrl+S` | `Cmd+S` |
-| Close the query | `Ctrl+F4` | `Cmd+W` |
+| Close the query | `Ctrl+F4` or `Ctrl+W` | `Cmd+W` |
 | Reopen the query closed last | `Ctrl+Shift+T` | `Cmd+Shift+T` |
 | Next query | `Ctrl+Tab` | `Ctrl+Tab` |
 | Show or hide the results pane | `Ctrl+R` | `Cmd+R` |
 | Copy with headers | `Ctrl+Shift+C` | `Cmd+Shift+C` |
 | Find in the results, when the keyboard is in a grid or on the Results tab | `Ctrl+F` | `Cmd+F` |
 | Next pane | `F6` | `F6` |
+| Go to the database dropdown | `Ctrl+U` | the Query menu |
 | Let Tab leave the editor, or indent again | `Ctrl+Shift+M` | `Ctrl+Shift+M` |
 | Filter Object Explorer, when the keyboard is in it | `Ctrl+F` | `Cmd+F` |
 | Refresh Object Explorer, when the keyboard is in it | `F5` | `F5` |

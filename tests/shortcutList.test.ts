@@ -36,6 +36,7 @@ const ACTIONS: { [command in AppCommand]?: string } = {
   nextPane: 'Next pane',
   previousPane: 'Previous pane',
   toggleWordWrap: 'Wrap long lines, or not',
+  chooseDatabase: 'Go to the database dropdown',
   toggleTabFocus: 'Let Tab leave the editor, or indent again'
 }
 

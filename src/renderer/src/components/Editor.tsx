@@ -187,6 +187,9 @@ const FORMAT_COMMAND = 'queryworkshop.format'
 /** Tells what the name at the cursor is, as Monaco's own command does, once the list of suggestions is out of its way. */
 const HOVER_COMMAND = 'queryworkshop.showHover'
 
+/** Goes to the database dropdown. */
+const DATABASE_COMMAND = 'queryworkshop.goToDatabase'
+
 /** The app's commands the command palette (F1) has besides Execute, as its menus call them. */
 const PALETTE_COMMANDS: [AppCommand, string][] = [
   ['cancel', 'Cancel Executing Query'],
@@ -902,6 +905,13 @@ export function Editor(props: Props) {
     // Ctrl+Shift+M, so the keyboard alone can still reach the rest of the window.
     if (!mac) {
       formatters.push(
+        // Here and not by the page, which would take the second key of Ctrl+K Ctrl+U. Monaco undoes a move of the cursor
+        // with this one, which F1 still has.
+        monaco.editor.registerCommand(DATABASE_COMMAND, () => commandRef.current.onAppCommand?.('chooseDatabase')),
+        monaco.editor.addKeybindingRules([
+          { keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyU, command: '-cursorUndo' },
+          { keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyU, command: DATABASE_COMMAND }
+        ]),
         monaco.editor.addKeybindingRule({
           keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyM,
           command: 'editor.action.toggleTabFocusMode'

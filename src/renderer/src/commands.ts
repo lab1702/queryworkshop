@@ -28,6 +28,8 @@ export interface CommandParts {
   resultsPart(): Element | null
   /** The panes F6 goes between, as they are now. */
   panes(): Panes
+  /** The database dropdown of the toolbar. */
+  databaseBox(): HTMLElement | null
   /** Goes to the filter of Object Explorer. False when that has none to go to. */
   filterExplorer(): boolean
   /** Shows the list of the keyboard shortcuts. */
@@ -187,6 +189,13 @@ export function pageCommands(page: Page, parts: CommandParts) {
       case 'previousPane':
         nextPane(parts.panes(), document.activeElement, command === 'nextPane' ? 1 : -1, () => page.editor()?.focus())
         break
+      case 'chooseDatabase': {
+        const box = parts.databaseBox()
+        // It is not to be used while the window is busy, and then cannot have the keyboard.
+        if (box && !box.matches(':disabled')) box.focus()
+        else dispatch({ type: 'notice', notice: { text: 'The database can be changed once the query has finished.', error: false } })
+        break
+      }
       case 'showShortcuts':
         parts.onShortcuts()
         break

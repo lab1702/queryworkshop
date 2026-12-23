@@ -14,6 +14,10 @@ export function commandForKey(event: KeyboardEvent, mac: boolean): AppCommand | 
   }
   if ((event.key === 'Pause' || event.key === 'Cancel') && event.altKey) return 'cancel'
   if (event.key === 'F4' && modOnly) return 'closeQuery'
+  // As in browsers and VS Code; on macOS it is the menu's, on Cmd.
+  if (!mac && modOnly && letterOf(event) === 'w') return 'closeQuery'
+  // As in SSMS. The editor has it itself, being the second key of Uncomment Lines there.
+  if (!mac && modOnly && letterOf(event) === 'u' && !inEditor(event.target)) return 'chooseDatabase'
   // Ctrl+Tab on every platform, as in browsers and SSMS.
   if (event.key === 'Tab' && event.ctrlKey && !event.metaKey && !event.altKey) {
     return event.shiftKey ? 'previousQuery' : 'nextQuery'

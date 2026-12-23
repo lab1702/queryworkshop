@@ -576,7 +576,8 @@ differences met first:
 ## The window and the keyboard
 
 - Ctrl+Tab and Ctrl+Shift+Tab move between query tabs. F6 and Shift+F6 go from the editor to the
-  results, to Object Explorer and round again. In the editor Tab indents, so to leave the editor
+  results, to Object Explorer and round again. Ctrl+U goes to the database dropdown, as in SSMS, where
+  the arrow keys choose another database, and F6 goes back to the editor. In the editor Tab indents, so to leave the editor
   with the keyboard press Ctrl+Shift+M: Tab and Shift+Tab then move to the rest of the window, and
   the status bar says so, until Ctrl+Shift+M is pressed again. Ctrl+Shift+M, and the keys of Find,
   Replace, Go to Line, Toggle Line Comment, Make Uppercase and Make Lowercase, work from wherever
@@ -597,7 +598,7 @@ differences met first:
   and so on), and with Option where they say Alt, with these exceptions: Ctrl+Tab and Ctrl+Shift+Tab
   stay as they are, and so do Ctrl+Shift+M and Ctrl+Space, which is Cmd+I too; Include Actual
   Execution Plan is Cmd+Shift+M, because Cmd+M minimizes the window; Close Query is Cmd+W; Word Wrap
-  has no key; on the query tabs the key labelled delete closes the one that has the keyboard, as
+  and Change Database have no key; on the query tabs the key labelled delete closes the one that has the keyboard, as
   Delete does; and since a Mac keyboard has no Break key, a query is cancelled from the toolbar or
   the Query menu.
 - In a narrow window, as at a large zoom, the buttons of the toolbar are icons alone: first New Query

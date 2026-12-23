@@ -214,7 +214,10 @@ export function installMenu(
           checked: actualPlan
         },
         { type: 'separator' },
-        command('&Format SQL', 'format', 'Shift+Alt+F')
+        command('&Format SQL', 'format', 'Shift+Alt+F'),
+        { type: 'separator' },
+        // As in SSMS. Cmd+U underlines in the programs of a Mac.
+        command('Change &Database', 'chooseDatabase', process.platform === 'darwin' ? undefined : 'Ctrl+U')
       ]
     },
     {

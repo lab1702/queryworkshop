@@ -108,6 +108,7 @@ export function App() {
       exports,
       resultsPart,
       panes: () => ({ editor: editorPartRef.current, results: resultsRef.current, explorer: explorerPartRef.current }),
+      databaseBox: () => toolbarRef.current?.querySelector<HTMLElement>('.database-box') ?? null,
       filterExplorer: () => {
         explorerRef.current?.focusFilter()
         return explorerRef.current !== null

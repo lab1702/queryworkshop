@@ -46,6 +46,9 @@ describe('the shortcuts', () => {
       expect(pressed('Pause', 'alt', mac)).toBe('cancel')
       expect(pressed('F6', '', mac)).toBe('nextPane')
       expect(pressed('F6', 'shift', mac)).toBe('previousPane')
+      // Where the menu does not have them on Cmd, or not at all.
+      expect(pressed('w', 'mod', mac)).toBe(mac ? null : 'closeQuery')
+      expect(pressed('u', 'mod', mac)).toBe(mac ? null : 'chooseDatabase')
       // Ctrl+Tab is the same key everywhere.
       expect(pressed('Tab', 'ctrl', mac)).toBe('nextQuery')
       expect(pressed('Tab', 'ctrl shift', mac)).toBe('previousQuery')
