@@ -187,7 +187,10 @@ export function typedBrackets(editor: monaco.editor.IStandaloneCodeEditor): {
     const ends = new Set(edits.map(({ range }) => range.getEndPosition().toString()))
     if (ends.size < cursors.length || cursors.every((at) => isMonacos(model, at, text))) return false
     // On one line nothing changes to be seen, and Undo has no step for it.
-    if (!edits.every(({ oneLine }) => oneLine)) editor.pushUndoStop()
+    if (!edits.every(({ oneLine }) => oneLine)) {
+      editor.pushUndoStop()
+      upToDate(model, Math.max(...edits.map(({ range }) => range.endLineNumber)))
+    }
     editor.executeEdits('keyboard', edits, (undone) => undone.map(({ range }) => monaco.Selection.fromPositions(range.getEndPosition())))
     editor.revealPosition(editor.getPosition()!)
     return true
@@ -236,6 +239,15 @@ export function typedBrackets(editor: monaco.editor.IStandaloneCodeEditor): {
       for (const part of parts) part.dispose()
     }
   }
+}
+
+/**
+ * Has Monaco know the tokens as far as `line`, which it finds out a moment after the text has changed. Where an edit takes
+ * out lines before that, it reads the brackets with the tokens of other lines, and throws an error.
+ */
+function upToDate(model: monaco.editor.ITextModel, line: number): void {
+  const { tokenization } = model as unknown as { tokenization?: { forceTokenization?(line: number): void } }
+  tokenization?.forceTokenization?.(line)
 }
 
 /** The column of the first character of a line that is not blank, or the one after its last. */
