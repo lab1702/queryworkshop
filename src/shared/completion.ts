@@ -462,8 +462,11 @@ const OPENERS = new Map([
 function closingBracket(tokens: Token[], open: number, end: number): number {
   let depth = 0
   for (let i = open; i < end; i++) {
-    if (isPunct(tokens[i], '(')) depth++
-    else if (isPunct(tokens[i], ')') && --depth === 0) return i
+    // Not by isPunct: queries deep in each other are gone through from each bracket, and this is most of the work then.
+    const { kind, value } = tokens[i]
+    if (kind !== 'punct') continue
+    if (value === '(') depth++
+    else if (value === ')' && --depth === 0) return i
   }
   return end
 }

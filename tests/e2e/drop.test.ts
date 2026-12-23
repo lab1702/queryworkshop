@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { CDPSession, ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, END_OF_SCRIPT, launchApp, runToEnd, succeeded } from './app'
+import { clickInScript, closeAndRemove, END_OF_SCRIPT, launchApp, runToEnd, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -108,7 +108,11 @@ describe('dropping files', () => {
     await page.locator('.doc-tabs [role="tab"]', { hasText: /^long\.csv$/ }).click()
     await expect.poll(editorText).toMatch(/-- DuckDB left out its first 3 rows/)
     // From CREATE to the end of the line, as the script says.
-    await page.locator('.monaco-editor .view-line', { hasText: 'CREATE TABLE long' }).click({ position: { x: 20, y: 5 } })
+    // It is the last line but the empty one, out of view, and not drawn, where the window is low.
+    await clickInScript(page)
+    await page.keyboard.press(END_OF_SCRIPT)
+    await page.keyboard.press('ArrowUp')
+    await expect.poll(editorText).toContain('CREATE TABLE long')
     await page.keyboard.press('Home')
     for (let each = 0; each < '-- '.length; each++) await page.keyboard.press('ArrowRight')
     await page.keyboard.press('Shift+End')
