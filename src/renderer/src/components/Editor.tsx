@@ -94,7 +94,7 @@ export interface EditorHandle {
    * typed from here on is a step of its own for Undo, which then goes back to the text as it was saved.
    */
   snapshot(tabId: string, toSave?: boolean): { text: string; version: number | null }
-  /** Where the cursor and the view are in a tab's text, for `showAt`; null for a tab that has not been shown. */
+  /** Where the cursor and the view are in a tab's text, for `showAt`; null for a tab that has never been shown. */
   viewOf(tabId: string): object | null
   /** Has a tab that is about to be opened shown there: `view` is what `viewOf` gave for the text it had. */
   showAt(tabId: string, view: object): void
@@ -649,10 +649,13 @@ export function Editor(props: Props) {
       return model ? { text: model.getValue(), version: model.getAlternativeVersionId() } : { text: loadSql(tabId), version: null }
     },
     viewOf(tabId) {
-      return (tabId === shownTab.current ? editorRef.current?.saveViewState() : viewStates.current.get(tabId)) ?? null
+      if (tabId === shownTab.current) return editorRef.current?.saveViewState() ?? null
+      // One not shown since the app started is where the last session left it.
+      return viewStates.current.get(tabId) ?? lastPlaces.current?.get(tabId) ?? null
     },
     showAt(tabId, view) {
-      viewStates.current.set(tabId, view as monaco.editor.ICodeEditorViewState)
+      if ('cursorState' in view) viewStates.current.set(tabId, view as monaco.editor.ICodeEditorViewState)
+      else lastPlaces.current?.set(tabId, view as ScriptView)
     },
     markSaved(tabId, version) {
       const model = monaco.editor.getModel(modelUri(tabId))

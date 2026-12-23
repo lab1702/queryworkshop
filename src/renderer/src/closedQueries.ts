@@ -12,7 +12,7 @@ export type ClosedQuery = Pick<QueryTab, 'title' | 'previewOf' | 'database' | 'd
   file?: TabFile
   /** The place it had among the query windows, from 0. */
   at?: number
-  /** Where the cursor and the view were in its text, as the editor has it; none for one that had not been shown. */
+  /** Where the cursor and the view were in its text, as the editor has it; none for one that had never been shown. */
   view?: object
 }
 
