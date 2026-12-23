@@ -2079,6 +2079,7 @@ export function complete(sql: string, offset: number, context: CompletionContext
   const fixed = fixedWords(tokens, inside, start, before, {
     first: position.first,
     follows: position.place === 'follows',
+    inCase: position.inCase,
     unit: unitFollows(tokens, inside, before)
   })
   const fixedRank = (word: string): number => {
@@ -2287,6 +2288,8 @@ export function complete(sql: string, offset: number, context: CompletionContext
 
   /** The columns of the one table that INSERT INTO t (a, b), SET a = 1 and the like name them of, but for those named already. */
   function offerListed(): boolean {
+    // SET tags = [a, b]: that comma is in the value.
+    if (inLiteral(tokens, inside, start, before)) return false
     const list = columnListAt(tokens, inside, start, before, position.first, clause)
     if (!list) return false
     const target = references.findLast(({ written, alias }) => written < list.from && alias !== 'excluded' && tokens[written - 1]?.word === list.of)
@@ -2525,6 +2528,8 @@ function namesAlias(
  * INTERVAL '3' days. Not after a string that holds its unit already, as in INTERVAL '1 day' d, where an alias does.
  */
 function unitFollows(tokens: Token[], inside: Int32Array, before: number): boolean {
+  // INTERVAL (n) days: in the brackets is the number.
+  if (isPunct(tokens[before], '(')) return false
   if (tokens[before]?.kind === 'string' && /[a-z]/i.test(tokens[before].value)) return false
   let open = before
   if (isPunct(tokens[before], ')')) {
