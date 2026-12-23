@@ -3,6 +3,7 @@ import { sameName } from '../../../shared/names'
 import type { CatalogDatabase, EngineEvent, WindowPlace } from '../../../shared/protocol'
 import { databaseFileOf, notAttached, withLastRead } from './databaseLists'
 import { withConflict } from '../openTransactions'
+import { lostInMemory, lostInWindow } from './lostWithEngine'
 import { blankTab, updateTab } from './model'
 import type { AppState, LogMessage, Notice, QueryTab, ResultPane, TabFile, UnavailableDatabase } from './model'
 import { joinedNotice, noPlanNotice } from './notices'
@@ -52,9 +53,9 @@ export type Action =
  * engine could not say the file, the one known for a database of the same name still holds: a run
  * that was refused, because another file has the name now, leaves the window where it was.
  */
-function placedAt(tab: QueryTab, { database, file, schema, temporary }: WindowPlace): QueryTab {
+function placedAt(tab: QueryTab, { database, file, schema, temporary, variables }: WindowPlace): QueryTab {
   const known = sameName(database, tab.database) ? tab.databaseFile : undefined
-  return { ...tab, database, databaseFile: file === undefined ? known : file, schema, temporary }
+  return { ...tab, database, databaseFile: file === undefined ? known : file, schema, temporary, variables }
 }
 
 /** Added to why the engine stopped, in a query window that had run BEGIN and not yet COMMIT or ROLLBACK. */
@@ -170,7 +171,8 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
     case 'tabSchema':
       // Of the database it names: the window may have been switched again since.
       return updateTab(state, event.tabId, (tab) => (sameName(tab.database, event.database) ? { ...tab, schema: event.schema } : tab))
-    case 'fatal':
+    case 'fatal': {
+      const inMemory = event.stopped ? lostInMemory(state.catalog, state.engine.database) : null
       return {
         ...state,
         engine: { ...state.engine, state: 'failed' },
@@ -181,17 +183,21 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
         catalogProblem: null,
         tabs: state.tabs.map((was) => {
           // Its next connection is a new one, which starts in the main schema and has nothing temporary.
-          const tab = was.schema === undefined && was.temporary === undefined ? was : { ...was, schema: undefined, temporary: undefined }
+          const begun = was.schema === undefined && was.temporary === undefined && was.variables === undefined
+          const tab = begun ? was : { ...was, schema: undefined, temporary: undefined, variables: undefined }
+          const gone = event.stopped ? lostInWindow(was) : null
           const interrupted = tab.status === 'running'
           // The engine's transactions ended with it. A window that had one is told so, wherever the
-          // user is: its next run would otherwise be taken for a part of it.
-          if (!interrupted && !tab.transaction && tab.id !== state.activeId) return tab
-          const lost: LogMessage[] = tab.transaction ? [{ severity: 'error', text: interrupted ? MAYBE_LOST_TRANSACTION : LOST_TRANSACTION }] : []
+          // user is: its next run would otherwise be taken for a part of it. So is one that had something of its own.
+          if (!interrupted && !tab.transaction && gone === null && tab.id !== state.activeId) return tab
+          const transaction = tab.transaction ? (interrupted ? MAYBE_LOST_TRANSACTION : LOST_TRANSACTION) : null
+          const lost = [transaction, gone, inMemory].flatMap((text): LogMessage[] => (text === null ? [] : [{ severity: 'error', text }]))
           return {
             ...tab,
             transaction: false,
             transactionFailed: false,
-            status: interrupted || tab.transaction ? 'error' : tab.status,
+            status: interrupted || tab.transaction || event.stopped ? 'error' : tab.status,
+            stopped: event.stopped,
             ...(tab.id === state.activeId ? {} : { unseen: 'error' as const }),
             elapsedMs: interrupted && tab.startedAt !== null ? now - tab.startedAt : tab.elapsedMs,
             // A result that was still arriving is short of its rows, and saving it must say so.
@@ -202,6 +208,7 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
           }
         })
       }
+    }
   }
 
   // Of a save as Parquet too, which is no run of the page's and leaves the last one as it was.
@@ -231,7 +238,8 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
               rowCount: 0,
               done: false,
               truncated: false,
-              source: event.source
+              source: event.source,
+              ...(event.explained ? { explained: true } : {})
             }
           ]
         }
@@ -262,7 +270,8 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
               severity: event.severity,
               text: event.conflict ? withConflict(event.text, event.conflict, state.tabs) : event.text,
               ...(event.place ? { place: event.place } : {}),
-              ...(event.places ? { places: event.places } : {})
+              ...(event.places ? { places: event.places } : {}),
+              ...(event.drawn ? { drawn: true } : {})
             }
           ]
         }
@@ -288,7 +297,10 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
               : tab.results.length > 0
                 ? tab.pane === 'plan' && (tab.plans.length === 0 || (tab.earlierPlans && event.status !== 'ok'))
                   ? 'results'
-                  : tab.pane
+                  : // Nothing but plans that a grid shows on one line: Messages has them as they are read.
+                    tab.pane === 'results' && tab.results.every(({ explained }) => explained)
+                    ? 'messages'
+                    : tab.pane
                 : tab.plans.length > 0
                   ? 'plan'
                   : 'messages'
@@ -442,6 +454,7 @@ export function reducer(state: AppState, action: Action): AppState {
           status: 'running',
           unseen: undefined,
           results: [],
+          stopped: undefined,
           planOnly: action.planOnly === true,
           unplanned: undefined,
           nothing: undefined,

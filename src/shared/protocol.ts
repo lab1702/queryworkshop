@@ -396,6 +396,8 @@ export interface WindowPlace {
   schema?: string
   /** Its temporary tables and views, which no other window sees; left out when it has none. */
   temporary?: CatalogObject[]
+  /** Set when it has run a SET VARIABLE. */
+  variables?: true
 }
 
 /** What is in the way of a change that failed as another transaction has changed the same rows or table. */
@@ -407,8 +409,11 @@ export interface Conflict {
 }
 
 export type RunEvent =
-  /** `source` is there when the result is of a query that can be run again to write the result to a file. */
-  | (RunScoped & { type: 'resultStart'; resultId: number; columns: ColumnInfo[]; source?: ResultSource })
+  /**
+   * `source` is there when the result is of a query that can be run again to write the result to a file. `explained` is
+   * set for the plan of an EXPLAIN, which a message has too, as it cannot be read in a grid.
+   */
+  | (RunScoped & { type: 'resultStart'; resultId: number; columns: ColumnInfo[]; source?: ResultSource; explained?: true })
   | (RunScoped & { type: 'rows'; resultId: number; rows: CellValue[][] })
   /**
    * `truncated`: the result was cut off at the row limit. `partial`: it ended before its last
@@ -421,11 +426,12 @@ export type RunEvent =
    * cancel it is the statement that was stopped, whose line the text does name.
    *
    * `conflict` is there for an error of a change that another transaction is in the way of: the page says with it which
-   * query windows are to end theirs, as only it knows what they are called.
+   * query windows are to end theirs, as only it knows what they are called. `drawn` is set for a text whose lines are
+   * a drawing, and are not to be broken.
    *
    * `places` are those of the other statements that the text names by their lines, each as "line 3", in the same order.
    */
-  | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string; place?: ScriptPlace; places?: ScriptPlace[]; conflict?: Conflict })
+  | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string; place?: ScriptPlace; places?: ScriptPlace[]; conflict?: Conflict; drawn?: true })
   /**
    * How far DuckDB is with the statement under way, or a save as Parquet, whose id is then the `runId`: only for one
    * that takes long, and only where DuckDB can tell. Null once that is over. `line` is where the statement is in a
@@ -482,7 +488,8 @@ export type EngineEvent =
    * main one, but for a window that was in the database already, or is back in it. Left out where it is main.
    */
   | { type: 'tabSchema'; tabId: string; database: string; schema?: string }
-  | { type: 'fatal'; text: string }
+  /** `stopped` is set for an engine that had started, and took what was only in it along. */
+  | { type: 'fatal'; text: string; stopped?: true }
   | { type: 'catalog'; catalog: CatalogDatabase[] }
   /** The catalog could not be read, so the page has an old one. The next `catalog` says that it can be again. */
   | { type: 'catalogFailed'; text: string }

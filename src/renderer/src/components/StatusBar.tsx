@@ -31,6 +31,7 @@ interface Props {
 function statusText(engine: EngineInfo, tab: QueryTab): string {
   if (isCancelling(tab)) return 'Cancelling query…'
   if (tab.exporting) return 'Running the query again to save its result as Parquet…'
+  if (tab.stopped) return 'The database engine stopped. See Messages.'
   switch (tab.status) {
     case 'running':
       return tab.planOnly ? 'Estimating plan…' : 'Executing query…'
@@ -39,6 +40,8 @@ function statusText(engine: EngineInfo, tab: QueryTab): string {
       if (tab.planOnly && tab.plans.length === 0) return 'No estimated plan: see Messages. No statement was executed.'
       if (tab.planOnly && tab.unplanned) return 'Estimated plan displayed, but not for every statement: see Messages.'
       if (tab.planOnly) return 'Estimated plan displayed. No statement was executed.'
+      // The rows it gave may be what is showing, and it may have done something else than was meant.
+      if (tab.messages.some(({ severity, text }) => severity === 'info' && text.startsWith('Hint:'))) return 'Query executed successfully, with a hint: see Messages.'
       // Asked for and not there: Messages says why, which nobody would look for without a word here.
       return tab.actualPlans && tab.plans.length === 0
         ? 'Query executed successfully, without an actual plan: see Messages.'

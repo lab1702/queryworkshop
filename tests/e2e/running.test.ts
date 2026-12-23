@@ -253,6 +253,30 @@ describe('a script of several results', () => {
   })
 })
 
+describe('Messages', () => {
+  it('says why a DELETE with an @ for a variable was not run, with its line for a link', async () => {
+    await put('create or replace table kept_t as select 1 as id;\nselect 1', 'select 1')
+    await runToEnd(page)
+    await put('select 1;\ndelete from kept_t where id = @id', '@id')
+    await runToEnd(page)
+    await expect.poll(() => messages().innerText()).toContain('This was not run: in DuckDB @id is the absolute value of the column id')
+    await expect.poll(() => messages().getByRole('link').allInnerTexts()).toEqual(['LINE 2'])
+    await put("select 'kept' || count(*) as n from kept_t where id = @id", '@id')
+    await runToEnd(page)
+    await cell('kept1')
+    await status('Query executed successfully, with a hint: see Messages.')
+  })
+
+  it('shows the plan of an EXPLAIN in lines that are not broken', async () => {
+    await put('explain select id from kept_t', 'explain')
+    await runToEnd(page)
+    const plan = messages().locator('.is-drawn')
+    await plan.waitFor()
+    expect((await plan.innerText()).split('\n').length).toBeGreaterThan(3)
+    expect(await plan.evaluate((drawn) => getComputedStyle(drawn).whiteSpace)).toBe('pre')
+  })
+})
+
 describe('a transaction', () => {
   it('has an estimated plan refused with the results left, and is said to have failed once it has', async () => {
     await put("begin;\nselect 'kept' as k", 'kept')

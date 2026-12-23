@@ -253,6 +253,17 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   Excel workbook that DuckDB does not read as it is, and for a change that another transaction is in
   the way of, where it names the query windows that have one open. The hint is Query Workshop's, the
   rest DuckDB's
+- A statement that ran can have a hint too, where DuckDB takes it for something else than SQL Server
+  does: an `@id` that is compared with a column, an `UPDATE` that names its own table again in
+  `FROM`, and a `COMMIT`, `ROLLBACK` or `BEGIN` on the last line that was taken for a name, for want
+  of a semicolon before it. The status bar then says to see Messages. A `DELETE`, `UPDATE` or
+  `MERGE` that compares a column with an @ and its own name, such as `WHERE id = @id`, is not run,
+  and neither is the rest of its batch: `@id` is the absolute value of `id` in DuckDB, so that it
+  would change nearly every row. For a variable write `getvariable('id')`; if you do mean the
+  absolute value, write `abs(id)`
+- The path of a file that is not whole, such as `'data/sales.csv'`, starts from your home folder, and
+  not from the folder of the script. When no file is found by such a path, a hint says where DuckDB
+  looked, and after a `COPY ... TO` one Messages says where the file is
 - Query tabs, each with its own connection (temporary tables stay per tab). Long queries in several
   windows do not keep another window, or Object Explorer, waiting to begin. A `*` after a tab's name
   marks changes that are not saved in its file, and a green triangle before it a query that is
@@ -268,7 +279,10 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - If the database engine stops, Messages says how it ended, and so does the log (Help > Open Log
   Folder). When it stops, the query window you are in, those that were running and those that had a
   transaction open say so in Messages, and that the open transaction was rolled back, or, in one
-  that was running, that it was unless the run had committed it already
+  that was running, that it was unless the run had committed it already. So do those that had
+  temporary tables, variables or another schema than main, which are gone with it, and each names
+  the tables and the rest that were only in memory. The next query you run starts the engine again,
+  and your database files are opened as before
 
 ## Coming from SQL Server
 
@@ -291,11 +305,26 @@ differences met first:
 | `IIF(quantity > 1, 'many', 'one')` | `if(quantity > 1, 'many', 'one')` |
 | `CHARINDEX('s', city)` | `instr(city, 's')`, with what is looked for last |
 | `7 / 2` is 3 | `7 // 2` is 3; `7 / 2` is 3.5 |
-| `DECLARE @n int = 5`, then `@n` | `SET VARIABLE n = 5`, then `getvariable('n')` |
+| `DECLARE @n int = 5`, then `@n` | `SET VARIABLE n = 5`, then `getvariable('n')`. An `@id` left behind is no variable: it is `abs(id)`, and `id = @id` is so for every row but those below 0 |
+| `SET @n = 6`, `SELECT @n = COUNT(*) FROM orders` | `SET VARIABLE n = 6`, `SET VARIABLE n = (SELECT count(*) FROM orders)` |
+| `UPDATE o SET city = 'Rome' FROM orders o WHERE o.id = 1` | `UPDATE orders AS o SET city = 'Rome' WHERE o.id = 1`. The table named again in `FROM` is a second copy of it, and every row is updated |
+| `UPDATE o ... FROM orders o JOIN customers c ON ...` | `UPDATE orders AS o SET city = c.city FROM customers c WHERE o.customer = c.id`, with only the other tables in `FROM` |
+| `DELETE o FROM orders o JOIN customers c ON ...` | `DELETE FROM orders AS o USING customers c WHERE o.customer = c.id` |
+| `INSERT orders ...`, `DELETE orders` | `INSERT INTO orders (id) VALUES (7)`, `DELETE FROM orders WHERE id = 7` |
+| `OUTPUT inserted.id` | `INSERT INTO orders (id) VALUES (8) RETURNING id`, at the end; so with `UPDATE` and `DELETE` |
+| `id int IDENTITY(1,1)` | `CREATE SEQUENCE ids; CREATE TABLE made (id INTEGER DEFAULT nextval('ids'), city VARCHAR)` |
+| `nvarchar(max)`, `datetime2`, `money`, `uniqueidentifier` | `CREATE TABLE types (a VARCHAR, b TIMESTAMP, c DECIMAL(19, 4), d UUID)` |
+| `ALTER COLUMN city varchar(50)` | `ALTER TABLE orders ALTER COLUMN city TYPE VARCHAR(50)` |
+| `FROM orders WITH (NOLOCK)`, `SET NOCOUNT ON` | Leave them out. Reading never waits for a change that is under way |
+| `BULK INSERT orders FROM 'orders.csv'` | `COPY orders FROM 'orders.csv'`, or `SELECT * FROM read_csv('orders.csv')` to look at it first |
+| `sys.tables`, `sys.columns` | `SHOW ALL TABLES`, `SELECT * FROM information_schema.columns` |
+| `IF`, `WHILE`, `PRINT`, `BEGIN TRY` | A script runs its statements one after the other, and stops at an error. `DROP TABLE IF EXISTS old` does without an `IF` |
 | `SELECT * INTO copied FROM orders` | `CREATE TABLE copied AS SELECT * FROM orders` |
 | `SELECT * INTO #recent FROM orders` | `CREATE TEMP TABLE recent AS SELECT * FROM orders`, which only its query window sees |
 | `BEGIN TRAN`, `COMMIT TRAN` | `BEGIN`, `COMMIT`. After an error in a transaction only `ROLLBACK` runs, and its changes are lost |
 | `CROSS APPLY (SELECT id + 1 AS n) x` | `SELECT * FROM orders o CROSS JOIN LATERAL (SELECT o.id + 1 AS n) x` |
+| `CROSS APPLY STRING_SPLIT(city, ',') s` | `SELECT * FROM orders o CROSS JOIN LATERAL (SELECT unnest(string_split(o.city, ',')) AS value) s` |
+| `STRING_AGG(city, ',') WITHIN GROUP (ORDER BY city)` | `string_agg(city, ',' ORDER BY city)` |
 | `OUTER APPLY (SELECT id + 1 AS n) x` | `SELECT * FROM orders o LEFT JOIN LATERAL (SELECT o.id + 1 AS n) x ON true` |
 | `NEWID()`, `GETUTCDATE()` | `uuid()`, `now() AT TIME ZONE 'UTC'` |
 | `sp_help 'orders'` | `DESCRIBE orders`. There are no stored procedures, and no `EXEC` |
@@ -441,6 +470,9 @@ differences met first:
   and `Seq Scan` for one that did not. DuckDB itself calls both `SEQ_SCAN`, and it chooses between
   them only as the query runs, so an estimated plan says `Seq Scan` for either. Nor does an estimated
   plan say which files are read.
+- `EXPLAIN` and `EXPLAIN ANALYZE` work too. Messages has their plan as DuckDB prints it, and shows
+  first where a script gives nothing else; the grid has it in one cell. The plans above say the same
+  and more, without a word added to the script.
 - For tuning a query, run after run: a run started while Execution Plan is showing shows its plan
   there when it is done, and until then the plan from before. One that gives no plan, or fails, goes
   to Results or Messages as usual. The next plans of a query window have the size you chose last.

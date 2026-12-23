@@ -28,6 +28,8 @@ export interface ResultSet {
   partial?: boolean
   /** The query the result is of, when it can be run again to save all of the result. */
   source?: ResultSource
+  /** Set for the plan of an EXPLAIN, which Messages has in a form that can be read. */
+  explained?: true
 }
 
 export interface LogMessage {
@@ -40,6 +42,8 @@ export interface LogMessage {
   place?: ScriptPlace
   /** Where the statements are that the text names by a "line 3" each, in the order it names them. */
   places?: ScriptPlace[]
+  /** Set for a text whose lines are a drawing, as the plan of an EXPLAIN is, and are not to be broken. */
+  drawn?: true
 }
 
 /** Which of the tabs under the editor is showing. */
@@ -141,6 +145,10 @@ export interface QueryTab {
   schema?: string
   /** The temporary tables and views of the window, which no other window sees; undefined when it has none. */
   temporary?: CatalogObject[]
+  /** Set when it has run a SET VARIABLE. */
+  variables?: true
+  /** Set once the engine has stopped and this window was told so, until its next run. */
+  stopped?: true
   runId: string | null
   status: TabStatus
   /**

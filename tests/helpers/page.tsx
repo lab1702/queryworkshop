@@ -31,6 +31,7 @@ type EditorProps = ComponentProps<typeof RealEditor>
 /** What the status bar says of the run and the engine, when it has no other news. */
 const RUN_STATES = [
   'Running the query again to save its result as Parquet…',
+  'The database engine stopped. See Messages.',
   'Cancelling query…',
   'Estimating plan…',
   'Executing query…',

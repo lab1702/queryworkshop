@@ -129,7 +129,8 @@ function continuedAt(sql: string, index: number): boolean {
   return false
 }
 
-export function scanSql(sql: string): Scan {
+/** Splits a text into its tokens. Where in it each begins is put in `starts`, when that is given. */
+export function scanSql(sql: string, starts?: number[]): Scan {
   const tokens: string[] = []
   const length = sql.length
   let i = 0
@@ -177,15 +178,21 @@ export function scanSql(sql: string): Scan {
       }
       if (!closed) return { tokens, open: true }
       tokens.push(sql.slice(i, j))
-      if (ch === "'" && continuedAt(sql, j)) tokens.push(CONTINUED)
+      starts?.push(i)
+      if (ch === "'" && continuedAt(sql, j)) {
+        tokens.push(CONTINUED)
+        starts?.push(j)
+      }
       i = j
     } else if (dollarTagAt(sql, i) !== null) {
       const tag = dollarTagAt(sql, i)!
       const end = sql.indexOf(tag, i + tag.length)
       if (end === -1) return { tokens, open: true }
       tokens.push(sql.slice(i, end + tag.length))
+      starts?.push(i)
       i = end + tag.length
     } else {
+      starts?.push(i)
       const token = wordAt(sql, i) ?? matchAt(NUMBER, sql, i)
       if (token) {
         tokens.push(token.toLowerCase())

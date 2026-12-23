@@ -69,6 +69,16 @@ describe('the tabs of the results pane', () => {
     expect(panel).toContain('tabindex="0"')
   })
 
+  it('have a plan in lines that are not broken, and a hint that is no count with its line for a link', () => {
+    const place = { line: 2, column: 1 } as never
+    const text = 'Hint: @id is no variable.\n\nLINE 2: where id = @id\n                   ^^^'
+    const messages = [{ severity: 'info' as const, text: '| plan |', drawn: true as const }, { severity: 'info' as const, text, place }]
+    const html = renderToStaticMarkup(createElement(ResultsPane, { tab: { ...tab('messages'), messages }, onPane: never, onSave: never, onPlace: never }))
+    expect(html).toContain('<pre class="message is-drawn">| plan |</pre>')
+    expect(html).not.toContain('is-count')
+    expect(html).toMatch(/>LINE 2<\//)
+  })
+
   it('make the results the panel too, without a Tab stop of its own', () => {
     // A tab left on the plan that has no plans shows its results.
     for (const pane of ['results', 'plan'] as const) {

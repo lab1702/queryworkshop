@@ -83,6 +83,8 @@ export interface ScriptRun {
   refused?: true
   /** Set where a statement has no estimated plan, or was not come to, though none failed. */
   unplanned?: true
+  /** Set once it has been said where a plan is drawn better than an EXPLAIN writes it. */
+  explained?: true
   /** The text of the statement under way, or of its batch where which text is its is not certain. */
   under?: string
 }
