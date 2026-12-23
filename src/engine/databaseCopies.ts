@@ -3,7 +3,9 @@ import type { DuckDBConnection } from '@duckdb/node-api'
 import { quotedName as ident, unquotedName } from '../shared/names'
 import type { CellValue } from '../shared/protocol'
 import { scanSql } from '../shared/tokens'
+import { byName } from './databases'
 import { quoter } from './scripting'
+import { literal } from './text'
 
 /** A copy of a database, from the one that is named to the other. */
 export interface DatabaseCopy {
@@ -43,18 +45,23 @@ const TABLES_WRITTEN = 20
  * order it lists them in, by schema and name, and one made of another that comes later is then made of a type that is not there
  * yet. `connection` is one of its own, which this moves to the database: DuckDB lists only the dependencies of the current one.
  */
-export async function requireCopyable(connection: DuckDBConnection, { from: database, to }: DatabaseCopy): Promise<void> {
+export async function requireCopyable(connection: DuckDBConnection, { from, to }: DatabaseCopy): Promise<void> {
   const rows = async (sql: string): Promise<CellValue[][]> => (await connection.runAndReadAll(sql)).getRowsJson() as CellValue[][]
+  // DuckDB finds a database in any letter case, but lists what is in it under the name it has.
+  const names = (await rows('SELECT database_name FROM system.main.duckdb_databases()')).map(([name]) => String(name))
+  const database = byName(names, (name) => name, from)
+  // Not attached: DuckDB says so itself.
+  if (database === undefined) return
   try {
     // By its schema main, as the name alone can also be that of a schema of the home database. Not every kind of database has one.
     await connection.run(`USE ${ident(database)}.main`).catch(() => connection.run(`USE ${ident(database)}`))
   } catch {
-    // Not attached: DuckDB says so itself.
+    // Detached in the meantime.
     return
   }
   // In DuckDB's order, which is what this is about.
   const types = (await rows(
-    'SELECT schema_name, type_name, type_oid FROM system.main.duckdb_types() WHERE NOT internal AND database_name = system.main.current_database()'
+    `SELECT schema_name, type_name, type_oid FROM system.main.duckdb_types() WHERE NOT internal AND database_name = ${literal(database)}`
   )).map(([schema, name, oid], order) => ({ schema: String(schema), name: String(name), oid: String(oid), order }))
   if (types.length < 2) return
   const byOid = new Map(types.map((type) => [type.oid, type]))
@@ -96,7 +103,7 @@ export async function requireCopyable(connection: DuckDBConnection, { from: data
 
   const tables = (
     await rows(
-      `SELECT schema_name, table_name FROM system.main.duckdb_tables() WHERE NOT internal AND database_name = system.main.current_database()
+      `SELECT schema_name, table_name FROM system.main.duckdb_tables() WHERE NOT internal AND database_name = ${literal(database)}
        ORDER BY 1 ASC, 2 ASC`
     )
   ).map((row) => row.map(String))

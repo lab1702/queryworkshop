@@ -60,6 +60,21 @@ it.each(['/* a */ copy from database memory to file', 'copy -- c\nfrom /* d */ d
   }
 )
 
+it.each([
+  { name: 'memory', typed: 'Memory' },
+  { name: 'Sales', typed: 'sales' },
+  { name: 'Äpfel', typed: 'ÄPFEL' }
+])('is refused where the database $name is written $typed', async ({ name, typed }) => {
+  if (name !== 'memory') await run(`attach ':memory:' as "${name}"; use "${name}"`)
+  await run(usedType)
+  for (const sql of [`copy from database "${typed}" to file`, `pragma copy_database('${typed}', 'file')`]) {
+    const [error] = errors(await run(sql))
+    expect(error).toMatch(/^Nothing was copied\./)
+    expect(error).toMatch(new RegExp(`AS FROM "?${name}"?\\.main\\.keep;`))
+  }
+  expect(await value(`select count(*) from "${name}".main.keep`)).toBe('1')
+})
+
 it('says how to copy the tables where one of them uses the type, which can then not be made again', async () => {
   await run(usedType)
   const [error] = errors(await run('copy from database memory to file'))
