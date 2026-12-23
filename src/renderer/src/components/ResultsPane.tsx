@@ -7,7 +7,7 @@ import { resultText } from '../../../shared/results'
 import type { LogMessage, QueryTab, ResultPane, ResultSet } from '../state/model'
 import type { GridCell } from '../state/rows'
 import { activeGrid, gridViews, rowStore } from '../state/rows'
-import { aroundLine } from '../places'
+import { aroundLine, linkedLines } from '../places'
 import { findTextOf, keepFindText } from '../findTexts'
 import { FindBar, goesToMatch } from './FindBar'
 import type { FindRequest } from './FindBar'
@@ -157,7 +157,7 @@ export function resultName(index: number, count: number, running: boolean): stri
  * said of a cancel goes to the statement from the line it names. The count of a statement's rows goes to its statement
  * from the line that is put after it, where there is more than one count, and not by a double click, which selects the
  * number as it does in any text: `counted` is then which it is. Of those only the first is a stop of the Tab key, and
- * the arrows go between them, as a script may have hundreds.
+ * the arrows go between them, as a script may have hundreds. Of statements that a message names together, each line goes to its own.
  */
 const Message = memo(function Message({ message, counted, onPlace }: { message: LogMessage; counted?: 'first' | 'later'; onPlace?(place: ScriptPlace): void }) {
   const { text } = message
@@ -165,6 +165,15 @@ const Message = memo(function Message({ message, counted, onPlace }: { message: 
   const isCount = isCountWithPlace(message)
   const place = isCount && !counted ? undefined : message.place
   const className = 'message' + (isError ? ' is-error' : '') + (isCount ? ' is-count' : '')
+  if (message.places && onPlace) {
+    return (
+      <pre className={className}>
+        {linkedLines(text, message.places).map((piece, index) =>
+          piece.place ? <PlaceLink text={piece.text} onGo={() => onPlace(piece.place!)} key={index} /> : piece.text
+        )}
+      </pre>
+    )
+  }
   if (!place || !onPlace) return <pre className={className}>{text}</pre>
   const [before, line, after] = isCount ? [`${text} `, `line ${place.line}`, ''] : aroundLine(text, place)
   return (
@@ -468,7 +477,7 @@ export function ResultsPane({ tab, onPane, onSave, onProblem, onPlace, onOpen }:
       </div>
 
       {pane === 'plan' ? (
-        <PlanView tabId={tab.id} plans={plans} earlier={tab.earlierPlans !== undefined} panel={panel} />
+        <PlanView tabId={tab.id} plans={plans} earlier={tab.earlierPlans !== undefined} panel={panel} onPlace={onPlace && goToPlace} />
       ) : pane === 'results' ? (
         <div key="results" className={'results-body' + (single ? ' is-single' : '')} ref={bodyRef} onKeyDown={onFindKey} {...panel}>
           {tab.results.length === 0 && tab.status === 'idle' && onOpen && <Beginning onOpen={onOpen} />}

@@ -422,14 +422,25 @@ differences met first:
   that cannot be planned would make DuckDB abort the transaction and lose its changes; commit it or
   roll it back first. The status bar then says so, and the results stay. It stops at a `USE`, as
   what follows would be planned in the wrong database: run that first, then select what follows it
-  and press Ctrl+L again. When a statement has no plan, the status bar says to look in Messages,
-  which has why. With Include Actual Execution Plan on (Ctrl+M), each query you execute also shows
+  and press Ctrl+L again. A statement that uses what an earlier one of the script would make, such as
+  a temporary table, a macro or a new column, has no plan until that one has been run. That is no
+  error: Messages says at which line it is made, and the rest of the script is planned. When a
+  statement has no plan, the status bar says to look in Messages, which has why.
+  With Include Actual Execution Plan on (Ctrl+M), each query you execute also shows
   its plan with the rows and time of every operator; the status bar says when you turn it on or off.
   The time of an operator is added up over all threads, so it can be more than the time above the
   plan, which is how long the query took. "Slowest" above such a plan goes to the operator that took
   the most time. A large plan zooms with the buttons beside that, or with Ctrl and the mouse wheel
   (Cmd or Ctrl on macOS), Fit shows all of it, and dragging its background moves it. What is known
   of the operator you choose is beside the plan, or under it where the pane is too narrow for both.
+  Rest the mouse on an operator to see most of it in a tooltip, also where the plan is too small to be
+  read. Of several plans each keeps its height whichever operator you choose, and the details scroll.
+- The box of an operator says what it works on: the table, the CTE or the file it reads, the kind of
+  a join with its first condition, or what it filters, groups, sorts or adds up, with `…` after it
+  where there is more. An actual plan says `Index Scan` for a scan of a table that went by an index
+  and `Seq Scan` for one that did not. DuckDB itself calls both `SEQ_SCAN`, and it chooses between
+  them only as the query runs, so an estimated plan says `Seq Scan` for either. Nor does an estimated
+  plan say which files are read.
 - For tuning a query, run after run: a run started while Execution Plan is showing shows its plan
   there when it is done, and until then the plan from before. One that gives no plan, or fails, goes
   to Results or Messages as usual. The next plans of a query window have the size you chose last.
@@ -446,11 +457,16 @@ differences met first:
   none for a result that was cut off at the row limit: for a plan of that query, add a `LIMIT`, or
   press Ctrl+L (Cmd+L on macOS) for the estimated one. Messages says which statements had no plan
   and why, and the status bar says so when none had. Each plan is headed with its statement's number
-  in the script, or in what was selected of it, with those that have no plan counted too.
+  in the script, or in what was selected of it, with those that have no plan counted too. In a script
+  of several statements its line comes with that, as in "Query 7 (line 12)", there and in what
+  Messages says of those without a plan: click the line, or press Enter on it, to go to the statement.
 - DuckDB does not count the rows of every operator. For a `UNION` an actual plan shows the rows of
-  its inputs together, and for a CTE those of the query that uses it. Where the plan does not tell,
-  as for the inputs of a `POSITIONAL JOIN` and for what a `MERGE INTO` without a `RETURNING` does, it
-  shows no rows. A 0 means that no row came.
+  its inputs together, and for a CTE those of the query that uses it. An operator that changes or
+  writes data, such as `Update` or `Batch Insert`, gives DuckDB one row with its count in it: the plan
+  shows the rows that it was given, where that is how many it changed, as Messages has it. Where the
+  plan does not tell, as for the inputs of a `POSITIONAL JOIN`, for a `DELETE` that was given a row
+  twice and for what a `MERGE INTO` without a `RETURNING` does, it shows no rows. A 0 means that no
+  row came.
 - To plan a script, DuckDB still opens the files and contacts the addresses the script names, so an
   estimated plan is not a safe way to look at a script from someone else. A statement with a `PIVOT`
   that does not list its values with `IN` gets no estimated plan, because DuckDB has to run a query

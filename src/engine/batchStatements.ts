@@ -58,6 +58,14 @@ export class BatchStatements {
     return (await this.placesWritten)[index] ?? index
   }
 
+  /** Where the statement of the batch as it is written is that a statement is of; undefined when it is not certain which. */
+  async writtenPiece(index: number): Promise<StatementPiece | undefined> {
+    if (this.sources) return this.sources[index]
+    this.placesWritten ??= this.readPlaces()
+    const place = (await this.placesWritten)[index]
+    return place === undefined ? undefined : this.pieces[place]
+  }
+
   /** Whether a statement is the last of the batch as it is written, or it is not certain that it is not. */
   async isLast(index: number): Promise<boolean> {
     if (this.sources) return index === this.count - 1

@@ -67,3 +67,20 @@ export function linkedText(text: string, places: readonly ScriptPlace[]): { text
   }
   return [...pieces, { text: text.slice(from) }]
 }
+
+/**
+ * A text cut at the "line 3" of each of `places`, which come in it in that order: the pieces that name one have it. Read
+ * from its end, as what is in front of those names may be the user's own text.
+ */
+export function linkedLines(text: string, places: readonly ScriptPlace[]): { text: string; place?: ScriptPlace }[] {
+  const pieces: { text: string; place?: ScriptPlace }[] = []
+  let rest = text
+  for (const place of places.toReversed()) {
+    const name = `line ${place.line}`
+    const at = [...rest.matchAll(new RegExp(`\\b${name}(?!\\d)`, 'g'))].at(-1)?.index
+    if (at === undefined) continue
+    pieces.unshift({ text: name, place }, { text: rest.slice(at + name.length) })
+    rest = rest.slice(0, at)
+  }
+  return [{ text: rest }, ...pieces]
+}

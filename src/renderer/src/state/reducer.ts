@@ -261,12 +261,13 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
             {
               severity: event.severity,
               text: event.conflict ? withConflict(event.text, event.conflict, state.tabs) : event.text,
-              ...(event.place ? { place: event.place } : {})
+              ...(event.place ? { place: event.place } : {}),
+              ...(event.places ? { places: event.places } : {})
             }
           ]
         }
       case 'plan':
-        return { ...tab, plans: [...tab.plans, { ...event.plan, id: event.planId, number: event.number }] }
+        return { ...tab, plans: [...tab.plans, { ...event.plan, id: event.planId, number: event.number, ...(event.place ? { place: event.place } : {}) }] }
       case 'runEnd':
         return {
           ...placedAt(tab, event),

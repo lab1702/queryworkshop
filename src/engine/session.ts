@@ -349,7 +349,9 @@ export class EngineSession {
     if (script) {
       const alone = batches.length === 1 && statementPieces(sql).length === 1
       // Not counted above: a script that only makes a view still says that it did.
-      for (const text of script.missing.lines(alone)) emit({ ...scope, type: 'message', severity: 'info', text })
+      for (const { text, places } of script.missing.lines(alone)) {
+        emit({ ...scope, type: 'message', severity: 'info', text, ...(places.length > 0 ? { places } : {}) })
+      }
     }
     if (aborted) info(TRANSACTION_ABORTED)
     const more = {
@@ -448,7 +450,12 @@ export class EngineSession {
         script.place = piece && !only ? places.of(piece) : undefined
         script.begun = false
         script.more = batchIndex < batches.length - 1 || !(await statements.isLast(index))
-        if (script.request.plan === 'actual') script.position = before + (await statements.writtenAs(index)) + 1
+        if (script.request.plan === 'actual') {
+          script.position = before + (await statements.writtenAs(index)) + 1
+          const written = await statements.writtenPiece(index)
+          const others = batches.length > 1 || statements.written > 1
+          script.written = written && { text: written.text, ...(others ? { place: places.of(written) } : {}) }
+        }
         // A cancel counts only while a statement is still to be run: after the last one it stopped nothing.
         if (run.cancelled || (await this.runStatement(script, statements, index, plans)) === 'stop') {
           run.stopped = true
@@ -532,7 +539,7 @@ export class EngineSession {
       }
       if (type === StatementType.ATTACH) await this.watchMemory(connection)
       if (copy && mark !== undefined && (await this.keptInFile(connection, copy.to))) this.memorySaved.copied(copy.from, mark)
-      const { outcome, unwritten, reading } = sent
+      const { outcome, unwritten, reading, count } = sent
       if (unwritten !== null) {
         // Said of what is so now, as for a change a cancel could not stop below.
         const kept = type === StatementType.SELECT ? null : await this.keptWhere(connection)
@@ -567,7 +574,7 @@ export class EngineSession {
             `and ${kept}: the cancel undid none of it. The grid has only the rows that had arrived.`
         )
       }
-      await plans.finish(type, outcome === 'cutOff')
+      await plans.finish(type, outcome === 'cutOff', count)
       // USE is a SET to DuckDB. Recorded at once: if the script goes on to fail inside a
       // transaction, the connection cannot say where it is, and the window would show
       // the database the script left while the next script ran in this one. And what an ATTACH OR REPLACE
@@ -673,7 +680,8 @@ export class EngineSession {
    * DuckDB writes a statement's profile once the statement has run, and fails the statement when it
    * cannot: when the folder is taken away while it runs, say, or the disk is full. What the statement
    * does is done by then, committed outside a transaction, so it is not reported as failed: `unwritten` is that
-   * error, or null, and `reading` whether the rows of a result were arriving when it came.
+   * error, or null, and `reading` whether the rows of a result were arriving when it came. `count` is how many rows
+   * the statement changed, where that is all it gives.
    */
   private async send(
     script: ScriptRun,
@@ -681,7 +689,7 @@ export class EngineSession {
     { source, zone }: Pick<ResultFacts, 'source' | 'zone'>,
     drop: boolean,
     plans: ActualPlans
-  ): Promise<{ outcome: ResultOutcome; unwritten: unknown; reading: boolean }> {
+  ): Promise<{ outcome: ResultOutcome; unwritten: unknown; reading: boolean; count?: number }> {
     const { run, connection } = script
     let result: DuckDBResult
     try {
@@ -697,7 +705,9 @@ export class EngineSession {
     const changing = CHANGING.has(prepared.statementType) || changed
     let outcome: ResultOutcome = 'whole'
     let unwritten: unknown = null
+    let count: number | undefined
     try {
+      if (!query && result.returnType === ResultReturnType.CHANGED_ROWS) count = result.rowsChanged
       outcome = await sendResult(result, script, { source, zone, query, changing }, this.zonedCells, this.rowLimit)
       if (outcome === 'cutOff' && !drop) outcome = await readRest(result, run, changing)
     } catch (error) {
@@ -714,7 +724,7 @@ export class EngineSession {
       result.closeSync()
     }
     if (query) script.nextResultId++
-    return { outcome, unwritten, reading: unwritten !== null && query }
+    return { outcome, unwritten, reading: unwritten !== null && query, ...(count === undefined ? {} : { count }) }
   }
 
   /** Keeps the options that DuckDB does not list for the database an ATTACH has just attached. `before` are those there were. */

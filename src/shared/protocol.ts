@@ -422,16 +422,21 @@ export type RunEvent =
    *
    * `conflict` is there for an error of a change that another transaction is in the way of: the page says with it which
    * query windows are to end theirs, as only it knows what they are called.
+   *
+   * `places` are those of the other statements that the text names by their lines, each as "line 3", in the same order.
    */
-  | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string; place?: ScriptPlace; conflict?: Conflict })
+  | (RunScoped & { type: 'message'; severity: 'info' | 'error'; text: string; place?: ScriptPlace; places?: ScriptPlace[]; conflict?: Conflict })
   /**
    * How far DuckDB is with the statement under way, or a save as Parquet, whose id is then the `runId`: only for one
    * that takes long, and only where DuckDB can tell. Null once that is over. `line` is where the statement is in a
    * script of several.
    */
   | (RunScoped & { type: 'progress'; percent: number | null; line?: number })
-  /** `number` is which statement of the script the plan is of, from 1. Those without a plan are counted too. */
-  | (RunScoped & { type: 'plan'; planId: number; number: number; plan: QueryPlan })
+  /**
+   * `number` is which statement of the script the plan is of, from 1. Those without a plan are counted too. `place` is
+   * where that statement is, in a script of several.
+   */
+  | (RunScoped & { type: 'plan'; planId: number; number: number; place?: ScriptPlace; plan: QueryPlan })
   /**
    * The `WindowPlace` is where the tab is once the run is over; a script may have changed it.
    *

@@ -1336,6 +1336,8 @@ button {
   flex: none;
   display: flex;
   gap: 2px;
+  /* At the right also where they go under the title. */
+  margin-left: auto;
 }
 
 /* As large to press as the buttons elsewhere, in a line of text that is not. */
@@ -1375,10 +1377,6 @@ button {
   .plan-head-sql {
     display: none;
   }
-
-  .plan-zoom {
-    margin-left: auto;
-  }
 }
 
 /* As wide for 90% as for 125%, so that the buttons beside it stay under the pointer. */
@@ -1398,6 +1396,11 @@ button {
   flex: 1;
   min-height: var(--plan-least-height);
   display: flex;
+}
+
+/* One of several is as high as its diagram, and has room for some of the details. */
+.plan:not(:only-child) .plan-body {
+  min-height: max(var(--plan-least-height), min(180px, 80cqh));
 }
 
 .plan-diagram {
@@ -1532,6 +1535,11 @@ button {
   max-height: none;
 }
 
+/* Not as high as what it says, or the plans under it would move with every operator that is chosen. */
+.plan:not(:only-child) .plan-details {
+  contain: size;
+}
+
 .plan-details:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
@@ -1556,7 +1564,9 @@ button {
   }
 
   .plan-details,
-  .plan:only-child .plan-details {
+  .plan:only-child .plan-details,
+  .plan:not(:only-child) .plan-details {
+    contain: none;
     width: auto;
     max-height: none;
     border-top: 1px solid var(--border);
