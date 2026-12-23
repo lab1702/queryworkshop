@@ -1,5 +1,6 @@
 /** The files File > Open Recent lists: scripts, data files and database files, most recent first. */
 import { fileKind, isDataFile, mostRecent, withRecent } from '../../shared/files'
+import { keepQuietly, readKept } from './kept'
 import { samePath } from './state/paths'
 
 export interface RecentFile {
@@ -13,31 +14,23 @@ export interface RecentFile {
 const RECENT_KEY = 'queryworkshop.recent'
 
 export function recentFiles(): RecentFile[] {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]')
-    if (!Array.isArray(saved)) return []
-    const known = saved
-      .filter(
-        (entry): entry is RecentFile =>
-          typeof entry?.path === 'string' &&
-          // A data file is read as its name says, so one whose name does not say it could not be shown.
-          (entry.kind === 'sql' || entry.kind === 'database' || (entry.kind === 'data' && isDataFile(entry.path)))
-      )
-      // One picked in Open Database was once attached and listed as a database, which it is not.
-      .map((entry): RecentFile => (entry.kind === 'database' && isDataFile(entry.path) ? { path: entry.path, kind: 'data' } : entry))
-      .map(({ path, kind, readOnly }) => (kind === 'database' && readOnly === true ? { path, kind, readOnly } : { path, kind }))
-    return mostRecent(known)
-  } catch {
-    return []
-  }
+  const saved = readKept(RECENT_KEY)
+  if (!Array.isArray(saved)) return []
+  const known = saved
+    .filter(
+      (entry): entry is RecentFile =>
+        typeof entry?.path === 'string' &&
+        // A data file is read as its name says, so one whose name does not say it could not be shown.
+        (entry.kind === 'sql' || entry.kind === 'database' || (entry.kind === 'data' && isDataFile(entry.path)))
+    )
+    // One picked in Open Database was once attached and listed as a database, which it is not.
+    .map((entry): RecentFile => (entry.kind === 'database' && isDataFile(entry.path) ? { path: entry.path, kind: 'data' } : entry))
+    .map(({ path, kind, readOnly }) => (kind === 'database' && readOnly === true ? { path, kind, readOnly } : { path, kind }))
+  return mostRecent(known)
 }
 
 function store(list: RecentFile[]): void {
-  try {
-    localStorage.setItem(RECENT_KEY, JSON.stringify(list))
-  } catch {
-    // Not kept for the next launch; the menu is still right for this one.
-  }
+  keepQuietly(RECENT_KEY, list)
   window.queryWorkshop.setRecentFiles(list.map((entry) => entry.path))
 }
 

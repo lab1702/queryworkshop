@@ -1,6 +1,6 @@
 import { fileName, isDataFile } from '../../shared/files'
 import { sameName } from '../../shared/names'
-import type { AttachResult, LostTrigger, RunStatus } from '../../shared/protocol'
+import type { AdminRequest, AttachResult, LostTrigger, RunStatus } from '../../shared/protocol'
 import type { DatabaseActions } from './components/ObjectExplorer'
 import type { OpenMode } from './databaseOpening'
 import type { Databases } from './databases'
@@ -11,6 +11,7 @@ import type { Page } from './page'
 import { errorText } from './problems'
 import { noteDatabase, noteRecent } from './recent'
 import type { QueryRuns } from './runs'
+import { isBusy } from './state/model'
 import { STORAGE_FULL, detachedNotice, refreshedNotice, savedMemoryNotice } from './state/notices'
 import { samePath } from './state/paths'
 
@@ -37,6 +38,17 @@ export function databaseActions(
     dispatch({ type: 'notice', notice })
   }
 
+  /** Opens a query window with the script that `request` asks for, and runs it if asked. `shown` is what it is a script of. */
+  const openScript = async (shown: string, request: AdminRequest, database: string, run = false): Promise<void> => {
+    try {
+      const sql = await engine.request<string>(request)
+      const kept = openQueryWindow(`${sql}\n`, database, run)
+      if (!kept) dispatch({ type: 'notice', notice: STORAGE_FULL })
+    } catch (error) {
+      failed(`Could not script "${shown}"`, error)
+    }
+  }
+
   return {
     open: (mode) => void openDatabase(mode),
     refresh: () => {
@@ -44,7 +56,7 @@ export function databaseActions(
         () => {
           // Not over what the query window in front is busy with, which is said for as long as it is.
           const tab = state().tabs.find(({ id }) => id === state().activeId)
-          if (tab?.status === 'running' || tab?.exporting) return
+          if (tab !== undefined && isBusy(tab)) return
           dispatch({ type: 'notice', notice: refreshedNotice(uncommittedNames(state().tabs)) })
         },
         (error: unknown) => failed('Could not refresh Object Explorer', error)
@@ -80,7 +92,7 @@ export function databaseActions(
             const left = tabs.filter((tab) => sameName(tab.database, name)).length
             const front = tabs.find(({ id }) => id === activeId)
             // The window of the copy is done, though the state still has it running until the page is next drawn.
-            const busy = front?.id !== copied && (front?.status === 'running' || (front?.exporting ?? null) !== null)
+            const busy = front !== undefined && front.id !== copied && isBusy(front)
             dispatch({ type: 'notice', notice: savedMemoryNotice({ name, path, left, open, lost }, !busy) })
             return
           }
@@ -112,42 +124,18 @@ export function databaseActions(
         failed(`Could not create "${fileName(path)}"`, error, path)
       }
     },
-    script: async (action, database, object) => {
-      try {
-        const sql = await engine.request<string>({
-          type: 'script',
-          action,
-          database,
-          schema: object.schema,
-          name: object.name
-        })
-        // Looking at data runs at once, as in SSMS; a script waits to be read first.
-        const kept = openQueryWindow(`${sql}\n`, database, action === 'selectTop' || action === 'summarize')
-        if (!kept) dispatch({ type: 'notice', notice: STORAGE_FULL })
-      } catch (error) {
-        failed(`Could not script "${object.schema}.${object.name}"`, error)
-      }
+    script: (action, database, object) => {
+      const { schema, name } = object
+      // Looking at data runs at once, as in SSMS; a script waits to be read first.
+      const run = action === 'selectTop' || action === 'summarize'
+      return openScript(`${schema}.${name}`, { type: 'script', action, database, schema, name }, database, run)
     },
-    scriptMacro: async (action, database, macro) => {
-      try {
-        const { schema, name, table } = macro
-        const sql = await engine.request<string>({ type: 'scriptMacro', action, database, schema, name, table })
-        // Every script of a macro waits to be read: a call has values to fill in first.
-        const kept = openQueryWindow(`${sql}\n`, database, false)
-        if (!kept) dispatch({ type: 'notice', notice: STORAGE_FULL })
-      } catch (error) {
-        failed(`Could not script "${macro.schema}.${macro.name}"`, error)
-      }
-    },
-    scriptPart: async (action, database, part) => {
+    scriptMacro: (action, database, { schema, name, table }) =>
+      // Every script of a macro waits to be read: a call has values to fill in first.
+      openScript(`${schema}.${name}`, { type: 'scriptMacro', action, database, schema, name, table }, database),
+    scriptPart: (action, database, part) => {
       const shown = part.kind === 'schema' ? part.name : `${part.schema}.${part.name}`
-      try {
-        const sql = await engine.request<string>({ type: 'scriptPart', action, database, ...part })
-        const kept = openQueryWindow(`${sql}\n`, database, false)
-        if (!kept) dispatch({ type: 'notice', notice: STORAGE_FULL })
-      } catch (error) {
-        failed(`Could not script "${shown}"`, error)
-      }
+      return openScript(shown, { type: 'scriptPart', action, database, ...part }, database)
     },
     detach: async (name) => {
       const entry = state().catalog.find((database) => database.name === name)

@@ -1,7 +1,9 @@
 import { sameName } from '../../shared/names'
 import type { AttachResult, CatalogDatabase } from '../../shared/protocol'
 import { refusedUntouched } from './engineErrors'
+import { keepQuietly, readKept } from './kept'
 import { reasonOf } from './problems'
+import { isBusy } from './state/model'
 import type { Notice, QueryTab } from './state/model'
 import { samePath } from './state/paths'
 import type { Action } from './state/reducer'
@@ -96,20 +98,12 @@ const CHOSEN_READ_ONLY_KEY = 'queryworkshop.chosenReadOnly'
  * but not the app.
  */
 export function loadChosenReadOnly(): string[] {
-  try {
-    const kept: unknown = JSON.parse(sessionStorage.getItem(CHOSEN_READ_ONLY_KEY) ?? '[]')
-    return Array.isArray(kept) ? kept.filter((path): path is string => typeof path === 'string') : []
-  } catch {
-    return []
-  }
+  const kept = readKept(CHOSEN_READ_ONLY_KEY, () => sessionStorage)
+  return Array.isArray(kept) ? kept.filter((path): path is string => typeof path === 'string') : []
 }
 
 export function saveChosenReadOnly(paths: readonly string[]): void {
-  try {
-    sessionStorage.setItem(CHOSEN_READ_ONLY_KEY, JSON.stringify(paths))
-  } catch {
-    // Kept for this page only, then.
-  }
+  keepQuietly(CHOSEN_READ_ONLY_KEY, paths, () => sessionStorage)
 }
 
 /**
@@ -121,7 +115,7 @@ export function saveChosenReadOnly(paths: readonly string[]): void {
  * pending do not keep it out: the move is made after them, as the file was asked for after them.
  */
 export function movesToOpened(tab: QueryTab | undefined, since: { chosenSince: boolean; waiting: boolean }): tab is QueryTab {
-  if (!tab || tab.status === 'running' || tab.exporting) return false
+  if (!tab || isBusy(tab)) return false
   return !since.chosenSince && !since.waiting
 }
 

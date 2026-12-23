@@ -31,6 +31,7 @@ import { countFound, databaseIsNamed, everythingIn, objectFinder } from '../obje
 import type { FoundDatabase, FoundIn, FoundObject } from '../objectFilter'
 import { loadOpenNodes, saveOpenNodes, withChoice } from '../openNodes'
 import type { OpenNodes } from '../openNodes'
+import { isMac } from '../platform'
 import type { EngineInfo, UnavailableDatabase } from '../state/model'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem, MenuState } from './ContextMenu'
@@ -739,112 +740,78 @@ export function ObjectExplorer(props: Props) {
     copyItem(name)
   ]
 
+  /** The row of what is neither a table, a view nor a macro. Its icon is named as its kind is. */
+  const partNode = (
+    database: string,
+    part: ScriptedPart,
+    at: Pick<NodeProps, 'depth' | 'position' | 'of'>,
+    sqlName: () => string,
+    shown: Pick<NodeProps, 'id' | 'label' | 'name' | 'detail' | 'title'>
+  ): ReactNode => (
+    <TreeNode
+      key={shown.id}
+      {...at}
+      {...shown}
+      icon={part.kind}
+      sqlName={sqlName}
+      menu={() => partMenu(database, part, sqlName)}
+      {...common}
+    />
+  )
+
   const indexNode = (database: string, object: CatalogObject, objectId: string) => (index: CatalogIndex, position: number, of: number) => {
-    const sqlName = (): string => objectInSql(database, object.schema, index.name)
-    return (
-      <TreeNode
-        key={index.name}
-        id={nodeId('index', objectId, index.name)}
-        depth={5}
-        position={position}
-        of={of}
-        icon="index"
-        label={index.name}
-        detail={indexDetail(index)}
-        title={index.comment}
-        sqlName={sqlName}
-        menu={() => partMenu(database, { kind: 'index', schema: object.schema, name: index.name }, sqlName)}
-        {...common}
-      />
-    )
+    const part: ScriptedPart = { kind: 'index', schema: object.schema, name: index.name }
+    return partNode(database, part, { depth: 5, position, of }, () => objectInSql(database, object.schema, index.name), {
+      id: nodeId('index', objectId, index.name),
+      label: index.name,
+      detail: indexDetail(index),
+      title: index.comment
+    })
   }
 
   const triggerNode = (database: string, object: CatalogObject, objectId: string) => (trigger: CatalogTrigger, position: number, of: number) => {
+    const part: ScriptedPart = { kind: 'trigger', schema: object.schema, name: trigger.name, table: object.name }
     // A trigger is named with its table after it in SQL, and never with a schema.
-    const sqlName = (): string => inSql(trigger.name)
-    return (
-      <TreeNode
-        key={trigger.name}
-        id={nodeId('trigger', objectId, trigger.name)}
-        depth={5}
-        position={position}
-        of={of}
-        icon="trigger"
-        label={trigger.name}
-        detail={trigger.when}
-        title={trigger.sql}
-        sqlName={sqlName}
-        menu={() => partMenu(database, { kind: 'trigger', schema: object.schema, name: trigger.name, table: object.name }, sqlName)}
-        {...common}
-      />
-    )
+    return partNode(database, part, { depth: 5, position, of }, () => inSql(trigger.name), {
+      id: nodeId('trigger', objectId, trigger.name),
+      label: trigger.name,
+      detail: trigger.when,
+      title: trigger.sql
+    })
   }
 
   const typeNode = (database: string, type: CatalogType, position: number, of: number): ReactNode => {
-    const id = nodeId('type', database, type.schema, type.name)
-    const sqlName = (): string => objectInSql(database, type.schema, type.name)
-    return (
-      <TreeNode
-        key={id}
-        id={id}
-        depth={3}
-        position={position}
-        of={of}
-        icon="type"
-        label={`${type.schema}.${type.name}`}
-        name={type.name}
-        detail={type.definition}
-        title={type.comment}
-        sqlName={sqlName}
-        menu={() => partMenu(database, { kind: 'type', schema: type.schema, name: type.name }, sqlName)}
-        {...common}
-      />
-    )
+    const part: ScriptedPart = { kind: 'type', schema: type.schema, name: type.name }
+    return partNode(database, part, { depth: 3, position, of }, () => objectInSql(database, type.schema, type.name), {
+      id: nodeId('type', database, type.schema, type.name),
+      label: `${type.schema}.${type.name}`,
+      name: type.name,
+      detail: type.definition,
+      title: type.comment
+    })
   }
 
   const sequenceNode = (database: string, sequence: CatalogSequence, position: number, of: number): ReactNode => {
-    const id = nodeId('sequence', database, sequence.schema, sequence.name)
-    const sqlName = (): string => objectInSql(database, sequence.schema, sequence.name)
-    return (
-      <TreeNode
-        key={id}
-        id={id}
-        depth={3}
-        position={position}
-        of={of}
-        icon="sequence"
-        label={`${sequence.schema}.${sequence.name}`}
-        name={sequence.name}
-        detail={`start ${sequence.start}, increment ${sequence.increment}`}
-        title={sequence.comment}
-        sqlName={sqlName}
-        menu={() => partMenu(database, { kind: 'sequence', schema: sequence.schema, name: sequence.name }, sqlName)}
-        {...common}
-      />
-    )
+    const part: ScriptedPart = { kind: 'sequence', schema: sequence.schema, name: sequence.name }
+    return partNode(database, part, { depth: 3, position, of }, () => objectInSql(database, sequence.schema, sequence.name), {
+      id: nodeId('sequence', database, sequence.schema, sequence.name),
+      label: `${sequence.schema}.${sequence.name}`,
+      name: sequence.name,
+      detail: `start ${sequence.start}, increment ${sequence.increment}`,
+      title: sequence.comment
+    })
   }
 
   const schemaNode = (database: string, schema: string, position: number, of: number): ReactNode => {
-    const id = nodeId('schema', database, schema)
     // With its database where a name in it would have that too.
     const sqlName = (): string => {
       const { currentDatabase: current, catalog: attached } = latest.current
       return inSql(...objectNameParts({ database, schema, name: '' }, current, attached.map((each) => each.name)).slice(0, -1))
     }
-    return (
-      <TreeNode
-        key={id}
-        id={id}
-        depth={3}
-        position={position}
-        of={of}
-        icon="schema"
-        label={schema}
-        sqlName={sqlName}
-        menu={() => partMenu(database, { kind: 'schema', schema, name: schema }, sqlName)}
-        {...common}
-      />
-    )
+    return partNode(database, { kind: 'schema', schema, name: schema }, { depth: 3, position, of }, sqlName, {
+      id: nodeId('schema', database, schema),
+      label: schema
+    })
   }
 
   const objectNode = (database: string, { object, columns, indexes, triggers }: FoundObject, position: number, of: number): ReactNode => {
@@ -945,8 +912,10 @@ export function ObjectExplorer(props: Props) {
       ifAny?: true
     }
     const totalOf = (kind: CatalogObject['kind']): number => database.objects.filter((object) => object.kind === kind).length
-    const objects = (from: FoundIn<FoundObject>) => (of: number) =>
-      from.listed.map((each, index) => objectNode(database.name, each, index + 1, of))
+    const nodesOf =
+      <T,>(from: FoundIn<T>, node: (database: string, each: T, position: number, of: number) => ReactNode) =>
+      (of: number) =>
+        from.listed.map((each, index) => node(database.name, each, index + 1, of))
     // What is found is shown open; anything else as the folder first showed with tables in it. A database listed
     // before it has any, as one not read yet, is decided when they come, so that hundreds then start closed. In a
     // database found by its name it goes by how many there are now.
@@ -962,23 +931,23 @@ export function ObjectExplorer(props: Props) {
         label: 'Tables',
         total: totalOf('table'),
         found: tables,
-        nodes: objects(tables),
+        nodes: nodesOf(tables, objectNode),
         startsClosed: ofMany('tables', tables)
       },
-      { kind: 'views', label: 'Views', total: totalOf('view'), found: views, nodes: objects(views) },
+      { kind: 'views', label: 'Views', total: totalOf('view'), found: views, nodes: nodesOf(views, objectNode) },
       {
         kind: 'macros',
         label: 'Macros',
         total: database.macros.length,
         found: macros,
-        nodes: (of) => macros.listed.map((macro, index) => macroNode(database.name, macro, index + 1, of))
+        nodes: nodesOf(macros, macroNode)
       },
       {
         kind: 'sequences',
         label: 'Sequences',
         total: database.sequences?.length ?? 0,
         found: sequences,
-        nodes: (of) => sequences.listed.map((sequence, index) => sequenceNode(database.name, sequence, index + 1, of)),
+        nodes: nodesOf(sequences, sequenceNode),
         startsClosed: ofMany('sequences', sequences),
         ifAny: true
       },
@@ -987,7 +956,7 @@ export function ObjectExplorer(props: Props) {
         label: 'Types',
         total: database.types?.length ?? 0,
         found: types,
-        nodes: (of) => types.listed.map((type, index) => typeNode(database.name, type, index + 1, of)),
+        nodes: nodesOf(types, typeNode),
         startsClosed: ofMany('types', types),
         ifAny: true
       },
@@ -997,7 +966,7 @@ export function ObjectExplorer(props: Props) {
         label: 'Schemas',
         total: database.schemas?.length ?? 0,
         found: schemas,
-        nodes: (of) => schemas.listed.map((schema, index) => schemaNode(database.name, schema, index + 1, of)),
+        nodes: nodesOf(schemas, schemaNode),
         startsClosed: ofMany('schemas', schemas),
         ifAny: true
       }
@@ -1253,8 +1222,7 @@ export function ObjectExplorer(props: Props) {
   }
   useImperativeHandle(ref, () => ({ focusFilter, showDatabase }), [])
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    const mac = window.queryWorkshop.platform === 'darwin'
-    const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+    const mod = isMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
     if (!mod || event.altKey || event.shiftKey || letterOf(event.nativeEvent) !== 'f') return
     event.preventDefault()
     focusFilter()

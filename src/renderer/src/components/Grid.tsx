@@ -13,7 +13,7 @@ import { FIND_EVENT, GO_TO_CELL_EVENT, SELECT_ALL_EVENT, asksForMenu, keyHint, l
 import { mergedSpans, toggledLine } from '../lineSpans'
 import type { LineSpan } from '../lineSpans'
 import { matchIn, onOneLine } from '../foundText'
-import { isMac } from '../platform'
+import { clipboardEol, isMac } from '../platform'
 import { gridViews, keepSelection } from '../state/rows'
 import type { GridCell, GridSelection, GridView } from '../state/rows'
 import { ContextMenu } from './ContextMenu'
@@ -421,7 +421,7 @@ export function rangesOf(selection: GridSelection, rowCount: number): CellRange[
 
 /** Whether a mouse button pressed asks for the menu. On a Mac, Ctrl+click is the other way to right-click. */
 function isSecondary(event: ReactMouseEvent): boolean {
-  return event.button === 2 || (event.ctrlKey && window.queryWorkshop.platform === 'darwin')
+  return event.button === 2 || (event.ctrlKey && isMac())
 }
 
 /** Whether a click adds to the selection or takes from it. */
@@ -745,8 +745,7 @@ export const Grid = memo(function Grid({ viewKey, label = 'Query result', column
     // Read from the stored selection: a menu item may run before the next render.
     const current = viewOf(viewKey).selection
     const range = current && rows.length > 0 ? rangesOf(current, rows.length) : null
-    const eol = window.queryWorkshop.platform === 'win32' ? '\r\n' : '\n'
-    const problem = copyCells(columns, rows, range, headers, eol, window.queryWorkshop.copyText)
+    const problem = copyCells(columns, rows, range, headers, clipboardEol(), window.queryWorkshop.copyText)
     if (problem !== null) {
       if (onProblem) onProblem(problem)
       else console.error(problem)

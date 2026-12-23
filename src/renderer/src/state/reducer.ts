@@ -5,7 +5,7 @@ import type { CatalogDatabase, EngineEvent, WindowPlace } from '../../../shared/
 import { databaseFileOf, notAttached, withLastRead } from './databaseLists'
 import { withConflict } from '../openTransactions'
 import { lostInMemory, lostInWindow } from './lostWithEngine'
-import { blankTab, queryTitle, updateTab } from './model'
+import { blankTab, isBusy, queryTitle, updateTab } from './model'
 import type { AppState, LogMessage, Notice, QueryTab, ResultPane, TabFile, UnavailableDatabase } from './model'
 import { joinedNotice, noPlanNotice } from './notices'
 import { isLocalPath, samePath } from './paths'
@@ -433,7 +433,7 @@ export function reducer(state: AppState, action: Action): AppState {
       const activeId =
         state.activeId === action.id ? tabs[Math.min(index, tabs.length - 1)].id : state.activeId
       const front = tabs.find((tab) => tab.id === activeId)
-      const busy = front !== undefined && (front.status === 'running' || front.exporting !== null)
+      const busy = front !== undefined && isBusy(front)
       return frontSeen({ ...state, notice: busy ? null : notice, tabs, activeId })
     }
     case 'tabFile':

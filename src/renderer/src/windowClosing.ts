@@ -144,7 +144,7 @@ export function windowClosing(
 ) {
   const { state, dispatch, api, engine, switches } = page
 
-  let transactionsWaiting: (() => void)[] = []
+  const transactionsWaiting: (() => void)[] = []
   /**
    * Resolves to true once the engine has said which query windows are inside a transaction, which
    * it does as the page connects, or once there is no engine to have kept one. It may not say for
@@ -156,17 +156,7 @@ export function windowClosing(
   const transactionsHeard = (): Promise<boolean> =>
     state().transactionsKnown
       ? Promise.resolve(true)
-      : new Promise((resolve) => {
-          const heard = (): void => {
-            clearTimeout(timer)
-            resolve(true)
-          }
-          const timer = setTimeout(() => {
-            transactionsWaiting = transactionsWaiting.filter((waiting) => waiting !== heard)
-            resolve(false)
-          }, TRANSACTIONS_WAIT_MS)
-          transactionsWaiting.push(heard)
-        })
+      : answeredWithin(new Promise<boolean>((resolve) => void transactionsWaiting.push(() => resolve(true))), TRANSACTIONS_WAIT_MS, false)
 
   /** The commits that went through of query windows that are being closed. */
   const committed = new Set<string>()

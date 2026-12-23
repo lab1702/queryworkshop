@@ -52,6 +52,7 @@
   --shadow-deep: light-dark(rgb(0 0 0 / 0.3), rgb(0 0 0 / 0.6));
   --backdrop: light-dark(rgb(0 0 0 / 0.25), rgb(0 0 0 / 0.5));
   --drop-veil: light-dark(rgb(255 255 255 / 0.6), rgb(0 0 0 / 0.5));
+  --code-font: Consolas, 'Cascadia Mono', Menlo, 'DejaVu Sans Mono', monospace;
   font-family: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', sans-serif;
   font-size: 12px;
   color: var(--text);
@@ -123,11 +124,22 @@ button {
   opacity: 0.4;
 }
 
+/* The ring of what has the keyboard, inside its edge. */
 .tool-button:focus-visible,
 .icon-button:focus-visible,
 .pane-tab:focus-visible,
 .doc-tab-list:focus-visible,
-.doc-tab-close:focus-visible {
+.doc-tab-close:focus-visible,
+.doc-tab-title:focus-visible,
+.tree-row:focus-visible,
+.messages-body:focus-visible,
+.plan-details:focus-visible,
+.value-viewer-body:focus-visible,
+.value-viewer-corner:focus-visible,
+.shortcuts-body:focus-visible,
+.status-more:focus-visible,
+.notice-detail-text:focus-visible,
+.status-go:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -249,7 +261,12 @@ button {
   color: var(--text);
 }
 
-.database-box:focus-visible {
+/* On the edge of those that have one. */
+.database-box:focus-visible,
+.explorer-filter input:focus-visible,
+.find-bar input:focus-visible,
+.explorer-again:focus-visible,
+.dialog-button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -1px;
 }
@@ -574,11 +591,9 @@ button {
   padding: 4px 4px 0;
 }
 
-.explorer-filter input {
-  display: block;
-  width: 100%;
-  height: 22px;
-  padding: 0 24px 0 6px;
+/* The boxes that are typed in, the one of the tree and the one of Find in Results. */
+.explorer-filter input,
+.find-bar input {
   font: inherit;
   color: inherit;
   background: var(--surface);
@@ -586,14 +601,17 @@ button {
   border-radius: 0;
 }
 
-.explorer-filter input::placeholder {
+.explorer-filter input::placeholder,
+.find-bar input::placeholder {
   color: var(--text-dim);
   opacity: 1;
 }
 
-.explorer-filter input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
+.explorer-filter input {
+  display: block;
+  width: 100%;
+  height: 22px;
+  padding: 0 24px 0 6px;
 }
 
 .explorer-filter .icon-button {
@@ -669,12 +687,6 @@ button {
   opacity: 0.4;
 }
 
-.explorer-again:focus-visible,
-.dialog-button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
-}
-
 /* Something is wrong here. A character in a ring, so that it is there in Windows' contrast themes too. */
 .problem-mark {
   display: inline-flex;
@@ -741,13 +753,6 @@ button {
 .tree-row[aria-selected='true'] .tree-detail,
 .tree-row[aria-selected='true'] .tree-caret {
   color: inherit;
-}
-
-.tree-row:focus-visible,
-.messages-body:focus-visible,
-.doc-tab-title:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
 }
 
 /* Points to the right on what is closed, and down on what is open. */
@@ -1114,21 +1119,6 @@ button {
   min-width: 60px;
   height: 20px;
   padding: 0 6px;
-  font: inherit;
-  color: inherit;
-  background: var(--surface);
-  border: 1px solid var(--control-border);
-  border-radius: 0;
-}
-
-.find-bar input::placeholder {
-  color: var(--text-dim);
-  opacity: 1;
-}
-
-.find-bar input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
 }
 
 .find-bar .icon-button {
@@ -1246,7 +1236,7 @@ button {
 
 .message {
   margin: 0 0 6px;
-  font-family: Consolas, 'Cascadia Mono', Menlo, 'DejaVu Sans Mono', monospace;
+  font-family: var(--code-font);
   font-size: 12px;
   white-space: pre-wrap;
 }
@@ -1260,7 +1250,7 @@ button {
 }
 
 .message-time {
-  font-family: Consolas, 'Cascadia Mono', Menlo, 'DejaVu Sans Mono', monospace;
+  font-family: var(--code-font);
 }
 
 .message-place {
@@ -1349,7 +1339,7 @@ button {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-dim);
-  font-family: Consolas, 'Cascadia Mono', Menlo, 'DejaVu Sans Mono', monospace;
+  font-family: var(--code-font);
   font-size: 12px;
 }
 
@@ -1571,11 +1561,6 @@ button {
   contain: size;
 }
 
-.plan-details:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
 /* Too narrow for a whole operator and readable details side by side: the details go under the diagram. */
 @container plans (width < 340px) {
   .plan:only-child,
@@ -1627,7 +1612,7 @@ button {
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-family: Consolas, 'Cascadia Mono', Menlo, 'DejaVu Sans Mono', monospace;
+  font-family: var(--code-font);
   font-size: 12px;
 }
 
@@ -1802,6 +1787,28 @@ button {
   font-style: italic;
 }
 
+/* --- dialogs --- */
+.value-viewer,
+.shortcuts,
+.notice-detail {
+  padding: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.value-viewer[open],
+.shortcuts[open],
+.notice-detail[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.value-viewer::backdrop,
+.shortcuts::backdrop {
+  background: var(--backdrop);
+}
+
 /* --- value viewer --- */
 .value-viewer {
   /* More of a large window, and the most the user can give it. */
@@ -1810,21 +1817,8 @@ button {
   max-width: 96vw;
   max-height: 96vh;
   box-sizing: border-box;
-  padding: 0;
   overflow: hidden;
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--border);
   box-shadow: 0 8px 30px var(--shadow-deep);
-}
-
-.value-viewer[open] {
-  display: flex;
-  flex-direction: column;
-}
-
-.value-viewer::backdrop {
-  background: var(--backdrop);
 }
 
 .value-viewer-head {
@@ -1869,14 +1863,9 @@ button {
   min-height: 0;
   overflow: auto;
   padding: 8px 12px;
-  font-family: Consolas, 'Cascadia Mono', Menlo, 'DejaVu Sans Mono', monospace;
+  font-family: var(--code-font);
   font-size: 12px;
   user-select: text;
-}
-
-.value-viewer-body:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
 }
 
 .value-text {
@@ -2035,30 +2024,12 @@ button {
   background: linear-gradient(135deg, transparent 49%, var(--glyph) 49% 58%, transparent 58% 74%, var(--glyph) 74% 83%, transparent 83%);
 }
 
-.value-viewer-corner:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
 /* --- keyboard shortcuts --- */
 .shortcuts {
   /* Room for two groups side by side. */
   width: min(980px, 92vw);
   height: min(720px, 84vh);
-  padding: 0;
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--border);
   box-shadow: 0 8px 30px var(--shadow-deep);
-}
-
-.shortcuts[open] {
-  display: flex;
-  flex-direction: column;
-}
-
-.shortcuts::backdrop {
-  background: var(--backdrop);
 }
 
 .shortcuts-title {
@@ -2077,11 +2048,6 @@ button {
   overflow: auto;
   padding: 10px 14px;
   user-select: text;
-}
-
-.shortcuts-body:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
 }
 
 /* Apart from the body: the columns of what scrolls would go on to the side, and not down. */
@@ -2213,26 +2179,12 @@ button {
   text-decoration-style: solid;
 }
 
-.status-more:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
 .notice-detail {
   position: fixed;
   margin: 0;
   inset: auto;
-  padding: 0;
   max-height: 60vh;
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--border);
   box-shadow: 0 3px 10px var(--shadow);
-}
-
-.notice-detail[open] {
-  display: flex;
-  flex-direction: column;
 }
 
 .notice-detail::backdrop {
@@ -2246,17 +2198,12 @@ button {
   padding: 10px 12px;
   overflow: auto;
   /* The font of Messages, in which the mark under the line of an error is under what it is meant for. */
-  font-family: Consolas, 'Cascadia Mono', Menlo, 'DejaVu Sans Mono', monospace;
+  font-family: var(--code-font);
   font-size: 12px;
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
-}
-
-.notice-detail-text:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
 }
 
 .notice-detail-foot {
@@ -2324,11 +2271,6 @@ button {
 
 .status-go:hover {
   text-decoration: underline;
-}
-
-.status-go:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
 }
 
 /* The word after the row count where the count of one result is not said before it. */

@@ -1,17 +1,9 @@
 import { useEffect, useRef } from 'react'
-import type { MouseEvent as ReactMouseEvent } from 'react'
 import type { ScriptPlace } from '../../../shared/protocol'
-import { keyboardBack } from '../dialogs'
 import { SELECT_ALL_EVENT, letterOf } from '../keys'
+import { selectAllIn, useCloseBeside, useModalDialog } from '../modalDialog'
 import { linkedText } from '../places'
 import { PlaceLink } from './PlaceLink'
-
-/** Whether the mouse is beside the dialog. Its backdrop is a part of it, so events there have it for their target. */
-function beside({ target, currentTarget, clientX, clientY }: ReactMouseEvent<HTMLDialogElement>): boolean {
-  if (target !== currentTarget) return false
-  const { left, right, top, bottom } = currentTarget.getBoundingClientRect()
-  return clientX < left || clientX >= right || clientY < top || clientY >= bottom
-}
 
 interface Props {
   text: string
@@ -32,21 +24,14 @@ interface Props {
  * back by itself to where it was.
  */
 export function NoticeDetail({ text, at, places = [], onPlace, onOpenQuery, onClose, onKeyboardLost }: Props) {
-  const ref = useRef<HTMLDialogElement>(null)
   const bodyRef = useRef<HTMLPreElement>(null)
-  /** Whether the mouse went down beside the dialog: text selected out of it and let go of there does not close it. */
-  const pressedBeside = useRef(false)
+  // The keyboard goes to the text, so that Ctrl+A selects it too.
+  const { close, props } = useModalDialog(bodyRef, onClose, onKeyboardLost)
+  const closeBeside = useCloseBeside(close)
 
-  const selectAll = (event: { preventDefault(): void }): void => {
-    event.preventDefault()
-    if (bodyRef.current) window.getSelection()?.selectAllChildren(bodyRef.current)
-  }
+  const selectAll = (event: { preventDefault(): void }): void => selectAllIn(bodyRef.current, event)
   useEffect(() => {
-    const dialog = ref.current!
-    if (!dialog.open) dialog.showModal()
-    // The keyboard goes to the text, so that the arrow keys scroll a long one and Ctrl+A selects it.
     const body = bodyRef.current!
-    body.focus()
     body.addEventListener(SELECT_ALL_EVENT, selectAll)
     return () => body.removeEventListener(SELECT_ALL_EVENT, selectAll)
   }, [])
@@ -54,17 +39,10 @@ export function NoticeDetail({ text, at, places = [], onPlace, onOpenQuery, onCl
   return (
     <dialog
       className="notice-detail"
-      ref={ref}
       aria-label="Message"
       style={{ left: at.left, bottom: at.bottom, maxWidth: `min(680px, calc(100vw - ${at.left + 8}px))` }}
-      onClose={() => {
-        onClose()
-        keyboardBack(onKeyboardLost)
-      }}
-      onMouseDown={(event) => (pressedBeside.current = beside(event))}
-      onClick={(event) => {
-        if (pressedBeside.current && beside(event)) ref.current?.close()
-      }}
+      {...props}
+      {...closeBeside}
     >
       <pre
         className="notice-detail-text"
@@ -82,7 +60,7 @@ export function NoticeDetail({ text, at, places = [], onPlace, onOpenQuery, onCl
               text={piece.text}
               onGo={() => {
                 // First, as the keyboard goes back by itself to where it was, and only then to the place.
-                ref.current?.close()
+                close()
                 onPlace(piece.place!)
               }}
               key={index}
@@ -98,7 +76,7 @@ export function NoticeDetail({ text, at, places = [], onPlace, onOpenQuery, onCl
             className="dialog-button"
             onClick={() => {
               // First, as for a place in the script: the new query window then takes the keyboard.
-              ref.current?.close()
+              close()
               onOpenQuery()
             }}
           >
@@ -106,7 +84,7 @@ export function NoticeDetail({ text, at, places = [], onPlace, onOpenQuery, onCl
           </button>
         )}
         <button className="dialog-button" onClick={() => window.queryWorkshop.copyText(text)}>Copy</button>
-        <button className="dialog-button" onClick={() => ref.current?.close()}>Close</button>
+        <button className="dialog-button" onClick={close}>Close</button>
       </div>
     </dialog>
   )

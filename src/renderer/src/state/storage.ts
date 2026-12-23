@@ -2,6 +2,7 @@
 import { sameName } from '../../../shared/names'
 import type { CatalogDatabase, FileStamp } from '../../../shared/protocol'
 import type { ClosedQuery } from '../closedQueries'
+import { readKept } from '../kept'
 import { notAttached } from './databaseLists'
 import { DEFAULT_DATABASE, blankTab, updateTab } from './model'
 import type { AppState, QueryTab, SavedDatabase, TabFile, UnavailableDatabase } from './model'
@@ -186,44 +187,36 @@ export function keepClosed(closed: ClosedQuery[]): void {
 
 /** The closed queries that the last session left, the one closed last at the end. */
 export function loadClosed(): ClosedQuery[] {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(CLOSED_KEY) ?? '[]')
-    if (!Array.isArray(saved)) return []
-    return saved.flatMap((entry: Partial<Record<keyof ClosedQuery, unknown>> | null): ClosedQuery[] => {
-      const { title, previewOf, database, databaseFile, dirty, sql, at, view } = entry ?? {}
-      if (typeof title !== 'string' || typeof sql !== 'string' || typeof database !== 'string') return []
-      return [
-        {
-          title,
-          previewOf: typeof previewOf === 'string' ? previewOf : undefined,
-          database,
-          databaseFile: typeof databaseFile === 'string' || databaseFile === null ? databaseFile : undefined,
-          dirty: dirty === true,
-          sql,
-          ...(Number.isInteger(at) ? { at: at as number } : {}),
-          ...(typeof view === 'object' && view !== null ? { view } : {})
-        }
-      ]
-    })
-  } catch {
-    return []
-  }
+  const saved = readKept(CLOSED_KEY)
+  if (!Array.isArray(saved)) return []
+  return saved.flatMap((entry: Partial<Record<keyof ClosedQuery, unknown>> | null): ClosedQuery[] => {
+    const { title, previewOf, database, databaseFile, dirty, sql, at, view } = entry ?? {}
+    if (typeof title !== 'string' || typeof sql !== 'string' || typeof database !== 'string') return []
+    return [
+      {
+        title,
+        previewOf: typeof previewOf === 'string' ? previewOf : undefined,
+        database,
+        databaseFile: typeof databaseFile === 'string' || databaseFile === null ? databaseFile : undefined,
+        dirty: dirty === true,
+        sql,
+        ...(Number.isInteger(at) ? { at: at as number } : {}),
+        ...(typeof view === 'object' && view !== null ? { view } : {})
+      }
+    ]
+  })
 }
 
 const DATABASES_KEY = 'queryworkshop.databases'
 
 /** The database files that were attached when the app was last used. */
 export function loadDatabases(): SavedDatabase[] {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(DATABASES_KEY) ?? '[]')
-    if (!Array.isArray(saved)) return []
-    return saved.filter(
-      (entry): entry is SavedDatabase =>
-        typeof entry?.name === 'string' && typeof entry?.path === 'string' && typeof entry?.readOnly === 'boolean'
-    )
-  } catch {
-    return []
-  }
+  const saved = readKept(DATABASES_KEY)
+  if (!Array.isArray(saved)) return []
+  return saved.filter(
+    (entry): entry is SavedDatabase =>
+      typeof entry?.name === 'string' && typeof entry?.path === 'string' && typeof entry?.readOnly === 'boolean'
+  )
 }
 
 /** Takes a database file off the remembered list right away, whatever state the engine is in. */

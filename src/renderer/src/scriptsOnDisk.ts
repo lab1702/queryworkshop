@@ -42,41 +42,50 @@ export function diskNotice(news: DiskNews[], reloadsTold = true): Notice | null 
   const converted = news.filter((each) => each.converted).map(({ path }) => path)
   const text: string[] = []
   const detail: string[] = []
-  if (gone.length > 0) {
-    const [were, windows] =
-      gone.length === 1
-        ? ['was', 'Its query window keeps the text as unsaved changes, and Save writes the file again']
-        : ['were', 'Their query windows keep the texts as unsaved changes, and Save writes each file again']
-    text.push(`${named(gone, 'scripts')} ${were} deleted, moved or renamed outside Query Workshop. ${windows}.`)
-    detail.push(`No longer there:\n${gone.join('\n')}`)
+  /** Says what `happened` to the files at `paths`, and what the query window or windows of them did. */
+  const say = (
+    paths: string[],
+    happened: string,
+    [one, many]: [string, string],
+    heading: string,
+    after = ' Saving asks which text to keep.'
+  ): void => {
+    if (paths.length === 0) return
+    const [were, windows] = paths.length === 1 ? ['was', one] : ['were', many]
+    text.push(`${named(paths, 'scripts')} ${were} ${happened} outside Query Workshop. ${windows}.${after}`)
+    detail.push(`${heading}:\n${paths.join('\n')}`)
   }
-  if (kept.length > 0) {
-    const [were, windows] =
-      kept.length === 1
-        ? ['was', 'Its query window has unsaved changes and keeps them']
-        : ['were', 'Their query windows have unsaved changes and keep them']
-    const changed = `${named(kept, 'scripts')} ${were} changed outside Query Workshop.`
-    text.push(`${changed} ${windows}. Saving asks which text to keep.`)
-    detail.push(`Kept as in the query window:\n${kept.join('\n')}`)
-  }
-  if (selected.length > 0) {
-    const [were, windows] =
-      selected.length === 1
-        ? ['was', 'Its query window was not reloaded, as that would change the text selected in it']
-        : ['were', 'Their query windows were not reloaded, as that would change the text selected in them']
-    const changed = `${named(selected, 'scripts')} ${were} changed outside Query Workshop.`
-    text.push(`${changed} ${windows}. Saving asks which text to keep.`)
-    detail.push(`Not reloaded, as the text selected would change:\n${selected.join('\n')}`)
-  }
-  if (emptied.length > 0) {
-    const [were, windows] =
-      emptied.length === 1
-        ? ['was', 'Its query window keeps the text as unsaved changes']
-        : ['were', 'Their query windows keep the texts as unsaved changes']
-    const changed = `${named(emptied, 'scripts')} ${were} emptied outside Query Workshop.`
-    text.push(`${changed} ${windows}. Saving asks which text to keep.`)
-    detail.push(`Kept as in the query window, as the file was found empty:\n${emptied.join('\n')}`)
-  }
+  say(
+    gone,
+    'deleted, moved or renamed',
+    [
+      'Its query window keeps the text as unsaved changes, and Save writes the file again',
+      'Their query windows keep the texts as unsaved changes, and Save writes each file again'
+    ],
+    'No longer there',
+    ''
+  )
+  say(
+    kept,
+    'changed',
+    ['Its query window has unsaved changes and keeps them', 'Their query windows have unsaved changes and keep them'],
+    'Kept as in the query window'
+  )
+  say(
+    selected,
+    'changed',
+    [
+      'Its query window was not reloaded, as that would change the text selected in it',
+      'Their query windows were not reloaded, as that would change the text selected in them'
+    ],
+    'Not reloaded, as the text selected would change'
+  )
+  say(
+    emptied,
+    'emptied',
+    ['Its query window keeps the text as unsaved changes', 'Their query windows keep the texts as unsaved changes'],
+    'Kept as in the query window, as the file was found empty'
+  )
   if (reloaded.length > 0) {
     const which = reloaded.length === 1 ? ', which was' : ' that were'
     text.push(`Reloaded ${named(reloaded, 'scripts')}${which} changed outside Query Workshop.`)

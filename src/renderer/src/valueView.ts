@@ -2,6 +2,7 @@
  * How the value viewer shows a value: the size the user gave it, and whether long lines of text are wrapped. Kept from
  * one launch to the next.
  */
+import { keepQuietly, readKept } from './kept'
 
 export interface ViewerSize {
   width: number
@@ -24,16 +25,12 @@ const MOST_OF_WINDOW = 0.96
 const STEP = 40
 
 function load(): ValueView {
-  try {
-    const saved = JSON.parse(localStorage.getItem(VALUE_VIEW_KEY) ?? 'null') as { size?: Partial<Record<keyof ViewerSize, unknown>> | null; wrap?: unknown } | null
-    const { width, height } = saved?.size ?? {}
-    const isSize = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0
-    return {
-      size: isSize(width) && isSize(height) ? { width: Math.max(MIN_VIEWER.width, width), height: Math.max(MIN_VIEWER.height, height) } : null,
-      wrap: saved?.wrap !== false
-    }
-  } catch {
-    return { size: null, wrap: true }
+  const saved = readKept(VALUE_VIEW_KEY) as { size?: Partial<Record<keyof ViewerSize, unknown>> | null; wrap?: unknown } | null
+  const { width, height } = saved?.size ?? {}
+  const isSize = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0
+  return {
+    size: isSize(width) && isSize(height) ? { width: Math.max(MIN_VIEWER.width, width), height: Math.max(MIN_VIEWER.height, height) } : null,
+    wrap: saved?.wrap !== false
   }
 }
 
@@ -44,11 +41,7 @@ export const valueView = (): ValueView => (view ??= load())
 /** Changes how values are shown from now on. */
 export function setValueView(change: Partial<ValueView>): void {
   view = { ...valueView(), ...change }
-  try {
-    localStorage.setItem(VALUE_VIEW_KEY, JSON.stringify(view))
-  } catch {
-    // Not kept for the next launch; it is still right for this one.
-  }
+  keepQuietly(VALUE_VIEW_KEY, view)
 }
 
 /** A size that is neither too small for what is in the viewer nor too large for the window. */
