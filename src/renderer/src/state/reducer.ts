@@ -86,6 +86,9 @@ function afterAction(notice: Notice | null): Notice | null {
   return rest
 }
 
+/** What is said as Tab begins to move out of the editor. */
+const TAB_MOVES_FOCUS = 'Tab now moves out of the editor to the rest of the window. Ctrl+Shift+M makes it indent again.'
+
 /** News that stays as a run starts, until what the run ends with is known: see `Notice.untilRun`. */
 function untilRun(notice: Notice | null, runId: string): Notice | null {
   return notice && { ...notice, untilRun: runId }
@@ -493,18 +496,22 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'notice':
       if (action.joins && action.notice && (state.notice?.error || state.notice?.stays)) return { ...state, notice: joinedNotice(action.notice, state.notice) }
       return { ...state, notice: besideProblem(state.notice, action.notice) }
-    case 'tabMovesFocus':
+    case 'tabMovesFocus': {
+      // With the keyboard this is the way to a problem in the status bar, to read all of it: it must still be there. The
+      // bar has a lasting item for this as well.
+      const { notice } = state
+      const kept = notice !== null && (notice.error || notice.stays) && notice.text !== TAB_MOVES_FOCUS
       return {
         ...state,
         tabMovesFocus: action.on,
-        // Turning it on is told as a problem, so that it is not missed: a press of the key by
+        // Turning it on is told until the next action, so that it is not missed: a press of the key by
         // mistake would otherwise leave Tab doing something else with little to say why.
-        notice: {
-          text: action.on
-            ? 'Tab now moves out of the editor to the rest of the window. Ctrl+Shift+M makes it indent again.'
-            : 'Tab indents again and takes a suggestion.',
-          error: action.on
-        }
+        notice: kept
+          ? notice
+          : action.on
+            ? { text: TAB_MOVES_FOCUS, error: false, stays: true }
+            : { text: 'Tab indents again and takes a suggestion.', error: false }
       }
+    }
   }
 }

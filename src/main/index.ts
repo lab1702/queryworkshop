@@ -298,6 +298,17 @@ page.on('menu:wordWrap', (_window, on) => {
   showMenu()
 })
 
+// By the step of the menu's items, which are Electron's own.
+page.on('window:zoom', ({ webContents }, way) => {
+  webContents.setZoomLevel(way === 'in' || way === 'out' ? webContents.getZoomLevel() + (way === 'in' ? 0.5 : -0.5) : 0)
+})
+
+// Chromium notices a screen reader by itself, but the page cannot ask it: the editor has to be told before it says its text.
+page.on('screenReader:ask', (window) => window.webContents.send('app:screenReader', app.accessibilitySupportEnabled))
+app.on('accessibility-support-changed', (_event, on) => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('app:screenReader', on)
+})
+
 const writeClipboard = clipboardWriter(clipboard, process.platform)
 /** Whether the page was last told that nothing was copied, which it is to take back once something is. */
 let copyFailed = false

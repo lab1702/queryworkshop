@@ -29,6 +29,7 @@ import type { AppState } from './state/model'
 import { STORAGE_FULL, formattedNotice, notCopiedNotice } from './state/notices'
 import { reducer } from './state/reducer'
 import { keepRows } from './state/rows'
+import { shownNames } from './tabNames'
 import { forgetStraySql, initialState, loadSql, saveTabs, sqlStorage } from './state/storage'
 import { databaseSwitches } from './switches'
 import { QueryTabs, tabKeysDone } from './tabStrip'
@@ -346,9 +347,11 @@ export function App() {
             panelId={panelId}
             tabIdOf={tabIdOf}
             onActivate={(id, byKeys) => {
-              // The tab that is showing already keeps the keyboard: the editor does not take it.
+              // Gone to with the keys, the tab that is showing already keeps the keyboard: the editor does not take it.
               tabKeys.current = byKeys && id !== activeTab.id ? { activated: id } : null
               dispatch({ type: 'activate', id })
+              // A click is to go on with the query, also on the tab that is showing, for which the editor does nothing.
+              if (!byKeys && id === activeTab.id) editorRef.current?.focus()
             }}
             onClose={(id, byKeys) => {
               tabKeys.current = null
@@ -368,6 +371,8 @@ export function App() {
               ref={editorRef}
               tabIds={stableTabIds.current}
               activeId={state.activeId}
+              name={shownNames(state.tabs).get(activeTab.id) ?? activeTab.title}
+              unsaved={activeTab.file !== null && activeTab.dirty}
               formatSql={formatSql}
               onFormatted={onFormatted}
               catalog={state.namedCatalog}
@@ -379,6 +384,7 @@ export function App() {
               startsDirty={startsDirty}
               onDirty={onDirty}
               onTabMovesFocus={onTabMovesFocus}
+              onNoError={() => dispatch({ type: 'notice', notice: { text: 'No error is marked in this script.', error: false } })}
               onExecute={onExecute}
               onAppCommand={(command) => commands.run(command, 'button')}
             />
@@ -418,6 +424,7 @@ export function App() {
             tabMovesFocus={state.tabMovesFocus}
             waitingFor={waitingTabs.has(activeTab.id) ? switching.get(activeTab.id) : undefined}
             onKeyboardLost={() => editorRef.current?.focus()}
+            onGoToLine={() => editorRef.current?.command('goToLine')}
             onOpenQuery={files.openOffered}
             isOpen={(id) => state.tabs.some((tab) => tab.id === id)}
             onPlace={(place, script, id) => {

@@ -317,7 +317,7 @@ describe('Tab moving out of the editor', () => {
     expect(bar(state)).not.toContain('Tab moves focus')
 
     state = reducer(state, { type: 'tabMovesFocus', on: true })
-    expect(state.notice).toMatchObject({ text: expect.stringContaining('Tab now moves out of the editor'), error: true })
+    expect(state.notice).toEqual({ text: expect.stringContaining('Tab now moves out of the editor'), error: false, stays: true })
     expect(bar(state)).toContain('Tab moves focus')
 
     // Each of these clears or replaces what the bar said before.
@@ -334,6 +334,22 @@ describe('Tab moving out of the editor', () => {
     state = reducer(state, { type: 'tabMovesFocus', on: false })
     expect(state.notice).toEqual({ text: 'Tab indents again and takes a suggestion.', error: false })
     expect(bar(state)).not.toContain('Tab moves focus')
+    // Off right after on: what was said of the one is not true any more.
+    state = reducer(state, { type: 'tabMovesFocus', on: true })
+    state = reducer(state, { type: 'tabMovesFocus', on: false })
+    expect(state.notice?.text).toBe('Tab indents again and takes a suggestion.')
+  })
+
+  it.each([
+    { text: 'Not formatted: line 2: syntax error.', detail: 'All of it.', error: true },
+    { text: 'All of it is in one column.', query: 'select 1', error: false, stays: true as const }
+  ])('leaves what the user is on the way to read: $text', (notice) => {
+    let state = reducer(initialState(), { type: 'notice', notice })
+    for (const on of [true, false]) {
+      state = reducer(state, { type: 'tabMovesFocus', on })
+      expect(state.notice).toEqual(notice)
+      expect(state.tabMovesFocus).toBe(on)
+    }
   })
 })
 

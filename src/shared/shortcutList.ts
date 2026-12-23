@@ -65,6 +65,8 @@ export const SHORTCUTS: Shortcut[] = [
     ['Next match', ['F3'], ['Cmd+G', 'F3']],
     ['Previous match', ['Shift+F3'], ['Cmd+Shift+G', 'Shift+F3']],
     ['Go to line', ['Ctrl+G']],
+    ['Go to the next error underlined in the script', ['F8']],
+    ['Go to the previous error underlined in the script', ['Shift+F8']],
     ['Undo', ['Ctrl+Z'], ['Cmd+Z']],
     ['Redo', ['Ctrl+Y', 'Ctrl+Shift+Z'], ['Cmd+Shift+Z']],
     ['Select all', ['Ctrl+A'], ['Cmd+A']],

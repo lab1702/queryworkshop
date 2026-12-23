@@ -73,12 +73,28 @@ it('the page says when Tab moves out of the editor, for the tick in the menu', (
   expect(electron.sent).toEqual([['menu:tabMovesFocus', true], ['menu:tabMovesFocus', false]])
 })
 
+it('the page asks for all of the window to be larger or smaller', () => {
+  api.zoomWindow('in')
+  expect(electron.sent).toEqual([['window:zoom', 'in']])
+})
+
 it('the page says whether the editor wraps long lines, for the tick in the menu', () => {
   api.setWordWrap(true)
   expect(electron.sent).toEqual([['menu:wordWrap', true]])
 })
 
 describe('what the page is told', () => {
+  it('has whether a screen reader is in use, asked for at once, until it stops listening', () => {
+    const heard: boolean[] = []
+    const stop = api.onScreenReader((on) => void heard.push(on))
+    expect(electron.sent).toEqual([['screenReader:ask']])
+    tell('app:screenReader', false)
+    tell('app:screenReader', true)
+    stop()
+    tell('app:screenReader', false)
+    expect(heard).toEqual([false, true])
+  })
+
   it('has how the engine ended', () => {
     const heard: string[] = []
     api.onEngineExited((why) => void heard.push(why))

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ScriptPlace } from '../../../shared/protocol'
 import type { EngineInfo, Notice, QueryTab } from '../state/model'
+import { cursorPlace, placeText, watchCursorPlace } from '../cursorPlace'
 import { resultNumber } from '../resultNames'
 import { clock, runSummary, timeTaken } from '../runSummary'
 import { isBusy, isCancelling } from '../state/model'
@@ -22,6 +23,8 @@ interface Props {
   waitingFor?: string
   /** Called when the panel with the whole of a message closes and what had the keyboard before has gone meanwhile. */
   onKeyboardLost?(): void
+  /** The place of the cursor was clicked, to go to another line. */
+  onGoToLine?(): void
   /** A line named in the whole of a message was chosen, to go to its place in the query window `tabId`, whose script was `script` then. */
   onPlace?(place: ScriptPlace, script: string, tabId: string): void
   /** The query that a message offers was asked for, to be put in a new query window. */
@@ -71,8 +74,24 @@ const figure = (count: number, cutOff: boolean): string => `${count.toLocaleStri
 /** What the bar says after a message that has a query to try. The panel it opens has a button for that, and not these words. */
 const QUERY_OFFER = ' Click here for a query to try.'
 
+/** Where the cursor is, drawn by itself as it moves. Not announced: a screen reader says each move itself. */
+function CursorItem({ onGoToLine }: Pick<Props, 'onGoToLine'>) {
+  const at = useSyncExternalStore(watchCursorPlace, cursorPlace, cursorPlace)
+  if (!at) return null
+  const [place, selection] = placeText(at)
+  const title = `Line ${at.line}, column ${at.column}${selection}. Click to go to another line (Ctrl+G).`
+  return (
+    <span className="status-item is-place" title={title}>
+      <button className="status-go" onMouseDown={(event) => event.preventDefault()} onClick={onGoToLine}>
+        {place}
+        <span className="status-selection">{selection}</span>
+      </button>
+    </span>
+  )
+}
+
 /** The yellow SSMS-style bar under the query window. */
-export function StatusBar({ engine, tab, databaseMissing, notice, tabMovesFocus, waitingFor, onKeyboardLost, onPlace, onOpenQuery, isOpen }: Props) {
+export function StatusBar({ engine, tab, databaseMissing, notice, tabMovesFocus, waitingFor, onKeyboardLost, onGoToLine, onPlace, onOpenQuery, isOpen }: Props) {
   // A save as Parquet runs its query again, and has a time of its own; the last run's is there again after it.
   const running = isBusy(tab)
   const startedAt = tab.status === 'running' ? tab.startedAt : tab.exportStartedAt
@@ -196,6 +215,7 @@ export function StatusBar({ engine, tab, databaseMissing, notice, tabMovesFocus,
           Tab moves focus
         </span>
       )}
+      <CursorItem onGoToLine={onGoToLine} />
       {/* Its schema too where that is not main, as after USE: there a table of main is not found by its name alone. */}
       <span
         className="status-item is-database"

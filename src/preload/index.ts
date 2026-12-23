@@ -41,6 +41,13 @@ const api: QueryWorkshopApi = {
   setActualPlan: (on) => ipcRenderer.send('menu:actualPlan', on),
   setTabMovesFocus: (on) => ipcRenderer.send('menu:tabMovesFocus', on),
   setWordWrap: (on) => ipcRenderer.send('menu:wordWrap', on),
+  onScreenReader: (callback) => {
+    const listener = (_event: unknown, on: boolean): void => callback(on)
+    ipcRenderer.on('app:screenReader', listener)
+    ipcRenderer.send('screenReader:ask')
+    return () => ipcRenderer.removeListener('app:screenReader', listener)
+  },
+  zoomWindow: (way) => ipcRenderer.send('window:zoom', way),
   setTheme: (theme) => ipcRenderer.send('theme:set', theme),
   setRecentFiles: (paths) => ipcRenderer.send('recent:set', paths),
   onOpenRecent: (callback) => {

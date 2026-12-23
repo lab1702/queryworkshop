@@ -201,7 +201,10 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   and schema, what an alias stands for, or how a function is called. Ctrl+K Ctrl+I (Cmd+K Cmd+I on
   macOS) shows it for the name at the cursor, and closes the list of suggestions
 - Brackets and quotes are closed as you open them, but not inside a string, a comment or a name in
-  quotes, where they are characters like any other
+  quotes, where they are characters like any other. Type the closing one yourself if you like: it
+  takes the place of the one that is there, also when that has moved to a later line, and a bracket
+  alone on its line goes under the line it was opened on. After Tab has written `count()`, a `(`
+  typed next is the one that is there already
 - Drag with Alt held (Option on macOS) to select a column block, as in SSMS. Ctrl+click (Cmd+click on
   macOS) adds a cursor, and Alt+click (Option+click on macOS) on a web address in a script opens it in
   the browser. A double-click selects the word under the mouse
@@ -222,6 +225,10 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - When something could not be formatted, the status bar names the line and the reason. Click it to
   read all of it, with the place marked under the line; its `LINE` goes there, also when another query
   window is in front by then
+- F1 lists all the commands of the editor and of the menus, each with its key: type a part of its name.
+  They are also where a command without a key can be found, such as Sort Lines Ascending
+- F8 and Shift+F8 go to the next and the previous error that is underlined in the script, and show what
+  is wrong there
 - Alt+Z, or View > Word Wrap, wraps lines that are longer than the editor is wide, and shows them on
   one line again. It is so for all query windows, and stays so for the next launch. On macOS it has no
   key, as Option+Z types a letter on some keyboards: it is in the View menu and in the F1 list
@@ -606,14 +613,15 @@ differences met first:
 - File > Open Recent lists the last ten scripts and database files you opened or saved, and the last
   five data files you opened or dropped on the window. A data file chosen there is shown in a new
   query window, as Open shows it; a database that was open read-only is opened read-only again
-- Query text is saved as you type and restored on the next launch, whether or not it is in a file; a
-  query that was never saved to a file closes without asking about its text. File > Reopen Closed
-  Query (Ctrl+Shift+T) brings back the one closed last, and then those before it, up to 20 of them,
-  and all that were closed together with Close Others or Close All, until Query Workshop closes: one
-  that was never saved with the text it had, and a script from its file, or with the text it had if
-  the file is gone or has been emptied, each in the database it was in. Closing a query window that
-  is running a query or saving results, or that has an open transaction, asks first, since the query
-  would be cancelled and the transaction rolled back
+- Query text is saved as you type and restored on the next launch, whether or not it is in a file,
+  with the cursor and the view where you left them; a query that was never saved to a file closes
+  without asking about its text. A save is a step for Undo: after typing on, one Ctrl+Z goes back to
+  what was saved. File > Reopen Closed Query (Ctrl+Shift+T) brings back the one closed last, and then
+  those before it, up to 20 of them, and all that were closed together with Close Others or Close
+  All, until Query Workshop closes: one that was never saved with the text it had, and a script from
+  its file, or with the text it had if the file is gone or has been emptied, each in the database it
+  was in. Closing a query window that is running a query or saving results, or that has an open
+  transaction, asks first, since the query would be cancelled and the transaction rolled back
 - When you close one query window with an open transaction, Commit and Close commits it first. Only
   the `COMMIT` is run, not what is in the window, and only once you have answered whether to save the
   window's text too. If the commit fails, the window stays open, and the status bar and Messages say
@@ -683,15 +691,16 @@ differences met first:
   in a grid or on the Results tab to Find in Results, and F5 in Object Explorer refreshes it. On the
   query tabs themselves the arrow keys, Home and End move to another tab, Alt+Left and Alt+Right
   move the tab itself, F2 renames a query without a file, and Delete closes the one that has the
-  keyboard. The splitters beside Object Explorer and above the results take the keyboard too: the
-  arrow keys move them, and Home and End make the pane as small or as large as it goes. With the
-  mouse, take hold of one on its line or a few pixels beside it. The sizes you give the two panes
-  are kept for the next launch; until you size the results, they take a little less than half of the
-  height, whatever the size of the window. In a grid, Alt+Right and Alt+Left widen and narrow the
-  column of the active cell, and Alt+Enter fits it to its values. Shift+F10 or the Menu key opens
-  the right-click menu of the row the keyboard is on in Object Explorer, of the active cell in a
-  grid, of the messages, or of the query tab the keyboard is on, on macOS too. When that row goes, as
-  after Detach, the keyboard moves to the row next to it, or the one it was under.
+  keyboard. A click on a tab is for its query, and takes the keyboard to the editor. The splitters
+  beside Object Explorer and above the results take the keyboard too: the arrow keys move them, and
+  Home and End make the pane as small or as large as it goes. With the mouse, take hold of one on its
+  line or a few pixels beside it. The sizes you give the two panes are kept for the next launch;
+  until you size the results, they take a little less than half of the height, whatever the size of
+  the window. In a grid, Alt+Right and Alt+Left widen and narrow the column of the active cell, and
+  Alt+Enter fits it to its values. Shift+F10 or the Menu key opens the right-click menu of the row
+  the keyboard is on in Object Explorer, of the active cell in a grid, of the messages, or of the
+  query tab the keyboard is on, on macOS too. When that row goes, as after Detach, the keyboard moves
+  to the row next to it, or the one it was under.
 - On macOS the shortcuts above are pressed with Cmd where they say Ctrl (Cmd+O, Cmd+L, Cmd+K Cmd+D
   and so on), and with Option where they say Alt, with these exceptions: Ctrl+Tab and Ctrl+Shift+Tab
   stay as they are, and so do Ctrl+Shift+M and Ctrl+Space (or Cmd+I in a script); Include Actual
@@ -703,10 +712,16 @@ differences met first:
   and Format, then the two plan buttons, and Execute last. Each still has its name in its tooltip.
   The plan button with the small triangle is Include Actual Execution Plan, which has a blue edge
   while it is on
+- A screen reader reads the script, with the name of its query, as the keyboard comes to the editor,
+  and says the name of each query you go to with Ctrl+Tab. The editor gets this ready when Windows or
+  macOS tells of a screen reader, also one that is started later
 - The title of the window, which the taskbar and Alt+Tab show, is the query tab in front and its
   database, as in `report.sql* - sales - Query Workshop`, with the `*` of unsaved changes
+- The status bar says where the cursor is in the script, as `Ln 4, Col 12`, and how many characters
+  are selected. Click it to go to another line. Where the bar is narrow this is the first to go
 - What went wrong is said in the status bar, with the reason first. Click it to read all of it, and
-  to copy it
+  to copy it. With the keyboard, F6 to the results and then Tab goes there, and Enter opens it;
+  Ctrl+Shift+M leaves it there too
 - Dark mode: the button at the right-hand end of the toolbar, or View > Dark Mode, switches the
   whole window to dark and back: the editor, grids, plans, the right-click menus and the value
   viewer. Open, Save and the other dialogs the system draws go with it on macOS; on Windows and
