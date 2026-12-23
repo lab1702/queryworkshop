@@ -3,7 +3,7 @@
  * where each operator goes in the picture of it.
  */
 import type { PlanNode, QueryPlan } from './protocol'
-import { dollarTagAt, isBlank, isWordChar, lineCommentEnd, trimBlanks, trimBlanksStart } from './tokens'
+import { blockCommentEnd, dollarTagAt, isBlank, isQuote, lineCommentEnd, quotedEnd, trimBlanks, trimBlanksStart } from './tokens'
 
 /** One statement of a batch, and where in the batch its text begins. */
 export interface StatementPiece {
@@ -52,33 +52,12 @@ export function statementPieces(sql: string): StatementPiece[] {
     } else if (ch === '-' && next === '-') {
       i = lineCommentEnd(sql, i)
     } else if (ch === '/' && next === '*') {
-      // Block comments nest.
-      let depth = 1
-      i += 2
-      while (i < length && depth > 0) {
-        if (sql[i] === '/' && sql[i + 1] === '*') {
-          depth++
-          i += 2
-        } else if (sql[i] === '*' && sql[i + 1] === '/') {
-          depth--
-          i += 2
-        } else i++
-      }
-    } else if (ch === "'" || ch === '"' || ch === '`') {
-      // DuckDB takes a name in backticks too.
-      // In E'...' a backslash takes the next character with it. Only when the E is a word of its own:
-      // after `äe` the quote starts a plain string, as it does for DuckDB, which takes a letter outside
-      // ASCII for a letter of the name.
-      const escapes = ch === "'" && /[eE]/.test(sql[i - 1] ?? '') && !isWordChar(sql[i - 2] ?? '')
+      const end = blockCommentEnd(sql, i)
+      i = end === -1 ? length : end
+    } else if (isQuote(ch)) {
+      const end = quotedEnd(sql, i)
+      i = codeEnd = end === -1 ? length : end
       hasToken = true
-      i++
-      while (i < length) {
-        if (escapes && sql[i] === '\\') i += 2
-        else if (sql[i] === ch && sql[i + 1] === ch) i += 2
-        else if (sql[i] === ch) break
-        else i++
-      }
-      i = codeEnd = Math.min(i + 1, length)
     } else if (ch === '$') {
       const tag = dollarTagAt(sql, i)
       if (tag !== null) {
@@ -107,18 +86,8 @@ function body(statement: string): string {
     if (trimmed.startsWith('--')) {
       rest = trimmed.slice(lineCommentEnd(trimmed, 0))
     } else if (trimmed.startsWith('/*')) {
-      let depth = 1
-      let i = 2
-      while (i < trimmed.length && depth > 0) {
-        if (trimmed.startsWith('/*', i)) {
-          depth++
-          i += 2
-        } else if (trimmed.startsWith('*/', i)) {
-          depth--
-          i += 2
-        } else i++
-      }
-      rest = trimmed.slice(i)
+      const end = blockCommentEnd(trimmed, 0)
+      rest = end === -1 ? '' : trimmed.slice(end)
     } else return trimmed
   }
 }

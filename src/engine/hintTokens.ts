@@ -12,7 +12,7 @@ export interface At {
 /** The tokens of the statement that the last of `tokens` is in. */
 export const ofStatement = (tokens: string[]): string[] => tokens.slice(tokens.lastIndexOf(';') + 1)
 
-export const isName = (token: string | undefined): boolean => token !== undefined && token !== 'from' && /^(?:"|[\p{L}_])/u.test(token)
+export const isName = (token: string | undefined): boolean => token !== undefined && token !== 'from' && /^(?:["`]|[\p{L}_])/u.test(token)
 
 /** How many arguments a call has whose name is the first of `tokens`, or null where its bracket does not end. */
 export function argumentCount(tokens: string[]): number | null {

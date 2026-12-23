@@ -324,3 +324,15 @@ describe('the columns of a query inside the statement', () => {
     expect(performance.now() - started).toBeLessThan(3000)
   })
 })
+
+describe('the kind of thing CREATE makes', () => {
+  it.each(['create index', 'create unique index', 'create or replace index', 'create or replace unique index'])('is known: %s', (create) => {
+    expect(at(`${create} q on orders (|`).items.map(({ label }) => label)).toContain('order_id')
+  })
+})
+
+it('takes no unit of an INTERVAL for the name of a column', () => {
+  for (const unit of ['days', 'centuries', 'millennia']) {
+    expect(at(`with q as (select interval 3 ${unit} from orders) select q.|`).items.map(({ label }) => label), unit).not.toContain(unit)
+  }
+})

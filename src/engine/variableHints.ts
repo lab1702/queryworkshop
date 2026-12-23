@@ -90,7 +90,7 @@ export function takenForVariables(text: string): TakenForVariable[] {
   const read = { tokens, starts }
   return tokens.flatMap((token, index): TakenForVariable[] => {
     const next = tokens[index + 1]
-    if (token !== '@' || starts[index + 1] !== starts[index] + 1 || !isName(next) || next.startsWith('"') || tokens[index - 1] === '@') return []
+    if (token !== '@' || starts[index + 1] !== starts[index] + 1 || !isName(next) || /^["`]/.test(next) || tokens[index - 1] === '@') return []
     // The end of another operator, such as <@.
     if (goesOn(read, index)) return []
     // A function's value, or a column with its table: no variable is written so.

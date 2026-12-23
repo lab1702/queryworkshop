@@ -7,19 +7,11 @@ import { byName } from './databases'
 import { quoter } from './scripting'
 import { literal } from './text'
 
-/** A copy of a database, from the one that is named to the other. */
+/** A copy of a database, from the one that is named to the other, and whether the rows go with it. */
 export interface DatabaseCopy {
   from: string
   to: string
-}
-
-/** The name that is the token at `start`, which DuckDB also takes in backticks, and in PRAGMA copy_database as a string. */
-function nameAt(text: string, start: number): string {
-  const quote = text[start]
-  if (quote !== '`' && quote !== "'") return unquotedName(text.slice(start, start + scanSql(text.slice(start)).tokens[0].length))
-  const written = quote === '`' ? /`((?:[^`]|``)*)`/y : /'((?:[^']|'')*)'/y
-  written.lastIndex = start
-  return written.exec(text)?.[1].replaceAll(quote + quote, quote) ?? ''
+  rows: boolean
 }
 
 /**
@@ -31,10 +23,17 @@ export function copiedDatabase(text: string | undefined): DatabaseCopy | undefin
   const starts: number[] = []
   const { tokens } = scanSql(text, starts)
   // DuckDB makes the first of the other, and takes both.
-  const isPragma = tokens[0] === 'pragma' && /^"?copy_database"?$/i.test(tokens[1] ?? '') && tokens[2] === '('
+  const isPragma = tokens[0] === 'pragma' && /^["`]?copy_database["`]?$/i.test(tokens[1] ?? '') && tokens[2] === '('
   if (tokens[3] === undefined || (!isPragma && tokens.slice(0, 3).join(' ') !== 'copy from database')) return undefined
   const to = tokens.findIndex((token, index) => index > 3 && token === (isPragma ? ',' : 'to')) + 1
-  return { from: nameAt(text, starts[3]), to: to > 0 && to < tokens.length ? nameAt(text, starts[to]) : '' }
+  // As it is typed. PRAGMA copy_database takes a string too.
+  const nameAt = (index: number): string => {
+    const written = text.slice(starts[index], starts[index] + tokens[index].length)
+    return written.startsWith("'") ? written.slice(1, -1).replaceAll("''", "'") : unquotedName(written)
+  }
+  // Not with (SCHEMA) after it. (DATA), which is for tables that are there already, is not told from it: that only asks once too often.
+  const rows = isPragma || tokens[to + 1] !== '('
+  return { from: nameAt(3), to: to > 0 && to < tokens.length ? nameAt(to) : '', rows }
 }
 
 /** How many tables the error writes a statement for. */
@@ -45,7 +44,7 @@ const TABLES_WRITTEN = 20
  * order it lists them in, by schema and name, and one made of another that comes later is then made of a type that is not there
  * yet. `connection` is one of its own, which this moves to the database: DuckDB lists only the dependencies of the current one.
  */
-export async function requireCopyable(connection: DuckDBConnection, { from, to }: DatabaseCopy): Promise<void> {
+export async function requireCopyable(connection: DuckDBConnection, { from, to }: Pick<DatabaseCopy, 'from' | 'to'>): Promise<void> {
   const rows = async (sql: string): Promise<CellValue[][]> => (await connection.runAndReadAll(sql)).getRowsJson() as CellValue[][]
   // DuckDB finds a database in any letter case, but lists what is in it under the name it has.
   const names = (await rows('SELECT database_name FROM system.main.duckdb_databases()')).map(([name]) => String(name))

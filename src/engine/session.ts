@@ -62,7 +62,7 @@ import { findKeeping, findReading, isBlank, oddLine, readPreview } from './fileR
 import { MOST_FILES, FileColumnsReader, filesIn, nameMade } from './filesRead'
 import type { FilesRead } from './filesRead'
 import { formatScript } from './formatting'
-import { databaseCopy, MemorySaved } from './homeSaved'
+import { MemorySaved } from './homeSaved'
 import { scriptMacro } from './macros'
 import { MissingPlans } from './missingPlans'
 import { countProgress, watchProgress } from './progress'
@@ -584,7 +584,7 @@ export class EngineSession {
       if (mayChangeTemporaryTables(type, text)) this.temporaryTables.mayChange(connection)
       if (mayChangeProfiling(type, text)) this.profiling.forgetMode(connection)
 
-      const copy = databaseCopy(text)
+      const copy = copied?.rows ? copied : undefined
       const mark = copy && this.memorySaved.mark(copy.from)
       const database = this.databaseOf(tabId)
       let sent: Awaited<ReturnType<EngineSession['send']>> | undefined

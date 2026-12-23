@@ -48,6 +48,23 @@ describe('the tables that go with the app', () => {
     expect(await lost()).toBe(0)
   })
 
+  it.each(['copy from database `memory` to kept', "pragma copy_database('memory', 'kept')"])(
+    'are none after a copy, however it is written: %s',
+    async (sql) => {
+      await run('create table a(i int); insert into a values (1)')
+      await session.attach({ path: join(dir, 'kept.duckdb'), readOnly: false, create: true })
+      await run(sql)
+      expect(await lost()).toBe(0)
+    }
+  )
+
+  it('are still there after a copy without the rows', async () => {
+    await run('create table a(i int); insert into a values (1)')
+    await session.attach({ path: join(dir, 'kept.duckdb'), readOnly: false, create: true })
+    await run('copy from database memory to kept (schema)')
+    expect(await lost()).toBeGreaterThanOrEqual(1)
+  })
+
   it('are none after a copy to a file, also when the file is worked in from then on', async () => {
     await saved()
     await run('select * from a', 'tab')

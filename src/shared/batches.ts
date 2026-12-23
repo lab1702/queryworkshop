@@ -20,7 +20,7 @@ export type ScriptPart =
 const GO_LINE = new RegExp(`^[${LINE_BLANKS}]*GO[${LINE_BLANKS}]*;?[${LINE_BLANKS}]*(--.*)?$`, 'i')
 
 /** `escaped` is an `E'...'` string, where a backslash escapes the next character. */
-type ScanState = 'normal' | 'single' | 'escaped' | 'double' | 'block' | 'dollar'
+type ScanState = 'normal' | 'single' | 'escaped' | 'double' | 'backtick' | 'block' | 'dollar'
 
 /**
  * Splits a script on `GO` lines, the SSMS batch separator. DuckDB itself has
@@ -107,6 +107,8 @@ export function splitScript(script: string): ScriptPart[] {
           state = isEscapeString ? 'escaped' : 'single'
         } else if (ch === '"') {
           state = 'double'
+        } else if (ch === '`') {
+          state = 'backtick'
         } else if (ch === '$') {
           const tag = dollarTagAt(line, i)
           if (tag !== null) {
@@ -117,8 +119,8 @@ export function splitScript(script: string): ScriptPart[] {
           }
         }
         i++
-      } else if (state === 'single' || state === 'double' || state === 'escaped') {
-        const quote = state === 'double' ? '"' : "'"
+      } else if (state === 'single' || state === 'double' || state === 'backtick' || state === 'escaped') {
+        const quote = state === 'double' ? '"' : state === 'backtick' ? '`' : "'"
         if (state === 'escaped' && ch === '\\') {
           i += 2
           continue

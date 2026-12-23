@@ -11,12 +11,12 @@ import type { Place, Position } from './completionRanks'
 import { fileSourceAt } from './fileSources'
 import type { FileColumns, FileSource } from './fileSources'
 import { SYNTAX_FUNCTIONS, describeFunction, helpOf, macroSignatures, optionsOf, parametersShort, plainText, signaturesFor } from './functionHelp'
-import { COMMON_OPTIONS, COPY_SWITCHES, COPY_TO_OPTIONS, columnListAt, copyOptionAt, copyValues, fixedWords } from './fixedPlaces'
-import { foldName, objectNameParts, sameName } from './names'
+import { COMMON_OPTIONS, COPY_SWITCHES, COPY_TO_OPTIONS, UNITS, columnListAt, copyOptionAt, copyValues, fixedWords } from './fixedPlaces'
+import { foldName, objectNameParts, sameName, unquotedName } from './names'
 import type { CatalogColumn, CatalogDatabase, CatalogMacro, CatalogObject, FunctionHelp, Vocabulary } from './protocol'
 import { fieldsAlong } from './structFields'
-import { cursorBracket, isName, isPunct, openingBracket } from './tokenTests'
-import { LINE_BLANKS, dollarTagAt, isBlank, lineCommentEnd, wordAt } from './tokens'
+import { createdKind, cursorBracket, isName, isPunct, openingBracket } from './tokenTests'
+import { LINE_BLANKS, blockCommentEnd, dollarTagAt, isBlank, isQuote, lineCommentEnd, quotedEnd, wordAt } from './tokens'
 
 export type CompletionKind = 'column' | 'table' | 'view' | 'schema' | 'database' | 'function' | 'keyword' | 'alias' | 'setting'
 
@@ -146,48 +146,21 @@ export function lex(sql: string, offset: number): { tokens: Token[]; blocked: bo
       if (covers(i + 1, end, false)) blocked = true
       i = end
     } else if (ch === '/' && next === '*') {
-      let depth = 1
-      let j = i + 2
-      while (j < length && depth > 0) {
-        if (sql.startsWith('/*', j)) {
-          depth++
-          j += 2
-        } else if (sql.startsWith('*/', j)) {
-          depth--
-          j += 2
-        } else {
-          j++
-        }
-      }
-      if (covers(i, j, depth === 0)) blocked = true
-      i = j
-    } else if (ch === "'" || ch === '"') {
-      const previous = tokens.at(-1)
-      const escapes = ch === "'" && previous?.word === 'e' && previous.end === i
-      let j = i + 1
-      let closed = false
-      while (j < length) {
-        if (escapes && sql[j] === '\\') {
-          j += 2
-        } else if (sql[j] !== ch) {
-          j++
-        } else if (sql[j + 1] === ch) {
-          j += 2
-        } else {
-          j++
-          closed = true
-          break
-        }
-      }
-      j = Math.min(j, length)
-      if (covers(i, j, closed)) blocked = true
-      const body = sql.slice(i + 1, closed ? j - 1 : j)
+      const close = blockCommentEnd(sql, i)
+      const end = close === -1 ? length : close
+      if (covers(i, end, close !== -1)) blocked = true
+      i = end
+    } else if (isQuote(ch)) {
+      const close = quotedEnd(sql, i)
+      const end = close === -1 ? length : close
+      if (covers(i, end, close !== -1)) blocked = true
+      const body = sql.slice(i + 1, close === -1 ? end : end - 1)
       tokens.push(
-        ch === '"'
-          ? { kind: 'quoted', value: body.replaceAll('""', '"'), word: '', start: i, end: j }
-          : { kind: 'string', value: body, word: '', start: i, end: j }
+        ch === "'"
+          ? { kind: 'string', value: body, word: '', start: i, end }
+          : { kind: 'quoted', value: body.replaceAll(ch + ch, ch), word: '', start: i, end }
       )
-      i = j
+      i = end
     } else if (dollarTagAt(sql, i) !== null) {
       const tag = dollarTagAt(sql, i)!
       const close = sql.indexOf(tag, i + tag.length)
@@ -575,7 +548,7 @@ export function readStatement(
   // The brackets (-1 for none) with a MERGE or DELETE whose USING has not come yet.
   const awaitsSource = new Set<number>()
   const first = tokens[start]?.word
-  const createsIndex = first === 'create' && tokens[tokens[start + 1]?.word === 'unique' ? start + 2 : start + 1]?.word === 'index'
+  const createsIndex = tokens[createdKind(tokens, start)]?.word === 'index'
   const canBeAlias = (token: Token | undefined): token is Token =>
     token?.kind === 'quoted' || (token?.kind === 'word' && !NEVER_ALIAS.has(token.word) && !reserved.has(token.word))
 
@@ -1250,10 +1223,7 @@ function startsCreateBody(tokens: Token[], inside: Int32Array, start: number, in
  * any CREATE with the word type in it, as a table or a macro's parameter may be named type.
  */
 function createsType(tokens: Token[], start: number): boolean {
-  if (tokens[start]?.word !== 'create') return false
-  let i = start + 1
-  while (['or', 'replace', 'temp', 'temporary'].includes(tokens[i]?.word ?? '')) i++
-  return tokens[i]?.word === 'type'
+  return tokens[createdKind(tokens, start)]?.word === 'type'
 }
 
 /** Whether the AS at token `index` is that of PREPARE p AS, which a statement follows. */
@@ -1395,9 +1365,6 @@ const VALUE_WORDS = new Set(['null', 'true', 'false', 'end'])
 
 /** Statements that change data, which give rows by their RETURNING. */
 const CHANGES = new Set(['insert', 'update', 'delete', 'merge'])
-
-/** The unit of an INTERVAL. */
-const UNIT = /^(year|month|week|day|hour|minute|second|millisecond|microsecond|quarter|decade|century|centurie|millennium)s?$/
 
 /** The most columns read of one query. Queries that each select everything of the last one twice would double them without end. */
 const MAX_COLUMNS = 2000
@@ -1731,7 +1698,7 @@ export class QueryColumns {
     if (!previous) return undefined
     // An alias without AS comes after something finished, and is no unit, as in INTERVAL 3 days or INTERVAL (n) days,
     // nor the zone of AT TIME ZONE zone.
-    if (UNIT.test(last.word) && t.at(isPunct(previous, ')') ? -4 : -3)?.word === 'interval') return undefined
+    if (UNITS.has(last.word) && t.at(isPunct(previous, ')') ? -4 : -3)?.word === 'interval') return undefined
     if (previous.word === 'zone' && t.at(-3)?.word === 'time') return undefined
     const finished =
       previous.kind === 'punct' ? [')', ']', '}'].includes(previous.value) : previous.kind !== 'word' || finishes(previous.word)
@@ -2013,23 +1980,24 @@ function joinedAt(
 
 const NOTHING = (offset: number): Completion => ({ from: offset, to: offset, items: [] })
 
-/** What can be named in double quotes. */
+/** What can be named in quotes. */
 const QUOTABLE = new Set<CompletionKind>(['column', 'alias', 'table', 'view', 'schema', 'database'])
 
 /**
- * The name in double quotes the cursor is in, with the tokens of the script. While its second quote is still to come it
+ * The name in double quotes or backticks the cursor is in, with the tokens of the script. While its second quote is still to come it
  * would run on to the next one there is, or to the end: it is then read as if it ended at the cursor.
  */
 function quotedAt(sql: string, offset: number, tokens: Token[]): { tokens: Token[]; typed: Token; to: number } | null {
   const around = (list: Token[]): Token | undefined => list.find(({ kind, start, end }) => kind === 'quoted' && start < offset && offset <= end)
   const typed = around(tokens)
   if (!typed) return null
+  const quote = sql[typed.start]
   // On a line that has another such name further on, the quote that comes next may be that one's first: then an even
   // number of them is left, and what is between is not part of the name.
   const rest = sql.slice(offset).split('\n', 1)[0]
   const closed = typed.end > typed.start + 1 && typed.end > offset && typed.end <= offset + rest.length
-  if (closed && rest.split('"').length % 2 === 0) return { tokens, typed, to: typed.end }
-  const read = lex(`${sql.slice(0, offset)}"${sql.slice(offset)}`, -1).tokens
+  if (closed && rest.split(quote).length % 2 === 0) return { tokens, typed, to: typed.end }
+  const read = lex(sql.slice(0, offset) + quote + sql.slice(offset), -1).tokens
   const ended = around(read)
   return ended ? { tokens: read, typed: ended, to: offset } : null
 }
@@ -2052,7 +2020,7 @@ export function complete(sql: string, offset: number, context: CompletionContext
     to = inQuotes?.to ?? typed.end
     before = tokens.indexOf(typed) - 1
   }
-  const prefix = inQuotes ? sql.slice(from + 1, offset).replaceAll('""', '"') : sql.slice(from, offset)
+  const prefix = inQuotes ? unquotedName(sql.slice(from, offset) + sql[from]) : sql.slice(from, offset)
   const suggestions = new Suggestions(context, prefix, inQuotes !== null)
 
   // Names before it, joined by dots: "db.schema." in "db.schema.tab".
@@ -2570,7 +2538,7 @@ export function fieldsAt(references: TableReference[], queries: QueryColumns, sc
  */
 export function filterText(item: CompletionItem, typed: string, giving?: ReadonlySet<CompletionItem>): string {
   // In a name in quotes, what is typed begins with the quote.
-  if (typed.startsWith('"')) return `"${filterText(item, typed.slice(1), giving)}`
+  if (/^["`]/.test(typed)) return typed[0] + filterText(item, typed.slice(1), giving)
   const { label, bare } = item
   if (bare === undefined) return giving?.has(item) ? `${label} ` : label
   return byPath(item, typed) ? label : `${bare} ${label}`
@@ -2634,7 +2602,7 @@ export function sortText(item: CompletionItem, typed: string): string {
   // A column that is written with its table stays where its own name has it, and where only its table starts with what
   // is typed it comes after all that do so themselves: "ord" is order_date, or the table orders, before
   // orders.customer_id. In a join by that column it comes only after the others the join can be made by.
-  const place = !byPath(item, typed.replace(/^"/, '')) ? `${rank}${near ?? 2}` : near === 0 ? `${rank}1` : `${RANK.object}3`
+  const place = !byPath(item, typed.replace(/^["`]/, '')) ? `${rank}${near ?? 2}` : near === 0 ? `${rank}1` : `${RANK.object}3`
   return `${place}${bare} ${chosen ? 0 : 1}${label}`.toLowerCase()
 }
 
@@ -2963,7 +2931,7 @@ export function offeredUnasked({ items, mayBeAlias, mayBeNew, isColumn, quoted }
  */
 export function enterTakes({ items, mayBeNew }: Completion, typed: string): boolean {
   if (mayBeNew) return false
-  const word = typed.replace(/^"/, '').toLowerCase()
+  const word = typed.replace(/^["`]/, '').toLowerCase()
   // A column written with its table is typed in full by its own name too.
   return !items.some(({ label, kind, bare }) => label.toLowerCase() === word || (kind === 'column' && bare?.toLowerCase() === word))
 }

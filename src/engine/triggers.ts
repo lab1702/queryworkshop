@@ -12,18 +12,10 @@ interface Placed {
   end: number
 }
 
-/** The tokens of a statement as DuckDB writes it, which has no comments, with their places. */
+/** The tokens of a statement, with their places. */
 function placed(sql: string): Placed[] {
-  // Words come out of the scanner in lower case, and what is in quotes as it is. No letter may move another.
-  const lowered = sql.replace(/\p{Lu}/gu, (letter) => (letter.toLowerCase().length === letter.length ? letter.toLowerCase() : letter))
-  let from = 0
-  return scanSql(sql).tokens.flatMap((token) => {
-    const found = [lowered.indexOf(token, from), sql.indexOf(token, from)].filter((index) => index >= 0)
-    if (found.length === 0) return []
-    const start = Math.min(...found)
-    from = start + token.length
-    return [{ token, start, end: from }]
-  })
+  const starts: number[] = []
+  return scanSql(sql, starts).tokens.map((token, index) => ({ token, start: starts[index], end: starts[index] + token.length }))
 }
 
 /**
