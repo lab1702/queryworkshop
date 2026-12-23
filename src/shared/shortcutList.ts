@@ -121,7 +121,7 @@ export const SHORTCUTS: Shortcut[] = [
     ['In Object Explorer: go to a name', ['Type its first letters']],
     ['In Object Explorer: open or close a node', ['Enter', 'Right', 'Left']],
     ['On a splitter: move it', ['Arrow keys', 'Home', 'End']],
-    ['Larger or smaller text in the whole window', ['Ctrl+Plus', 'Ctrl+-'], ['Cmd+Plus', 'Cmd+-']],
+    ['Larger or smaller text in the whole window', ['Ctrl+Plus', 'Ctrl+=', 'Ctrl+-'], ['Cmd+Plus', 'Cmd+=', 'Cmd+-']],
     ['Text at its normal size', ['Ctrl+0'], ['Cmd+0']],
     ['Full screen', ['F11'], ['Ctrl+Cmd+F']]
   ]),

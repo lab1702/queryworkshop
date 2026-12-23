@@ -198,7 +198,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   key, as Option+Z types a letter on some keyboards: it is in the View menu and in the F1 list
 - Ctrl and the mouse wheel (Cmd or Ctrl on macOS) make the text of the queries larger or smaller, and
   so does View > Query Text Size, which has Normal too. That size is kept for the next launch. Zoom
-  Window In and Out, in the same menu, are for everything in the window
+  Window In and Out, in the same menu, are for everything in the window, as are Ctrl+Plus and Ctrl+-,
+  also without Shift and on the number pad; Ctrl+0 takes the window back to its normal size
 
 ## Running queries
 

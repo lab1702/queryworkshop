@@ -27,6 +27,17 @@ const TAB_MOVES_FOCUS_KEY = 'Ctrl+Shift+M'
 const CANCEL_LABEL =
   process.platform === 'darwin' ? '&Cancel Executing Query' : '&Cancel Executing Query (Alt+Break)'
 
+/**
+ * More keys for the zoom, as browsers have them: the + key without Shift, and the number pad's. An item has one key, so
+ * each of these has an item of its own, which is not shown. A hidden item's key works all the same.
+ */
+const ZOOM_KEYS: ['zoomIn' | 'zoomOut' | 'resetZoom', string][] = [
+  ['zoomIn', 'CmdOrCtrl+='],
+  ['zoomIn', 'CmdOrCtrl+numadd'],
+  ['zoomOut', 'CmdOrCtrl+numsub'],
+  ['resetZoom', 'CmdOrCtrl+num0']
+]
+
 /** The project's page. Its releases are all listed under /releases; /releases/latest leaves out the betas. */
 const PROJECT_URL = 'https://github.com/lab1702/queryworkshop'
 
@@ -157,6 +168,7 @@ export function installMenu(
     {
       // The items the role gives by itself, but for those the page does.
       role: 'editMenu',
+      label: '&Edit',
       submenu: [
         edit('Undo', 'undo', 'undo:', 'CmdOrCtrl+Z'),
         edit('Redo', 'redo', 'redo:', process.platform === 'win32' ? 'Ctrl+Y' : 'CmdOrCtrl+Shift+Z'),
@@ -229,6 +241,7 @@ export function installMenu(
         { role: 'zoomIn', label: 'Zoom Window &In' },
         { role: 'zoomOut', label: 'Zoom Window &Out' },
         { role: 'resetZoom', label: 'Reset Window &Zoom' },
+        ...ZOOM_KEYS.map(([role, accelerator]): MenuItemConstructorOptions => ({ role, accelerator, visible: false })),
         { type: 'separator' },
         { role: 'togglefullscreen' },
         { role: 'toggleDevTools' }
@@ -238,6 +251,7 @@ export function installMenu(
     ...(process.platform === 'darwin' ? [{ role: 'windowMenu' } as MenuItemConstructorOptions] : []),
     {
       role: 'help',
+      label: '&Help',
       submenu: [
         command('&Keyboard Shortcuts', 'showShortcuts'),
         webLink('Documen&tation', `${PROJECT_URL}/blob/main/docs/guide.md`),
