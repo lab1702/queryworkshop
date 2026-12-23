@@ -112,7 +112,8 @@ describe('dropping files', () => {
     await clickInScript(page)
     await page.keyboard.press(END_OF_SCRIPT)
     await page.keyboard.press('ArrowUp')
-    await expect.poll(editorText).toContain('CREATE TABLE long')
+    // In quotes while the page has not heard yet which names need them.
+    await expect.poll(editorText).toMatch(/CREATE TABLE "?long"? AS/)
     await page.keyboard.press('Home')
     for (let each = 0; each < '-- '.length; each++) await page.keyboard.press('ArrowRight')
     await page.keyboard.press('Shift+End')
