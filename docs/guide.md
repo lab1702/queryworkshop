@@ -686,8 +686,9 @@ differences met first:
   name that is not one of Windows, as Excel writes it, has `new_line = '\r\n'`. Where DuckDB splits
   the rows at the commas of decimals, as in `1;0,50`, since they do not all have as many semicolons,
   it has `delim = ';'`. Query Workshop tries the file to find this out, for five seconds at most. In
-  a file of up to 256 MB it also counts the lines: where all options together would lose some of
-  them, it goes back to fewer options, so that a title may then stand for the names. In the window
+  a file of up to 256 MB, or 32 MB where it is compressed, it also counts the lines: where all
+  options together would lose some of them, it goes back to fewer options, so that a title may then
+  stand for the names. Files larger than memory are opened and checked too. In the window
   that lacks rows, or has them as one column, a comment says so too, and its `CREATE TABLE` is
   changed to keep all of them, unless you have edited the text by then. In queries of your own, the
   error has a hint with the option
@@ -699,8 +700,8 @@ differences met first:
   dates, and leaves out the zeros of `00123`; a comment then names the columns. This is looked for
   in small files too. Where no other type keeps the values, as for times with and without a zone in
   one column, the column is read as text, with `types`. Times with seven to nine decimals, as those
-  of `datetime2` in SQL Server, are read as `TIMESTAMP_NS`, which has room for them. In a file of
-  more than 256 MB, the other columns with such values are read as text. It has `null_padding =
+  of `datetime2` in SQL Server, are read as `TIMESTAMP_NS`, which has room for them. In a larger
+  file than those above, the other columns with such values are read as text. It has `null_padding =
   true` where a row has more or fewer values than those before it, with the number of that line in a
   comment. A comment also says what DuckDB left out: a title above the rows, and lines that begin
   with `#`, which it takes for comments. Where that is more than comments, as in `item #5`, the

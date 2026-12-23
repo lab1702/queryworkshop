@@ -179,6 +179,28 @@ describe('the statement that keeps a file as a table', () => {
     expect((await session.fileKeeping(path))?.reading).toEqual({ options: ['sample_size = -1', 'header = true', "types = {'id': 'VARCHAR'}", "comment = ''"], whole: true })
   }, 60_000)
 
+  it('does not try the options for a large file with all of its rows either, nor for a compressed one that is large once unpacked', async () => {
+    const content = `id,name\n${lines(30_000, (at) => `${at},${'x'.repeat(at < 1000 ? 2 : 1150)}`)}\n1.75,last\n`
+    const path = made('packed.csv.gz', gzipSync(content, { level: 0 }))
+    const plain = made('unpacked.csv', content)
+    for (let part = 0; part < 8; part++) appendFileSync(plain, content.slice('id,name\n'.length))
+    const connection = await (await DuckDBInstance.create(':memory:')).connect()
+    try {
+      for (const each of [path, plain]) {
+        const asked: string[] = []
+        const noted = new Proxy(connection, {
+          get: (target, name) => (name !== 'runAndReadAll' ? Reflect.get(target, name, target) : (sql: string) => (asked.push(sql), target.runAndReadAll(sql)))
+        })
+        const found = await findKeeping(noted, each, () => false)
+        expect(found?.reading?.options, each).toContain('sample_size = -1')
+        expect(asked.length, each).toBeGreaterThan(2)
+        expect(asked.filter((sql) => sql.includes('sample_size = -1')), each).toEqual([])
+      }
+    } finally {
+      connection.closeSync()
+    }
+  }, 60_000)
+
   it('has no line break of a name in its options', async () => {
     const path = made('broken name.csv', `id,"a\nb"\n${lines(25_000, (at) => `${at},2024-01-01`)}\n1,2024-01-01 10:00:00+02:00\n`)
     const { options } = (await session.fileKeeping(path))!.reading!

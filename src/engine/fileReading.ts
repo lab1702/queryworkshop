@@ -17,6 +17,9 @@ const MAX_TRIES = 12
 
 /** The largest file of which DuckDB is had look at all rows here: it does so in one go, which no interrupt stops. */
 const MOST_SAMPLED = 256 * 1024 * 1024
+/** How much larger a compressed file is taken to be than it is on the disk: few with rows of data have less in them. */
+const UNPACKED = 8
+const isLarge = (path: string): boolean => statSync(path).size * (/\.(?:gz|zst)$/i.test(path) ? UNPACKED : 1) > MOST_SAMPLED
 
 /** The most lines above the names of the columns that are taken for a title. */
 const MOST_OF_TITLE = 100
@@ -249,8 +252,9 @@ type Counts = Map<string, number>
  * more time for it, none are known to be lost.
  */
 async function linesLost(connection: DuckDBConnection, path: string, options: Options, counts: Counts, shown: Sniffed, stopped: () => boolean): Promise<number | null> {
-  const large = statSync(path).size > MOST_SAMPLED
-  const from = readerCall(path, written(options))
+  const large = isLarge(path)
+  // In a large file, the first rows with its types as they are given, but not found from all rows.
+  const from = readerCall(path, written(large ? new Map([...options].filter(([name]) => name !== 'sample_size')) : options))
   let rows = counts.get(written(options).join())
   if (rows === undefined) {
     try {
@@ -314,7 +318,7 @@ async function readWhole(
 ): Promise<Options | null> {
   const header = String(shown.header)
   const all = (some: string[]): string => `SELECT count(COLUMNS(*)), bool_or(regexp_matches(COLUMNS(*)::VARCHAR, ${QUOTED})), count(*) FROM ${readerCall(path, some)}`
-  const large = statSync(path).size > MOST_SAMPLED
+  const large = isLarge(path)
   /** Whether that is as far as it is gone into, with these options. */
   const enough = (some: Options): boolean => stopped() || (large && some.has('sample_size'))
   let whole = new Map(options)
