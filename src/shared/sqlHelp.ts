@@ -23,7 +23,7 @@ import type { CompletionContext, KnownColumns, TableReference, Token } from './c
 import { codeBlock, describeFunction, hasOptions, helpOf, macroSignatures, plainText, signaturesFor, writeSignature } from './functionHelp'
 import { sameName } from './names'
 import type { CatalogMacro, CatalogObject, FunctionSignature } from './protocol'
-import { cursorBracket, isName, isPunct } from './tokenTests'
+import { chainTo, cursorBracket, isName, isPunct, statementAround } from './tokenTests'
 
 /** How a function can be called, for the hint while its arguments are typed. */
 export interface CallHelp {
@@ -55,33 +55,6 @@ const MOST_SIGNATURES = 4
 
 /** The columns named of a query in WITH or in brackets. */
 const MOST_COLUMNS = 12
-
-/** A name as it is written, with those joined to it by dots, by the tokens it starts and ends with. */
-interface Chain {
-  first: number
-  last: number
-  parts: string[]
-}
-
-/** The names joined by dots that end at token `last`. */
-function chainTo(tokens: Token[], last: number): Chain {
-  const parts = [tokens[last].value]
-  let first = last
-  while (isPunct(tokens[first - 1], '.') && isName(tokens[first - 2])) {
-    first -= 2
-    parts.unshift(tokens[first].value)
-  }
-  return { first, last, parts }
-}
-
-/** The first token of the statement token `index` is in, and the one after its last. */
-function statementAround(tokens: Token[], index: number): { start: number; end: number } {
-  let start = index
-  while (start > 0 && !isPunct(tokens[start - 1], ';')) start--
-  let end = index
-  while (end < tokens.length && !isPunct(tokens[end], ';')) end++
-  return { start, end }
-}
 
 /** The user's macro a name means, as DuckDB finds it, or else one of that name in any schema: see `Suggestions.resolve`. */
 function findMacro({ catalog, database, schema: current = 'main' }: CompletionContext, parts: string[]): { macro: CatalogMacro; database: string } | undefined {

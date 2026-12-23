@@ -86,6 +86,11 @@ export function wordAt(sql: string, index: number): string | null {
   return matchAt(WORD, sql, index)
 }
 
+/** The number that starts at `index`, if one does. */
+export function numberAt(sql: string, index: number): string | null {
+  return matchAt(NUMBER, sql, index)
+}
+
 /** Where the line comment that starts at `index` ends: at either kind of line break, or where the text does. */
 export function lineCommentEnd(sql: string, index: number): number {
   LINE_END.lastIndex = index
@@ -208,7 +213,7 @@ export function scanSql(sql: string, starts?: number[]): Scan {
       i = end + tag.length
     } else {
       starts?.push(i)
-      const token = wordAt(sql, i) ?? matchAt(NUMBER, sql, i)
+      const token = wordAt(sql, i) ?? numberAt(sql, i)
       if (token) {
         tokens.push(foldName(token))
         i += token.length

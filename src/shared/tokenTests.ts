@@ -25,3 +25,30 @@ export function cursorBracket(tokens: Token[], inside: Int32Array, start: number
 export function openingBracket(tokens: Token[], inside: Int32Array, close: number): number {
   return isPunct(tokens[close - 1], '(') ? close - 1 : inside[close - 1]
 }
+
+/** A name as it is written, with those joined to it by dots, by the tokens it starts and ends with. */
+interface Chain {
+  first: number
+  last: number
+  parts: string[]
+}
+
+/** The names joined by dots that end at token `last`. */
+export function chainTo(tokens: Token[], last: number): Chain {
+  const parts = [tokens[last].value]
+  let first = last
+  while (isPunct(tokens[first - 1], '.') && isName(tokens[first - 2])) {
+    first -= 2
+    parts.unshift(tokens[first].value)
+  }
+  return { first, last, parts }
+}
+
+/** The first token of the statement token `index` is in, and the one after its last. */
+export function statementAround(tokens: Token[], index: number): { start: number; end: number } {
+  let start = index
+  while (start > 0 && !isPunct(tokens[start - 1], ';')) start--
+  let end = index
+  while (end < tokens.length && !isPunct(tokens[end], ';')) end++
+  return { start, end }
+}

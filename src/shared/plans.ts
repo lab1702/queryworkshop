@@ -99,7 +99,7 @@ export function codeStart(statement: string): number {
 
 /** The word a statement starts with, in lower case. */
 export function firstWord(statement: string): string {
-  return /^[A-Za-z_]+/.exec(body(statement))?.[0].toLowerCase() ?? ''
+  return leadingWords(statement, 1)[0] ?? ''
 }
 
 /**
@@ -160,17 +160,9 @@ function afterOptions(sql: string): string | null {
 
 /** True for `SET schema`, `SET search_path` and a `RESET` of either, which do what `USE` does. */
 function setsSchema(sql: string): boolean {
-  let rest = sql
-  const word = (): string => {
-    const found = /^[A-Za-z_]+/.exec(rest)?.[0] ?? ''
-    rest = body(rest.slice(found.length))
-    return found.toLowerCase()
-  }
-  const first = word()
-  if (first !== 'set' && first !== 'reset') return false
-  let name = word()
-  if (name === 'session' || name === 'local' || name === 'global') name = word()
-  return name === 'schema' || name === 'search_path'
+  const [first, second, third] = leadingWords(sql, 3)
+  const name = ['session', 'local', 'global'].includes(second) ? third : second
+  return (first === 'set' || first === 'reset') && (name === 'schema' || name === 'search_path')
 }
 
 export function estimateOf(statement: string): Estimate {
@@ -184,7 +176,7 @@ export function estimateOf(statement: string): Estimate {
     if (analyze) sql = body(sql.slice(analyze[0].length))
     sql = body(afterOptions(sql) ?? sql)
   }
-  const word = /^[A-Za-z_]+/.exec(sql)?.[0].toLowerCase() ?? ''
+  const word = firstWord(sql)
   if (word === 'use' || setsSchema(sql)) return { kind: 'use' }
   if (NOT_ESTIMATED.has(word)) return { kind: 'skip', word: word.toUpperCase() }
   // Any other COPY has a plan. DuckDB turns this one into a PRAGMA, and its error for one speaks of that.

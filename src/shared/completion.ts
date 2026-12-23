@@ -12,11 +12,11 @@ import { fileSourceAt } from './fileSources'
 import type { FileColumns, FileSource } from './fileSources'
 import { SYNTAX_FUNCTIONS, describeFunction, helpOf, macroSignatures, optionsOf, parametersShort, plainText, signaturesFor } from './functionHelp'
 import { COMMON_OPTIONS, COPY_SWITCHES, COPY_TO_OPTIONS, UNITS, columnListAt, copyOptionAt, copyValues, fixedWords } from './fixedPlaces'
-import { foldName, objectNameParts, sameName, unquotedName } from './names'
+import { foldName, nameInSql, objectNameParts, quotedName, sameName, unquotedName } from './names'
 import type { CatalogColumn, CatalogDatabase, CatalogMacro, CatalogObject, FunctionHelp, Vocabulary } from './protocol'
 import { fieldsAlong } from './structFields'
-import { createdKind, cursorBracket, isName, isPunct, openingBracket } from './tokenTests'
-import { LINE_BLANKS, blockCommentEnd, dollarTagAt, isBlank, isQuote, lineCommentEnd, quotedEnd, wordAt } from './tokens'
+import { chainTo, createdKind, cursorBracket, isName, isPunct, openingBracket, statementAround } from './tokenTests'
+import { LINE_BLANKS, blockCommentEnd, dollarTagAt, isBlank, isQuote, lineCommentEnd, numberAt, quotedEnd, wordAt } from './tokens'
 
 export type CompletionKind = 'column' | 'table' | 'view' | 'schema' | 'database' | 'function' | 'keyword' | 'alias' | 'setting'
 
@@ -98,21 +98,15 @@ export interface Token {
   end: number
 }
 
-const NUMBER = /(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/y
 /**
  * What can follow a number, with nothing between, while the number is still
  * being typed: digit separators as in `1_000`, and an exponent with no digits
- * yet as in `1e`. NUMBER stops before these, so they lex as a word.
+ * yet as in `1e`. `numberAt` stops before these, so they lex as a word.
  */
 const NUMBER_TAIL = /^(?:_[\d_]*)?(?:[eE][\d_]*)?$/
 /** A line with nothing on it before GO, and nothing after it but a semicolon and a line comment. */
 const BEFORE_GO = new RegExp(`^[${LINE_BLANKS}]*$`)
 const AFTER_GO = new RegExp(`^[${LINE_BLANKS}]*;?[${LINE_BLANKS}]*(--.*)?\\r?$`)
-
-function matchAt(pattern: RegExp, text: string, index: number): string | null {
-  pattern.lastIndex = index
-  return pattern.exec(text)?.[0] ?? null
-}
 
 /** True when sql[start..end) is all its line holds, apart from a semicolon and a line comment after it. */
 function aloneOnLine(sql: string, start: number, end: number): boolean {
@@ -170,7 +164,7 @@ export function lex(sql: string, offset: number): { tokens: Token[]; blocked: bo
       i = end
     } else {
       const word = wordAt(sql, i)
-      const number = word ? null : matchAt(NUMBER, sql, i)
+      const number = word ? null : numberAt(sql, i)
       if (word) {
         const end = i + word.length
         // "1e" and "1_00" are a number still being typed, not a number followed by a name.
@@ -838,10 +832,7 @@ export class Suggestions {
   }
 
   private quote(name: string): string {
-    // GO is not a keyword to DuckDB, but a name GO left alone on its line would separate batches.
-    return !this.quoted && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !this.reserved.has(name.toLowerCase()) && !/^go$/i.test(name)
-      ? name
-      : `"${name.replaceAll('"', '""')}"`
+    return this.quoted ? quotedName(name) : nameInSql(name, this.reserved)
   }
 
   private add(item: CompletionItem): void {
@@ -2024,20 +2015,18 @@ export function complete(sql: string, offset: number, context: CompletionContext
   const suggestions = new Suggestions(context, prefix, inQuotes !== null)
 
   // Names before it, joined by dots: "db.schema." in "db.schema.tab".
-  const qualifiers: string[] = []
-  while (isPunct(tokens[before], '.') && isName(tokens[before - 1])) {
-    qualifiers.unshift(tokens[before - 1].value)
-    before -= 2
+  let qualifiers: string[] = []
+  if (isPunct(tokens[before], '.') && isName(tokens[before - 1])) {
+    const chain = chainTo(tokens, before - 1)
+    qualifiers = chain.parts
+    before = chain.first - 1
   }
   // A dot after something that is not a name, as in "f(x).": a field of a value, unknown here.
   if (isPunct(tokens[before], '.')) return NOTHING(offset)
   const previous: Token | undefined = tokens[before]
 
   // The statement around the cursor.
-  let start = before + 1
-  while (start > 0 && !isPunct(tokens[start - 1], ';')) start--
-  let end = Math.max(before + 1, 0)
-  while (end < tokens.length && !isPunct(tokens[end], ';')) end++
+  const { start, end } = statementAround(tokens, before + 1)
   const { references, ctes, tableCommas, otherUsings, mayNameTable, namesColumn } = readStatement(
     tokens,
     inside,
@@ -2815,14 +2804,8 @@ function columnsDefined(
     if (starts && isName(tokens[k]) && tokens[k] !== typed && !constrains(tokens[k].word)) names.push(tokens[k].value)
   }
   // REFERENCES u (b) and REFERENCES s.u (b).
-  let k = bracket - 1
-  const references: string[] = []
-  while (isName(tokens[k])) {
-    references.unshift(tokens[k].value)
-    if (!isPunct(tokens[k - 1], '.')) break
-    k -= 2
-  }
-  return { table: tokens[list - 1].value, names, references: tokens[k - 1]?.word === 'references' ? references : null }
+  const { first, parts } = isName(tokens[bracket - 1]) ? chainTo(tokens, bracket - 1) : { first: bracket - 1, parts: [] }
+  return { table: tokens[list - 1].value, names, references: tokens[first - 1]?.word === 'references' ? parts : null }
 }
 
 /** Whether a type comes after token `index`: after `::`, AS in CAST and CREATE TYPE, and a column's name where one is defined. */
