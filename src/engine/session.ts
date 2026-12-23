@@ -16,6 +16,8 @@ import type {
   CellValue,
   Conflict,
   ExportResult,
+  FileKeeping,
+  FilePreview,
   FileReading,
   FormatResult,
   LostTrigger,
@@ -56,7 +58,7 @@ import type { AttachedDatabase, DatabaseIdentity } from './databases'
 import { errorInScript, markedPlace, whereabouts } from './errorPlaces'
 import { errorText, inTransactions, isConflict, logFailure, mayBeOwn, movedMeanwhile, notAttached, replacedMeanwhile, untouched } from './errors'
 import { estimatePlans } from './estimates'
-import { findReading, isBlank } from './fileReading'
+import { findKeeping, findReading, isBlank, oddLine, readPreview } from './fileReading'
 import { MOST_FILES, FileColumnsReader, filesIn, nameMade } from './filesRead'
 import type { FilesRead } from './filesRead'
 import { formatScript } from './formatting'
@@ -79,6 +81,7 @@ import { cancelledText, leftUndone, noStatement } from './runEnds'
 import type { ActiveRun, Emit, ScriptRun } from './runs'
 import { scriptObject } from './scripting'
 import { readSkippedRows } from './skippedRows'
+import { NOT_SNIFFED, withOddLine } from './sqlServerHints'
 import { StatementPlaces } from './statementPlaces'
 import {
   CHANGING,
@@ -110,6 +113,8 @@ const INTERRUPT_AGAIN_MS = 10
 
 /** How long it is looked into how a file can be read that is not read as it is. */
 const MAX_FINDING_MS = 5_000
+/** How long the line that DuckDB could not split a file for is looked for: the error waits for it. */
+const MAX_ODD_LINE_MS = 2_000
 
 /** What DuckDB answers any statement but a ROLLBACK with inside a transaction that has failed. */
 const ABORTED = /Current transaction is aborted/i
@@ -358,7 +363,10 @@ export class EngineSession {
             ? { text: error.message, place: error.place }
             : await errorInScript(error, current, request.pieces, where, { statement: piece, connection: run.connection })
         const conflict = run.connection && isConflict(failure) ? await this.conflictOf(tabId, run.connection, failure, script?.under) : null
-        emit({ ...scope, type: 'message', severity: 'error', ...said, ...(conflict ? { conflict } : {}) })
+        // DuckDB lists what it tried, and not which line of the file was in the way.
+        const odd = NOT_SNIFFED.test(failure) ? await this.limited(MAX_ODD_LINE_MS, (connection) => oddLine(connection, failure)).catch(() => null) : null
+        const text = odd ? withOddLine(said.text, odd) : said.text
+        emit({ ...scope, type: 'message', severity: 'error', ...said, text, ...(conflict ? { conflict } : {}) })
         const left = script && leftUndone(script, batches)
         if (left) info(left)
       }
@@ -1499,7 +1507,25 @@ export class EngineSession {
    * How a data file can be read that its preview failed for, or that was misread: see `findReading`. On a connection of
    * its own too, and not for longer than `MAX_FINDING_MS`, as it can read all of a large file, more than once.
    */
-  async fileReading({ path, padded }: { path: string; padded: boolean }): Promise<FileReading | null> {
+  fileReading({ path, padded }: { path: string; padded: boolean }): Promise<FileReading | null> {
+    return this.limited(MAX_FINDING_MS, (connection, stopped) => findReading(connection, path, padded, stopped))
+  }
+
+  /** What a data file has that its preview does not show, or a table of it would lack: see `findKeeping`. As `fileReading`. */
+  fileKeeping(path: string): Promise<FileKeeping | null> {
+    return this.limited(MAX_FINDING_MS, (connection, stopped) => findKeeping(connection, path, stopped))
+  }
+
+  /** The first rows of a data file: see `readPreview`. */
+  filePreview(path: string): Promise<FilePreview> {
+    return this.limited(MAX_FINDING_MS, (connection) => readPreview(connection, path))
+  }
+
+  /**
+   * Does something on a connection of its own, which is interrupted once it takes longer than `most` milliseconds: what is
+   * asked says from then on that it is.
+   */
+  private async limited<T>(most: number, task: (connection: DuckDBConnection, stopped: () => boolean) => Promise<T>): Promise<T> {
     const connection = await this.instance.connect()
     let stopped = false
     // Again and again, as an interrupt that comes between two queries stops neither.
@@ -1508,9 +1534,9 @@ export class EngineSession {
       stopped = true
       connection.interrupt()
       again = setInterval(() => connection.interrupt(), INTERRUPT_AGAIN_MS)
-    }, MAX_FINDING_MS)
+    }, most)
     try {
-      return await findReading(connection, path, padded, () => stopped)
+      return await task(connection, () => stopped)
     } finally {
       clearTimeout(limit)
       clearInterval(again)

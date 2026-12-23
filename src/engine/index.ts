@@ -254,6 +254,12 @@ async function handle(request: EngineRequest): Promise<void> {
     case 'fileReading':
       await reply(request.requestId, () => session.fileReading(request))
       break
+    case 'fileKeeping':
+      await reply(request.requestId, () => session.fileKeeping(request.path))
+      break
+    case 'filePreview':
+      await reply(request.requestId, () => session.filePreview(request.path))
+      break
     case 'isBlank':
       await reply(request.requestId, () => session.isBlank(request.path))
       break

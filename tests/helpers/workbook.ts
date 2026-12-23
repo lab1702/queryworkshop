@@ -1,7 +1,8 @@
 /** An Excel workbook with the sheets a test needs, which DuckDB writes only one of. */
 import { crc32 } from 'node:zlib'
 
-export type Cell = string | number | null
+/** A `day` is a cell with a date, which a workbook has as the number of the day and the format it is shown in. */
+export type Cell = string | number | boolean | { day: number } | null
 
 const escaped = (text: string): string => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;')
 
@@ -44,6 +45,8 @@ export function workbook(sheets: Record<string, Cell[][]>): Buffer {
   const cell = (value: Cell, row: number, column: number): string => {
     const at = `${String.fromCharCode(65 + column)}${row + 1}`
     if (value === null) return ''
+    if (typeof value === 'boolean') return `<c r="${at}" t="b"><v>${Number(value)}</v></c>`
+    if (typeof value === 'object') return `<c r="${at}" s="1"><v>${value.day}</v></c>`
     return typeof value === 'number' ? `<c r="${at}"><v>${value}</v></c>` : `<c r="${at}" t="inlineStr"><is><t>${escaped(value)}</t></is></c>`
   }
   const head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
@@ -56,6 +59,7 @@ export function workbook(sheets: Record<string, Cell[][]>): Buffer {
       '[Content_Types].xml',
       `${head}<Types xmlns="${packaged}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
         `<Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${sheetType}.sheet.main+xml"/>` +
+        `<Override PartName="/xl/styles.xml" ContentType="${sheetType}.styles+xml"/>` +
         `${names.map((_name, index) => `<Override PartName="/xl/worksheets/sheet${index + 1}.xml" ContentType="${sheetType}.worksheet+xml"/>`).join('')}</Types>`
     ],
     ['_rels/.rels', `${head}<Relationships xmlns="${packaged}/relationships"><Relationship Id="rId1" Type="${office}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
@@ -67,8 +71,11 @@ export function workbook(sheets: Record<string, Cell[][]>): Buffer {
     [
       'xl/_rels/workbook.xml.rels',
       `${head}<Relationships xmlns="${packaged}/relationships">` +
-        `${names.map((_name, index) => `<Relationship Id="rId${index + 1}" Type="${office}/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join('')}</Relationships>`
+        `${names.map((_name, index) => `<Relationship Id="rId${index + 1}" Type="${office}/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join('')}` +
+        `<Relationship Id="rId${names.length + 1}" Type="${office}/styles" Target="styles.xml"/></Relationships>`
     ],
+    // The first format is that of any cell, and the second the short date.
+    ['xl/styles.xml', `${head}<styleSheet xmlns="${main}"><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14" applyNumberFormat="1"/></cellXfs></styleSheet>`],
     ...names.map((name, index): [string, string] => {
       const rows = sheets[name].map((cells, row) => (cells.length === 0 ? '' : `<row r="${row + 1}">${cells.map((value, column) => cell(value, row, column)).join('')}</row>`))
       return [`xl/worksheets/sheet${index + 1}.xml`, `${head}<worksheet xmlns="${main}"><sheetData>${rows.join('')}</sheetData></worksheet>`]

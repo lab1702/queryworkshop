@@ -1,0 +1,162 @@
+/**
+ * That the statement which keeps a CSV file as a table keeps all of it, as it is in the query window once the preview has
+ * been shown: every row and value, under the names of the preview, or else the window says what is missing. Tried on the
+ * real DuckDB with files that are awkward in one or more ways, through what the page does with them.
+ */
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DuckDBInstance } from '@duckdb/node-api'
+import type { DuckDBConnection } from '@duckdb/node-api'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { EngineSession } from '../src/engine/session'
+import { opened } from './helpers/openedFiles'
+
+// The recent files are kept by the window, which is not there.
+vi.mock('../src/renderer/src/recent', () => ({ noteRecent: () => undefined }))
+
+let session: EngineSession
+let dir: string
+/** Where the tables are made: a run of a query window does much besides, for each of the many files. */
+let tables: DuckDBConnection
+/** Whether DuckDB has its extension for windows-1252, which these tests do not have it download. */
+let encodings = false
+const rowsOf = async (sql: string): Promise<unknown[][]> => (await tables.runAndReadAll(sql)).getRowsJson()
+
+beforeAll(async () => {
+  session = await EngineSession.open(':memory:')
+  dir = mkdtempSync(join(tmpdir(), 'queryworkshop-kept-'))
+  tables = await (await DuckDBInstance.create(':memory:', { autoinstall_known_extensions: 'false' })).connect()
+  encodings = await tables.run('LOAD encodings').then(
+    () => true,
+    () => false
+  )
+})
+afterAll(() => {
+  session.close()
+  tables.closeSync()
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+})
+
+const ENCODINGS = {
+  utf8: (text: string) => Buffer.from(text),
+  latin: (text: string) => Buffer.from(text, 'latin1'),
+  windows: (text: string) => Buffer.from(text.replaceAll('\u20ac', '\u0080'), 'latin1'),
+  utf16: (text: string) => Buffer.from(`\ufeff${text}`, 'utf16le')
+}
+
+interface Awkward {
+  names: 'names' | 'none' | 'texts'
+  odd: 'even' | 'type' | 'short' | 'long'
+  /** Where the odd row is. */
+  at: 'early' | 'middle' | 'end'
+  count: number
+  encoding: keyof typeof ENCODINGS
+  separator: string
+  more: 'nothing' | 'quotes' | 'comments' | 'title' | 'blanks' | 'crlf'
+}
+const EVEN: Awkward = { names: 'names', odd: 'even', at: 'end', count: 6, encoding: 'utf8', separator: ',', more: 'nothing' }
+
+/** The rows of a file, those with names not among them, and its bytes. */
+function made({ names, odd, at, count, encoding, separator, more }: Awkward): { rows: string[][]; content: Buffer } {
+  const letter = encoding === 'windows' ? '\u20ac' : encoding === 'utf8' ? 'e' : '\u00fc'
+  const rows = Array.from({ length: count }, (_each, index) => [names === 'texts' ? `k${index + 1}` : `${index + 1}`, `M${letter}${index + 1}`, `c${index + 1}`])
+  const place = { early: 1, middle: Math.floor(count / 2), end: count - 1 }[at]
+  if (odd === 'type') rows[place][0] = 'A12'
+  if (odd === 'short') rows[place].pop()
+  if (odd === 'long') rows[place].push('extra')
+  const written = rows.map((row, index) => row.map((value, column) => (more === 'quotes' && column === 1 && index === count - 2 ? `"${value}${separator} ""x"""` : value)))
+  if (more === 'quotes') rows[count - 2][1] += `${separator} "x"`
+  const lines = [...(names === 'names' ? [['id', 'name', 'city']] : []), ...written].map((row) => row.join(separator))
+  if (more === 'title') lines.unshift('Report of 2024', '')
+  if (more === 'comments') lines.splice(3, 0, '# checked by hand')
+  if (more === 'blanks') lines.splice(3, 0, '')
+  return { rows, content: ENCODINGS[encoding](`${lines.join(more === 'crlf' ? '\r\n' : '\n')}${more === 'crlf' ? '\r\n' : '\n'}${more === 'blanks' ? '\n\n' : ''}`) }
+}
+
+let files = 0
+/** What is wrong with how the app keeps a file with these rows, or null: rows or values that are gone, without a word of it. */
+async function wrong(rows: string[][], content: Buffer): Promise<string | null> {
+  const table = `file${++files}`
+  const path = join(dir, `${table}.csv`)
+  writeFileSync(path, content)
+  const { text, offered, preview, notice } = await opened(session, [path], table)
+  const script = offered !== undefined && preview === undefined ? offered : text
+  const said = `${script}\n${notice}`
+  const create = /^-- CREATE TABLE .*? (AS SELECT .*)$/m.exec(script)?.[1]
+  if (create === undefined) return /DuckDB (?:left out|read it as one column)|Line \d+ has/.test(said) ? null : `no statement and no word\n${said}`
+  const failed = await tables.run(`CREATE OR REPLACE TABLE kept ${create}`).then(
+    () => null,
+    (error: Error) => error.message
+  )
+  if (failed !== null) return `${failed.split('\n').slice(0, 3).join('\n')}\n${script}`
+  const kept = (await rowsOf('SELECT * FROM kept'))
+    .map((row) => row.filter((value) => value !== null).map(String))
+    .filter((row) => row.length > 0)
+  // What is above the rows, or is a comment, is read as rows where they are filled.
+  const lacks = rows.filter((row) => row.length > 0).length - kept.length
+  const names = (await rowsOf('SELECT column_name FROM (DESCRIBE kept)')).map(([name]) => String(name))
+  const values = new Set(kept.map((row) => row.join('\u0001')))
+  const gone = rows.map((row) => row.join('\u0001')).filter((row) => !values.has(row))
+  if (gone.length > 0 && !(gone.length === 1 && gone[0] === rows[0].join('\u0001') && names.slice(0, rows[0].length).join('\u0001') === gone[0] && said.includes('DuckDB took the first line for the names'))) {
+    return `${names.join()}: ${gone.length} rows are gone, such as ${JSON.stringify(gone[0])}, of ${rows.length} (${lacks})\n${said}`
+  }
+  if (preview && !said.includes('DuckDB read it as one column') && !said.includes('DuckDB left out its first') && !/names = \[|comment = ''/.test(create) && names.join() !== preview.columns.join()) {
+    return `named ${names.join()} and not ${preview.columns.join()}\n${script}`
+  }
+  return null
+}
+
+const every = <T>(...values: T[]): T[] => values
+const crossed: Awkward[] = [
+  // A few rows, in all ways.
+  ...every<Awkward['names']>('names', 'none', 'texts').flatMap((names) =>
+    every<[Awkward['odd'], Awkward['at']]>(['even', 'end'], ['type', 'middle'], ['type', 'end'], ['short', 'early'], ['short', 'middle'], ['short', 'end'], ['long', 'early'], ['long', 'middle'], ['long', 'end']).flatMap(([odd, at]) =>
+      every<Awkward['more']>('nothing', 'quotes', 'comments', 'title', 'blanks', 'crlf').flatMap((more) =>
+        // Not in UTF-8 where it has names, which is what most such files have.
+        every<Awkward['encoding']>('utf8', 'latin').flatMap((encoding) => (encoding === 'latin' && names !== 'names') || ((at === 'middle' || odd === 'type') && more !== 'nothing' && more !== 'quotes') ? [] : { ...EVEN, names, odd, at, more, encoding })
+      )
+    )
+  ),
+  ...every(';', '\t').flatMap((separator) =>
+    every<Awkward['encoding']>('utf16', 'windows').flatMap((encoding) =>
+      every<Awkward['odd']>('even', 'short', 'long').flatMap((odd) => every<Awkward['more']>('quotes', 'crlf').map((more) => ({ ...EVEN, separator, encoding, odd, more })))
+    )
+  ),
+  // More than a preview has, more than DuckDB skips, and more than it looks at for the types.
+  ...every(1_500, 5_000, 25_000).flatMap((count) =>
+    every<Awkward['names']>('names', 'none').flatMap((names) =>
+      every<Awkward['odd']>('type', 'short', 'long').flatMap((odd) => [
+        { ...EVEN, count, names, odd },
+        { ...EVEN, count, names, odd, encoding: 'latin' as const, separator: ';' },
+        { ...EVEN, count, names, odd, more: 'quotes' as const }
+      ])
+    )
+  )
+]
+
+describe('the statement that keeps a CSV file as a table, once its preview is shown', () => {
+  it('has every row and value of awkward files, under the names of the preview, or the window says what is missing', async () => {
+    const problems: string[] = []
+    for (const file of crossed) {
+      if (file.encoding === 'windows' && !encodings) continue
+      const { rows, content } = made(file)
+      const problem = await wrong(rows, content)
+      if (problem !== null) problems.push(`${JSON.stringify(file)}\n${problem}`)
+    }
+    expect(problems.length === 0 ? '' : `${problems.length} of ${crossed.length}\n\n${problems.slice(0, 12).join('\n\n')}`).toBe('')
+  }, 300_000)
+
+  it.each([
+    ['one column', 'name\nAnn\nBob\n', [['Ann'], ['Bob']]],
+    ['one column with blank lines and no name', '1\n\n3\n\n', [['1'], ['3']]],
+    ['one column with a late text and no name', `${Array.from({ length: 25_000 }, (_each, at) => at).join('\n')}\nx\n`, [['0'], ['24999'], ['x']]],
+    ['rows after a # that is no comment', 'id,name\n1,a\n#2,b\n3,c\n', [['1', 'a'], ['#2', 'b'], ['3', 'c']]],
+    ['values with a # in them', 'id,name\n1,a\n# note\n2,x#y\n3,c\n', [['1', 'a'], ['2', 'x#y'], ['3', 'c']]],
+    ['dates and a late text, and no names', `${Array.from({ length: 25_000 }, (_each, at) => `2024-01-01,${at}`).join('\n')}\nlater,1\n`, [['2024-01-01', '0'], ['later', '1']]],
+    ['late quotes that separators do not tell', `id;name\n${Array.from({ length: 25_000 }, (_each, at) => `${at};n`).join('\n')}\n1;"a ""b"""\n`, [['0', 'n'], ['1', 'a "b"']]],
+    ['a late long row, a late text and no names', `${Array.from({ length: 25_000 }, (_each, at) => `${at},n`).join('\n')}\nA12,b\n1,b,c\n`, [['0', 'n'], ['A12', 'b'], ['1', 'b', 'c']]]
+  ])('has all of a file with %s', async (_name, text, rows) => {
+    expect(await wrong(rows, Buffer.from(text))).toBeNull()
+  })
+})

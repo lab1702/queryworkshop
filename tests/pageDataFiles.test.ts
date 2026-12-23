@@ -170,7 +170,7 @@ describe('the preview of a CSV file that DuckDB did not split', () => {
     // The query stays as it was run, and what is wrong with it is said with it, for as long as the text is there.
     expect(text).toContain(`\nSELECT * FROM system.main.read_csv('${csv}')\nLIMIT 1000;\n`)
     expect(text).toContain('\n-- DuckDB read it as one column, as its rows differ in length.\n-- With null_padding = true, as in the line with CREATE TABLE, it splits them.\n')
-    expect(text).toContain(`AS SELECT * FROM system.main.read_csv('${csv}', null_padding = true, sample_size = -1);\n`)
+    expect(text).toContain(`AS SELECT * FROM system.main.read_csv('${csv}', null_padding = true);\n`)
     expect(app.tabs().at(-1)).toMatchObject({ dirty: false })
 
     await app.drop(csv)
@@ -220,7 +220,7 @@ describe('the preview of a CSV file whose first rows DuckDB left out', () => {
     })
     // The window that lacks them says so, and keeps them in the table that is made with it.
     expect(textOf(app)).toContain('\n-- DuckDB left out its first 3 rows, which differ in length from the rest.\n-- With null_padding = true, as in the line with CREATE TABLE, it reads them too.\n')
-    expect(textOf(app)).toContain(`AS SELECT * FROM system.main.read_csv('${csv}', null_padding = true, sample_size = -1);\n`)
+    expect(textOf(app)).toContain(`AS SELECT * FROM system.main.read_csv('${csv}', null_padding = true);\n`)
     await takeOffer(app)
     expect(textOf(app)).toBe(offeredFor(csv, ['null_padding = true']))
   })
@@ -298,6 +298,28 @@ describe('the preview of a data file that fails', () => {
     expect(app.tabs().at(-1)!.title).toBe('bad.xlsx and 1 more')
   })
 
+  it('has those behind it offered as they can be read too, and as they are where nothing is known of them', async () => {
+    const app = await startPage()
+    const [bad, footer, long, unknown] = ['bad.csv', 'footer.csv', 'long.csv', 'unknown.xlsx'].map((name) => `C:\\data\\${name}`)
+    await app.drop(bad, footer, long, unknown)
+    await fails(app, 'Invalid Input Error: ...')
+    await app.answer('fileReading', readWith(["encoding = 'latin-1'"]))
+    await app.answer('fileReading', PADDED)
+    await app.answer('fileReading', null)
+    await app.answer('fileReading', null)
+    // Nothing is in the way of the last two, so what they lack is looked for in what they show.
+    await app.answer('filePreview', { columns: ['column0', 'column1'], rows: [[]] })
+    await app.answer('filePreview', { columns: ['id'], rows: [['1']] })
+    await app.answer('skippedRows', { rows: 3, header: false })
+    await app.answer('fileKeeping', null)
+    expect(app.notice()).toBeNull()
+    await app.answer('fileReading', PADDED)
+    expect(app.notice()?.text).toBe('"bad.csv" could not be read as it is: it is not in UTF-8. Click here for a query to try.')
+    await takeOffer(app)
+    const [encoded, padded] = [["encoding = 'latin-1'"], ['null_padding = true']]
+    expect(textOf(app)).toBe([offeredFor(bad, encoded), offeredFor(footer, padded), offeredFor(long, padded), previewScript([unknown])].join('\n'))
+  })
+
   it('is left at the error where no way is known to read it', async () => {
     const app = await startPage()
     await app.drop(csv)
@@ -332,6 +354,61 @@ it('a workbook is shown as other data files are, with how to name another sheet,
   expect(sql).toContain("\n-- This is its first sheet. For another, give its name in both statements: read_xlsx('...', sheet = 'Name', ...).\n")
   expect(app.tabs().at(-1)).toMatchObject({ title: '[1] book.xlsx', previewOf: 'C:\\data\\[1] book.xlsx' })
   expect(recentOf(app)).toEqual([{ path: 'C:\\data\\[1] book.xlsx', kind: 'data' }])
+})
+
+describe('a data file whose preview shows not all that is known of it', () => {
+  const shows = async (app: StartedPage, path: string, names: string[], values: CellValue[][]): Promise<void> => {
+    await app.drop(path)
+    const { tabId, runId } = app.runs().at(-1)!
+    await app.say({ type: 'resultStart', tabId, runId, resultId: 0, columns: names.map((name) => ({ name, type: 'VARCHAR', align: 'left' })) })
+    await app.say({ type: 'rows', tabId, runId, resultId: 0, rows: values })
+    await app.say({ type: 'resultEnd', tabId, runId, resultId: 0, rowCount: values.length, truncated: false })
+    await app.end()
+  }
+  const thousand = Array.from({ length: 1000 }, (_each, at) => [at, 'n'])
+
+  it('has its statement written with what the rows behind the preview need, and nothing is said of it', async () => {
+    const app = await startPage()
+    await shows(app, csv, ['column0', 'column1'], thousand)
+    await app.answer('skippedRows', { rows: 0, header: false })
+    await app.answer('fileKeeping', { notes: [], reading: readWith(['sample_size = -1', 'header = false']) })
+    expect(textOf(app)).toContain(`SELECT * FROM system.main.read_csv('${csv}')\nLIMIT 1000;\n`)
+    expect(textOf(app)).toContain(`AS SELECT * FROM system.main.read_csv('${csv}', sample_size = -1, header = false);\n`)
+    expect(app.notice()).toBeNull()
+  })
+
+  it('has what was left out above its rows in a comment, and is not asked about further where all of it is shown', async () => {
+    const app = await startPage()
+    await shows(app, csv, ['id', 'name'], [[1, 'a']])
+    await app.answer('skippedRows', { rows: 0, header: true, notes: ['A title.'] })
+    expect(textOf(app)).toContain('\n-- A title.\nSELECT * FROM')
+    expect(textOf(app)).toContain(`AS SELECT * FROM system.main.read_csv('${csv}');\n`)
+    expect(sentTypes(app)).not.toContain('fileKeeping')
+    expect(app.notice()).toBeNull()
+  })
+
+  it('has what a workbook lacks said, in the window and in the status bar, with a query that has it', async () => {
+    const app = await startPage()
+    const book = 'C:\\data\\book.xlsx'
+    await shows(app, book, ['id'], [[1]])
+    const reading = { options: ["range = 'A1:C3'"], whole: true, select: '* REPLACE (1 AS id)', notes: ['It has all cells.'] }
+    await app.answer('fileKeeping', { notes: ['Cells are left out.'], lacks: 'cells were left out', reading })
+    expect(app.notice()).toMatchObject({ text: '"book.xlsx": cells were left out. Click here for a query to try.', detail: expect.stringContaining('Cells are left out.'), error: false })
+    expect(textOf(app)).toContain('\n-- Cells are left out.\n-- It has all cells.\nSELECT * FROM')
+    expect(textOf(app)).toContain(`AS SELECT * REPLACE (1 AS id) FROM system.main.read_xlsx('${book}', range = 'A1:C3', stop_at_empty = false);\n`)
+    await takeOffer(app)
+    expect(textOf(app)).toContain(`\n-- It has all cells.\nSELECT * REPLACE (1 AS id) FROM system.main.read_xlsx('${book}', range = 'A1:C3', stop_at_empty = false)\nLIMIT 1000;\n`)
+  })
+
+  it('has no statement that would lose what it lacks where no way is known to read it', async () => {
+    const app = await startPage()
+    await shows(app, csv, ['id', 'name'], [[1, 'a']])
+    await app.answer('skippedRows', { rows: 0, header: true, comments: true })
+    await app.answer('fileKeeping', { notes: ['Some are left out.'], lacks: 'some were left out', reading: null })
+    expect(app.notice()?.text).toBe('"people.csv": some were left out.')
+    expect(textOf(app)).toContain('-- Some are left out.')
+    expect(textOf(app)).not.toContain('CREATE')
+  })
 })
 
 describe('a file with nothing in it', () => {

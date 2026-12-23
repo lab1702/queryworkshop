@@ -395,6 +395,8 @@ export const NOT_UTF8 = /\nInvalid unicode \(byte sequence mismatch\) detected\.
 export const NOT_LATIN1 = /^Invalid Input Error: File is not latin-1 encoded/
 /** Of a CSV file that DuckDB found no way to split into columns, as where a row far down has more or fewer values than the others. */
 export const NOT_SNIFFED = /^Invalid Input Error: Error when sniffing file /
+/** The path of that file. */
+export const SNIFFED_FILE = /^[^\n]*Error when sniffing file "([^\n]*)"/
 /** Of an encoding that DuckDB downloads an extension for, where it could not. */
 export const UNKNOWN_ENCODING = /^Invalid Input Error: The CSV Reader does not support the encoding: "windows-1252"/
 /** Of a cell of a workbook that is of another type than the first of its column, by which DuckDB goes. */
@@ -408,22 +410,27 @@ export const UNREAD_CELL = /^Invalid Input Error: read_xlsx: Failed to parse cel
 export function inUtf16(error: string): 'little' | 'other' | null {
   // DuckDB shows the zero bytes between the letters like this, where it shows the line.
   if (/\nOriginal Line: [^\\\n]\\0/.test(error)) return 'little'
-  const path = /\n {2}file = ([^\r\n]+)/.exec(error)?.[1]
-  const start = Buffer.alloc(2)
+  // Where it could not even split the file, for the line breaks of Windows, it names it another way.
+  const path = /\n {2}file = ([^\r\n]+)/.exec(error)?.[1] ?? SNIFFED_FILE.exec(error)?.[1]
+  const start = Buffer.alloc(4)
   try {
     // Of anything but a file, such as a pipe, a read could wait for ever.
     if (path === undefined || !statSync(path).isFile()) return null
     const file = openSync(path, 'r')
     try {
-      readSync(file, start, 0, 2, 0)
+      readSync(file, start, 0, 4, 0)
     } finally {
       closeSync(file)
     }
   } catch {
     return null
   }
-  const mark = start.toString('hex')
-  return mark === 'fffe' ? 'little' : mark === 'feff' ? 'other' : null
+  const mark = start.toString('hex', 0, 2)
+  if (mark === 'fffe') return 'little'
+  if (mark === 'feff') return 'other'
+  // Without the mark, its first two letters are told by the zero bytes after them, or before.
+  const zeros = [...start].map((byte) => byte === 0).join()
+  return zeros === 'false,true,false,true' ? 'little' : zeros === 'true,false,true,false' ? 'other' : null
 }
 
 /** Of a path that is only a part of one. Not of one on the web, or in the home folder, which DuckDB knows as ~. */
@@ -435,6 +442,18 @@ function notFound(error: string): string | null {
   if (path === undefined || !isRelativePath(path)) return null
   return `DuckDB looked for ${resolve(path)}. A path that is not whole starts from ${process.cwd()}, and not from the folder of the script.`
 }
+
+const hintOfUtf16 = (kind: 'little' | 'other'): string =>
+  kind === 'other'
+    ? 'this file is in UTF-16 with the high byte first, which DuckDB does not read, whatever encoding it is given: save it as UTF-8, or as Unicode text (UTF-16 LE).'
+    : "this file is in UTF-16: give its encoding, as in read_csv('...', encoding = 'utf-16')."
+
+/** What the hint for a file DuckDB could not split begins with, where it is not known which row is in the way. */
+const UNEVEN = 'a row may have more or fewer values than the others: '
+
+/** An error with that hint, with the line that is in the way in it: see `oddLine`. */
+export const withOddLine = (text: string, { line, expected, found }: { line: number; expected: number; found: number }): string =>
+  text.replace(`Hint: ${UNEVEN}`, `Hint: line ${line} of the file has ${found} ${found === 1 ? 'value' : 'values'} and not ${expected}: `)
 
 /**
  * The hint for an error that says by itself what is wrong, also where it names no place in the script. `sql` is the text
@@ -462,8 +481,10 @@ export function hintOfText(error: string, sql: string): string | null {
     return 'this is not a workbook DuckDB can read: it may be empty, have a password, or be an .xls file under another name. Save it as .xlsx or .csv in Excel.'
   }
   if (NOT_SNIFFED.test(error)) {
+    const wide = inUtf16(error)
+    if (wide !== null) return hintOfUtf16(wide)
     return (
-      "a row may have more or fewer values than the others: read_csv('...', null_padding = true) fills short rows with NULL, " +
+      `${UNEVEN}read_csv('...', null_padding = true) fills short rows with NULL, ` +
       'and with ignore_errors = true instead, the rows that do not fit are left out.'
     )
   }
@@ -474,10 +495,7 @@ export function hintOfText(error: string, sql: string): string | null {
   if (found !== null) return found
   if (!error.startsWith('Invalid Input Error: CSV Error') || !NOT_UTF8.test(error)) return null
   const wide = inUtf16(error)
-  if (wide === 'other') {
-    return 'this file is in UTF-16 with the high byte first, which DuckDB does not read, whatever encoding it is given: save it as UTF-8, or as Unicode text (UTF-16 LE).'
-  }
-  if (wide === 'little') return "this file is in UTF-16: give its encoding, as in read_csv('...', encoding = 'utf-16')."
+  if (wide !== null) return hintOfUtf16(wide)
   // Not windows-1252, for which DuckDB has to download an extension: it is said where latin-1 turns out not to do.
   return "if the file comes from Excel or another Windows program, give its encoding: read_csv('...', encoding = 'latin-1')."
 }

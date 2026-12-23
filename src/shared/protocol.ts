@@ -331,6 +331,13 @@ export type AdminRequest =
    * lengths. Answered with a `FileReading`, or null when no way is known, or none is needed.
    */
   | { type: 'fileReading'; path: string; padded: boolean }
+  /**
+   * Finds out what of a data file is not in its preview, though that did not fail, or would not come into a table made of
+   * it. Answered with a `FileKeeping`, or null where there is nothing to say and nothing to do.
+   */
+  | { type: 'fileKeeping'; path: string }
+  /** Answered with the `FilePreview` of a data file, for one whose own query was not come to. */
+  | { type: 'filePreview'; path: string }
   /** Answered with whether there is nothing but blanks in a text file. */
   | { type: 'isBlank'; path: string }
   /** Reads the catalog again and sends it, also when nothing has changed. Refused with why, when it cannot be read. */
@@ -342,6 +349,26 @@ export interface FileReading {
   options: string[]
   /** Whether they do for all of the file, and not only for the rows of a preview. */
   whole: boolean
+  /** What is selected of it in place of `*`, where columns are turned into what they are in the file. */
+  select?: string
+  /** What there is to know of the rows and values it then has, each a line of a comment. */
+  notes?: string[]
+}
+
+/** What a data file has that its preview does not show, or that a table made of it would lack. */
+export interface FileKeeping {
+  /** What there is to know of the preview as it is, each a line of a comment. */
+  notes: string[]
+  /** What the preview lacks that is in the file, as what comes after its name and a colon. Not where it lacks nothing. */
+  lacks?: string
+  /** How all of the file is read, or null where that is not known. Not where it is as in the preview. */
+  reading?: FileReading | null
+}
+
+/** What the first rows of a data file are. Those of one with several columns are only counted: each is an empty list. */
+export interface FilePreview {
+  columns: string[]
+  rows: string[][]
 }
 
 /** A trigger that could not be made again in a copy of its database. */
@@ -358,6 +385,10 @@ export interface SkippedRows {
   rows: number
   /** Whether what comes after them begins with names for the columns. */
   header: boolean
+  /** What there is to know of what is left out rightly, or may be, each a line of a comment. */
+  notes?: string[]
+  /** Whether DuckDB takes some of the file for comments, of which `fileKeeping` tells what is left out for it. */
+  comments?: boolean
 }
 
 /** The query a result is of. */

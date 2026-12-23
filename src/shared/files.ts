@@ -107,7 +107,12 @@ export function nameWithoutKind(path: string): string {
 
 /** What the reader of a workbook is told besides. It would else end at the first empty row, and leave out what is under it without a word. */
 const ALL_ROWS_OF_SHEET = 'stop_at_empty = false'
-/** What the readers of text files are told where all rows are to be read: to look at all of them for the types of the columns, and not at the first. */
+/**
+ * What the reader of JSON files is told where all rows are to be read: to look at all of them for the types of the columns,
+ * and not at the first. That of CSV files is not told so as a matter of course: it would look at all of them also for
+ * whether the first row has the names of the columns, and could take it for them where the preview does not. It is told
+ * once it is known that the file needs it, and then also whether there are names: see `findReading` of the engine.
+ */
 const ALL_ROWS_FOR_TYPES = 'sample_size = -1'
 
 /** How the rows of a data file are read in a query, with these options of its reader, or null if the file is not a data file. */
@@ -124,19 +129,17 @@ export function readerCall(path: string, options: readonly string[] = []): strin
  * rows that DuckDB looks at to find the types.
  */
 export function wholeReaderCall(path: string, options: readonly string[] = []): string | null {
-  const kind = fileKind(path)
-  const sampled = (kind === 'csv' || kind === 'json') && !options.includes(ALL_ROWS_FOR_TYPES)
-  return readerCall(path, sampled ? [...options, ALL_ROWS_FOR_TYPES] : options)
+  return readerCall(path, fileKind(path) === 'json' && !options.includes(ALL_ROWS_FOR_TYPES) ? [...options, ALL_ROWS_FOR_TYPES] : options)
 }
 
 /** Whether a file is one whose rows are shown by a query, going by its name. */
 export const isDataFile = (path: string): boolean => readerCall(path) !== null
 
 /** A query showing the first rows of a data file, or null if the file is not a data file. */
-export function previewStatement(path: string, options: readonly string[] = []): string | null {
+export function previewStatement(path: string, options: readonly string[] = [], select = '*'): string | null {
   const rows = readerCall(path, options)
   // On a line of its own, where the end of a long path does not put the limit out of sight.
-  return rows === null ? null : `SELECT * FROM ${rows}\nLIMIT ${PREVIEW_ROWS};`
+  return rows === null ? null : `SELECT ${select} FROM ${rows}\nLIMIT ${PREVIEW_ROWS};`
 }
 
 /** What can separate the columns of a CSV file. */
@@ -154,10 +157,25 @@ export function oneColumnOnly(columns: string[], rows: unknown[][]): boolean {
     const count = (value: unknown): number => (typeof value === 'string' ? value.split(separator).length - 1 : 0)
     const inName = count(columns[0])
     const inRows = rows.map(([value]) => count(value))
-    if (inName === 0 || inRows.filter((times) => times > 0).length * 2 <= rows.length) return false
+    // The name can be a title above the rows, most of which then have as many: commas in a text are not so regular.
+    if (inName === 0) {
+      const times = new Map<number, number>()
+      for (const each of inRows) if (each > 0) times.set(each, (times.get(each) ?? 0) + 1)
+      const most = Math.max(0, ...times.values())
+      return most > 2 && most * 2 > rows.length
+    }
+    if (inRows.filter((times) => times > 0).length * 2 <= rows.length) return false
     return rows.length >= PREVIEW_ROWS || inRows.some((times) => times !== inName)
   })
 }
+
+/**
+ * Whether the rows that DuckDB left out at the start of a CSV file with several columns are more than a title: see
+ * `readSkippedRows` of the engine. With names above the rows, a few left out are taken for a title of several cells, as of
+ * a report. One column has no separators, by which rows are told from a title.
+ */
+export const rowsCutOff = (left: { rows: number; header: boolean }, shown: { columns: unknown[]; rows: unknown[] }): boolean =>
+  left.rows > 0 && shown.columns.length > 1 && !(left.header && left.rows <= shown.rows.length)
 
 /** What would end a line comment, or a line in the editor. A file name may hold anything, even a line break. */
 const LINE_BREAKERS = /[\u0000-\u001f\u007f\u2028\u2029]/g
@@ -167,9 +185,11 @@ const onOneLine = (name: string): string => name.replace(LINE_BREAKERS, ' ')
  * The statement that keeps all rows of a data file as a table named after it, as a comment under its preview. Null for a
  * path a comment cannot hold: what comes after a line break in it would be run. `reserved` is as for `nameInSql`.
  */
-function keepAsTable(path: string, reserved: ReadonlySet<string> | null, options: readonly string[]): string | null {
+function keepAsTable(path: string, reserved: ReadonlySet<string> | null, options: readonly string[], select: string): string | null {
+  // What is selected has names of the file in it, which can have a line break too.
+  if (select.search(LINE_BREAKERS) !== -1) return null
   if (path.search(LINE_BREAKERS) !== -1) return null
-  return `-- To keep it as a table, select from CREATE to the end of the line and press F5:\n-- CREATE TABLE ${nameInSql(nameWithoutKind(path), reserved)} AS SELECT * FROM ${wholeReaderCall(path, options)};`
+  return `-- To keep it as a table, select from CREATE to the end of the line and press F5:\n-- CREATE TABLE ${nameInSql(nameWithoutKind(path), reserved)} AS SELECT ${select} FROM ${wholeReaderCall(path, options)};`
 }
 
 /**
@@ -194,6 +214,8 @@ export interface PreviewOptions {
   shown?: readonly string[]
   /** Those of the statement that keeps it as a table, or null for none, where no options are known that read all of it. */
   kept?: readonly string[] | null
+  /** What each of the two selects in place of `*`. */
+  selected?: { shown?: string; kept?: string }
   /** What there is to know of how it was read, for a comment, by its lines. */
   notes?: readonly string[]
 }
@@ -213,13 +235,13 @@ export function previewScript(
 ): string {
   const parts: string[] = []
   for (const path of paths) {
-    const { shown = [], kept = [], notes = [] } = options.get(path) ?? {}
-    const statement = previewStatement(path, shown)
+    const { shown = [], kept = [], selected = {}, notes = [] } = options.get(path) ?? {}
+    const statement = previewStatement(path, shown, selected.shown)
     if (!statement) continue
     const rows = PREVIEW_ROWS.toLocaleString('en-US')
     const said = `-- ${onOneLine(fileName(path))}: its first ${rows} rows at most. Remove LIMIT ${PREVIEW_ROWS} to read all of it.`
-    const table = kept === null ? null : keepAsTable(path, reserved, kept)
-    parts.push([said, ...(fileKind(path) === 'excel' ? [OTHER_SHEET] : []), ...notes.map((note) => `-- ${note}`), statement, ...(table === null ? [] : [table])].join('\n'))
+    const table = kept === null ? null : keepAsTable(path, reserved, kept, selected.kept ?? '*')
+    parts.push([said, ...(fileKind(path) === 'excel' ? [OTHER_SHEET] : []), ...notes.map((note) => `-- ${onOneLine(note)}`), statement, ...(table === null ? [] : [table])].join('\n'))
   }
   return parts.length === 0 ? '' : `${parts.join('\n\n')}\n`
 }
