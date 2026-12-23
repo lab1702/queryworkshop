@@ -95,4 +95,78 @@ describe('the result used last', () => {
     await app.command('saveResults')
     expect(saved).toEqual([{ number: 2, count: 3 }])
   })
+
+  it('is the one F6 goes to after a run made from the editor, and after another query window was in front', async () => {
+    const { app } = await start()
+    const first = app.active()
+    await run(app, 1, 2, 3)
+    grids(app)[1].focus()
+    app.editor.handle.focus()
+    await run(app, 1, 2, 3)
+    await app.press('F6')
+    expect(focused(app)).toBe(1)
+    expect(rowCount(app)).toBe('Result 2: 1 row, 3 in all rows')
+    await app.command('newQuery')
+    await app.goTo(first)
+    app.editor.handle.focus()
+    await app.press('F6')
+    expect(focused(app)).toBe(1)
+    // With no result in its place any more it is the first.
+    app.editor.handle.focus()
+    await run(app, 1)
+    await app.press('F6')
+    expect(focused(app)).toBe(0)
+  })
+
+  it('is the one Tab goes to from the Results tab', async () => {
+    const { app } = await start()
+    await run(app, 1, 2, 3)
+    const tab = (): HTMLElement => app.one('.pane-tab.is-active')
+    // None is in use yet: the browser goes to the first.
+    tab().focus()
+    expect(await app.press('Tab')).toBe(true)
+    grids(app)[1].focus()
+    await app.messages()
+    await app.click([...app.host.querySelectorAll('.pane-tab')][0])
+    tab().focus()
+    expect(await app.press('Tab', { shiftKey: true })).toBe(true)
+    expect(await app.press('Tab')).toBe(false)
+    expect(focused(app)).toBe(1)
+  })
+
+  it('has the keyboard again after a question about another query window, as what else had it in the results', async () => {
+    let asked = 0
+    const app = await startPage({
+      main: {
+        confirmClose: async () => {
+          asked++
+          // While it is asked, the window it is about is in front.
+          expect(app.active()).toBe(other)
+          return 'cancel'
+        }
+      }
+    })
+    const other = app.active()
+    await app.command('execute')
+    await app.command('newQuery')
+    const front = app.active()
+    await run(app, 1, 2, 3)
+    const close = async (): Promise<void> => {
+      await app.click(app.one(`[data-tab-id="${other}"]`).parentElement!.querySelector('.doc-tab-close')!)
+      await settle()
+    }
+    grids(app)[1].focus()
+    await close()
+    expect([asked, app.active(), focused(app)]).toEqual([1, front, 1])
+    app.one('.pane-tab.is-active').focus()
+    await close()
+    expect(document.activeElement).toBe(app.one('.pane-tab.is-active'))
+    await app.messages()
+    app.one('[data-testid="messages"]').focus()
+    await close()
+    expect(document.activeElement).toBe(app.one('[data-testid="messages"]'))
+    app.one('.tree-row').focus()
+    await close()
+    expect([asked, document.activeElement]).toEqual([4, app.one('.tree-row')])
+  })
 })

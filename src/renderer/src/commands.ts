@@ -187,7 +187,7 @@ export function pageCommands(page: Page, parts: CommandParts) {
         break
       case 'nextPane':
       case 'previousPane':
-        nextPane(parts.panes(), document.activeElement, command === 'nextPane' ? 1 : -1, () => page.editor()?.focus())
+        nextPane(parts.panes(), document.activeElement, command === 'nextPane' ? 1 : -1, usedResult(tab)?.key, () => page.editor()?.focus())
         break
       case 'chooseDatabase': {
         const box = parts.databaseBox()

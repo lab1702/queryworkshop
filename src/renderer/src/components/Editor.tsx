@@ -94,7 +94,7 @@ export interface EditorHandle {
    * typed from here on is a step of its own for Undo, which then goes back to the text as it was saved.
    */
   snapshot(tabId: string, toSave?: boolean): { text: string; version: number | null }
-  /** Where the cursor and the view are in a tab's text, for `showAt`; null for a tab that has not been shown. */
+  /** Where the cursor and the view are in a tab's text, for `showAt`; null for a tab that has never been shown. */
   viewOf(tabId: string): object | null
   /** Has a tab that is about to be opened shown there: `view` is what `viewOf` gave for the text it had. */
   showAt(tabId: string, view: object): void
@@ -204,8 +204,14 @@ const FORMAT_COMMAND = 'queryworkshop.format'
 /** Tells what the name at the cursor is, as Monaco's own command does, once the list of suggestions is out of its way. */
 const HOVER_COMMAND = 'queryworkshop.showHover'
 
-/** What follows a suggestion that wrote the brackets of a function: what goes in them is shown as if they had been typed. */
-const BRACKETS_COMMAND = 'queryworkshop.bracketsWritten'
+/**
+ * What follows a suggestion that wrote the brackets of a function, or a name whose first quote the user typed, given
+ * which of the two characters `(` and `"` that is: what goes in brackets is shown as if they had been typed.
+ */
+const WRITTEN_COMMAND = 'queryworkshop.suggestionWritten'
+const whenTaken = (written: string): monaco.languages.Command | undefined =>
+  written === '' ? undefined : { id: WRITTEN_COMMAND, title: '', arguments: [written] }
+
 /** Goes to the database dropdown. */
 const DATABASE_COMMAND = 'queryworkshop.goToDatabase'
 
@@ -643,10 +649,13 @@ export function Editor(props: Props) {
       return model ? { text: model.getValue(), version: model.getAlternativeVersionId() } : { text: loadSql(tabId), version: null }
     },
     viewOf(tabId) {
-      return (tabId === shownTab.current ? editorRef.current?.saveViewState() : viewStates.current.get(tabId)) ?? null
+      if (tabId === shownTab.current) return editorRef.current?.saveViewState() ?? null
+      // One not shown since the app started is where the last session left it.
+      return viewStates.current.get(tabId) ?? lastPlaces.current?.get(tabId) ?? null
     },
     showAt(tabId, view) {
-      viewStates.current.set(tabId, view as monaco.editor.ICodeEditorViewState)
+      if ('cursorState' in view) viewStates.current.set(tabId, view as monaco.editor.ICodeEditorViewState)
+      else lastPlaces.current?.set(tabId, view as ScriptView)
     },
     markSaved(tabId, version) {
       const model = monaco.editor.getModel(modelUri(tabId))
@@ -908,7 +917,7 @@ export function Editor(props: Props) {
             insertTextRules: item.snippet ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
             detail: item.detail,
             documentation: documented(item),
-            command: item.snippet ? { id: BRACKETS_COMMAND, title: '' } : undefined,
+            command: whenTaken((result.quoted ? '"' : '') + (item.snippet ? '(' : '')),
             filterText: lower ? filterText(item, typed, giving).toLowerCase() : filterText(item, typed, giving).toUpperCase(),
             // What fits the place best first: see `RANK`.
             sortText: sortText(item, typed),
@@ -922,9 +931,9 @@ export function Editor(props: Props) {
     const formatters: monaco.IDisposable[] = [
       suggesting,
       brackets,
-      monaco.editor.registerCommand(BRACKETS_COMMAND, () => {
-        brackets.wrote()
-        editor.trigger('keyboard', 'editor.action.triggerParameterHints', null)
+      monaco.editor.registerCommand(WRITTEN_COMMAND, (_accessor, written: string) => {
+        brackets.wrote(written)
+        if (written.endsWith('(')) editor.trigger('keyboard', 'editor.action.triggerParameterHints', null)
       }),
       completion,
       ...registerSqlHelp(editor, () => completionRef.current),
@@ -1018,7 +1027,19 @@ export function Editor(props: Props) {
     if (commandRef.current.onAppCommand) {
       const key = monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter
       addRun('queryworkshop.executeStatement', 'Execute Statement', key, 0.1, () => commandRef.current.onAppCommand?.('executeStatement'))
+      const inScript = (run: () => void) => (): void => {
+        editor.focus()
+        run()
+      }
       const actions: Record<PaletteAction, () => void> = {
+        undo: inScript(() => editor.trigger('menu', 'undo', null)),
+        redo: inScript(() => editor.trigger('menu', 'redo', null)),
+        selectAll: inScript(() => editor.setSelection(editor.getModel()!.getFullModelRange())),
+        documentation: () => window.queryWorkshop.openHelp('documentation'),
+        comingFromSqlServer: () => window.queryWorkshop.openHelp('comingFromSqlServer'),
+        reportProblem: () => window.queryWorkshop.openHelp('reportProblem'),
+        logFolder: () => window.queryWorkshop.openHelp('logFolder'),
+        downloads: () => window.queryWorkshop.openHelp('downloads'),
         toggleDarkMode: () => window.queryWorkshop.setTheme(currentTheme() === 'dark' ? 'light' : 'dark'),
         zoomIn: () => window.queryWorkshop.zoomWindow('in'),
         zoomOut: () => window.queryWorkshop.zoomWindow('out'),
@@ -1027,7 +1048,7 @@ export function Editor(props: Props) {
         previousError: () => goToError(editor, -1)
       }
       const isAction = (command: string): command is PaletteAction => command in actions
-      for (const { command, label, key: shown } of paletteCommands(mac)) {
+      for (const { command, label, key: shown } of paletteCommands(window.queryWorkshop.platform)) {
         formatters.push(
           editor.addAction({
             id: `queryworkshop.${command}`,

@@ -211,8 +211,10 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - Brackets and quotes are closed as you open them, but not inside a string, a comment or a name in
   quotes, where they are characters like any other. Type the closing one yourself if you like: it
   takes the place of the one that is there, also when that has moved to a later line, and a bracket
-  alone on its line goes under the line it was opened on. After Tab has written `count()`, a `(`
-  typed next is the one that is there already
+  alone on its line goes under the line it was opened on. That is so until the cursor leaves the
+  brackets or quotes, from when on what you type is added; Undo takes you back into them. After Tab
+  has written `count()`, a `(` typed next is the one that is there already, and so is a `"` typed
+  after Tab has completed a name you began with one
 - Drag with Alt held (Option on macOS) to select a column block, as in SSMS. Ctrl+click (Cmd+click on
   macOS) adds a cursor, and Alt+click (Option+click on macOS) on a web address in a script opens it in
   the browser. A double-click selects the word under the mouse
@@ -233,8 +235,11 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - When something could not be formatted, the status bar names the line and the reason. Click it to
   read all of it, with the place marked under the line; its `LINE` goes there, also when another query
   window is in front by then
-- F1 lists all the commands of the editor and of the menus, each with its key: type a part of its name.
-  They are also where a command without a key can be found, such as Sort Lines Ascending
+- F1 lists the commands of the editor and those of the menus, each with its key: type a part of its name.
+  It is also where a command that is in no menu can be found, such as Sort Lines Ascending. Make
+  Uppercase and Make Lowercase are called Transform to Uppercase and Transform to Lowercase there. Of
+  the menus it leaves out Cut, Copy, Paste and Delete, the files of Open Recent, Toggle Full Screen,
+  Toggle Developer Tools and Exit, and what only the menus of macOS have
 - F8 and Shift+F8 go to the next and the previous error that is underlined in the script, and show what
   is wrong there
 - Alt+Z, or View > Word Wrap, wraps lines that are longer than the editor is wide, and shows them on
@@ -717,9 +722,9 @@ differences met first:
 ## The window and the keyboard
 
 - Ctrl+Tab and Ctrl+Shift+Tab move between query tabs. F6 and Shift+F6 go from the editor to the
-  results, to Object Explorer and round again. Ctrl+U goes to the database dropdown, as in SSMS, where
-  the arrow keys choose another database, and F6 goes back to the editor. In the editor Tab indents, so to leave the editor
-  with the keyboard press Ctrl+Shift+M: Tab and Shift+Tab then move to the rest of the window, and
+  results, to Object Explorer and round again; of several results, to the one used last. Ctrl+U goes
+  to the database dropdown, as in SSMS, where the arrow keys choose another database, and F6 goes
+  back to the editor. In the editor Tab indents, so to leave the editor with the keyboard press Ctrl+Shift+M: Tab and Shift+Tab then move to the rest of the window, and
   the status bar says so, until Ctrl+Shift+M is pressed again. Ctrl+Shift+M, and the keys of Find,
   Replace, Go to Line, Toggle Line Comment, Make Uppercase and Make Lowercase, work from wherever
   the keyboard is, and take it to the editor; but Ctrl+F in Object Explorer goes to its filter, and

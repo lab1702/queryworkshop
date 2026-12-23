@@ -1,6 +1,6 @@
 import { app, BrowserWindow, Menu, shell } from 'electron'
 import type { MenuItemConstructorOptions } from 'electron'
-import type { AppCommand } from '../shared/protocol'
+import type { AppCommand, HelpPage } from '../shared/protocol'
 import { problemReportUrl } from './problemReport'
 
 /** Ctrl+M as in SSMS; on macOS that key minimizes the window. */
@@ -41,12 +41,21 @@ const ZOOM_KEYS: ['zoomIn' | 'zoomOut' | 'resetZoom', string][] = [
 /** The project's page. Its releases are all listed under /releases; /releases/latest leaves out the betas. */
 const PROJECT_URL = 'https://github.com/lab1702/queryworkshop'
 
-/** A Help item that opens a page in the browser. */
-const webLink = (label: string, url: string): MenuItemConstructorOptions => ({
-  label,
+/** The address of what a Help item opens in the browser. */
+const HELP_URLS: Record<Exclude<HelpPage, 'logFolder'>, () => string> = {
+  documentation: () => `${PROJECT_URL}/blob/main/docs/guide.md`,
+  comingFromSqlServer: () => `${PROJECT_URL}/blob/main/docs/guide.md#coming-from-sql-server`,
+  reportProblem: () => problemReportUrl(PROJECT_URL, app.getVersion()),
+  downloads: () => `${PROJECT_URL}/releases`
+}
+
+/** Opens what a Help item is for, as its name comes from the page too: any other does nothing. */
+export function openHelp(page: unknown, openLogFolder: () => void): void {
+  if (page === 'logFolder') return openLogFolder()
+  if (typeof page !== 'string' || !Object.hasOwn(HELP_URLS, page)) return
   // Without a browser to open it in there is nothing more to do.
-  click: () => void shell.openExternal(url).catch(() => {})
-})
+  void shell.openExternal(HELP_URLS[page as keyof typeof HELP_URLS]()).catch(() => {})
+}
 
 /** What the Edit menu of a Mac program has below Select All. */
 const MAC_EDIT_ITEMS: MenuItemConstructorOptions[] = [
@@ -102,6 +111,8 @@ export function installMenu(
     registerAccelerator: false,
     click: () => send('app:command', id)
   })
+
+  const help = (label: string, page: HelpPage): MenuItemConstructorOptions => ({ label, click: () => openHelp(page, openLogFolder) })
 
   /**
    * The system's own Select All reaches neither a grid nor the editor, and its Undo, Redo and Delete not the
@@ -259,12 +270,12 @@ export function installMenu(
       label: '&Help',
       submenu: [
         command('&Keyboard Shortcuts', 'showShortcuts'),
-        webLink('Documen&tation', `${PROJECT_URL}/blob/main/docs/guide.md`),
-        webLink('Coming from &SQL Server', `${PROJECT_URL}/blob/main/docs/guide.md#coming-from-sql-server`),
+        help('Documen&tation', 'documentation'),
+        help('Coming from &SQL Server', 'comingFromSqlServer'),
         { type: 'separator' },
-        webLink('&Report a Problem', problemReportUrl(PROJECT_URL, app.getVersion())),
-        { label: 'Open &Log Folder', click: () => openLogFolder() },
-        webLink('&Downloads and Release Notes', `${PROJECT_URL}/releases`),
+        help('&Report a Problem', 'reportProblem'),
+        help('Open &Log Folder', 'logFolder'),
+        help('&Downloads and Release Notes', 'downloads'),
         { type: 'separator' },
         { label: `Query Workshop ${app.getVersion()}`, enabled: false }
       ]

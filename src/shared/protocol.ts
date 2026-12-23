@@ -692,6 +692,9 @@ export interface ResultNumber {
   count?: number
 }
 
+/** What the items of the Help menu open outside the window. */
+export type HelpPage = 'documentation' | 'comingFromSqlServer' | 'reportProblem' | 'logFolder' | 'downloads'
+
 /** Exposed on `window.queryWorkshop` by the preload script. */
 export interface QueryWorkshopApi {
   platform: string
@@ -746,6 +749,8 @@ export interface QueryWorkshopApi {
   onScreenReader(callback: (on: boolean) => void): () => void
   /** Makes all of the window larger or smaller, or its normal size, as the View menu does. */
   zoomWindow(way: 'in' | 'out' | 'reset'): void
+  /** Opens what the item of the Help menu does, in the browser or the system's file manager. */
+  openHelp(page: HelpPage): void
   /** Switches the window to light or dark, and keeps it for the next start. */
   setTheme(theme: Theme): void
   /** Tells the main process what File > Open Recent should list, most recent first. */

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeAndRemove, closeForRelaunch, launchApp, runToEnd, START_OF_SCRIPT, succeeded } from './app'
+import { closeAndRemove, closeForRelaunch, END_OF_SCRIPT, launchApp, runToEnd, START_OF_SCRIPT, succeeded } from './app'
 
 const root = resolve(__dirname, '../..')
 
@@ -174,6 +174,38 @@ describe('Reopen Closed Query', () => {
     await page.locator('.doc-tab', { hasText: 'slow.sql' }).click({ button: 'middle' })
     await expect.poll(tabTitles).not.toContain('slow.sql')
   })
+})
+
+it('a query that was closed before it was shown in this launch comes back with the cursor where the last one left it', async () => {
+  const place = (): Promise<string> => page.locator('.status-item.is-place').innerText()
+  const names = ['first.sql', 'second.sql']
+  for (const name of names) writeFileSync(join(dir, name), Array.from({ length: 60 }, (_, line) => `select ${line + 1};`).join('\n'))
+  await app.evaluate(({ dialog }, filePaths) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths })
+  }, names.map((name) => join(dir, name)))
+  await page.keyboard.press('ControlOrMeta+O')
+  await expect.poll(tabTitles).toEqual(expect.arrayContaining(names))
+  const tab = (name: string) => page.locator('.doc-tab', { hasText: name })
+  await tab('second.sql').click()
+  await page.locator('.doc-tab.is-active', { hasText: 'second.sql' }).waitFor()
+  await expect.poll(place).toBe('Ln 1, Col 1')
+  await page.locator('.monaco-editor .view-lines').first().click()
+  await page.keyboard.press(END_OF_SCRIPT)
+  await expect.poll(place).toBe('Ln 60, Col 11')
+  await tab('first.sql').click()
+  await page.locator('.doc-tab.is-active', { hasText: 'first.sql' }).waitFor()
+  await closeForRelaunch(app)
+  await launch()
+  await page.locator('.doc-tab.is-active', { hasText: 'first.sql' }).waitFor()
+  await tab('second.sql').click({ button: 'middle' })
+  await expect.poll(tabTitles).not.toContain('second.sql')
+  await page.keyboard.press('ControlOrMeta+Shift+T')
+  await page.locator('.doc-tab.is-active', { hasText: 'second.sql' }).waitFor()
+  await expect.poll(place).toBe('Ln 60, Col 11')
+  for (const name of names) {
+    await tab(name).click({ button: 'middle' })
+    await expect.poll(tabTitles).not.toContain(name)
+  }
 })
 
 describe('the in-memory database', () => {
