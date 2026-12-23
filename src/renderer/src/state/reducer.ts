@@ -24,6 +24,8 @@ export type Action =
   | { type: 'exporting'; tabId: string; runId: null }
   /** The run or save `runId` was asked to stop. */
   | { type: 'cancelling'; tabId: string; runId: string }
+  /** The run or save `runId` has not stopped long after it was asked to. */
+  | { type: 'notStopped'; tabId: string; runId: string }
   /** `file` is the file of `database`, as `QueryTab.databaseFile` has it. */
   | { type: 'setTabDatabase'; tabId: string; database: string; file?: string | null }
   /** A database that is gone for good, its file with it: its query windows go home. The windows of one that can be opened again stay in it, and this is not sent. */
@@ -165,6 +167,7 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
       return { ...state, catalogProblem: event.text }
     case 'formatted':
     case 'reply':
+    case 'ending':
       // Answered through the engine client's promises, not through state.
       return state
     case 'transactions':
@@ -221,6 +224,7 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
             transactionFailed: false,
             status: interrupted || tab.transaction || event.stopped ? 'error' : tab.status,
             stopped: event.stopped,
+            restarted: event.restarted,
             ...(tab.id === state.activeId ? {} : { unseen: 'error' as const }),
             elapsedMs: interrupted && tab.startedAt !== null ? now - tab.startedAt : tab.elapsedMs,
             // A result that was still arriving is short of its rows, and saving it must say so.
@@ -280,7 +284,7 @@ function applyEngineEvent(state: AppState, event: EngineEvent, now: number): App
           ...tab,
           results: tab.results.map((result) =>
             result.resultId === event.resultId
-              ? { ...result, rowCount: event.rowCount, truncated: event.truncated, partial: event.partial, done: true }
+              ? { ...result, rowCount: event.rowCount, truncated: event.truncated, truncatedBy: event.truncatedBy, partial: event.partial, done: true }
               : result
           )
         }
@@ -472,6 +476,8 @@ export function reducer(state: AppState, action: Action): AppState {
         // What it said before would hide that the cancel was heard.
         notice: afterAction(state.notice)
       }
+    case 'notStopped':
+      return updateTab(state, action.tabId, (tab) => ({ ...tab, stuck: action.runId }))
     case 'tabDirty':
       // Reported on every edit, so nothing changes unless the answer did.
       return state.tabs.some((tab) => tab.id === action.tabId && tab.dirty !== action.dirty)
@@ -490,6 +496,7 @@ export function reducer(state: AppState, action: Action): AppState {
           unseen: undefined,
           results: [],
           stopped: undefined,
+          restarted: undefined,
           planOnly: action.planOnly === true,
           unplanned: undefined,
           nothing: undefined,

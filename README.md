@@ -24,6 +24,27 @@ before running them. On Windows, SmartScreen shows "Windows protected your PC":
 choose More info, then Run anyway. On macOS, try to open the app once (it is
 blocked), then choose Open Anyway under System Settings > Privacy & Security.
 
+To install a newer version, close Query Workshop and run the new installer. On Windows the installer
+and the uninstaller ask you to close it if it is open, so that it can ask about work that is not
+saved yet; run with `/S`, where nothing is asked, they stop instead and change nothing.
+
+On Linux, where the system does not let apps start a sandbox of their own, as Ubuntu 24.04 and later
+do not by default, the AppImage runs without Chromium's sandbox.
+
+### Uninstalling
+
+Uninstall Query Workshop under Settings > Apps on Windows, move it to the Trash on macOS, or delete
+the AppImage on Linux. The text of your queries, your settings and the log are kept, for when you
+install it again. To remove those too, delete these folders:
+
+| Platform | Folder |
+|---|---|
+| Windows | `%APPDATA%\Query Workshop` |
+| macOS | `~/Library/Application Support/Query Workshop`, and `~/Library/Logs/Query Workshop` for the log |
+| Linux | `~/.config/Query Workshop` |
+
+Scripts and databases you saved are where you saved them, and are not touched.
+
 ## First steps
 
 1. Start Query Workshop. There is nothing to connect to: a query window is open, on an in-memory
@@ -105,7 +126,8 @@ databases, and has `~` for your home folder.
 - Query Workshop does not update itself or say when there is a new version. Help > Downloads and
   Release Notes opens the page to look on
 - There are no installers for Intel Macs, or for Windows and Linux on ARM
-- The grid holds at most 200,000 rows of a result. Save Results As Parquet saves all of them, and
+- The grid holds at most 200,000 rows of a result, or fewer where the results in all query windows
+  together take some 2 GB. Save Results As Parquet saves all of them, and
   `COPY (your query) TO 'folder/file.csv'` writes all of them as CSV
 - Object Explorer does not list temporary tables, views and macros
 - Format SQL upper-cases unquoted names that are also keywords, such as `first` or `key`
@@ -148,7 +170,8 @@ closing, it opens again with those files once it has closed.
 
 `npm run test:dist` builds the app as an installer would lay it out and checks
 that it starts and runs a query; unlike the installers, that build lets the test
-drive it through the Node.js inspector (`--inspect`). `npm run icon` redraws
+drive it through the Node.js inspector (`--inspect`) and Chromium's debugging port
+(`--remote-debugging-port`). `npm run icon` redraws
 `build/icon.png` from `build/icon.svg`.
 
 Pushing a tag such as `v0.1.0-beta.1` has GitHub Actions build all three and attach

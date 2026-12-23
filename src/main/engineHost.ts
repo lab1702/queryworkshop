@@ -7,8 +7,10 @@
 import { randomBytes } from 'node:crypto'
 import { constants } from 'node:os'
 import { StringDecoder } from 'node:string_decoder'
+import { ENGINE_INVALIDATED } from '../shared/protocol'
+import type { EngineEnd } from '../shared/protocol'
 import { settledWithin } from '../shared/waits'
-import { stopProcess } from './engineStop'
+import { EXIT_GRACE_MS, stopProcess } from './engineStop'
 import type { AskableProcess, EngineStop, StoppableProcess } from './engineStop'
 
 /** The parts of a stream of Electron's UtilityProcess this needs. */
@@ -33,8 +35,11 @@ export interface EngineHostParts<P extends EngineProcess> {
   fork(logMark: string): P
   /** Removes the Parquet files the process was writing. */
   removeParts(owner: P): Promise<void>
-  /** Told how a process ended that nobody had asked to. */
-  endedUnasked(why: string): void
+  /**
+   * Told how a process ended that the page has work in: by itself, or for `cause` where it was ended for one. Not of one
+   * that was asked to stop.
+   */
+  ended(why: string, cause?: EngineEnd): void
   /** Notes something in the log. */
   log(text: string): void
   /** What the log may have of a line the process started with `logMark` printed on its stderr, or null for nothing: see logText.ts. */
@@ -56,6 +61,11 @@ export interface EngineHost<P extends EngineProcess> {
   stopping(): boolean
   /** Has the engine close its databases and end: see `stop` below. */
   stop(): Promise<void>
+  /**
+   * Ends the engine at once, without waiting for it to close anything, as for one with a query in it that does not stop.
+   * What was committed is in the .wal files then, which DuckDB reads as the databases are opened again.
+   */
+  end(cause: EngineEnd): void
   /** Takes away the time the stop under way would give an engine that says it is still at work. */
   hurry(): void
   /** Does something at once or, while an engine is shutting down, when it has ended. */
@@ -116,10 +126,13 @@ function allPrinted(streams: PrintedOutput[]): () => Promise<void> {
 }
 
 export function createEngineHost<P extends EngineProcess>(parts: EngineHostParts<P>): EngineHost<P> {
-  const { fork, removeParts, endedUnasked, log, cleaner, print, stopWith = stopProcess, platform = process.platform } = parts
+  const { fork, removeParts, ended, log, cleaner, print, stopWith = stopProcess, platform = process.platform } = parts
   let engine: P | null = null
   /** Engines that were asked to stop. Their ending is not news to the page. */
   const stoppedOnPurpose = new WeakSet<P>()
+  const givenUp = new WeakSet<P>()
+  /** Engines that were ended at once, and why, until they are gone. */
+  const endedFor = new Map<P, EngineEnd>()
   /** The lines that say an engine ended which are still waiting for the last of what it printed. Quitting waits for them. */
   const endsWaiting = new Set<Promise<void>>()
   /** Set while the engine is shutting down. */
@@ -149,8 +162,9 @@ export function createEngineHost<P extends EngineProcess>(parts: EngineHostParts
     child.on('error', (type, location) => log(`Engine failed: ${type} at ${location}`))
     child.on('exit', (code) => {
       const onPurpose = stoppedOnPurpose.has(child)
+      const cause = endedFor.get(child)
       const ending = printed().then(() => {
-        log(`Engine ended ${onPurpose ? 'as asked' : 'by itself'}, ${exitReason(code, platform)}.`)
+        log(`Engine ended ${onPurpose || cause === 'asked' ? 'as asked' : cause ? 'as DuckDB could not go on' : 'by itself'}, ${exitReason(code, platform)}.`)
         endsWaiting.delete(ending)
       })
       endsWaiting.add(ending)
@@ -158,10 +172,34 @@ export function createEngineHost<P extends EngineProcess>(parts: EngineHostParts
       // Only its own: a newer engine may already be writing a file of its own.
       void removeParts(child)
       if (engine === child) engine = null
-      if (!onPurpose) endedUnasked(exitReason(code, platform))
+      // One that was given up on has been told of.
+      if (!onPurpose && !givenUp.has(child)) ended(exitReason(code, platform), cause)
+      endedFor.delete(child)
+    })
+    child.on('message', (message) => {
+      if ((message as { type?: unknown } | null)?.type === ENGINE_INVALIDATED) endNow(child, 'invalidated')
     })
     engine = child
     return child
+  }
+
+  /** Ends a process at once. One that not even that ends is given up on, so that the next can be started. */
+  function endNow(child: P, cause: EngineEnd): void {
+    if (engine !== child || stoppedOnPurpose.has(child) || endedFor.has(child)) return
+    endedFor.set(child, cause)
+    try {
+      child.kill()
+    } catch {
+      // Gone already.
+    }
+    setTimeout(() => {
+      if (engine !== child || stoppedOnPurpose.has(child)) return
+      log('Engine given up on: it did not end.')
+      engine = null
+      givenUp.add(child)
+      void removeParts(child)
+      ended('it did not end', cause)
+    }, EXIT_GRACE_MS)
   }
 
   /** When the log has every line that says an engine ended, which waits PRINTED_DRAIN_MS at most. */
@@ -202,6 +240,9 @@ export function createEngineHost<P extends EngineProcess>(parts: EngineHostParts
     ensure,
     stopping: () => engineStopping !== null,
     stop,
+    end(cause) {
+      if (engine) endNow(engine, cause)
+    },
     hurry: () => hurryEngineStop(),
     whenReady(act) {
       if (engineStopping) void engineStopping.then(act)

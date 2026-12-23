@@ -101,10 +101,11 @@ describe('what the page is told', () => {
   })
 
   it('has how the engine ended', () => {
-    const heard: string[] = []
-    api.onEngineExited((why) => void heard.push(why))
+    const heard: unknown[][] = []
+    api.onEngineExited((...args) => void heard.push(args))
     tell('engine:exited', 'exit code 3221225477 (0xC0000005)')
-    expect(heard).toEqual(['exit code 3221225477 (0xC0000005)'])
+    tell('engine:exited', 'exit code 1', 'asked')
+    expect(heard).toEqual([['exit code 3221225477 (0xC0000005)', undefined], ['exit code 1', 'asked']])
   })
 
   it('tells a file the app was given to open from one picked from File > Open Recent', () => {

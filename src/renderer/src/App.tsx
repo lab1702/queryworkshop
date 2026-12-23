@@ -16,6 +16,7 @@ import { databaseActions } from './databaseActions'
 import { attachedDatabases } from './databases'
 import { editorView } from './editorView'
 import { engine } from './engineClient'
+import { engineRestart, useNotStopped } from './engineRestart'
 import { useErrorMarks } from './errorMarks'
 import { resultExports } from './exports'
 import { fileOpening } from './fileOpening'
@@ -29,7 +30,7 @@ import { isBusy } from './state/model'
 import type { AppState } from './state/model'
 import { STORAGE_FULL, formattedNotice, notCopiedNotice } from './state/notices'
 import { reducer } from './state/reducer'
-import { keepRows } from './state/rows'
+import { heldSizes, keepRows } from './state/rows'
 import { shownNames } from './tabNames'
 import { forgetStraySql, initialState, keepClosed, loadClosed, loadSql, saveTabs, sqlStorage } from './state/storage'
 import { databaseSwitches } from './switches'
@@ -75,7 +76,7 @@ export function App() {
   const [waitingTabs, setWaitingTabs] = useState<ReadonlySet<string>>(() => new Set())
 
   // Made once: what they remember, as which runs wait, is for as long as the page is there.
-  const [{ databases, runs, closing, scripts, files, actions, exports, commands, tabActions }] = useState(() => {
+  const [{ databases, runs, closing, scripts, files, actions, exports, commands, tabActions, restart }] = useState(() => {
     const page = pageOf({
       state: () => stateRef.current,
       dispatch,
@@ -92,7 +93,8 @@ export function App() {
       )
     })
     const closed = closedQueries({ start: loadClosed(), changed: keepClosed })
-    const runs = queryRuns(page, { isClosing: (tabId) => closing.isClosing(tabId), onWaiting: setWaitingTabs })
+    const runs = queryRuns(page, { isClosing: (tabId) => closing.isClosing(tabId), onWaiting: setWaitingTabs, onNotStopped: () => void restart.ask() })
+    const restart = engineRestart(page)
     const databases = attachedDatabases(page, runs.waits, (name) => explorerRef.current?.showDatabase(name))
     const scripts = scriptFiles(page, closed)
     const startingTabIds = new Set(state.tabs.map((tab) => tab.id))
@@ -129,7 +131,7 @@ export function App() {
       sqlOf: (id) => page.editor()?.snapshot(id).text ?? loadSql(id),
       toEditor: () => page.editor()?.focus()
     }
-    return { databases, runs, closing, scripts, files, actions, exports, commands, tabActions }
+    return { databases, runs, closing, scripts, files, actions, exports, commands, tabActions, restart }
   })
 
   const activeTab = state.tabs.find((tab) => tab.id === state.activeId) ?? state.tabs[0]
@@ -152,13 +154,20 @@ export function App() {
       dispatch({ type: 'engine', event, now: Date.now() })
       runs.heard(event)
     })
-    engine.onConnected = databases.restore
+    engine.onConnected = () => {
+      // This page still has the results of the engine before, which take up room for those of this one.
+      const tabs = heldSizes(stateRef.current.tabs)
+      if (Object.keys(tabs).length > 0) engine.send({ type: 'resultsHeld', tabs })
+      databases.restore()
+    }
     engine.connect()
     return () => {
       engine.onConnected = null
       unsubscribe()
     }
   }, [databases, runs])
+
+  useNotStopped(state.tabs, dispatch)
 
   // Whatever could not be reopened is in the state now, and the list of what is open is remembered after it.
   useEffect(() => databases.unavailableListed(), [databases, state.unavailable])
@@ -430,6 +439,7 @@ export function App() {
             notice={state.notice}
             tabMovesFocus={state.tabMovesFocus}
             waitingFor={waitingTabs.has(activeTab.id) ? switching.get(activeTab.id) : undefined}
+            onRestartEngine={() => void restart.ask()}
             onKeyboardLost={() => editorRef.current?.focus()}
             onGoToLine={() => editorRef.current?.command('goToLine')}
             onOpenQuery={files.openOffered}

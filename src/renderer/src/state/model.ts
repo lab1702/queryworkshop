@@ -23,6 +23,8 @@ export interface ResultSet {
   rowCount: number
   done: boolean
   truncated: boolean
+  /** What it was cut off for, where that is not the row limit. */
+  truncatedBy?: 'memory'
   /**
    * Set when the result ended before its last row: its query was cancelled or failed while
    * rows were arriving, or the engine stopped and the rest never came.
@@ -147,6 +149,8 @@ export interface QueryTab {
   variables?: true
   /** Set once the engine has stopped and this window was told so, until its next run. */
   stopped?: true
+  /** Set with it where the user had the engine restarted. */
+  restarted?: true
   /** The columns of the files its runs have read, by how each is written; undefined while none are known. */
   files?: FileColumns
   runId: string | null
@@ -163,6 +167,8 @@ export interface QueryTab {
   exportStartedAt?: number
   /** The run or save that was last asked to stop. It may take DuckDB a while to: see `isCancelling`. */
   cancelling?: string
+  /** The run or save that has not stopped long after it was asked to: see `hasNotStopped`. */
+  stuck?: string
   /** How far the statement under way is, or the save, where DuckDB can tell; `line` is where in a script of several it is. */
   progress?: { percent: number; line?: number }
   /** True when the last run left a transaction open: work that closing the window would roll back. */
@@ -198,6 +204,10 @@ export const isBusy = (tab: Pick<QueryTab, 'status' | 'exporting'>): boolean => 
 /** Whether what a query window is busy with has been asked to stop: by its id, so that it never holds for what comes after. */
 export const isCancelling = (tab: Pick<QueryTab, 'status' | 'exporting' | 'runId' | 'cancelling'>): boolean =>
   tab.cancelling !== undefined && tab.cancelling === (tab.status === 'running' ? tab.runId : tab.exporting)
+
+/** Whether what a query window is busy with was asked to stop so long ago that it may never, as in a file DuckDB reads in circles. */
+export const hasNotStopped = (tab: Pick<QueryTab, 'status' | 'exporting' | 'runId' | 'cancelling' | 'stuck'>): boolean =>
+  isCancelling(tab) && tab.stuck === tab.cancelling
 
 export interface EngineInfo {
   state: 'connecting' | 'ready' | 'failed'

@@ -62,6 +62,8 @@ export interface ScriptRun {
   /** Where that statement is in the script, where it is known and there are others. */
   place?: ScriptPlace
   nextResultId: number
+  /** Whether the last result that was cut off was so for want of memory, and not at the row limit. */
+  outOfMemory?: boolean
   nextPlanId: number
   /** Which statement of the script is under way, from 1: its plan is headed with it. Kept only where plans are asked for. */
   position: number

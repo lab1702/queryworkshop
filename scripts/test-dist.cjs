@@ -29,8 +29,12 @@ function executableIn(folder, platform) {
  * (and on macOS with the folders it was given access to). Playwright, which drives the app here,
  * starts it with --inspect=0 and works through the Node.js inspector, so this one pack, which is
  * never shipped, has it on. Every other switch is as the installers have it.
+ *
+ * Playwright also starts it with --remote-debugging-port=0, which the app takes out of its command
+ * line when it is packaged (src/main/debugSwitches.ts). The mark in this pack's package.json has it
+ * left in. It is not built into out/, as the installers are packed from the same out/ afterwards.
  */
-const TEST_DIST_CONFIG = { electronFuses: { enableNodeCliInspectArguments: true } }
+const TEST_DIST_CONFIG = { electronFuses: { enableNodeCliInspectArguments: true }, extraMetadata: { queryWorkshopTestPack: true } }
 
 module.exports = { unpackedFolder, executableIn, TEST_DIST_CONFIG }
 

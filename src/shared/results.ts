@@ -413,10 +413,17 @@ export function exportEnd(format: TextFormat): string {
   return format === 'json' ? '\n]\n' : ''
 }
 
+/** Why a result was cut off that was not at the row limit: see `ResultMemory` of the engine. */
+export const MEMORY_FULL = 'the results in all query windows together take all the memory there is for them'
+/** What makes room for more of it. */
+export const MEMORY_ROOM = 'Close query windows whose results are no longer needed, or select fewer columns, and run it again.'
+/** What is said in place of that of a statement that changes data, which run again would make its change twice. */
+export const ONLY_ROWS_SHOWN = 'Only the rows shown are cut off, and not what the statement changes: running it again would change it again.'
+
 /**
  * What the status bar says once rows from the grid are in a file. A result
- * that is not all there is said to be so: `truncated` when it was cut off at
- * the row limit, `partial` when its query was stopped while rows were arriving.
+ * that is not all there is said to be so: `truncated` when it was cut off at a
+ * limit, `partial` when its query was stopped while rows were arriving.
  * `which` names it where there were several.
  */
 export function savedNotice(rowCount: number, path: string, short?: 'truncated' | 'partial', which?: string): string {

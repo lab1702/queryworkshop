@@ -20,6 +20,9 @@ export function suggestController(editor: monaco.editor.ICodeEditor): SuggestCon
 /** True once the user has moved the highlight in the list of suggestions that is open. */
 const MOVED = 'queryWorkshopSuggestionMoved'
 
+/** What Tab does while the list is open. */
+const TAB_COMMAND = 'queryworkshop.tabInSuggestions'
+
 /** The keys that move the highlight, which are Monaco's, and its commands for them. */
 function moves(mac: boolean): [string, number[]][] {
   const { KeyMod, KeyCode } = monaco
@@ -45,16 +48,25 @@ function moves(mac: boolean): [string, number[]][] {
  * word and goes on to the next line. There Enter takes the suggestion only where `unaskedTakes` says it may, at the
  * time the key is pressed: see `enterTakes`.
  *
+ * Tab takes the highlighted suggestion, but in a list that opened by itself and that the user has not moved in it is
+ * for the script where `tabPasses` says so, as after a word typed out whole: it then does what it does with no list.
+ *
  * Also tells whether the list that is open was asked for, as with Ctrl+Space, or opened by itself, and closes it.
  */
 export function suggestionKeys(
   editor: monaco.editor.IStandaloneCodeEditor,
   mac: boolean,
-  unaskedTakes: () => boolean
+  unaskedTakes: () => boolean,
+  tabPasses: () => boolean
 ): { asked(): boolean; close(): void; dispose(): void } {
   const moved = editor.createContextKey<boolean>(MOVED, false)
   let asked = true
-  const settle = (): void => moved.set(false)
+  // Whether a key moved the highlight at all, also where Enter takes nothing for it.
+  let touched = false
+  const settle = (): void => {
+    moved.set(false)
+    touched = false
+  }
   const controller = suggestController(editor)
   const { model } = controller
   const parts: (monaco.IDisposable | undefined)[] = [
@@ -74,6 +86,7 @@ export function suggestionKeys(
     parts.push(
       monaco.editor.registerCommand(own, () => {
         moved.set(asked || unaskedTakes())
+        touched = true
         editor.trigger('keyboard', command, null)
       })
     )
@@ -86,12 +99,26 @@ export function suggestionKeys(
     command: 'acceptSelectedSuggestion',
     when: `${MOVED} && suggestWidgetVisible && suggestWidgetHasFocusedSuggestion && textInputFocus`
   })
+  parts.push(
+    monaco.editor.registerCommand(TAB_COMMAND, () => {
+      if (asked || touched || !tabPasses()) return editor.trigger('keyboard', 'acceptSelectedSuggestion', null)
+      closeList()
+      // Where Tab leaves the editor it does so once the list is closed: a command cannot move the keyboard on.
+      if (!editor.getOption(monaco.editor.EditorOption.tabFocusMode)) editor.trigger('keyboard', 'tab', null)
+    })
+  )
+  rules.push({
+    keybinding: monaco.KeyCode.Tab,
+    command: TAB_COMMAND,
+    when: 'suggestWidgetVisible && suggestWidgetHasFocusedSuggestion && textInputFocus'
+  })
   parts.push(monaco.editor.addKeybindingRules(rules))
+  // Not Monaco's command for it, which does nothing before the list shows: one still being made would then open.
+  const closeList = (): void => controller.cancelSuggestWidget?.()
   return {
     asked: () => asked,
     close() {
-      // Not Monaco's command for it, which does nothing before the list shows: one still being made would then open.
-      controller.cancelSuggestWidget?.()
+      closeList()
       editor.trigger('run', 'closeParameterHints', null)
     },
     dispose() {

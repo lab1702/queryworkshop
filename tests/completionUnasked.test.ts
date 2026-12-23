@@ -1,21 +1,22 @@
 /**
- * What the list that opens by itself has, which is less than Ctrl+Space gives where an alias may be typed, and where
- * Enter takes from it the suggestion the user has gone to, which is not where the word may be a name the user makes up.
+ * What the list that opens by itself has, which is less than Ctrl+Space gives where an alias or the name of something new
+ * may be typed, where Enter takes from it the suggestion the user has gone to, which is not where the word may be a name
+ * the user makes up, and where Tab is for the script though a list is open.
  */
 import { beforeAll, describe, expect, it } from 'vitest'
-import { complete, enterTakes, offeredUnasked } from '../src/shared/completion'
+import { complete, enterTakes, offeredUnasked, tabPasses } from '../src/shared/completion'
 import type { CompletionContext } from '../src/shared/completion'
 import { completionOver } from './helpers/completionOver'
 
 const { opened } = completionOver(
-  'create table orders(order_id integer, jo integer, whole integer); create table customers(id integer, name varchar)'
+  'create table orders(order_id integer, jo integer, whole integer); create table customers(id integer, name varchar); create table totals(total integer)'
 )
 let context: CompletionContext
 beforeAll(() => {
   context = opened().context
 })
 
-function at(sql: string): { unasked: string[]; asked: string[]; enterTakes: boolean } {
+function at(sql: string): { unasked: string[]; asked: string[]; enterTakes: boolean; tabPasses: boolean } {
   const offset = sql.indexOf('|')
   const text = sql.replace('|', '')
   const result = complete(text, offset, context)
@@ -24,7 +25,8 @@ function at(sql: string): { unasked: string[]; asked: string[]; enterTakes: bool
   return {
     unasked: unasked.map((item) => item.label),
     asked: result.items.map((item) => item.label),
-    enterTakes: enterTakes({ ...result, items: unasked }, typed)
+    enterTakes: enterTakes({ ...result, items: unasked }, typed),
+    tabPasses: tabPasses(result, typed)
   }
 }
 
@@ -149,6 +151,146 @@ describe('right after the bracket that ends a table', () => {
 
   it('two letters offer the words that can follow a table', () => {
     expect(at('select * from orders pivot (sum(whole) for jo in (1)) wh|').unasked).toEqual(['where'])
+  })
+})
+
+describe('at the name of something new', () => {
+  const names = ['id', 'price', 'total', 'code', 'status', 'city', 'cust_id', 'year', 'age', 'name', 'type']
+
+  it.each([
+    ['create table t (', ''],
+    ['create table t (id integer, ', ''],
+    ['create table t (', ' integer, b integer)'],
+    ['create or replace temp table t (', ''],
+    ['create table ', ''],
+    ['create table if not exists ', ''],
+    ['create table main.', ''],
+    ['create view ', ' as select 1'],
+    ['create view v (', ') as select 1'],
+    ['create macro m(', ''],
+    ['with ', ''],
+    ['with ', ' as (select 1) select 1'],
+    ['with recursive ', ''],
+    ['with q as (select 1), ', ''],
+    ['with q(a, ', ''],
+    ['alter table orders add column ', ''],
+    ['alter table orders add ', ''],
+    ['alter table orders rename to ', ''],
+    ['alter table orders rename column jo to ', ''],
+    ['select * from orders o(', ''],
+    ['select * from orders window ', ''],
+    ['create table t (s struct(', ''],
+    ['select struct_pack(', ''],
+    ['select list_transform([1], lambda ', '']
+  ])('nothing opens by itself as it is typed, and Tab is for the script: %s|%s', (before, after) => {
+    for (const name of [...names, 'or', 'i', 'co', 'pr', 'un']) {
+      for (let k = 1; k <= name.length; k++) {
+        const sql = `${before}${name.slice(0, k)}|${after}`
+        const { unasked, tabPasses } = at(sql)
+        // The start of PRIMARY and of UNIQUE, which one letter more tells from the name.
+        if (k === 3 && unasked.length > 0) expect(['primary'], sql).toEqual(unasked)
+        else expect({ sql, unasked, tabPasses }).toEqual({ sql, unasked: [], tabPasses: true })
+      }
+    }
+    expect(at(`${before}c|${after}`).asked.length).toBeGreaterThan(0)
+  })
+
+  it.each([
+    ['create table t (id integer, pri|', ['primary']],
+    ['create table t (id integer, PRIM|', ['PRIMARY']],
+    ['create table t (id integer, con|', ['constraint']],
+    ['create table t (id integer, uni|', ['unique']],
+    ['create table t (id integer, for|', ['foreign']],
+    ['create table t (che|', ['check']],
+    ['create table t (lik|', ['like']],
+    ['alter table orders add col|', ['column']],
+    ['alter table orders add con|', ['constraint']],
+    ['with rec|', ['recursive']],
+    ['create table if|', ['if']],
+    ['alter table orders add column if|', ['if']]
+  ])('the words that can stand there instead open by themselves once clearly begun: %s', (sql, wanted) => {
+    expect(at(sql).unasked).toEqual(wanted)
+  })
+
+  it('a schema a dot comes after is there already', () => {
+    expect(at('create table ma|.t (a integer)').unasked).toContain('main')
+  })
+})
+
+describe('Tab, in a list that opened by itself', () => {
+  it.each([
+    'select 1 from|',
+    'select * from orders where|',
+    'select * from orders WHERE|',
+    // A type wherever one can stand, and a word that a column starts with.
+    'create table x (s struct(a int|',
+    'create table x (s struct(a int, b bool|',
+    'create table x (s struct(a date|, b',
+    'create table x (u union(a int|',
+    'create table x (s struct(a struct(b int|',
+    'create type m as struct(a int|',
+    'select null::struct(a int|',
+    'create macro m(a int|',
+    'create macro m(a varchar, b int|) as a',
+    'alter table customers rename to|',
+    'alter table totals rename to|',
+    'select * from orders o where o.jo = 1 and|',
+    'select * from orders o where o.jo = 1 or|',
+    'select * from orders o where jo in|',
+    'select * from orders order|',
+    'select * from orders order by|',
+    'select * from orders left|',
+    'select * from orders o join|',
+    'select * from orders o join customers c on|',
+    'select|',
+    'select distinct|',
+    'select case|',
+    'select id as|',
+    'select * from orders limit|',
+    'insert into|',
+    'create table|',
+    'create or replace|',
+    // Names, also one written with its table in front.
+    'select * from orders|',
+    'select * from Orders|',
+    'select * from orders o where o.whole|',
+    'select * from orders o where whole|',
+    'select * from orders o join orders p on o.jo = p.jo where jo|',
+    // Types, and of BOOL the longer name comes first.
+    'create table t (a int|',
+    'create table t (a int| not null)',
+    'create table t (a bool|',
+    'create table t (a date|',
+    'create table t (a varchar|',
+    'select 1::int|',
+    'alter table orders add column x int|',
+    'create table t (a int not null|',
+    // What is written with no brackets, or has them already.
+    'select current_date|',
+    'select sum|(whole) from orders'
+  ])('is for the script after a word typed out whole: %s', (sql) => {
+    const { unasked, tabPasses } = at(sql)
+    expect(unasked.length).toBeGreaterThan(0)
+    expect(tabPasses).toBe(true)
+  })
+
+  it.each([
+    'sel|',
+    'select 1 fro|',
+    'select * from orders wh|',
+    'select * from or|',
+    'select * from orders o where who|',
+    'create table t (a inte|',
+    'create table t (id integer, prim|',
+    // The start of INTO, and of ORDER where no name can stand.
+    'insert in|',
+    // A function gets its brackets.
+    'select sum|',
+    'select left|',
+    // Past the second quote.
+    'select * from "orders|"'
+  ])('takes the suggestion for one that is not, for a function and in quotes: %s', (sql) => {
+    expect(at(sql).tabPasses).toBe(false)
   })
 })
 

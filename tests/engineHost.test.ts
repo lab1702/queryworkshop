@@ -5,7 +5,7 @@ import { engineEnv, engineForkOptions } from '../src/main/engineEnv'
 import { createEngineHost, exitReason, PRINTED_DRAIN_MS } from '../src/main/engineHost'
 import type { EngineHost, EngineHostParts } from '../src/main/engineHost'
 import { EXIT_GRACE_MS, SHUTDOWN_TIMEOUT_MS } from '../src/main/engineStop'
-import { ENGINE_LOG_MARK_VARIABLE, ENGINE_SHUTDOWN, ENGINE_SHUTDOWN_DONE, ENGINE_SHUTDOWN_PROGRESS } from '../src/shared/protocol'
+import { ENGINE_INVALIDATED, ENGINE_LOG_MARK_VARIABLE, ENGINE_SHUTDOWN, ENGINE_SHUTDOWN_DONE, ENGINE_SHUTDOWN_PROGRESS, RESULT_MEMORY_VARIABLE } from '../src/shared/protocol'
 
 class FakeProcess extends EventEmitter {
   static next = 1
@@ -50,7 +50,7 @@ function hostParts(): EngineHostParts<FakeProcess> {
       return child
     },
     removeParts: async (owner) => void removed.push(owner),
-    endedUnasked: (why) => void ended.push(why),
+    ended: (why, cause) => void ended.push(cause ? `${cause}: ${why}` : why),
     log: (text) => void logged.push(text),
     cleaner: (logMark) => {
       marks.at(-1)!.read = logMark
@@ -184,6 +184,56 @@ describe('an engine that is asked to stop', () => {
   })
 })
 
+describe('an engine that is ended at once', () => {
+  it('is killed without being asked to close anything, and the page is told why it ended', async () => {
+    const child = host.ensure()
+    host.end('asked')
+    expect(child.posted).toEqual([])
+    expect(child.killed).toBe(1)
+    expect(ended).toEqual(['asked: exit code 1'])
+    expect(removed).toEqual([child])
+    expect(host.ensure()).not.toBe(child)
+    await vi.advanceTimersByTimeAsync(EXIT_GRACE_MS)
+    expect(logged).toEqual(['Engine ended as asked, exit code 1.'])
+    expect(ended).toHaveLength(1)
+  })
+
+  it('is so when it says that DuckDB cannot go on, once', async () => {
+    const child = host.ensure()
+    child.immortal = true
+    child.emit('message', { type: ENGINE_INVALIDATED })
+    child.emit('message', { type: ENGINE_INVALIDATED })
+    expect(child.killed).toBe(1)
+    child.end(1)
+    expect(ended).toEqual(['invalidated: exit code 1'])
+    await vi.advanceTimersByTimeAsync(EXIT_GRACE_MS)
+    expect(logged).toEqual(['Engine ended as DuckDB could not go on, exit code 1.'])
+  })
+
+  it('is given up on when not even that ends it, and the page is told once', async () => {
+    const child = host.ensure()
+    child.immortal = true
+    host.end('asked')
+    expect(ended).toEqual([])
+    await vi.advanceTimersByTimeAsync(EXIT_GRACE_MS)
+    expect(ended).toEqual(['asked: it did not end'])
+    const next = host.ensure()
+    expect(next).not.toBe(child)
+    child.end(1)
+    expect(ended).toHaveLength(1)
+    expect(host.current()).toBe(next)
+  })
+
+  it('is nothing while the engine is being stopped anyway, or when none is running', () => {
+    host.end('asked')
+    expect(started).toEqual([])
+    const child = host.ensure()
+    void host.stop()
+    host.end('asked')
+    expect(child.killed).toBe(0)
+  })
+})
+
 describe('what the engine prints', () => {
   it('is read by a mark of its own, which each engine is started with and is new each time', () => {
     const first = host.ensure()
@@ -280,6 +330,12 @@ describe('how the engine process is started', () => {
       stdio: 'pipe',
       env: { PATH: 'x', UV_THREADPOOL_SIZE: '64', [ENGINE_LOG_MARK_VARIABLE]: 'the mark ' }
     })
+  })
+
+  it('has the limit a test sets for the memory of results, which an installed app does not take', () => {
+    const env = { [RESULT_MEMORY_VARIABLE]: '1000' }
+    expect(engineForkOptions(false, env, '/home/me', '').env[RESULT_MEMORY_VARIABLE]).toBe('1000')
+    expect(engineForkOptions(true, env, '/home/me', '').env).not.toHaveProperty(RESULT_MEMORY_VARIABLE)
   })
 
   it('installed, starts in the home folder and has only its errors on a pipe', () => {

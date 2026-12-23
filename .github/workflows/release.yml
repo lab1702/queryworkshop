@@ -77,6 +77,13 @@ jobs:
       - name: Build the installer
         run: npx electron-builder
 
+      # After the build, which has fetched the program that compiles it.
+      - name: Test what the installer does while the app is open
+        if: runner.os == 'Windows'
+        env:
+          QUERY_WORKSHOP_TEST_INSTALLER: '1'
+        run: npx vitest run tests/packaging.test.ts
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installer-${{ matrix.os }}

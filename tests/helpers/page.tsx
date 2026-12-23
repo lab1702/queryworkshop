@@ -20,6 +20,7 @@ import type {
   AppCommand,
   CatalogDatabase,
   CellValue,
+  EngineEnd,
   EngineEvent,
   EngineRequest,
   QueryWorkshopApi,
@@ -33,6 +34,8 @@ type EditorProps = ComponentProps<typeof RealEditor>
 const RUN_STATES = [
   'Running the query again to save its result as Parquet…',
   'The database engine stopped. See Messages.',
+  'The database engine was restarted. See Messages.',
+  'The query has not stopped yet, and may not. Restart Database Engine ends it.',
   'Cancelling query…',
   'Estimating plan…',
   'Executing query…',
@@ -268,7 +271,7 @@ export async function startPage({ stored = {}, session = {}, room = Infinity, ma
   const told: {
     command?: (command: AppCommand) => void
     open?: (path: string, launched: boolean) => void
-    exited?: (why: string) => void
+    exited?: (why: string, cause?: EngineEnd) => void
     close?: () => unknown
     copyProblem: Set<(why: string | null) => void>
   } = { copyProblem: new Set() }
@@ -296,6 +299,8 @@ export async function startPage({ stored = {}, session = {}, room = Infinity, ma
     confirmSave: async () => 'discard',
     confirmClose: async () => 'close',
     confirmDetach: async () => false,
+    confirmRestartEngine: async () => false,
+    restartEngine: vi.fn(),
     setActualPlan: vi.fn(),
     setTabMovesFocus: vi.fn(),
     setWordWrap: vi.fn(),

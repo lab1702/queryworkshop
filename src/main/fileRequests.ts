@@ -203,6 +203,19 @@ export function answerFileRequests(page: FromPage, dialog: Dialogs): void {
     }
   )
 
+  // For a query that does not stop. Cancel is what Enter and Escape give, as what goes with the engine does not come back.
+  page.answer<boolean>(
+    'dialog:confirmRestartEngine',
+    () => false,
+    async (window, warnings) => {
+      const lines = Array.isArray(warnings) ? warnings.filter((line): line is string => typeof line === 'string') : []
+      return choose(window, { type: 'warning', message: 'Restart the database engine?', detail: lines.join('\n') }, [
+        ['Restart', true],
+        ['Cancel', false]
+      ])
+    }
+  )
+
   // Either text may be the one to keep, so neither goes without a click: Cancel is what Enter and Escape give.
   page.answer<OverwriteAnswer>(
     'dialog:confirmOverwrite',

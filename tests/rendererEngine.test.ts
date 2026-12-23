@@ -2,7 +2,7 @@
 /// <reference path="../src/renderer/src/env.d.ts" />
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ENGINE_PORT_MESSAGE } from '../src/shared/protocol'
-import type { EngineEvent, EngineRequest } from '../src/shared/protocol'
+import type { EngineEnd, EngineEvent, EngineRequest } from '../src/shared/protocol'
 
 type Engine = (typeof import('../src/renderer/src/engineClient'))['engine']
 
@@ -29,7 +29,7 @@ const STOPPED = 'The database engine stopped unexpectedly. Run a query to restar
 let engine: Engine
 let connects = 0
 let onMessage: (event: unknown) => void
-let engineExited: () => void
+let engineExited: (why?: string, cause?: EngineEnd) => void
 
 /** The main process hands the page a port to a new engine process. */
 function arrive(): FakePort {
@@ -148,6 +148,28 @@ describe('the engine process ending', () => {
     await expect(attached).rejects.toThrow(STOPPED)
     // The script comes back as it was, with the reason.
     await expect(formatted).resolves.toEqual({ sql: 'select  1', problems: [{ text: STOPPED }] })
+  })
+
+  it('says so in other words where DuckDB could not go on, and starts none before it is needed', () => {
+    const heard: EngineEvent[] = []
+    engine.subscribe((event) => heard.push(event))
+    const port = arrive()
+    // The engine ends once the page has heard what it said before: that is not for the page itself.
+    port.say({ type: 'ending' })
+    expect(port.sent).toEqual([{ type: 'endingHeard' }])
+    expect(heard).toEqual([])
+    engineExited('exit code 1', 'invalidated')
+    expect(heard).toEqual([{ type: 'fatal', text: expect.stringMatching(/^DuckDB met an error .* Run a query to restart it\.$/), stopped: true }])
+    expect(connects).toBe(0)
+  })
+
+  it('starts the next one at once where the user had it restarted', () => {
+    const heard: EngineEvent[] = []
+    engine.subscribe((event) => heard.push(event))
+    arrive()
+    engineExited('exit code 1', 'asked')
+    expect(heard).toEqual([{ type: 'fatal', text: expect.stringMatching(/restarted, as you asked/), stopped: true, restarted: true }])
+    expect(connects).toBe(1)
   })
 
   it('starts a new engine with the next request, which gets only what was sent after', () => {

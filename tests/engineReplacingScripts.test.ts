@@ -58,6 +58,7 @@ kept';
     COMMENT ON MACRO same IS 'one';
     COMMENT ON MACRO TABLE same IS 'other';
     CREATE TEMP MACRO passing(a, b := 2) AS a * b;
+    CREATE SCHEMA "of view";
     CREATE VIEW both_kinds AS SELECT 1 AS x;
     COMMENT ON VIEW both_kinds IS 'kept';
     CREATE TEMP VIEW both_kinds AS SELECT 2 AS x;
@@ -136,6 +137,48 @@ describe('Script as CREATE OR REPLACE of a view', () => {
       expect(sql.match(/COMMENT ON COLUMN/g)).toHaveLength(count)
       await putsBack(sql)
     }
+  })
+
+  it('says that it took a column for a second one of the name before it, where the view does not have its names in its text', async () => {
+    await connection.run(`
+      CREATE TABLE numbered(id INTEGER, id_1 INTEGER, other_1 INTEGER);
+      CREATE VIEW all_of AS SELECT * FROM numbered;
+      COMMENT ON COLUMN all_of.id IS 'same';
+      COMMENT ON COLUMN all_of.other_1 IS 'third'`)
+    const comments = (sql: string): string[] => sql.match(/^COMMENT ON .*/gm) ?? []
+    // Each has a comment of its own: there is no doubt.
+    const sure = await view('all_of')
+    expect(sure).not.toContain('--')
+    expect(comments(sure)).toHaveLength(2)
+    await connection.run("COMMENT ON COLUMN all_of.id_1 IS 'same'")
+    const sql = await view('all_of')
+    expect(sql).toMatch(/\n\n-- A column listed under the name of one before it with a number, [^]*\n-- called id_1, set its comment here too\.\nCOMMENT ON COLUMN /)
+    expect(comments(sql)).toEqual(["COMMENT ON COLUMN memory.main.all_of.id IS 'same';", "COMMENT ON COLUMN memory.main.all_of.other_1 IS 'third';"])
+    await connection.run(sql)
+    await connection.run('DROP VIEW all_of; DROP TABLE numbered')
+  })
+
+  it.each([
+    ['SELECT s.*, 1 AS id_1 FROM (SELECT 1 AS id, 2 AS id) AS s', 'id_1', ['id_1']],
+    ['SELECT 1 AS id, 2 AS id UNION ALL SELECT 3 AS a, 4 AS id_1', 'id', ['id']],
+    ["SELECT unnest({'a': 1, 'b': 2}), 3 AS b_1", 'b_1', ['b_1']],
+    ['WITH q AS (SELECT 1 AS id) SELECT q.id, (SELECT max(r.id) FROM (SELECT * FROM q) AS r) AS id FROM q', 'id', ['id']],
+    ["SELECT 1 AS \"as\", ')' AS \"a (\"\"b\"", 'a (""b', ['a (""b']]
+  ])('has a script that runs for %s', async (query, column, commented) => {
+    await connection.run(`CREATE VIEW "of view"."as (" AS ${query}; COMMENT ON COLUMN "of view"."as ("."${column}" IS 'said'`)
+    const sql = await view('as (', 'of view')
+    const named = [...sql.matchAll(/^COMMENT ON COLUMN memory\."of view"\."as \("\.(?:"((?:[^"]|"")*)"|(\w+)) IS 'said';$/gm)].map((match) => match[1] ?? match[2])
+    expect(named).toEqual(commented)
+    await putsBack(sql)
+    await connection.run('DROP VIEW "of view"."as ("')
+  })
+
+  it('has the names a view gives its first columns, and those of its query for the rest', async () => {
+    await connection.run("CREATE VIEW part_named(\"P q\") AS SELECT 1 AS id, 2 AS id, 3 AS \"P q\"; COMMENT ON COLUMN part_named.id IS 'said'")
+    const sql = await view('part_named')
+    expect(sql).not.toContain('id_1')
+    await putsBack(sql)
+    await connection.run('DROP VIEW part_named')
   })
 
   it('leaves each comment with its column where the table was made again with its columns in another order', async () => {

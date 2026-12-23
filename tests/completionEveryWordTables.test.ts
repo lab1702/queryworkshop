@@ -53,8 +53,9 @@ describe('where a table is named', () => {
     ['select * from orders natural left outer join items using s|', 'sample'],
     ['select * from orders natural full outer join items using s|', 'sample'],
     ['select * from orders natural right outer join items using s|', 'sample'],
-    // The name CREATE makes is a new one, which a table that is there already cannot be given.
-    ['create table i|', 'if']
+    // The name CREATE makes is a new one, which a table that is there already cannot be given, and may be "i".
+    ['create table i|', null],
+    ['create table if|', 'if']
   ])('Tab after %s writes %s', (marked, writes) => {
     const { shown, typed } = shownAt(marked)
     expect(shown && (tabTakes(shown, typed)?.insertText ?? null)).toBe(writes)

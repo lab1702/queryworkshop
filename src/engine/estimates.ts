@@ -2,7 +2,7 @@
 import { StatementType } from '@duckdb/node-api'
 import type { DuckDBConnection } from '@duckdb/node-api'
 import type { Batch } from '../shared/batches'
-import { estimateOf, planFromExplain, statementPieces } from '../shared/plans'
+import { estimateOf, firstWord, planFromExplain, statementPieces } from '../shared/plans'
 import type { CellValue } from '../shared/protocol'
 import { errorText, plural } from '../shared/text'
 import { errorInScript, lineEnds, placed, whereabouts } from './errorPlaces'
@@ -12,6 +12,16 @@ import type { Surroundings } from './madeEarlier'
 import type { ScriptRun } from './runs'
 import { StatementPlaces } from './statementPlaces'
 import { ESTIMATE_KEY, STATEMENT_KEY } from './text'
+
+/** Why a statement has no plan that DuckDB makes several of, all of which it would have to run. */
+const WITHOUT_PLAN = {
+  pivot:
+    'It has a PIVOT that does not list its values in IN (...). To plan one, DuckDB first runs a query for the ' +
+    'values it pivots on, and an estimated plan runs nothing.',
+  alter:
+    'It adds a column with a DEFAULT that is worked out, such as nextval(...), uuid() or current_timestamp. DuckDB runs that as several ' +
+    'statements, which add the column and then fill it in, and has no plan to estimate for them.'
+}
 
 /** Plans each statement. One that cannot be planned is reported, and the rest still are. Resolves to how that ended. */
 export async function estimatePlans(script: ScriptRun, batches: Batch[], profiling: ConnectionProfiling): Promise<'ok' | 'error'> {
@@ -54,11 +64,8 @@ export async function estimatePlans(script: ScriptRun, batches: Batch[], profili
       }
       try {
         const row = await explain(profiling, connection, estimate.sql)
-        if (row === null) {
-          info(
-            `No plan for: ${shown}\nIt has a PIVOT that does not list its values in IN (...). To plan one, DuckDB first runs a query for the ` +
-              'values it pivots on, and an estimated plan runs nothing.'
-          )
+        if (typeof row === 'object') {
+          info(`No plan for: ${shown}\n${WITHOUT_PLAN[row.without]}`)
           script.unplanned = true
           continue
         }
@@ -106,11 +113,11 @@ export async function estimatePlans(script: ScriptRun, batches: Batch[], profili
 }
 
 /**
- * The plan DuckDB gives for one statement, as JSON. The statement is not run. Null for one that DuckDB would
- * have to run part of to plan it: a PIVOT that does not list the values it pivots on, wherever it stands in
- * the statement, which DuckDB reads as several statements, the first of which finds those values.
+ * The plan DuckDB gives for one statement, as JSON. The statement is not run. One that DuckDB reads as several has none: a
+ * PIVOT that does not list the values it pivots on, wherever it stands in the statement, the first of which finds those
+ * values, and an ALTER TABLE that adds a column with a DEFAULT other than a plain value.
  */
-function explain(profiling: ConnectionProfiling, connection: DuckDBConnection, sql: string): Promise<string | null> {
+function explain(profiling: ConnectionProfiling, connection: DuckDBConnection, sql: string): Promise<string | { without: keyof typeof WITHOUT_PLAN }> {
   // Unprofiled: under profiling_coverage = 'all' DuckDB writes a profile of an EXPLAIN too, in a file of
   // the user's. Prepared unprofiled as well, since DuckDB settles at that point whether it is profiled.
   return profiling.unprofiled(connection, async () => {
@@ -118,10 +125,15 @@ function explain(profiling: ConnectionProfiling, connection: DuckDBConnection, s
     // On a line of its own, so that an error shows the statement's lines as they are, each one further down.
     const extracted = await connection.extractStatements(`EXPLAIN (FORMAT JSON)\n${sql}`)
     if (extracted.count !== 1) throw new Error('This could not be read as one statement.')
-    const prepared = await extracted.prepare(0)
+    const prepared = await extracted.prepare(0).catch((error: unknown) => {
+      // Of an ALTER DuckDB says so only by failing, where it does not know what to do with several.
+      if (firstWord(sql) === 'alter' && errorText(error).includes('Unimplemented statement type "MULTI"')) return null
+      throw error
+    })
+    if (prepared === null) return { without: 'alter' }
     try {
       // Known once it is prepared, which runs none of them yet.
-      if (prepared.statementType === StatementType.MULTI) return null
+      if (prepared.statementType === StatementType.MULTI) return { without: 'pivot' }
       const rows = (await prepared.runAndReadAll()).getRowsJson() as CellValue[][]
       // Which plans come back depends on the explain_output setting.
       const row =

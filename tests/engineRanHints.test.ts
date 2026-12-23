@@ -23,7 +23,7 @@ const hints = (events: RunEvent[]): string[] => messages(events, 'info').filter(
 const placeOf = (events: RunEvent[], start: string): unknown =>
   events.find((event) => event.type === 'message' && event.text.startsWith(start) && event.place !== undefined)
 
-describe('a change that compares a column with an @ and its own name', () => {
+describe('a change that has an @ and the name of a column it uses too', () => {
   it.each([
     'delete from orders where id = @id',
     'DELETE FROM orders o WHERE o.id = @ID',
@@ -43,7 +43,27 @@ describe('a change that compares a column with an @ and its own name', () => {
     'update orders set quantity = @quantity where id = 1',
     'with q as (select 1) update orders set quantity = 0 where id = @id',
     'merge into orders using (select 1 as n) s on (orders.id = @id) when matched then delete',
-    'explain analyze delete from orders where id = @id'
+    'explain analyze delete from orders where id = @id',
+    'delete from orders where id between 1 and @id',
+    'delete from orders where id not between 1 and @id',
+    'delete from orders where id in (3, @id)',
+    'delete from orders where id in (3, abs(4), @id, 5)',
+    'delete from orders where id in [3, @id]',
+    'delete from orders where id = (select @id)',
+    'delete from orders where (id, quantity) = (@id, @quantity)',
+    'delete from orders where coalesce(id, 0) = @id',
+    'delete from orders where abs(id) = @id',
+    'insert into orders values (1, \'Oslo\', 5) on conflict (id) do update set quantity = quantity + @quantity',
+    'delete from orders where id = 1 + @id',
+    'delete from orders where id + 1 > 2 * @id',
+    'delete from orders where @id between 1 and id',
+    'delete from orders where "id" = @id',
+    'delete from orders where id is distinct from 5 and @id > 0',
+    'update orders set quantity = quantity + @quantity',
+    'update orders set quantity = @id where id = 1',
+    'update orders set id = 5, quantity = case when true then @id end',
+    'merge into orders using (select 1 as n) s on orders.id in (0, @id) when matched then delete',
+    'merge into orders using (select 1 as id, 5 as quantity) s using (id) when matched then update set quantity = orders.quantity + @quantity'
   ])('is not run: %s', async (sql) => {
     const before = await run('select * from orders order by id', 'reader')
     const events = await run(sql)
@@ -51,6 +71,23 @@ describe('a change that compares a column with an @ and its own name', () => {
     const [said] = errors(events)
     expect(said).toMatch(/^This was not run: in DuckDB @(\w+) is the absolute value of the column \1, and not a variable\.\nFor a variable, run SET VARIABLE \1 = \.\.\., and write getvariable\('\1'\) here\. If you do mean the absolute value, write abs\(\1\)\.\n\nLINE 1: /)
     expect(rowsOf(await run('select * from orders order by id', 'reader'))).toEqual(rowsOf(before))
+  })
+
+  it('is not run where a function has the name either, whether or not a column does', async () => {
+    expect(end(await run('create table sales(sold date, year integer); insert into sales values (date \'2024-05-01\', 2024)')).status).toBe('ok')
+    for (const table of ['sales', 'orders']) {
+      const [said] = errors(await run(`delete from ${table} where year(sold) = @year`))
+      expect(said).toMatch(/^This was not run: in DuckDB @year is the absolute value of a column year, and not a variable\./)
+    }
+    expect(await count('sales')).toBe(1)
+  })
+
+  it('goes for what an INSERT does to rows that are there, and not for those it adds', async () => {
+    expect(end(await run('create table stock(id integer primary key, quantity integer); insert into stock values (1, 1)')).status).toBe('ok')
+    const adding = 'insert into stock select id, @quantity from orders where quantity > 0 on conflict (id) do update set quantity = excluded.quantity'
+    expect(errors(await run(adding))).toEqual([])
+    expect(errors(await run('insert into stock values (1, 5) on conflict (id) do update set quantity = 0 where stock.quantity = @quantity'))[0]).toMatch(/^This was not run/)
+    expect(await value('select quantity from stock where id = 1')).toBe(2)
   })
 
   it('keeps all of its batch from running, and not the batches before it', async () => {
@@ -73,7 +110,10 @@ describe('a change that compares a column with an @ and its own name', () => {
     const fine = [
       "set variable id = 1; delete from orders where id = getvariable('id') and quantity > 100",
       'delete from orders where id = abs(id) and quantity > 100',
-      'delete from orders where abs(id) = @id and quantity > 100',
+      // The column is used nowhere else in these.
+      'delete from orders where @id > 100',
+      'delete from orders where @id > 100 and exists (select 1 as id from t2)',
+      'update orders set city = city where @quantity > 100',
       'delete from orders where id = @ id and quantity > 100',
       'delete from orders where id = @"id" and quantity > 100',
       'delete from orders where id = @orders.id and quantity > 100',
@@ -94,9 +134,13 @@ describe('a change that compares a column with an @ and its own name', () => {
     expect(rowsOf(await run('select id from kept', 'reader'))).toEqual([[2]])
     await run('create macro addone(quantity) as quantity + 1')
     for (const given of ['quantity => @quantity', 'quantity => (@quantity)', 'quantity => coalesce(@quantity, 0)', 'quantity := @quantity']) {
-      expect(errors(await run(`update orders set quantity = addone(${given}) where id = 1`)), given).toEqual([])
+      const events = await run(`update orders set id = addone(${given}) where city = 'Oslo'`)
+      expect(errors(events), given).toEqual([])
+      expect(hints(events), given).toEqual([])
+      // Where the column is used by itself too it is no other than elsewhere.
+      expect(errors(await run(`update orders set quantity = addone(${given}) where city = 'Oslo'`))[0], given).toMatch(/^This was not run/)
     }
-    expect(await value('select quantity from orders where id = 1')).toBe(6)
+    expect(rowsOf(await run("select id, quantity from orders where city = 'Oslo'"))).toEqual([[3, 2]])
   })
 
   it('is left to DuckDB where the @ is the end of an operator there is not, which stops it', async () => {
@@ -118,6 +162,28 @@ describe('a hint on a statement that ran', () => {
     expect(hints(events)).toEqual([`${variable('id')}\n${variable('quantity')}\n\nLINE 3: where id = @id or quantity = @quantity and id = @id\n                   ^^^`])
     expect(placeOf(events, 'Hint:')).toMatchObject({ place: { line: 3 } })
     expect(hints(await run('select * from orders where quantity > @id'))[0]).toContain(variable('id'))
+  })
+
+  it.each([
+    ['id', 'select * from orders where id between 1 and @id'],
+    ['id', 'select * from orders where id in (3, @id)'],
+    ['id', 'select * from orders where id = (select @id)'],
+    ['id', 'select * from orders where (id, quantity) = (@id, 2)'],
+    ['id', 'select * from orders where coalesce(id, 0) = @id'],
+    ['quantity', 'select * from orders where quantity = 1 + @quantity'],
+    ['id', "insert into t2 select id, city from orders where id in (1, @id) and city = 'x'"],
+    // Of another column it is told where the two are compared.
+    ['id', 'select * from orders where quantity between 1 and @id'],
+    ['id', 'select * from orders where quantity not in (3, 4, @id)'],
+    ['id', 'select * from orders where quantity = (select @id)'],
+    ['id', 'select * from orders where quantity = 1 + @id'],
+    ['id', 'select * from orders where quantity is not distinct from 1 + @id'],
+    ['id', 'update orders set quantity = @id'],
+    ['id', 'update orders set quantity = quantity + @id']
+  ])('is on @%s in %s', async (name, sql) => {
+    const events = await run(sql)
+    expect(errors(events)).toEqual([])
+    expect(hints(events).map((text) => text.split('\n')[0])).toEqual([variable(name)])
   })
 
   it('is on an UPDATE or DELETE that names its table again, with nothing that ties the two', async () => {
@@ -169,6 +235,9 @@ describe('a hint on a statement that ran', () => {
     'select @(id) from orders',
     'select @id from orders',
     'select * from orders where @quantity = 5',
+    'select * from orders where city = \'Oslo\' and @quantity = 5',
+    'select city = \'Oslo\', @quantity from orders',
+    'select * from orders where id between 1 and 2 and @quantity = 5',
     "select * from orders where city = '@id'",
     'update orders set quantity = o.quantity from orders o where o.id = orders.id + 1',
     'update orders as o set quantity = 9 where o.id = 1',

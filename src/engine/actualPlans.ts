@@ -100,7 +100,7 @@ export class ActualPlans {
    * Once a statement has run: puts profiling right for the next one, and sends the plan of this one if there is one.
    * `changed` is how many rows it changed, where that is all it gave.
    */
-  async finish(type: StatementType, cutOff: boolean, changed?: number): Promise<void> {
+  async finish(type: StatementType, cutOff: 'cutOff' | 'outOfMemory' | null, changed?: number): Promise<void> {
     const { request, run, connection, info, missing, position, written } = this.script
     // Where this statement's plan is, if it was run for one. Below there may be a new file, for the next statement.
     const profile = this.profile
@@ -133,7 +133,7 @@ export class ActualPlans {
     if (this.aside !== null) missing.add(position, this.aside, written?.place)
     // Without a file no plans are being taken, and why not has been said.
     else if (profile === null) return
-    else if (cutOff) missing.add(position, 'cutOff', written?.place)
+    else if (cutOff) missing.add(position, cutOff, written?.place)
     else if (!existsSync(profile)) missing.add(position, 'none', written?.place)
     else this.send(profile, changed)
   }

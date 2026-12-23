@@ -6,7 +6,7 @@ import { nameInSql, quotedName as ident } from '../shared/names'
 import type { CellValue, ScriptAction } from '../shared/protocol'
 import { errorText } from '../shared/text'
 import { sameTokens, trimBlanks, withoutBlanks } from '../shared/tokens'
-import { commentsAgain, orReplace, ownColumns } from './replacing'
+import { UNSURE_COLUMNS, commentsAgain, namesInView, orReplace, ownColumns, viewParts } from './replacing'
 import { rowsOf } from './rows'
 import { literal } from './text'
 import { onTable, readSurroundings, triggerParts, withoutDatabase } from './triggers'
@@ -51,27 +51,27 @@ export async function scriptObject(
   }
   /**
    * The names and types of a view's columns. Fails for a view that no longer works, as when its table has gone. DuckDB looks at
-   * what the view reads for it, which can be a file far away: it is asked only where it has to be.
+   * what the view reads for it, which can be a file far away: it is asked only where the catalog lists none, and never for
+   * a script with the CREATE statement. Of a SQLite file, whose views those are, DuckDB has looked at all of them by then:
+   * it does so when it lists them.
    */
   const viewColumns = (): Promise<CellValue[][]> =>
     rows('SELECT name, type FROM system.main.pragma_table_info($1) ORDER BY cid ASC', [[database, schema, name].map(ident).join('.')])
 
-  /** The columns that can be given a comment, with the one each has. None where none of them has one. */
-  const commentedColumns = async (): Promise<{ name: string; comment: CellValue }[]> => {
+  /** The columns that can be given a comment, with the one each has. What a view reads is not looked at for them. */
+  const commentedColumns = async (): Promise<ReturnType<typeof ownColumns<{ name: string; comment: CellValue }>>> => {
     const listed = (
       await rows(
         `SELECT column_name, comment FROM system.main.duckdb_columns()
          WHERE database_name = $1 AND schema_name = $2 AND table_name = $3 ORDER BY column_index ASC`
       )
     ).map(([column, said]) => ({ name: String(column), comment: said }))
-    if (kind === 'table' || listed.every((column) => typeof column.comment !== 'string')) return listed
-    return ownColumns(
-      listed,
-      await viewColumns().then(
-        (names) => names.map(([column]) => String(column)),
-        () => null
-      )
-    )
+    if (kind === 'table' || listed.every((column) => typeof column.comment !== 'string')) return { own: listed, unsure: false }
+    const parts = viewParts(createSql ?? '')
+    if (!parts) return ownColumns(listed, [])
+    // Where it can make nothing of the query, its names are not known.
+    const [[tree]] = await rows('SELECT CAST(system.main.json_serialize_sql(CAST($1 AS VARCHAR)) AS VARCHAR)', [parts.query]).catch(() => [['{}']])
+    return ownColumns(listed, namesInView(parts.names, String(tree), listed.length))
   }
 
   switch (action) {
@@ -166,11 +166,13 @@ export async function scriptObject(
       // Of a new object under the name its CREATE has for it, which is of whichever database the script is run in. What is
       // replaced is where it was, and named in full.
       const called = (own: string): string => [...(replacing || inFull ? [database, schema] : createdIn(database, schema)), own].map(quote).join('.')
+      const columnComments = await commentedColumns()
       const comments = commentsAgain([
         { on: `${kind === 'view' ? 'VIEW' : 'TABLE'} ${called(name)}`, comment },
-        ...(await commentedColumns()).map((column) => ({ on: `COLUMN ${called(name)}.${quote(column.name)}`, comment: column.comment })),
+        ...columnComments.own.map((column) => ({ on: `COLUMN ${called(name)}.${quote(column.name)}`, comment: column.comment })),
         ...commentedIndexes.map((index) => ({ on: `INDEX ${called(index.name)}`, comment: index.comment }))
       ])
+      if (columnComments.unsure) comments.unshift(UNSURE_COLUMNS)
       if (comments.length > 0) laidOut.push(comments.join('\n'))
       // DuckDB writes the names in its CREATE statements as they were typed, and the formatter
       // puts a column of a view's query on a line of its own: a name "go" could be left alone there.

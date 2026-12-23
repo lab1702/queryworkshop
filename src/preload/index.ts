@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { ENGINE_PORT_MESSAGE } from '../shared/protocol'
 import { errorText } from '../shared/text'
 import type { CloseRisks } from '../shared/closing'
-import type { AppCommand, QueryWorkshopApi } from '../shared/protocol'
+import type { AppCommand, EngineEnd, QueryWorkshopApi } from '../shared/protocol'
 
 /**
  * Asks the main process for something. A failure comes back with only what
@@ -36,6 +36,8 @@ const api: QueryWorkshopApi = {
   confirmSave: (name, incomplete, lost) => invoke('dialog:confirmSave', name, incomplete === true, lost),
   confirmClose: (name, warnings, mayCommit) => invoke('dialog:confirmClose', name, warnings, mayCommit === true),
   confirmDetach: (name, tables) => invoke('dialog:confirmDetach', name, tables),
+  confirmRestartEngine: (warnings) => invoke('dialog:confirmRestartEngine', warnings),
+  restartEngine: () => ipcRenderer.send('engine:restart'),
   showInFolder: (path) => invoke('file:showInFolder', path),
   setActualPlan: (on) => ipcRenderer.send('menu:actualPlan', on),
   setTabMovesFocus: (on) => ipcRenderer.send('menu:tabMovesFocus', on),
@@ -80,7 +82,7 @@ const api: QueryWorkshopApi = {
     return () => ipcRenderer.removeListener('app:command', listener)
   },
   onEngineExited: (callback) => {
-    ipcRenderer.on('engine:exited', (_event, why: string) => callback(why))
+    ipcRenderer.on('engine:exited', (_event, why: string, cause?: EngineEnd) => callback(why, cause))
   },
   onCloseRequested: (report) => {
     reportCloseRisks = report

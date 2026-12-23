@@ -14,6 +14,7 @@ import type { Theme } from '../shared/protocol'
 import { errorText } from '../shared/text'
 import { clipboardWriter } from './clipboard'
 import { createCloseFlow, drivesHoldTheEnd } from './closeFlow'
+import { dropDebugSwitches } from './debugSwitches'
 import { engineForkOptions } from './engineEnv'
 import { createEngineHost, exitReason } from './engineHost'
 import * as exportFiles from './exportFiles'
@@ -35,6 +36,9 @@ import { savesBusy, savesEnded } from './textFiles'
 import { isTheme, readTheme, WINDOW_BACKGROUND, writeTheme } from './theme'
 import { watchWindow } from './windowEvents'
 import { keepWindowPlace, placeOnScreens, readWindowPlace, WINDOW_PLACE_FILE } from './windowPlace'
+
+// First of all, while Electron has not acted on its command line yet.
+dropDebugSwitches(app, () => createRequire(__filename)(join(app.getAppPath(), 'package.json')) as unknown)
 
 // Lets tests run against a throwaway profile. Its log is kept in it too, and not with the user's own.
 const testProfile = process.env.QUERY_WORKSHOP_USER_DATA
@@ -106,8 +110,8 @@ const engine = createEngineHost<UtilityProcess>({
   fork: (logMark) =>
     utilityProcess.fork(join(__dirname, 'engine.js'), [], engineForkOptions(app.isPackaged, process.env, app.getPath('home'), logMark)),
   removeParts: exportFiles.removeEngineParts,
-  endedUnasked: (why) => {
-    if (!flow.quitting()) mainWindow?.webContents.send('engine:exited', why)
+  ended: (why, cause) => {
+    if (!flow.quitting()) mainWindow?.webContents.send('engine:exited', why, cause)
   },
   log: log.write,
   cleaner: (logMark) => engineLineCleaner(homedir(), logMark),
@@ -279,6 +283,8 @@ page.on('engine:connect', (window) => {
     contents.postMessage('engine:port', null, [port2])
   })
 })
+
+page.on('engine:restart', () => engine.end('asked'))
 
 // The page has stored query text, or the list of its windows. Sent to disk soon after, it is there also after a crash.
 page.on('storage:changed', storageFlush(() => session.defaultSession.flushStorageData()))

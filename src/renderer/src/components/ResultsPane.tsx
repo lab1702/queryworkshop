@@ -3,7 +3,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent
 import { flushSync } from 'react-dom'
 import { FIND_EVENT, GO_TO_CELL_EVENT, SELECT_ALL_EVENT, asksForMenu, keyHint, letterOf } from '../keys'
 import type { ScriptPlace } from '../../../shared/protocol'
-import { pasteText, resultText } from '../../../shared/results'
+import { MEMORY_FULL, MEMORY_ROOM, ONLY_ROWS_SHOWN, pasteText, resultText } from '../../../shared/results'
 import type { LogMessage, QueryTab, ResultPane, ResultSet } from '../state/model'
 import type { GridCell } from '../state/rows'
 import { gridViews, hasUsedGrid, rowStore, keepUsedGrid, usedResult } from '../state/rows'
@@ -130,12 +130,18 @@ export function stackedHeights(results: Pick<ResultSet, 'rowCount' | 'truncated'
 }
 
 /**
- * What is said under the grid of a result that was cut off at the row limit, where whoever reads or
+ * What is said under the grid of a result that was cut off, where whoever reads or
  * copies the grid sees it. Only a result whose query can be run again can be saved whole, which one that
  * changes something cannot (see `ResultSource.changes`).
  */
-export function cutOffNote(result: Pick<ResultSet, 'rowCount' | 'source'>): string {
-  const rows = `Cut off at the row limit: only the first ${result.rowCount.toLocaleString('en-US')} rows are here.`
+export function cutOffNote(result: Pick<ResultSet, 'rowCount' | 'source' | 'truncatedBy'>): string {
+  const shown = `only the first ${result.rowCount.toLocaleString('en-US')} rows are here`
+  // What cannot be run again for its rows is not said to be: see `ONLY_ROWS_SHOWN`.
+  const advice = result.source?.changes ? ` ${ONLY_ROWS_SHOWN}` : result.source ? ` ${MEMORY_ROOM}` : ''
+  const rows =
+    result.truncatedBy === 'memory'
+      ? `Cut off at the memory limit: ${shown}, as ${MEMORY_FULL}.${advice}`
+      : `Cut off at the row limit: ${shown}.`
   if (!result.source || result.source.changes) return rows
   return (
     `${rows} To save all of them, use Save Results As with a name that ends in .parquet, which runs the query again, ` +

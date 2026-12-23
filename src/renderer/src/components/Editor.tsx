@@ -3,7 +3,7 @@ import type { Ref } from 'react'
 import * as monaco from 'monaco-editor/editor/editor.api.js'
 import 'monaco-editor/features/register.all.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
-import { complete, describeItem, enterTakes, filterText, givingWay, offeredUnasked, sortText } from '../../../shared/completion'
+import { complete, describeItem, enterTakes, filterText, givingWay, offeredUnasked, sortText, tabPasses } from '../../../shared/completion'
 import type { Completion, CompletionItem, CompletionKind } from '../../../shared/completion'
 import type { FileColumns } from '../../../shared/fileSources'
 import type { AppCommand, CatalogDatabase, CatalogObject, FormatProblem, FormatResult, PieceLine, ScriptPlace, Vocabulary } from '../../../shared/protocol'
@@ -786,7 +786,7 @@ export function Editor(props: Props) {
       wordBasedSuggestions: 'off',
       // Monaco counts a name in double quotes as a string. In one in single quotes there is nothing to suggest.
       quickSuggestions: { other: true, comments: false, strings: true },
-      // Tab takes a suggestion, and Enter starts a new line: a short alias at the end of a line
+      // Tab takes a suggestion, but for a word typed out whole, and Enter starts a new line: a short alias at the end of a line
       // ("FROM orders ord") would otherwise turn into whatever matched it. Only once the user has
       // gone to a suggestion with the arrow keys does Enter take it: see suggestionKeys.
       acceptSuggestionOnEnter: 'off',
@@ -864,13 +864,25 @@ export function Editor(props: Props) {
     })
     // What the list that is open was made of, and where the word it is for starts, for whether Enter takes from it.
     let offered: { completion: Completion; model: monaco.editor.ITextModel; from: number } | null = null
-    const suggesting = suggestionKeys(editor, mac, () => {
+    const enterTakesNow = (): boolean => {
       const model = editor.getModel()
       const position = editor.getPosition()
       if (!offered || offered.model !== model || !model || !position) return false
       const typed = model.getValueInRange(monaco.Range.fromPositions(model.getPositionAt(offered.from), position))
       return enterTakes(offered.completion, typed)
-    })
+    }
+    // Asked anew rather than of the list that is open: to one who types fast Monaco may show the list made for the word
+    // before, narrowed by this one.
+    const tabPassesNow = (): boolean => {
+      const model = editor.getModel()
+      const position = editor.getPosition()
+      if (!model || !position) return false
+      const text = model.getValue()
+      const offset = model.getOffsetAt(position)
+      const result = complete(text, offset, latest.current)
+      return tabPasses(result, text.slice(result.from, offset))
+    }
+    const suggesting = suggestionKeys(editor, mac, enterTakesNow, tabPassesNow)
     suggestingRef.current = suggesting
     const completion = monaco.languages.registerCompletionItemProvider('sql', {
       triggerCharacters: ['.', '"'],

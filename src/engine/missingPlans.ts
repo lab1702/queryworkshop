@@ -3,7 +3,7 @@ import type { ScriptPlace } from '../shared/protocol'
 import { ESTIMATE_KEY } from './text'
 
 /** Why a statement gave no plan. */
-export type WithoutPlan = 'none' | 'cutOff' | 'explain' | 'setting' | 'unreadable'
+export type WithoutPlan = 'none' | 'cutOff' | 'outOfMemory' | 'explain' | 'setting' | 'unreadable'
 
 const FOR_A_PLAN = `. For a plan, add a LIMIT, or press ${ESTIMATE_KEY} for the estimated one`
 
@@ -12,6 +12,7 @@ const REASONS: Record<WithoutPlan, { one: string; many: string }> = {
   none: { one: 'DuckDB ran it without one', many: 'DuckDB ran them without one' },
   // DuckDB stops the query with the result; its profile has no rows or times in it.
   cutOff: { one: `the result was cut off at the row limit${FOR_A_PLAN}`, many: `the results were cut off at the row limit${FOR_A_PLAN}` },
+  outOfMemory: { one: `the result was cut off at the memory limit${FOR_A_PLAN}`, many: `the results were cut off at the memory limit${FOR_A_PLAN}` },
   explain: { one: 'an EXPLAIN gives a plan as its result', many: 'an EXPLAIN gives a plan as its result' },
   setting: { one: 'it may change the profiling settings', many: 'they may change the profiling settings' },
   unreadable: { one: 'what DuckDB wrote of it could not be read', many: 'what DuckDB wrote of them could not be read' }

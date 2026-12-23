@@ -73,6 +73,7 @@ import type { PartScriptRequest } from './partScripts'
 import { ConnectionProfiling } from './profiling'
 import { drawsPlan, ranHints, writtenTo } from './ranHints'
 import { ResultConditions } from './resultSource'
+import { DEFAULT_RESULT_MEMORY, ResultMemory } from './resultMemory'
 import { readRest, sendResult } from './results'
 import type { ResultFacts, ResultOutcome } from './results'
 import { newRun } from './runs'
@@ -101,6 +102,7 @@ import type { RunTrace } from './touched'
 import { mistakenChange, refusal } from './variableHints'
 import { copyTriggers } from './triggers'
 import { readVocabulary } from './vocabulary'
+import { checkWal, saysInvalidated } from './walCheck'
 import { ZonedCells, hasInstant } from './zonedCells'
 
 /** Rows kept per result set. Paging past this is future work; hitting it is reported. */
@@ -123,6 +125,8 @@ const TRANSACTION_ABORTED =
 
 export interface SessionOptions {
   rowLimit?: number
+  /** How many bytes of the page's memory all results together may take: see resultMemory.ts. */
+  resultMemory?: number
 }
 
 /**
@@ -185,6 +189,10 @@ class RefusedBatch extends Error {
   }
 }
 
+/** The ATTACH that opens the database file `path` as `name`. */
+const attachStatement = (path: string, name: string, options: string[]): string =>
+  `ATTACH ${literal(path)} AS ${ident(name)}${options.length > 0 ? ` (${options.join(', ')})` : ''}`
+
 /** How long putting a saved file in place may go without any of it getting there before it is taken to be stuck. */
 const PLACING_STALL_MS = 30_000
 
@@ -236,6 +244,7 @@ export class EngineSession {
    * drops a tab closed meanwhile as it ends: the USE must then not give that closed tab a connection.
    */
   private readonly uses = new Map<{ closed: boolean }, string>()
+  private readonly resultMemory: ResultMemory
   private readonly profiling = new ConnectionProfiling()
   private readonly conditions = new ResultConditions(this.profiling)
   private readonly temporaryTables = new TemporaryTables(this.profiling)
@@ -263,8 +272,10 @@ export class EngineSession {
     private readonly instance: DuckDBInstance,
     /** Name of the database the instance was opened on: `memory` for an in-memory one. */
     readonly database: string,
-    private readonly rowLimit: number
+    private readonly rowLimit: number,
+    memory: number
   ) {
+    this.resultMemory = new ResultMemory(memory)
     this.memorySaved.watch([database])
     this.fileColumns = new FileColumnsReader(instance)
   }
@@ -273,7 +284,8 @@ export class EngineSession {
     const instance = await DuckDBInstance.create(database)
     const connection = await instance.connect()
     const reader = await connection.runAndReadAll('VALUES (system.main.current_database())')
-    const session = new EngineSession(instance, String(reader.getRows()[0][0]), options.rowLimit ?? DEFAULT_ROW_LIMIT)
+    const { rowLimit = DEFAULT_ROW_LIMIT, resultMemory = DEFAULT_RESULT_MEMORY } = options
+    const session = new EngineSession(instance, String(reader.getRows()[0][0]), rowLimit, resultMemory)
     session.utilityConnection = connection
     return session
   }
@@ -287,6 +299,8 @@ export class EngineSession {
     const scope = { tabId, runId }
     const run = newRun(runId, ++this.asked)
     if (!(await this.takeTab(run, request, emit))) return NOTHING_SHOWN
+    // The page let go of them as it started this.
+    this.resultMemory.release(tabId)
     const started = performance.now()
     // A tab without a connection yet is in the database it asks for, or in none if that fails.
     let place = this.placeOf(request)
@@ -632,7 +646,7 @@ export class EngineSession {
         )
       }
       if (!run.cancelled) await this.sayMore(script, statements, index, type)
-      await plans.finish(type, outcome === 'cutOff', count)
+      await plans.finish(type, outcome === 'cutOff' ? (script.outOfMemory ? 'outOfMemory' : 'cutOff') : null, count)
       // USE is a SET to DuckDB. Recorded at once: if the script goes on to fail inside a
       // transaction, the connection cannot say where it is, and the window would show
       // the database the script left while the next script ran in this one. And what an ATTACH OR REPLACE
@@ -739,7 +753,7 @@ export class EngineSession {
 
   /**
    * Runs a prepared statement and sends its result, if it has one. `drop` says that what is left of a result cut
-   * off at the row limit can be thrown away unread.
+   * off can be thrown away unread.
    *
    * DuckDB writes a statement's profile once the statement has run, and fails the statement when it
    * cannot: when the folder is taken away while it runs, say, or the disk is full. What the statement
@@ -776,7 +790,7 @@ export class EngineSession {
       : {}
     try {
       if (!query && result.returnType === ResultReturnType.CHANGED_ROWS) count = result.rowsChanged
-      outcome = await sendResult(result, script, { source, zone, query, changing, ...explained }, this.zonedCells, this.rowLimit)
+      outcome = await sendResult(result, script, { source, zone, query, changing, ...explained }, this.zonedCells, { rows: this.rowLimit, memory: this.resultMemory })
       this.sayPlan(script, plan)
       if (outcome === 'cutOff' && !drop) outcome = await readRest(result, run, changing)
     } catch (error) {
@@ -786,7 +800,7 @@ export class EngineSession {
       // A query that DuckDB began after the cancel came, and so was not interrupted, has given no row yet:
       // closed as it is, its result has DuckDB run all of the query first, on this thread, where nothing
       // else can happen meanwhile. Interrupted, it is closed at once. Not a statement that changes data,
-      // whose change closing the result commits. The same goes for a query cut off at the row limit, whose rows
+      // whose change closing the result commits. The same goes for a query that was cut off, whose rows
       // to come nobody will see: outside of a fetch, the interrupt does an open transaction no harm.
       if ((run.cancelled && !changing && !run.uninterrupted) || (outcome === 'cutOff' && drop)) connection.interrupt()
       // An unread streaming result blocks its connection until closed.
@@ -855,7 +869,8 @@ export class EngineSession {
       let name = base
       for (let n = 2; taken.has(foldName(name)); n++) name = `${base}_${n}`
 
-      await connection.run(`ATTACH ${literal(path)} AS ${ident(name)}${options.readOnly ? ' (READ_ONLY)' : ''}`)
+      await checkWal(path, attachStatement(path, name, ['READ_ONLY']))
+      await connection.run(attachStatement(path, name, options.readOnly ? ['READ_ONLY'] : []))
       return { name, path: realPath(path), readOnly: options.readOnly, alreadyAttached: false }
     })
   }
@@ -929,11 +944,11 @@ export class EngineSession {
 
       // The kind of database is repeated where it is not DuckDB's own: the file may not say it of itself.
       const kind = database.type.toLowerCase() === 'duckdb' ? [] : [`TYPE ${ident(database.type)}`]
-      const attach = (mode: boolean): Promise<unknown> => {
-        const options = [...kind, ...(mode ? ['READ_ONLY'] : [])]
-        return connection.run(
-          `ATTACH ${literal(database.path!)} AS ${ident(database.name)}${options.length > 0 ? ` (${options.join(', ')})` : ''}`
-        )
+      const statement = (mode: boolean): string => attachStatement(database.path!, database.name, [...kind, ...(mode ? ['READ_ONLY'] : [])])
+      const attach = async (mode: boolean): Promise<void> => {
+        // Another program may have put the files there meanwhile.
+        await checkWal(database.path!, statement(true))
+        await connection.run(statement(mode))
       }
       await this.requireQuiet(database.name).catch((error: unknown) => {
         throw untouched(error instanceof Error ? error : errorText(error))
@@ -1259,8 +1274,14 @@ export class EngineSession {
     for (const run of this.runs.values()) this.stopRun(run)
   }
 
+  /** Notes the results a page has, by how much of its memory they take in each query window, in place of those counted so far. */
+  noteHeld(tabs: { [tabId: string]: number }): void {
+    this.resultMemory.startFrom(tabs)
+  }
+
   /** Drops the tab's connection, cancelling whatever it is running first. */
   closeTab(tabId: string): void {
+    this.resultMemory.release(tabId)
     for (const [waiting, tab] of this.waiting) {
       if (tab === tabId) waiting.cancelled = true
     }
@@ -1691,6 +1712,8 @@ export class EngineSession {
   }
 
   private dropConnection(tabId: string): void {
+    // What a run still sent after its window was closed is not kept either.
+    this.resultMemory.release(tabId)
     const tab = this.tabs.get(tabId)
     if (!tab) return
     this.tabs.delete(tabId)
@@ -1827,9 +1850,28 @@ export class EngineSession {
       const id = async (): Promise<string> =>
         String((await connection.runAndReadAll('VALUES (system.main.txid_current())')).getRows()[0][0])
       return await this.profiling.unprofiled(connection, async () => (await id()) === (await id()))
-    } catch {
-      // A failed transaction refuses everything until it is rolled back.
-      return true
+    } catch (error) {
+      // A failed transaction refuses everything until it is rolled back. So does a DuckDB that has given up, in which
+      // no transaction is left.
+      return !saysInvalidated(errorText(error))
+    }
+  }
+
+  /**
+   * Whether DuckDB has given up on all its databases for an error it cannot go on after, and answers every statement
+   * with that. Asked on a connection of its own: the others may be busy, or in a transaction that has failed.
+   */
+  async isInvalidated(): Promise<boolean> {
+    try {
+      const connection = await this.instance.connect()
+      try {
+        await connection.run('VALUES (1)')
+      } finally {
+        connection.closeSync()
+      }
+      return false
+    } catch (error) {
+      return saysInvalidated(errorText(error))
     }
   }
 

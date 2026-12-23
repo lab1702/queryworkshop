@@ -49,6 +49,7 @@ afterPack: ./scripts/check-binding.cjs
 # run any code in it, and on macOS with the folders the user gave it access to. The test of the
 # packaged app (npm run test:dist) needs it, as Playwright drives the app through the Node.js
 # inspector, so scripts/test-dist.cjs packs a copy of its own with it on; that one is never shipped.
+# There is no such switch for Chromium's --remote-debugging-port: src/main/debugSwitches.ts sees to that.
 # Cookie encryption stays off: the app keeps no cookies, and turned on it would keep a key in
 # the macOS keychain, whose access goes by a signature that this app, signed only ad hoc,
 # changes with every build, so an update could ask for the keychain password.
@@ -97,6 +98,9 @@ nsis:
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
+  # Asks the user to close Query Workshop, where electron-builder's own would end it. It would be
+  # found by its name alone; named here, a build without it fails.
+  include: build/installer.nsh
 
 mac:
   category: public.app-category.developer-tools
@@ -119,6 +123,10 @@ mac:
 
 linux:
   category: Development
+  # Left out, the menu entry of an AppImage would start the app with --no-sandbox everywhere. With
+  # no arguments of its own, the AppImage's start script decides, as it does when the file is run:
+  # it adds --no-sandbox only where the system does not let apps start a sandbox of their own.
+  executableArgs: []
   # application/sql is a type the desktop already knows, so .sql files are offered to the
   # app once the AppImage is integrated. It is named only here, in the desktop file's list
   # of types, and not as a file association: the AppImage writes a definition of every

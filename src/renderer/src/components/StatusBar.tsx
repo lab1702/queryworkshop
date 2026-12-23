@@ -4,7 +4,7 @@ import type { EngineInfo, Notice, QueryTab } from '../state/model'
 import { cursorPlace, placeText, watchCursorPlace } from '../cursorPlace'
 import { resultNumber } from '../resultNames'
 import { clock, runSummary, timeTaken } from '../runSummary'
-import { isBusy, isCancelling } from '../state/model'
+import { hasNotStopped, isBusy, isCancelling } from '../state/model'
 import { usedResult, watchUsedGrids } from '../state/rows'
 import { NoticeDetail } from './NoticeDetail'
 
@@ -21,6 +21,8 @@ interface Props {
    * seconds. Undefined when no run waits.
    */
   waitingFor?: string
+  /** The database engine is to be restarted, to end a query that does not stop. */
+  onRestartEngine?(): void
   /** Called when the panel with the whole of a message closes and what had the keyboard before has gone meanwhile. */
   onKeyboardLost?(): void
   /** The place of the cursor was clicked, to go to another line. */
@@ -34,9 +36,11 @@ interface Props {
 }
 
 function statusText(engine: EngineInfo, tab: QueryTab): string {
+  // With the button beside it, whose name says what it does.
+  if (hasNotStopped(tab)) return 'The query has not stopped yet, and may not. Restart Database Engine ends it.'
   if (isCancelling(tab)) return 'Cancelling query…'
   if (tab.exporting) return 'Running the query again to save its result as Parquet…'
-  if (tab.stopped) return 'The database engine stopped. See Messages.'
+  if (tab.stopped) return `The database engine ${tab.restarted ? 'was restarted' : 'stopped'}. See Messages.`
   switch (tab.status) {
     case 'running':
       return tab.planOnly ? 'Estimating plan…' : 'Executing query…'
@@ -91,7 +95,7 @@ function CursorItem({ onGoToLine }: Pick<Props, 'onGoToLine'>) {
 }
 
 /** The yellow SSMS-style bar under the query window. */
-export function StatusBar({ engine, tab, databaseMissing, notice, tabMovesFocus, waitingFor, onKeyboardLost, onGoToLine, onPlace, onOpenQuery, isOpen }: Props) {
+export function StatusBar({ engine, tab, databaseMissing, notice, tabMovesFocus, waitingFor, onRestartEngine, onKeyboardLost, onGoToLine, onPlace, onOpenQuery, isOpen }: Props) {
   // A save as Parquet runs its query again, and has a time of its own; the last run's is there again after it.
   const running = isBusy(tab)
   const startedAt = tab.status === 'running' ? tab.startedAt : tab.exportStartedAt
@@ -109,6 +113,9 @@ export function StatusBar({ engine, tab, databaseMissing, notice, tabMovesFocus,
   const rows = tab.results.reduce((sum, result) => sum + result.rowCount, 0)
   // The count is then of the rows in the grids, and not of the rows the queries have.
   const cutOff = tab.results.some((result) => result.truncated)
+  const full = tab.results.filter((result) => result.truncatedBy === 'memory').length
+  const cutBy =
+    full === 0 ? 'the row limit' : full < tab.results.filter((result) => result.truncated).length ? 'the row limit or the memory limit' : 'the memory limit for all results'
   const count = figure(rows, cutOff)
   const rowWord = rowsWord(rows, cutOff)
   // Of several results, the one whose grid was used last has its own count said too, which no grid shows.
@@ -192,6 +199,14 @@ export function StatusBar({ engine, tab, databaseMissing, notice, tabMovesFocus,
           onKeyboardLost={onKeyboardLost}
         />
       )}
+      {/* Whatever else the bar has to say: nothing else ends such a query. */}
+      {hasNotStopped(tab) && (
+        <span className="status-item is-restart" title="Restart the database engine, which ends the query. What is lost is asked about first.">
+          <button className="status-go" onMouseDown={(event) => event.preventDefault()} onClick={onRestartEngine}>
+            Restart Database Engine…
+          </button>
+        </span>
+      )}
       {/* The items below give way to what is said where the bar is narrow, so each has all of itself in its tooltip. */}
       {/* Said for as long as it is so: the last run may have been long ago, and nothing else shows it. */}
       {tab.transaction && (
@@ -245,7 +260,7 @@ export function StatusBar({ engine, tab, databaseMissing, notice, tabMovesFocus,
           className={'status-item is-rows' + (cutOff ? ' is-cut-off' : '')}
           title={
             cutOff
-              ? `${rowCount} (cut off): a result was cut off at the row limit, so there are more rows than are shown.`
+              ? `${rowCount} (cut off): a result was cut off at ${cutBy}, so there are more rows than are shown.`
               : rowCount
           }
         >

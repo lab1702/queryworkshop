@@ -56,6 +56,7 @@ describe('the main process', () => {
     expect(await refused('dialog:confirmOverwrite', 'a.sql')).toBe('cancel')
     expect(await refused('dialog:confirmClose', 'a.sql', [])).toBe('cancel')
     expect(await refused('dialog:confirmDetach', 'scratch', 1)).toBe(false)
+    expect(await refused('dialog:confirmRestartEngine', [])).toBe(false)
     await expect(refused('file:read', path)).rejects.toThrow('Not allowed.')
     await expect(refused('file:write', path, 'x', 'utf8')).rejects.toThrow('Not allowed.')
     expect(readFileSync(path, 'utf8')).toBe('select 1;')
@@ -222,6 +223,24 @@ describe('the question before a database in memory is detached', () => {
       'It is only in memory, and its table is lost when it is detached. To keep it, choose Save to Database File on its right-click menu first.',
       'It is only in memory, and its 1,200 tables are lost when it is detached. To keep them, choose Save to Database File on its right-click menu first.'
     ])
+  })
+})
+
+describe('the question before the database engine is restarted', () => {
+  it.each([[0, true], [1, false]])('answers button %i with %s', async (button, answer) => {
+    dialogs.response = button
+    expect(await ask('dialog:confirmRestartEngine', ['This is lost.'])).toBe(answer)
+  })
+
+  it('says what is lost, a line each, and does nothing on Enter and Escape', async () => {
+    await ask('dialog:confirmRestartEngine', ['This is lost.', 'And this.', 7])
+    expect(dialogs.boxes[0]).toMatchObject({
+      message: 'Restart the database engine?',
+      detail: 'This is lost.\nAnd this.',
+      buttons: ['Restart', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1
+    })
   })
 })
 

@@ -457,6 +457,13 @@ export interface FormatResult {
 
 export type EngineRequest =
   | RunRequest
+  /** The page has heard all that was said before `ending`: see there. */
+  | { type: 'endingHeard' }
+  /**
+   * How much memory the results take that each query window still has from an engine that has stopped, said to the next
+   * one as the page connects, in the bytes the `rows` said: see `size` there.
+   */
+  | { type: 'resultsHeld'; tabs: { [tabId: string]: number } }
   /** `pieces` is as in a `RunRequest`. */
   | { type: 'format'; requestId: string; sql: string; pieces?: PieceLine[] }
   | (AdminRequest & { requestId: string })
@@ -496,12 +503,13 @@ export type RunEvent =
    * set for the plan of an EXPLAIN, which a message has too, as it cannot be read in a grid.
    */
   | (RunScoped & { type: 'resultStart'; resultId: number; columns: ColumnInfo[]; source?: ResultSource; explained?: true })
-  | (RunScoped & { type: 'rows'; resultId: number; rows: CellValue[][] })
+  /** `size` is about how many bytes of the page's memory they take, which the engine keeps count of over all windows. */
+  | (RunScoped & { type: 'rows'; resultId: number; rows: CellValue[][]; size?: number })
   /**
-   * `truncated`: the result was cut off at the row limit. `partial`: it ended before its last
-   * row for another reason, which is that the run was cancelled or failed while rows were arriving.
+   * `truncated`: the result was cut off, at the row limit or for what `truncatedBy` says. `partial`: it ended before its
+   * last row for another reason, which is that the run was cancelled or failed while rows were arriving.
    */
-  | (RunScoped & { type: 'resultEnd'; resultId: number; rowCount: number; truncated: boolean; partial?: boolean })
+  | (RunScoped & { type: 'resultEnd'; resultId: number; rowCount: number; truncated: boolean; truncatedBy?: 'memory'; partial?: boolean })
   /**
    * `place` is where in the script an error is. Its `text` then names that line, after a "LINE" of its own. Of the count
    * of a statement's rows it is where that statement is, in a script of several, and the text does not name it. Of a
@@ -572,8 +580,16 @@ export type EngineEvent =
   | { type: 'tabSchema'; tabId: string; database: string; schema?: string }
   /** The columns of the files the last run of a query window read, some time after the end of that run. */
   | { type: 'fileColumns'; tabId: string; files: FileColumns }
-  /** `stopped` is set for an engine that had started, and took what was only in it along. */
-  | { type: 'fatal'; text: string; stopped?: true }
+  /**
+   * `stopped` is set for an engine that had started, and took what was only in it along. `restarted` is set besides where
+   * the user had it ended, and the next one is on its way.
+   */
+  | { type: 'fatal'; text: string; stopped?: true; restarted?: true }
+  /**
+   * The engine is about to end, as DuckDB cannot go on. Answered with `endingHeard`, by which the engine knows that all
+   * it said before, as which statement did it, has arrived.
+   */
+  | { type: 'ending' }
   | { type: 'catalog'; catalog: CatalogDatabase[] }
   /** The catalog could not be read, so the page has an old one. The next `catalog` says that it can be again. */
   | { type: 'catalogFailed'; text: string }
@@ -692,6 +708,12 @@ export type AppCommand =
   | 'previousPane'
   | 'showShortcuts'
 
+/**
+ * Why the engine was ended at once: DuckDB met an error after which it runs nothing more, or the user had it ended for a
+ * query that did not stop.
+ */
+export type EngineEnd = 'invalidated' | 'asked'
+
 /** The window's colours. The page reads which is on from `prefers-color-scheme`. */
 export type Theme = 'light' | 'dark'
 
@@ -753,6 +775,10 @@ export interface QueryWorkshopApi {
   confirmClose(name: string, warnings: string[], mayCommit?: boolean): Promise<CloseAnswer>
   /** Asks whether to detach a database in memory, although its `tables` tables are gone then. */
   confirmDetach(name: string, tables: number): Promise<boolean>
+  /** Asks whether to restart the database engine to end a query that does not stop, with what `warnings` say is lost. */
+  confirmRestartEngine(warnings: string[]): Promise<boolean>
+  /** Ends the engine at once, whatever it is doing. `onEngineExited` tells when it is gone. */
+  restartEngine(): void
   /** Tells the main process whether Query > Include Actual Execution Plan is ticked. */
   setActualPlan(on: boolean): void
   /** Tells the main process whether Tab moves out of the editor, for the tick in the View menu. */
@@ -812,8 +838,11 @@ export interface QueryWorkshopApi {
   connectEngine(): void
   /** Returns a function that removes the listener. */
   onCommand(callback: (command: AppCommand) => void): () => void
-  /** `why` is how the engine's process ended, in a few words, such as `exit code 3221225477`. */
-  onEngineExited(callback: (why: string) => void): void
+  /**
+   * `why` is how the engine's process ended, in a few words, such as `exit code 3221225477`, and `cause` is there where
+   * it was ended for one.
+   */
+  onEngineExited(callback: (why: string, cause?: EngineEnd) => void): void
   /**
    * Sets what answers the main process when it asks, before the window closes,
    * what closing would lose. While the page has not yet heard from the engine
@@ -840,6 +869,18 @@ export const ENGINE_SHUTDOWN_DONE = 'shutdownDone'
  * and an engine that is still at it must not be killed as one that has stopped answering.
  */
 export const ENGINE_SHUTDOWN_PROGRESS = 'shutdownProgress'
+
+/**
+ * What the engine tells the main process once DuckDB has met an error after which it answers nothing more, and the page
+ * has heard what led to it: the process is of no more use, and is ended for the next one to be started in its place.
+ */
+export const ENGINE_INVALIDATED = 'invalidated'
+
+/**
+ * The variable of its environment that gives the engine another limit, in bytes, for the memory that all results may
+ * take, for the tests. Taken out of the environment of an installed app: see `engineForkOptions`.
+ */
+export const RESULT_MEMORY_VARIABLE = 'QUERY_WORKSHOP_RESULT_MEMORY'
 
 /**
  * What the main process sends the engine process, with an `id`, to ask what closing

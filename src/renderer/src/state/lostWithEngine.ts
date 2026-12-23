@@ -13,8 +13,11 @@ function listed(names: string[]): string {
   return `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
 }
 
-/** What is said of what was only in memory; null when nothing was. `home` is the database the engine starts in. */
-export function lostInMemory(catalog: CatalogDatabase[], home: string): string | null {
+/**
+ * What is said of what was only in memory, or is while it can still be kept, which `now` says; null when nothing was.
+ * `home` is the database the engine starts in.
+ */
+export function lostInMemory(catalog: CatalogDatabase[], home: string, now?: 'lost'): string | null {
   const names = catalog
     .filter(({ path, problem }) => path === null && problem === undefined)
     .flatMap(({ name: database, objects, macros, sequences = [] }) =>
@@ -23,6 +26,7 @@ export function lostInMemory(catalog: CatalogDatabase[], home: string): string |
       )
     )
   if (names.length === 0) return null
+  if (now) return `Only in memory, and lost: ${listed(names)}.`
   return names.length === 1 ? `This was only in memory and is gone: ${names[0]}.` : `These were only in memory and are gone: ${listed(names)}.`
 }
 

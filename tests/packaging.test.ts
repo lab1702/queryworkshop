@@ -1,9 +1,11 @@
-// The app as it is built and packaged: the page's policy, the file types, the switches of the installers, and the test of the packaged app.
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+// The app as it is built and packaged: the page's policy, the file types, the menu entry on Linux, the switches of the installers, what the Windows installer does about an app that is open, and the test of the packaged app.
+import { spawn, spawnSync } from 'node:child_process'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { DEBUG_SWITCHES, dropDebugSwitches, TEST_PACK } from '../src/main/debugSwitches'
 
 const require = createRequire(import.meta.url)
 const yaml = require('js-yaml') as { load(text: string): unknown }
@@ -76,6 +78,133 @@ describe('the AppImage file types', () => {
     // The desktop file's MimeType= line: linux.mimeTypes, then each association's type.
     const offered = [...(config.linux.mimeTypes ?? []), ...associations.flatMap((association) => association.mimeType ?? [])]
     expect(offered).toEqual(expect.arrayContaining(['application/sql', 'application/x-duckdb']))
+  })
+})
+
+describe('the menu entry of the AppImage', () => {
+  type AppImageClass = new (name: string, packager: object, helper: object, outDir: string) => { desktopEntry: { value: Promise<string> } }
+
+  it('leaves it to the start script whether the app has its sandbox', async () => {
+    const { default: AppImageTarget } = require('app-builder-lib/out/targets/appimage/AppImageTarget.js') as { default: AppImageClass }
+    const config = yaml.load(readFileSync(join(root, 'electron-builder.yml'), 'utf8')) as { linux: object }
+    const packager = { platformSpecificBuildOptions: config.linux, config, appInfo: { buildVersion: '1' } }
+    // The line electron-builder would put in the desktop file.
+    const target = new AppImageTarget('AppImage', packager, { computeDesktopEntry: (_options: object, exec: string) => exec }, dir)
+    expect(await target.desktopEntry.value).toBe('AppRun %U')
+  })
+})
+
+describe('the switches that let other programs into the page', () => {
+  function removed(isPackaged: boolean, packageJson: object): string[] {
+    const removeSwitch = vi.fn<(name: string) => void>()
+    dropDebugSwitches({ isPackaged, commandLine: { removeSwitch } }, () => packageJson)
+    return removeSwitch.mock.calls.map(([name]) => name)
+  }
+
+  it('are taken from the command line of the app as it is installed', () => {
+    const shipped = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as object
+    expect(removed(true, shipped)).toEqual(DEBUG_SWITCHES)
+    expect(DEBUG_SWITCHES).toEqual(expect.arrayContaining(['remote-debugging-port', 'remote-debugging-pipe']))
+  })
+
+  it('are kept in development and in the pack for test:dist only', () => {
+    const { TEST_DIST_CONFIG } = require('../scripts/test-dist.cjs') as { TEST_DIST_CONFIG: { extraMetadata: object } }
+    expect(removed(false, {})).toEqual([])
+    expect(removed(true, TEST_DIST_CONFIG.extraMetadata)).toEqual([])
+    // Nothing that is shipped may have the mark.
+    for (const file of ['package.json', 'electron-builder.yml']) expect(readFileSync(join(root, file), 'utf8')).not.toContain(TEST_PACK)
+  })
+})
+
+describe('the Windows installer, with Query Workshop open', () => {
+  // electron-builder fetches NSIS the first time it builds an installer. Where it has not yet, there is nothing to try
+  // this with, unless it is asked for by name, as release.yml does.
+  const cache = join(process.env.LOCALAPPDATA ?? '', 'electron-builder', 'Cache')
+  const hasNsis = process.platform === 'win32' && existsSync(cache) && readdirSync(cache).some((name) => /^nsis-\d/.test(name))
+  const asked = process.env.QUERY_WORKSHOP_TEST_INSTALLER === '1'
+
+  /** Compiles a program that does what build/installer.nsh has the installer do first, and nothing else. It installs nothing. */
+  async function makeCheck(): Promise<string> {
+    const { getMakeNsisPath } = require('app-builder-lib/out/toolsets/windows.js') as {
+      getMakeNsisPath(nsis?: string): Promise<{ path: string; env?: NodeJS.ProcessEnv }>
+    }
+    const makensis = await getMakeNsisPath()
+    const check = join(dir, 'check.exe')
+    const script = join(dir, 'check.nsi')
+    writeFileSync(
+      script,
+      `Unicode true
+Name "check"
+OutFile "${check}"
+RequestExecutionLevel user
+SilentInstall silent
+Var installMode
+!define APP_EXECUTABLE_FILENAME "Query Workshop.exe"
+!define INSTALL_REGISTRY_KEY "Software\\QueryWorkshop no such key"
+!include "${join(root, 'build', 'installer.nsh')}"
+!insertmacro customHeader
+Function .onInit
+  StrCpy $installMode CurrentUser
+FunctionEnd
+Section
+  !insertmacro customCheckAppRunning
+  SetErrorLevel 0
+SectionEnd
+`
+    )
+    const made = spawnSync(makensis.path, ['-V2', '-WX', '-INPUTCHARSET', 'UTF8', script], { env: { ...process.env, ...makensis.env }, encoding: 'utf8' })
+    expect(made.status, made.stdout + made.stderr).toBe(0)
+    return check
+  }
+
+  it.skipIf(!asked && !hasNsis)('stops with an error where nobody is asked, and ends nothing', async () => {
+    const check = await makeCheck()
+    /** The exit code for a folder. /D= takes the rest of the command line as it is, without quotes. */
+    const exitCodeFor = (folder: string): number | null =>
+      spawnSync(check, ['/S', `/D=${folder}`], { windowsVerbatimArguments: true }).status
+
+    // Any program will do for the app; this one is at hand.
+    const [here, beside] = ['with spaces', 'with spaces too'].map((name) => join(dir, name)) as [string, string]
+    const executable = join(here, 'Query Workshop.exe')
+    for (const folder of [here, beside]) {
+      mkdirSync(folder)
+      copyFileSync(process.execPath, join(folder, 'Query Workshop.exe'))
+    }
+    expect(exitCodeFor(here)).toBe(0)
+    expect(exitCodeFor(join(dir, 'not there'))).toBe(0)
+
+    const open = spawn(executable, ['-e', "console.log('open'); setInterval(() => undefined, 1000)"], { stdio: ['ignore', 'pipe', 'inherit'] })
+    try {
+      await new Promise((resolve) => open.stdout.once('data', resolve))
+      expect(exitCodeFor(here)).toBe(2)
+      // One in another folder is another installation.
+      expect(exitCodeFor(beside)).toBe(0)
+
+      // Where the user may not write to it, which a file marked read-only is as good as, the list of processes tells.
+      for (const folder of [here, beside]) chmodSync(join(folder, 'Query Workshop.exe'), 0o444)
+      expect(exitCodeFor(here)).toBe(2)
+      expect(exitCodeFor(beside)).toBe(0)
+
+      expect(open.exitCode).toBeNull()
+      expect(open.signalCode).toBeNull()
+    } finally {
+      const gone = new Promise((resolve) => open.once('exit', resolve))
+      open.kill()
+      await gone
+    }
+    expect(exitCodeFor(here)).toBe(0)
+    for (const folder of [here, beside]) chmodSync(join(folder, 'Query Workshop.exe'), 0o666)
+    expect(exitCodeFor(here)).toBe(0)
+  }, 120_000)
+
+  it('has its own check in place of the one of electron-builder, which ends the app', () => {
+    const { nsis } = yaml.load(readFileSync(join(root, 'electron-builder.yml'), 'utf8')) as { nsis: { include: string } }
+    const own = readFileSync(join(root, nsis.include), 'utf8')
+    expect(own).toContain('!macro customCheckAppRunning')
+    expect(own).not.toMatch(/taskkill|Stop-Process|TerminateProcess|KillProcess/i)
+    // The name electron-builder looks for.
+    const template = join(root, 'node_modules/app-builder-lib/templates/nsis/include/allowOnlyOneInstallerInstance.nsh')
+    expect(readFileSync(template, 'utf8')).toContain('!ifmacrodef customCheckAppRunning')
   })
 })
 

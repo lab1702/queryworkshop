@@ -8,9 +8,11 @@ import { engineCloseRisks } from '../shared/closing'
 import {
   ENGINE_CLOSE_RISKS,
   ENGINE_CLOSE_RISKS_ANSWER,
+  ENGINE_INVALIDATED,
   ENGINE_SHUTDOWN,
   ENGINE_SHUTDOWN_DONE,
-  ENGINE_SHUTDOWN_PROGRESS
+  ENGINE_SHUTDOWN_PROGRESS,
+  RESULT_MEMORY_VARIABLE
 } from '../shared/protocol'
 import type { EngineEvent, EngineRequest, RunEvent } from '../shared/protocol'
 import { errorText } from '../shared/text'
@@ -21,6 +23,7 @@ import { logFailure, takeLogMark, transactionsInTheWay, wasUntouched } from './e
 import type { FilesRead } from './filesRead'
 import { EngineSession } from './session'
 import { touchedBy } from './touched'
+import { mayInvalidate } from './walCheck'
 
 // Before anything is run that could read it.
 takeLogMark()
@@ -28,7 +31,10 @@ takeLogMark()
 let port: MessagePortMain | null = null
 let lastCatalog = ''
 
-const sessionReady = EngineSession.open(':memory:')
+/** Set by a test: see RESULT_MEMORY_VARIABLE. */
+const resultMemory = Number(process.env[RESULT_MEMORY_VARIABLE])
+
+const sessionReady = EngineSession.open(':memory:', resultMemory > 0 ? { resultMemory } : {})
 /** The session once it is open, for what is answered without waiting for that. */
 let openSession: EngineSession | null = null
 // A failure is reported to the renderer when it connects; here it is only kept handled.
@@ -43,6 +49,34 @@ function openFailure(error: unknown): string {
 
 function post(event: EngineEvent): void {
   port?.postMessage(event)
+}
+
+/** How long the page is waited for to have heard why the engine ends. One that is stuck itself does not keep it. */
+const ENDING_WAIT_MS = 2000
+/** Set once DuckDB has given up on its databases: see `endIfInvalidated`. Nothing that is asked is begun then. */
+let ending = false
+let endingHeard = (): void => undefined
+
+/**
+ * Has this process ended where `error` is, or follows on, one that made DuckDB give up on all its databases, as opening a
+ * file with a .wal file that does not fit it can: every statement of every query window is then refused until DuckDB is
+ * started again, and what was only in memory is gone. The page is let hear what it was told before that, and then the
+ * main process ends this one and tells the page. Resolves to whether that is so.
+ */
+async function endIfInvalidated(session: EngineSession, error: string): Promise<boolean> {
+  if (ending) return true
+  if (shuttingDown || !mayInvalidate(error) || !(await session.isInvalidated())) return false
+  // Asked for more than one window at a time, and answered for the other meanwhile.
+  if (ending) return true
+  ending = true
+  logFailure('DuckDB cannot go on', error)
+  if (port) {
+    const heard = new Promise<void>((resolve) => (endingHeard = resolve))
+    post({ type: 'ending' })
+    await settledWithin([heard], ENDING_WAIT_MS)
+  }
+  process.parentPort.postMessage({ type: ENGINE_INVALIDATED })
+  return true
 }
 
 /**
@@ -60,7 +94,7 @@ async function sendCatalog(session: EngineSession, force: boolean, asking: Askin
     // The next one is sent whatever is in it: that tells the page it can be read again.
     lastCatalog = ''
     logFailure('Catalog refresh failed', error)
-    post({ type: 'catalogFailed', text: errorText(error) })
+    if (!(await endIfInvalidated(session, errorText(error)))) post({ type: 'catalogFailed', text: errorText(error) })
     throw error
   }
 }
@@ -137,14 +171,16 @@ async function pushTransactions(session: EngineSession, to: MessagePortMain, unw
 }
 
 /** Runs a task and answers the request with its result or its error. */
-async function reply(requestId: string, task: () => Promise<unknown>, refresh?: EngineSession): Promise<void> {
+async function reply(session: EngineSession, requestId: string, task: () => Promise<unknown>, refresh = false): Promise<void> {
   try {
     const value = await task()
     // The tree should already show the change by the time the reply arrives.
-    if (refresh) await pushCatalog(refresh, false)
+    if (refresh) await pushCatalog(session, false)
     post({ type: 'reply', requestId, ok: true, value: value ?? null })
   } catch (error) {
-    if (refresh) await pushCatalog(refresh, false)
+    // All that is waited for is told of the end of the engine then.
+    if (await endIfInvalidated(session, errorText(error))) return
+    if (refresh) await pushCatalog(session, false)
     // Said where the engine knows it, so that the page does not take a database that was gone before the
     // request, as one detached ahead of a reopen, for one that the request closed and could not open again.
     const untouched = wasUntouched(error) ? { untouched: true as const } : {}
@@ -160,6 +196,8 @@ function postSchema(session: EngineSession, tabId: string): void {
 }
 
 async function handle(request: EngineRequest): Promise<void> {
+  if (request.type === 'endingHeard') endingHeard()
+  if (ending || request.type === 'endingHeard') return
   let session: EngineSession
   try {
     session = await sessionReady
@@ -181,8 +219,11 @@ async function handle(request: EngineRequest): Promise<void> {
       // The end of the run is held back until it is known whether it left a transaction open.
       let end: Extract<RunEvent, { type: 'runEnd' }> | undefined
       const stopRunning = noteRunning(request.tabId)
+      /** The last error of the run. */
+      let failure = ''
       const trace = await session
         .run(request, (event) => {
+          if (event.type === 'message' && event.severity === 'error') failure = event.text
           if (event.type === 'runEnd') end = event
           else post(event)
         })
@@ -192,6 +233,7 @@ async function handle(request: EngineRequest): Promise<void> {
         const transaction = await openTransaction(session, request.tabId)
         post({ ...end, transaction, ...(transaction && session.transactionFailed(request.tabId) ? { transactionFailed: true } : {}) })
       }
+      if (await endIfInvalidated(session, failure)) break
       // A database left alone for having failed is asked again once a statement that read it has run to its
       // end, or failed with an error that shows DuckDB read it: the lock has been let go of, and the tree should
       // show what the user has just done in it.
@@ -206,6 +248,9 @@ async function handle(request: EngineRequest): Promise<void> {
     case 'closeTab':
       session.closeTab(request.tabId)
       break
+    case 'resultsHeld':
+      session.noteHeld(request.tabs)
+      break
     case 'format': {
       const unchanged = { type: 'formatted' as const, requestId: request.requestId, sql: request.sql }
       try {
@@ -216,57 +261,57 @@ async function handle(request: EngineRequest): Promise<void> {
       break
     }
     case 'attach':
-      await openingOrClosing(reply(request.requestId, () => session.attach(request), session))
+      await openingOrClosing(reply(session, request.requestId, () => session.attach(request), true))
       break
     case 'detach':
-      await openingOrClosing(reply(request.requestId, () => session.detach(request.name, request.discard), session))
+      await openingOrClosing(reply(session, request.requestId, () => session.detach(request.name, request.discard), true))
       break
     case 'setReadOnly':
-      await openingOrClosing(reply(request.requestId, () => session.setReadOnly(request.name, request.readOnly), session))
+      await openingOrClosing(reply(session, request.requestId, () => session.setReadOnly(request.name, request.readOnly), true))
       break
     case 'useDatabase':
-      await reply(request.requestId, () => session.useDatabase(request.tabId, request.database))
+      await reply(session, request.requestId, () => session.useDatabase(request.tabId, request.database))
       postSchema(session, request.tabId)
       break
     case 'exportParquet': {
       // Counted as a run is: a save goes on after its page has crashed, and closing would lose the file.
       const stopExporting = noteExporting(request.tabId)
       try {
-        await reply(request.requestId, () => session.exportParquet(request, post))
+        await reply(session, request.requestId, () => session.exportParquet(request, post))
       } finally {
         stopExporting()
       }
       break
     }
     case 'script':
-      await reply(request.requestId, () => session.script(request))
+      await reply(session, request.requestId, () => session.script(request))
       break
     case 'scriptMacro':
-      await reply(request.requestId, () => session.scriptMacro(request))
+      await reply(session, request.requestId, () => session.scriptMacro(request))
       break
     case 'scriptPart':
-      await reply(request.requestId, () => session.scriptPart(request))
+      await reply(session, request.requestId, () => session.scriptPart(request))
       break
     case 'copyTriggers':
-      await openingOrClosing(reply(request.requestId, () => session.copyTriggers(request.from, request.to), session))
+      await openingOrClosing(reply(session, request.requestId, () => session.copyTriggers(request.from, request.to), true))
       break
     case 'skippedRows':
-      await reply(request.requestId, () => session.skippedRows(request.path))
+      await reply(session, request.requestId, () => session.skippedRows(request.path))
       break
     case 'fileReading':
-      await reply(request.requestId, () => session.fileReading(request))
+      await reply(session, request.requestId, () => session.fileReading(request))
       break
     case 'fileKeeping':
-      await reply(request.requestId, () => session.fileKeeping(request.path))
+      await reply(session, request.requestId, () => session.fileKeeping(request.path))
       break
     case 'filePreview':
-      await reply(request.requestId, () => session.filePreview(request.path))
+      await reply(session, request.requestId, () => session.filePreview(request.path))
       break
     case 'isBlank':
-      await reply(request.requestId, () => session.isBlank(request.path))
+      await reply(session, request.requestId, () => session.isBlank(request.path))
       break
     case 'refreshCatalog':
-      await reply(request.requestId, () => sendCatalog(session, true, true))
+      await reply(session, request.requestId, () => sendCatalog(session, true, true))
       break
   }
 }
@@ -408,7 +453,13 @@ process.parentPort.on('message', (message) => {
   // is every run it started: the new page knows nothing about them. The tabs'
   // connections stay, with any transaction left open in them, which the new
   // page is told of below.
-  void sessionReady.then((session) => session.cancelAll()).catch(() => undefined)
+  void sessionReady
+    .then((session) => {
+      session.cancelAll()
+      // The results went with the page that showed them. One that still has some says so.
+      session.noteHeld({})
+    })
+    .catch(() => undefined)
   const unwinding = [...working]
   port?.close()
   port = newPort

@@ -141,15 +141,15 @@ describe('Down and Enter in a list that opened by itself', () => {
     'select * from range(3) with ordinality as r(t',
     'select struct_pack(t',
     'create type u2 as union(a int, t'
-  ])('start a new line where a name is being made up, though the list opened: %s', async (typed) => {
+  ])('start a new line where a name is being made up, where no list opens: %s', async (typed) => {
     await put(typed.slice(0, -1))
     await page.keyboard.type(typed.slice(-1))
-    await widget().locator('.monaco-list-row').nth(1).waitFor()
+    await noList()
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('Enter')
-    // The new line has the brackets the editor closed by itself.
+    // On the last line Down goes to its end, after the brackets the editor closed by itself.
     await expect.poll(script).toContain('\n')
-    expect((await script()).split('\n')).toEqual([typed, expect.stringMatching(/^\)*$/)])
+    expect((await script()).replace(/\)*\n$/, '')).toBe(typed)
   })
 
   it('take the column of the first expression after DISTINCT ON (...)', async () => {
@@ -170,9 +170,9 @@ describe('Down and Enter in a list that opened by itself', () => {
     await expect.poll(script).toBe('select now()::timestamp with time zone')
   })
 
-  it('start a new line where a name is being made, though the list opened', async () => {
+  it('start a new line where a name is being made, where no list opens', async () => {
     await type('create table or')
-    await widget().locator('.monaco-list-row').nth(1).waitFor()
+    await noList()
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('Enter')
     await expect.poll(script).toBe('create table or\n')
@@ -189,6 +189,115 @@ describe('Down and Enter in a list that opened by itself', () => {
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('Enter')
     await expect.poll(script).toBe('select * from orders\n')
+  })
+})
+
+describe('Tab after the name of something new', () => {
+  const names = ['id', 'price', 'total', 'code', 'status', 'city', 'cust_id', 'year', 'age', 'name', 'type']
+
+  it('is white space in the columns of CREATE TABLE, however fast it is pressed', async () => {
+    await put('')
+    await page.keyboard.type('create table zz (', { delay: 15 })
+    for (const name of names) {
+      await page.keyboard.type(name, { delay: 15 })
+      await page.keyboard.press('Tab')
+      await page.keyboard.type('int,', { delay: 15 })
+    }
+    await expect.poll(script).toMatch(new RegExp(`^create table zz \\(${names.map((name) => `${name}\\s+int,`).join('')}\\)$`))
+  })
+
+  it.each([
+    'create table zz (id',
+    'create table zz (code',
+    'create table zz (id int, status',
+    'create table or',
+    'with cte',
+    'alter table orders add column ph',
+    'alter table orders rename to or'
+  ])('is white space where no list has opened: %s', async (typed) => {
+    await type(typed)
+    await noList()
+    await page.keyboard.press('Tab')
+    await page.keyboard.type('x')
+    await expect.poll(async () => (await script()).replace(/\)$/, '').replace(/\s+x$/, '<Tab>x')).toBe(`${typed}<Tab>x`)
+  })
+
+  it('completes PRIMARY once it is clearly begun, and Ctrl+Space has the full list', async () => {
+    await type('create table zz (id int, prim')
+    await expect.poll(highlighted).toBe('primary')
+    await page.keyboard.press('Tab')
+    await expect.poll(script).toBe('create table zz (id int, primary)')
+    await type('create table zz (c')
+    await noList()
+    await page.keyboard.press('Control+Space')
+    await widget().locator('.monaco-list-row').nth(1).waitFor()
+  })
+})
+
+describe('Tab after a word typed out whole', () => {
+  it.each([
+    'select id from',
+    'select * from orders where',
+    'select * from orders where id = 1 and',
+    'select * from orders order by',
+    'select * from orders',
+    'select * from orders where total',
+    'create table zz (a int',
+    'create table zz (a bool'
+  ])('is white space in a list that opened by itself: %s', async (typed) => {
+    await type(typed)
+    await widget().locator('.monaco-list-row').first().waitFor()
+    await page.keyboard.press('Tab')
+    await widget().waitFor({ state: 'hidden' })
+    await page.keyboard.type('5')
+    await expect.poll(async () => (await script()).replace(/\)$/, '').replace(/\s+5$/, '<Tab>5')).toBe(`${typed}<Tab>5`)
+    // The white space is a step of its own, undone without the word.
+    await page.keyboard.press('ControlOrMeta+Z')
+    await page.keyboard.press('ControlOrMeta+Z')
+    await expect.poll(async () => (await script()).replace(/\)$/, '')).toBe(typed)
+  })
+
+  it('lines up a script typed without a pause', async () => {
+    await put('')
+    for (const word of ['select', 'id', 'from', 'orders', 'where', 'id', '=', '5', 'and', 'total', '=', '6', 'order by', 'id']) {
+      await page.keyboard.type(word)
+      await page.keyboard.press('Tab')
+    }
+    await expect
+      .poll(async () => (await script()).trim().split(/\s+/).join(' '))
+      .toBe('select id from orders where id = 5 and total = 6 order by id')
+  })
+
+  it('leaves the script alone where Tab moves to the rest of the window, which it does once the list is closed', async () => {
+    const inEditorNow = (): Promise<boolean> => page.evaluate(() => document.activeElement?.closest('.editor-host') != null)
+    await put('')
+    await page.keyboard.press('Control+Shift+M')
+    await page.keyboard.type('select 1 from', { delay: 15 })
+    await widget().locator('.monaco-list-row').first().waitFor()
+    await page.keyboard.press('Tab')
+    await widget().waitFor({ state: 'hidden' })
+    expect(await script()).toBe('select 1 from')
+    expect(await inEditorNow()).toBe(true)
+    await page.keyboard.press('Tab')
+    await expect.poll(inEditorNow).toBe(false)
+    await page.keyboard.press('Control+Shift+M')
+  })
+
+  it('takes the suggestion the user has gone to all the same, and one that was asked for', async () => {
+    await type('create table zz (a int')
+    await widget().locator('.monaco-list-row').nth(1).waitFor()
+    await page.keyboard.press('ArrowDown')
+    await expect.poll(highlighted).not.toBe('int')
+    const wanted = await highlighted()
+    await page.keyboard.press('Tab')
+    await expect.poll(script).toBe(`create table zz (a ${wanted})`)
+    await type('select * from orders o')
+    await noList()
+    await page.keyboard.press('Control+Space')
+    await widget().locator('.monaco-list-row').first().waitFor()
+    const first = await highlighted()
+    await page.keyboard.press('Tab')
+    await expect.poll(script).toBe(`select * from orders ${first}`)
   })
 })
 

@@ -6,7 +6,7 @@
  * and their aliases, and what kind of thing is expected at the cursor. Half
  * written SQL is the normal case, so nothing here may fail on it.
  */
-import { AGGREGATES, NOW, RANK, constrains, definesNext, finishes, functionRank, keywordRank, tableFunctionRank } from './completionRanks'
+import { AGGREGATES, CONSTRAINT_WORDS, NOW, RANK, constrains, definesNext, finishes, functionRank, keywordRank, tableFunctionRank } from './completionRanks'
 import type { Place, Position } from './completionRanks'
 import { fileSourceAt } from './fileSources'
 import type { FileColumns, FileSource } from './fileSources'
@@ -60,9 +60,12 @@ export interface Completion {
   mayBeAlias?: 'table' | 'column'
   /**
    * Set where the word being typed may be a name the user makes up, which no list can know: an alias, or the name
-   * of what a statement makes, such as a new table, a column of it, or a query in WITH. See `enterTakes`.
+   * of what a statement makes, such as a new table, a column of it, or a query in WITH. See `offeredUnasked` and
+   * `enterTakes`.
    */
   mayBeNew?: true
+  /** The words, in lower case, that can stand there in place of the name of what a statement makes: see `wordsForName`. */
+  insteadOfName?: ReadonlySet<string>
   /**
    * Set where it is not known what the columns are, as in a select list whose FROM is not written yet. Only names that
    * start with what is typed are offered there, so the list has to be made again with each letter that is added:
@@ -1753,9 +1756,10 @@ function placeAt(tokens: Token[], inside: Int32Array, start: number, before: num
   return finishedAt(tokens, start, before) ? 'follows' : 'expression'
 }
 
-/** What comes after token `before` where that is in a cast with `::`, or defines a column; null anywhere else. */
+/** What comes after token `before` where that is in a cast with `::`, or defines a column, a field or a parameter; null anywhere else. */
 function columnPlace(tokens: Token[], inside: Int32Array, start: number, before: number): Place | null {
   if (isPunct(tokens[before], ':') && isPunct(tokens[before - 1], ':')) return 'type'
+  if (namesField(tokens, inside, start, before)) return 'type'
   const first = tokens[start].word
   const { word } = tokens[before]
   if (first === 'alter' && tokens[start + 1]?.word === 'table') {
@@ -1776,6 +1780,19 @@ function columnPlace(tokens: Token[], inside: Int32Array, start: number, before:
   const begins = before - 1 === open || (isPunct(tokens[before - 1], ',') && inside[before - 1] === open)
   if (begins) return constrains(word) ? 'column' : 'type'
   return finishedAt(tokens, start, before) ? 'column' : null
+}
+
+/**
+ * Whether token `index` is the name of a field of STRUCT(a integer, b ...) or UNION(a integer, b ...), or of a parameter
+ * of CREATE MACRO m(a integer), all of which a type comes after.
+ */
+function namesField(tokens: Token[], inside: Int32Array, start: number, index: number): boolean {
+  const open = inside[index]
+  if (open < 1 || !isName(tokens[index])) return false
+  if (index - 1 !== open && !(isPunct(tokens[index - 1], ',') && inside[index - 1] === open)) return false
+  const { word } = tokens[open - 1]
+  if (word === 'struct' || (word === 'union' && typeFollows(tokens, inside, start, open - 2))) return true
+  return opensNamesOf(['macro', 'function'], tokens, inside, start, open)
 }
 
 /** Whether the token at `index` ends an expression, a table or an alias, so that a clause can come after it. */
@@ -2086,6 +2103,10 @@ export function complete(sql: string, offset: number, context: CompletionContext
     const rank = keywordRank(word, position)
     return fixed?.only && rank === RANK.expected ? RANK.keyword : rank
   }
+  // CREATE TABLE main.t: what the dot after it goes on from is a schema or a database that is there.
+  const goesOn = isPunct(tokens.find((token) => token.start >= to), '.')
+  const makesName = !goesOn && namesMade(tokens, inside, start, before, qualifiers)
+  const insteadOfName = makesName && qualifiers.length === 0 ? wordsForName(tokens, inside, start, before) : null
   // Whether the query the cursor is in reads a table, or anything else, whose columns are not known here, and whether
   // that is because it names none yet.
   let unknown = false
@@ -2271,7 +2292,7 @@ export function complete(sql: string, offset: number, context: CompletionContext
     // COPY t TO 'f.csv' and COPY (SELECT ...) TO 'f.csv', outside the brackets, where TO can come after nothing.
     const copied = follows && tokens[start].word === 'copy' && cursorBracket(tokens, inside, start, before) === -1
     const expected = (word: string): boolean =>
-      (copied && word === 'to') || (starred && STAR_WORDS.has(word)) || (aggregated && CALL_WORDS.has(word)) || (follows && !mayNameTable && word === 'collate')
+      insteadOfName?.has(word) || (copied && word === 'to') || (starred && STAR_WORDS.has(word)) || (aggregated && CALL_WORDS.has(word)) || (follows && !mayNameTable && word === 'collate')
     suggestions.keywords((word) => (expected(word) ? RANK.expected : fixedRank(word)), undefined, fixed?.words)
     // SHOW DATABASES, which is no keyword in DuckDB's own list.
     if (previous?.word === 'show' && before === start) suggestions.word('databases', RANK.expected)
@@ -2325,7 +2346,7 @@ export function complete(sql: string, offset: number, context: CompletionContext
   }
 
   const mayBeAlias = mayNameTable && qualifiers.length === 0 ? 'table' : namesAlias(tokens, inside, start, before, qualifiers, position)
-  const mayBeNew = mayBeAlias !== null || namesColumn || namesMade(tokens, inside, start, before, qualifiers)
+  const mayBeNew = mayBeAlias !== null || namesColumn || makesName
   // Letters found somewhere in a name are a guess at it, and a poor one where most words typed are columns not known
   // here: "city" would be taken for cardinality.
   const written = prefix.toLowerCase()
@@ -2339,6 +2360,7 @@ export function complete(sql: string, offset: number, context: CompletionContext
     ...(inQuotes ? { quoted: true } : {}),
     ...(mayBeAlias ? { mayBeAlias } : {}),
     ...(mayBeNew ? { mayBeNew } : {}),
+    ...(insteadOfName ? { insteadOfName } : {}),
     ...(unknown ? { startsOnly: true } : {}),
     ...(unread && prefix !== '' && suggestions.isColumn(prefix) ? { isColumn: true } : {})
   }
@@ -2686,11 +2708,7 @@ function namesMade(tokens: Token[], inside: Int32Array, start: number, before: n
   if (previous === 'name' && tokens[before - 1]?.word === 'into') return true
   if (tokens[lists]?.word === 'value' && tokens[lists - 2]?.word === 'name' && tokens[lists - 3]?.word === 'into') return true
   // CREATE TABLE t (a integer, b ...), CREATE VIEW v (a, b) AS ... and CREATE MACRO m(a, b): the statement's first bracket.
-  if (first === 'create' && listed && bracket !== -1 && inside[bracket] === -1) {
-    const words = tokens.slice(start, bracket)
-    const opens = words.some((token) => isPunct(token, '(') || token.word === 'as')
-    if (!opens && words.some((token) => ['table', 'view', 'macro', 'function'].includes(token.word))) return true
-  }
+  if (listed && opensNamesOf(['table', 'view', 'macro', 'function'], tokens, inside, start, bracket)) return true
   // WITH q(a, b) AS (...): the names of its columns.
   if (listed && bracket > 0 && isName(tokens[bracket - 1]) && startsQueryName(tokens, inside, start, bracket - 2)) return true
   if (startsQueryName(tokens, inside, start, before)) return true
@@ -2706,6 +2724,38 @@ function namesMade(tokens: Token[], inside: Int32Array, start: number, before: n
   }
   // PREPARE p AS ..., and SET VARIABLE v = ...
   return (previous === 'prepare' && before === start) || (previous === 'variable' && tokens[before - 1]?.word === 'set')
+}
+
+/** Whether the bracket at `bracket` is the first of a CREATE of one of `kinds`, which has the names of its columns or parameters. */
+function opensNamesOf(kinds: string[], tokens: Token[], inside: Int32Array, start: number, bracket: number): boolean {
+  if (tokens[start].word !== 'create' || bracket === -1 || inside[bracket] !== -1) return false
+  const words = tokens.slice(start, bracket)
+  return !words.some((token) => isPunct(token, '(') || token.word === 'as') && words.some((token) => kinds.includes(token.word))
+}
+
+/** What ALTER TABLE t ADD can go on with in place of the name of a column. */
+const ADDED_WORDS = new Set(['column', 'constraint', 'primary', 'if'])
+
+/** What comes before a name that is made in IF NOT EXISTS. */
+const UNLESS_THERE = new Set(['if'])
+
+const RECURSIVE = new Set(['recursive'])
+
+/**
+ * The words that can come after token `before` in place of a name the user makes up, where `namesMade` says one may:
+ * a constraint in the list of CREATE TABLE, COLUMN or a constraint after ALTER TABLE t ADD, RECURSIVE after WITH, and
+ * the IF of IF NOT EXISTS. Null where there are none.
+ */
+function wordsForName(tokens: Token[], inside: Int32Array, start: number, before: number): ReadonlySet<string> | null {
+  if (before < start) return null
+  const { word } = tokens[before]
+  const first = tokens[start].word
+  if (first === 'alter' && word === 'add') return ADDED_WORDS
+  if ((first === 'create' && MADE.has(word)) || (first === 'alter' && word === 'column')) return UNLESS_THERE
+  if (word === 'with' && startsQueryName(tokens, inside, start, before)) return RECURSIVE
+  const bracket = cursorBracket(tokens, inside, start, before)
+  const listed = before === bracket || (isPunct(tokens[before], ',') && inside[before] === bracket)
+  return listed && opensNamesOf(['table'], tokens, inside, start, bracket) ? CONSTRAINT_WORDS : null
 }
 
 /** Functions whose arguments are the fields of what they make, each named by the user: struct_pack(a := 1). */
@@ -2883,6 +2933,9 @@ function startsClause(tokens: Token[], index: number): boolean {
 /** The words of a join that can follow a table and that `RANK.expected` does not cover, as they are rare. */
 const RARE_JOINS = new Set(['semi', 'anti', 'positional', 'tablesample'])
 
+/** How many letters of a word such as PRIMARY are typed before it is offered where the name of a new column may be meant. */
+const CLEAR_START = 3
+
 /**
  * What to show of a completion that nobody asked for, the user just having typed `typed`. That is all of it but
  * where an alias may be typed: right after a table's name, or after an expression in the SELECT list. Most words
@@ -2890,16 +2943,29 @@ const RARE_JOINS = new Set(['semi', 'anti', 'positional', 'tablesample'])
  * the Down meant for the script. So one letter opens nothing there, and from the second on only the words that can
  * follow and start with what is typed are offered.
  *
+ * The same goes for the name of what a statement makes, such as a column of CREATE TABLE: nothing that is there
+ * already can be right, and Tab, with which many line up the types, would put it in place of the name. Only the few
+ * words that can stand there instead of a name are offered, as PRIMARY of PRIMARY KEY, and from the third letter on, or
+ * once typed out for the IF of IF NOT EXISTS, as short names such as "i", "co" and "pr" are common.
+ *
  * Nor is there anything to show for a word that is the whole name of a column, where no table is named yet that it
  * could be of: Tab would put a function in its place. In a query that reads a file, whose columns are not known
  * either, it is no more likely to be one of those than the function.
  */
-export function offeredUnasked({ items, mayBeAlias, mayBeNew, isColumn, quoted }: Completion, typed: string): CompletionItem[] {
+export function offeredUnasked(completion: Completion, typed: string): CompletionItem[] {
+  const { items, mayBeAlias, mayBeNew, insteadOfName, isColumn, quoted } = completion
   // In quotes only names are offered, and where the name may be a new one all of them would be in the way.
   if (isColumn || (quoted && mayBeNew)) return []
-  if (!mayBeAlias) return items
-  if (typed.length < 2) return []
   const start = typed.toLowerCase()
+  if (!mayBeAlias) {
+    if (!mayBeNew) return items
+    if (!insteadOfName) return []
+    return items.filter(({ kind, label }) => {
+      const word = label.toLowerCase()
+      return kind === 'keyword' && word.startsWith(start) && insteadOfName.has(word) && typed.length >= Math.min(CLEAR_START, word.length)
+    })
+  }
+  if (typed.length < 2) return []
   return items.filter(({ kind, label, rank }) => {
     const word = label.toLowerCase()
     return kind === 'keyword' && word.startsWith(start) && (rank === RANK.expected || (mayBeAlias === 'table' && RARE_JOINS.has(word)))
@@ -2917,4 +2983,28 @@ export function enterTakes({ items, mayBeNew }: Completion, typed: string): bool
   const word = typed.replace(/^["`]/, '').toLowerCase()
   // A column written with its table is typed in full by its own name too.
   return !items.some(({ label, kind, bare }) => label.toLowerCase() === word || (kind === 'column' && bare?.toLowerCase() === word))
+}
+
+/**
+ * Whether Tab is for the script in a list that opened by itself and that the user has not moved in, `typed` being the
+ * word before the cursor. It is where nothing is to be offered, and where the word is typed out whole already: taking
+ * it would add nothing, and another suggestion that starts with it, as INTERSECT does with INT, would replace what is
+ * right as it is. That includes a name that would be written with its table or schema in front.
+ *
+ * Not so for a function, which Tab gives its brackets, nor for a word that gives way to a better one, see `givingWay`:
+ * the "in" of "insert in" is the start of INTO. A type is one all the same: BOOL is no unfinished BOOLEAN. Nor for a
+ * name in quotes, where Tab goes past the second quote.
+ */
+export function tabPasses(completion: Completion, typed: string): boolean {
+  const items = offeredUnasked(completion, typed)
+  if (items.length === 0) return true
+  if (completion.quoted || typed === '') return false
+  const word = typed.toLowerCase()
+  const giving = givingWay(items)
+  const whole = items
+    .filter(({ label, bare }) => label.toLowerCase() === word || bare?.toLowerCase() === word)
+    .filter((item) => !giving.has(item) || (item.kind === 'keyword' && item.rank <= RANK.column))
+  // Of the function LEFT and the word LEFT of LEFT JOIN, the one that fits the place.
+  const best = whole.reduce<CompletionItem | null>((first, item) => (first && first.rank <= item.rank ? first : item), null)
+  return best !== null && !best.snippet
 }

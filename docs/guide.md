@@ -78,6 +78,12 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   encryption key or other `ATTACH` options, which the app cannot repeat. A file that is encrypted
   cannot be opened from the File menu, which has no place for its key: run
   `ATTACH 'path' (ENCRYPTION_KEY '...')` in a query window
+- A database file with a `.wal` file beside it that does not fit it, as when a backup was put back
+  next to the `.wal` file of the database that was there before, is not opened where that would stop
+  the database engine, and with it every other database. The message names the `.wal` file, and
+  neither file is changed. Move that file to another folder and open the database again, and it opens
+  without the changes in it. An `ATTACH` you type is not looked at first: the engine then stops, as
+  described under "If the database engine stops"
 
 ## Object Explorer
 
@@ -122,7 +128,10 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   statement there for you to read first. Script as CREATE has a table's indexes and triggers too,
   and what `COMMENT ON` says of the table or view, its columns and its indexes. To change a view,
   use Script as CREATE OR REPLACE, which runs while the view is still there; the comments on it and
-  its columns, which DuckDB drops with the old view, are set again at the end. Summarize is written
+  its columns, which DuckDB drops with the old view, are set again at the end. Neither opens a file
+  or contacts an address that the view reads, except for a view in a SQLite file, where DuckDB itself
+  does so as soon as it lists the views of the file. Where the comments then depend on a name that only
+  DuckDB could tell by doing so, the script says so. Summarize is written
   out as the query DuckDB's SUMMARIZE runs, with DuckDB's own functions named in full, so a macro
   named min, avg or the like cannot answer in their place
 - An index, trigger, sequence, type or schema has Script as CREATE and Script as DROP. That of a
@@ -161,16 +170,22 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   word is the name of a column of some table, so Tab puts no function in its place. Ctrl+Space still
   lists them. Where a table is named, your tables come before the keywords that can stand there,
   such as `LATERAL`, so `l` and Tab after `FROM` gives `lineitem` if you have it. Tab takes a
-  suggestion; Enter starts a new line, unless you have gone to a suggestion with the arrow keys,
-  which it then takes. In a list that opened by itself it does so only where the word names
-  something that is there and is not typed out whole yet: not where you may be typing an alias or
-  the name of something new, as after `CREATE TABLE`, `WITH`, `CONSTRAINT` or `LAMBDA`, in
-  `struct_pack(`, and at the names `UNPIVOT (v FOR n IN ...)` makes. Right after a table, or after
-  an expression or `*` of the select list, where you may be typing an alias, the list opens by
-  itself only for words such as `WHERE`, `JOIN` and `FROM`, from their second letter; Ctrl+Space
-  opens it there too. After `SELECT DISTINCT ON (...)` comes the first expression of the select
-  list, so the list opens there as after `SELECT`. A table or view whose schema has the name of a
-  database is suggested with its database, as Copy Name writes it
+  suggestion. In a list that opened by itself, and that you have not moved in with the arrow keys, it
+  gives white space as usual after a word typed out whole, as `from`, `int` or the name of a table; a
+  function gets its brackets. Enter starts a new line, unless you have gone to a suggestion with the
+  arrow keys, which it then takes. In a list that opened by itself Enter does so only where the word
+  names something that is there and is not typed out whole yet: not where you may be typing an alias
+  or the name of something new. Where you name something new no list opens by itself, so Tab after
+  the name is white space: after `CREATE TABLE`, `WITH`, `CONSTRAINT` or `LAMBDA`, at the columns of
+  `CREATE TABLE` and `ALTER TABLE t ADD`, in `struct_pack(`, and at the names
+  `UNPIVOT (v FOR n IN ...)` makes. Only the words that can stand there in place of a name are
+  listed, from their third letter: `PRIMARY`, `CONSTRAINT` and the like among the columns, `COLUMN`
+  after `ADD`, and `RECURSIVE` after `WITH`, as well as the `IF` of `IF NOT EXISTS`. Ctrl+Space opens the full list
+  there. Right after a table, or after an expression or `*` of the select list, where you may be
+  typing an alias, the list opens by itself only for words such as `WHERE`, `JOIN` and `FROM`, from
+  their second letter; Ctrl+Space opens it there too. After `SELECT DISTINCT ON (...)` comes the
+  first expression of the select list, so the list opens there as after `SELECT`. A table or view
+  whose schema has the name of a database is suggested with its database, as Copy Name writes it
 - A column that more than one table of the query has is listed once for each, as `o.customer_id` and
   `c.customer_id`, since DuckDB would not know which one the name alone means. After a join with
   `USING` or a `NATURAL` one it is a single column again. Columns that start with what is typed
@@ -280,10 +295,16 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
 - An error stops the script: nothing after it is run, in its own batch or in those after a `GO`, and
   Messages says so where something was left out. With a syntax error, none of its batch is run
 - Cancel a running query (toolbar, Query menu, or Alt+Break). The status bar says "Cancelling
-  query…" from then until it has stopped, which takes DuckDB some seconds in a few operations. For a
-  script of several statements Messages says at which of them it stopped; click the line to go
-  there. A `COMMIT` that has begun is not stopped: it goes through or fails as it would have,
-  Messages says so, and only what comes after it in the script is not run
+  query…" from then until it has stopped, which takes DuckDB some seconds in a few operations. A
+  query that has not stopped after ten seconds may never do so, as one that reads a damaged
+  workbook: the status bar then has a button that restarts the database engine, and so does
+  cancelling again; use it before you close that query window, as the query otherwise goes on until
+  the app is closed. It asks first, and says what is lost: tables in memory, temporary tables and
+  variables, open transactions, and the other queries that are running. Your database files are
+  opened again afterwards, and the text and the results of every query window stay. For a script of
+  several statements Messages says at which of them it stopped; click the line to go there. A
+  `COMMIT` that has begun is not stopped: it goes through or fails as it would have, Messages says
+  so, and only what comes after it in the script is not run
 - The status bar says how far a query is once it has run for a second, as `42%`, where DuckDB can
   tell; in a script of several statements it is of the one under way, which is named by its line.
   DuckDB goes by how much of the data it has read, so what comes after that, such as a sort, can
@@ -306,13 +327,16 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   and for a change that another transaction is in the way of, where it names the query windows that
   have one open. The hint is Query Workshop's, the rest DuckDB's
 - A statement that ran can have a hint too, where DuckDB takes it for something else than SQL Server
-  does: an `@id` that is compared with a column, an `UPDATE` that names its own table again in
-  `FROM`, and a `COMMIT`, `ROLLBACK` or `BEGIN` on the last line that was taken for a name, for want
-  of a semicolon before it. The status bar then says to see Messages. A `DELETE`, `UPDATE` or
-  `MERGE` that compares a column with an @ and its own name, such as `WHERE id = @id`, is not run,
-  and neither is the rest of its batch: `@id` is the absolute value of `id` in DuckDB, so that it
-  would change nearly every row. For a variable write `getvariable('id')`; if you do mean the
-  absolute value, write `abs(id)`
+  does: an `@id` in a statement that uses the column `id` elsewhere too, or that compares another
+  column with it, an `UPDATE` that names its own table again in `FROM`, and a `COMMIT`, `ROLLBACK`
+  or `BEGIN` on the last line that was taken for a name, for want of a semicolon before it. The
+  status bar then says to see Messages. A `DELETE`, `UPDATE` or `MERGE` that has an `@id` and uses
+  the column `id` elsewhere too, such as `WHERE id = @id`, `WHERE id IN (3, @id)` or `SET id = id +
+  @id`, is not run, nor is one with a function of that name, such as `WHERE year(sold) = @year`, nor
+  an `INSERT` that has it after `ON CONFLICT DO UPDATE`, and neither is the rest of its batch: `@id`
+  is the absolute value of `id` in DuckDB, so that it would change other rows than you mean, often
+  all of them, or give them other values. For a variable write `getvariable('id')`; if you do mean
+  the absolute value, write `abs(id)`
 - The path of a file that is not whole, such as `'data/sales.csv'`, starts from your home folder, and
   not from the folder of the script. When no file is found by such a path, a hint says where DuckDB
   looked, and after a `COPY ... TO` one Messages says where the file is
@@ -334,7 +358,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   that was running, that it was unless the run had committed it already. So do those that had
   temporary tables, variables or another schema than main, which are gone with it, and each names
   the tables and the rest that were only in memory. The next query you run starts the engine again,
-  and your database files are opened as before
+  and your database files are opened as before. It is also stopped when DuckDB meets an error after
+  which it runs nothing more in any database: the error is in Messages, above what was lost
 
 ## Coming from SQL Server
 
@@ -448,12 +473,15 @@ differences met first:
   its own
 - Results are capped at 200,000 rows per result set for now; a line under the grid, the row count in
   the status bar (a + after the number, which is all the bar shows where it is narrowest) and the
-  Messages tab say so when a result is cut off. The rest of a query is then
-  stopped; a statement that changes data is run to its end, so that its change is made in full. Save
-  Results As to CSV, tab-separated text or JSON saves what the grid holds, so a result that was cut
-  off is saved cut off, and the status bar says so until your next action (its tooltip has the whole
-  text where the bar has no room for it); the same goes for the rows of a query that was cancelled
-  while they were arriving.
+  Messages tab say so when a result is cut off. So is a result that there is no memory for, and they
+  then say that instead: the results in all query windows together can take some 2 GB, as several do
+  that have 200,000 rows and a hundred columns or more, or long texts. Closing a query window, or
+  running something else in it, makes room; selecting fewer columns needs less of it. The rest of a
+  query is then stopped; a statement that changes data is run to its end, so that its change is made
+  in full. Save Results As to CSV, tab-separated text or JSON saves what the grid holds, so a result
+  that was cut off is saved cut off, and the status bar says so until your next action (its tooltip
+  has the whole text where the bar has no room for it); the same goes for the rows of a query that
+  was cancelled while they were arriving.
 - To save all the rows of such a result, use Save Results As with a name that ends in `.parquet`.
   For a CSV file of all of them, run `COPY (your query) TO 'folder/file.csv'`, with the query
   without its semicolon. Give the whole path: a relative one starts from your home folder, and a
@@ -553,7 +581,7 @@ differences met first:
   Lists have commas between their entries there; a line break inside a quoted text stays one.
 - Not every statement has an actual plan. DuckDB runs the simplest ones without one, such as a
   `SELECT count(*)` of a whole table, an `INSERT ... VALUES`, a `DESCRIBE` or a `SET`, and it writes
-  none for a result that was cut off at the row limit: for a plan of that query, add a `LIMIT`, or
+  none for a result that was cut off: for a plan of that query, add a `LIMIT`, or
   press Ctrl+L (Cmd+L on macOS) for the estimated one. Messages says which statements had no plan
   and why, and the status bar says so when none had. Each plan is headed with its statement's number
   in the script, or in what was selected of it, with those that have no plan counted too. In a script
@@ -569,7 +597,9 @@ differences met first:
 - To plan a script, DuckDB still opens the files and contacts the addresses the script names, so an
   estimated plan is not a safe way to look at a script from someone else. A statement with a `PIVOT`
   that does not list its values with `IN` gets no estimated plan, because DuckDB has to run a query
-  for those values before it can plan it: Messages says so, and the rest of the script is planned
+  for those values before it can plan it, and neither does an `ALTER TABLE` that adds a column with a
+  `DEFAULT` that is worked out, such as `uuid()`, which DuckDB runs as several statements: Messages
+  says so, and the rest of the script is planned
 - Your own DuckDB profiling settings, `profiling_coverage` included, are put back when the run ends,
   and Query Workshop's own queries do not take the place of your last query's profile in your
   profile file. The one exception is a statement that changes the profiling settings themselves:

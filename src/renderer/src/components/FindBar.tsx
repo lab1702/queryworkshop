@@ -38,7 +38,7 @@ export function goesToMatch(event: ReactKeyboardEvent): boolean {
  */
 export function foundText(
   { done, total, place }: { done: boolean; total: number; place: number },
-  result: Pick<ResultSet, 'done' | 'rowCount' | 'truncated' | 'partial'>
+  result: Pick<ResultSet, 'done' | 'rowCount' | 'truncated' | 'truncatedBy' | 'partial'>
 ): string {
   if (!done) return 'Searching…'
   const count = total.toLocaleString('en-US')
@@ -143,7 +143,7 @@ export function FindBar({ result, text, asked, onText, onGo, onClose }: {
   const isAt = at.current !== null && at.current.row === here.row && at.current.column === here.column
   const place = now?.done() && at.current && isAt ? now.placeOf(at.current) : 0
   const status = now ? foundText({ done: now.done(), total: now.total(), place }, result) : ''
-  const more = result.truncated && status !== '' ? '. The result was cut off at the row limit, and the rest of its rows cannot be searched.' : ''
+  const more = result.truncated && status !== '' ? `. The result was cut off at the ${result.truncatedBy === 'memory' ? 'memory' : 'row'} limit, and the rest of its rows cannot be searched.` : ''
   const value = at.current && at.current.row >= 0 ? rows[at.current.row]?.[at.current.column] : undefined
   const button = (label: string, keys: string, glyph: string, run: () => void): React.JSX.Element => (
     // The keyboard stays in the box, as it does in the find box of the editor.

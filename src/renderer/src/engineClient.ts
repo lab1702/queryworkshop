@@ -1,6 +1,16 @@
 import { ENGINE_PORT_MESSAGE } from '../../shared/protocol'
-import type { AdminRequest, EngineEvent, EngineRequest, FormatResult, PieceLine } from '../../shared/protocol'
+import type { AdminRequest, EngineEnd, EngineEvent, EngineRequest, FormatResult, PieceLine } from '../../shared/protocol'
 import { EngineError } from './engineErrors'
+
+/** What is said of an engine that has ended. */
+function endedText(why: string, cause: EngineEnd | undefined): string {
+  if (cause === 'asked') return 'The database engine was restarted, as you asked. What it was running was ended with it.'
+  if (cause === 'invalidated') {
+    return 'DuckDB met an error after which it runs nothing more in any database, so the database engine was stopped. Run a query to restart it.'
+  }
+  // How it ended, where that is known, is for whoever is told of the problem.
+  return `The database engine stopped unexpectedly${why ? ` (${why})` : ''}. Run a query to restart it.`
+}
 
 type Listener = (event: EngineEvent) => void
 
@@ -49,12 +59,16 @@ class EngineClient {
       this.connecting = false
       // Whatever the page asks from here on is for this engine, which is alive.
       this.stopped = false
-      port.onmessage = (message) => this.emit(message.data as EngineEvent)
+      port.onmessage = (message) => {
+        const said = message.data as EngineEvent
+        if (said.type === 'ending') port.postMessage({ type: 'endingHeard' } satisfies EngineRequest)
+        else this.emit(said)
+      }
       this.onConnected?.()
       for (const request of this.queue.splice(0)) port.postMessage(typeof request === 'function' ? request() : request)
     })
 
-    window.queryWorkshop.onEngineExited((why) => {
+    window.queryWorkshop.onEngineExited((why, cause) => {
       this.port?.close()
       this.port = null
       // A connection that was asked for is left to come: the main process answers it with a port
@@ -63,9 +77,10 @@ class EngineClient {
       // and a second start of the connection in the new engine.
       this.stopped = true
       this.queue.length = 0
-      // How it ended, where that is known, is for whoever is told of the problem.
-      const how = why ? ` (${why})` : ''
-      this.emit({ type: 'fatal', text: `The database engine stopped unexpectedly${how}. Run a query to restart it.`, stopped: true })
+      this.emit({ type: 'fatal', text: endedText(why, cause), stopped: true, ...(cause === 'asked' ? { restarted: true } : {}) })
+      // The user is waiting for it. After any other end the next one is started by the next query, so that one that ends
+      // again and again is not started again and again.
+      if (cause === 'asked') this.connect()
     })
   }
 

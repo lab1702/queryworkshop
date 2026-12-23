@@ -76,7 +76,7 @@ const TRANSACTION_WORDS = words('begin start commit rollback abort')
 const COLUMN_WORDS = words('primary key unique not null default check references collate generated constraint')
 
 /** Words that start something other than a column in the list of CREATE TABLE. */
-const CONSTRAINT_WORDS = words('primary foreign unique check constraint like')
+export const CONSTRAINT_WORDS = words('primary foreign unique check constraint like')
 
 /** Words that all but always come after a certain other one, which is not finished without them. */
 const NEXT_WORDS = new Map<string, ReadonlySet<string>>([
@@ -221,6 +221,8 @@ export function keywordRank(word: string, { place, previous, first, inCase }: Po
   if (place === 'window' && WINDOW_WORDS.has(word)) return RANK.expected
   if (place === 'type') return TYPE_WORDS.has(word) ? RANK.expected : RANK.keyword
   if (place === 'column' && COLUMN_WORDS.has(word)) return RANK.expected
+  // ALTER TABLE t RENAME TO u: typed out, TO is no unfinished name of a column, as "total" is.
+  if (first === 'alter' && previous === 'rename' && word === 'to') return RANK.expected
   // ALTER TABLE t DROP COLUMN a, where COLUMN can be left out: among the columns.
   if (place === 'expression' && first === 'alter' && word === 'column' && ALTERATION_WORDS.has(previous)) return RANK.column
   if (place === 'follows') {

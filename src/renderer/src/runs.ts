@@ -4,7 +4,7 @@ import { trimBlanks } from '../../shared/tokens'
 import type { RunText } from './components/Editor'
 import type { Page } from './page'
 import { databaseFileOf } from './state/databaseLists'
-import { isBusy } from './state/model'
+import { hasNotStopped, isBusy } from './state/model'
 import type { QueryTab } from './state/model'
 import { dropRows, resultKey, rowStore } from './state/rows'
 import { noPlanNotice } from './state/notices'
@@ -30,11 +30,12 @@ export interface CommitEnd {
 
 /**
  * The runs of the query windows. `isClosing` says whether a window is being closed, and `onWaiting` is told
- * which windows have a run waiting for their database switches.
+ * which windows have a run waiting for their database switches. `onNotStopped` is called where one is cancelled again that has
+ * not stopped long after it was: see `hasNotStopped`.
  */
 export function queryRuns(
   page: Page,
-  { isClosing, onWaiting }: { isClosing(tabId: string): boolean; onWaiting(tabIds: ReadonlySet<string>): void }
+  { isClosing, onWaiting, onNotStopped }: { isClosing(tabId: string): boolean; onWaiting(tabIds: ReadonlySet<string>): void; onNotStopped?(): void }
 ) {
   const { state, dispatch, engine, switches } = page
 
@@ -147,6 +148,7 @@ export function queryRuns(
       // Said at once: DuckDB may take seconds to stop. It can be asked again, should it not have heard.
       dispatch({ type: 'cancelling', tabId: tab.id, runId })
       engine.send({ type: 'cancel', tabId: tab.id, runId })
+      if (hasNotStopped(tab)) onNotStopped?.()
     } else if (waitingRuns.has(tab.id)) {
       setWaitingRun(tab.id, null)
       const text = 'The query was not run. It was waiting for this query window to switch databases.'

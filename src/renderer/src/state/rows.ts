@@ -8,6 +8,15 @@ import type { QueryTab } from './model'
  */
 export const rowStore = new Map<string, CellValue[][]>()
 
+/** About how much memory the rows of each result take, by its key, as the engine said of them. */
+const sizes = new Map<string, number>()
+
+/** The same for each query window that has any, for an engine that did not send them itself: see `resultsHeld`. */
+export function heldSizes(tabs: Pick<QueryTab, 'id' | 'results'>[]): { [tabId: string]: number } {
+  const held = tabs.map(({ id, results }) => [id, results.reduce((sum, { key }) => sum + (sizes.get(key) ?? 0), 0)] as const)
+  return Object.fromEntries(held.filter(([, size]) => size > 0))
+}
+
 export interface GridView {
   scrollTop: number
   scrollLeft: number
@@ -136,6 +145,7 @@ export function dropRows(tab: QueryTab): void {
   keepWidths(tab)
   for (const result of tab.results) {
     rowStore.delete(result.key)
+    sizes.delete(result.key)
     gridViews.delete(result.key)
   }
   if (tab.runId === null) return
@@ -143,7 +153,9 @@ export function dropRows(tab: QueryTab): void {
   // may have rows here before the state that lists it has been drawn.
   const ofRun = resultKey(tab.runId, 0).slice(0, -1)
   for (const key of [...rowStore.keys()]) {
-    if (key.startsWith(ofRun)) rowStore.delete(key)
+    if (!key.startsWith(ofRun)) continue
+    rowStore.delete(key)
+    sizes.delete(key)
   }
   for (const key of [...gridViews.keys()]) {
     if (key.startsWith(ofRun)) gridViews.delete(key)
@@ -175,4 +187,5 @@ export function keepRows(tabs: QueryTab[], event: EngineEvent): void {
   let rows = rowStore.get(key)
   if (!rows) rowStore.set(key, (rows = []))
   for (const row of event.rows) rows.push(row)
+  sizes.set(key, (sizes.get(key) ?? 0) + (event.size ?? 0))
 }

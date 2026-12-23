@@ -45,6 +45,24 @@ describe('a result that was cut off', () => {
     expect(drawn).toContain('only the first 200,000 rows are here')
   })
 
+  it('gives the true limit, and what to do, where there was no more memory for it', () => {
+    const full = (key: string): ResultSet => ({ ...result(key, 1_000, true), truncatedBy: 'memory' })
+    const note = cutOffNote(full('a'))
+    expect(note).toMatch(/^Cut off at the memory limit: only the first 1,000 rows are here, as the results in all query windows together /)
+    expect(note).toContain('Close query windows')
+    // Run again, a change would be made twice.
+    const changing = cutOffNote({ ...full('a'), source: { ...full('a').source!, changes: true } })
+    expect(changing).toContain('running it again would change it again')
+    expect(changing).not.toContain('Close query windows')
+    expect(cutOffNote({ ...full('a'), source: undefined })).not.toContain('run it again')
+    expect(note).toContain('.parquet')
+    expect(note).not.toContain('row limit')
+    expect(cutOffNote(result('a', 200_000, true))).not.toContain('memory')
+    expect(bar(tabWith(full('a')))).toContain('cut off at the memory limit for all results, so')
+    expect(bar(tabWith(result('b', 1, true)))).toContain('cut off at the row limit, so')
+    expect(bar(tabWith(full('a'), result('b', 1, true)))).toContain('cut off at the row limit or the memory limit, so')
+  })
+
   it('names a statement that writes all of the rows as CSV, which DuckDB takes as it is written', async () => {
     const copy = /COPY \(your query\) TO 'folder\/file\.csv'/.exec(cutOffNote(result('a', 200_000, true)))![0]
     const folder = mkdtempSync(join(tmpdir(), 'queryworkshop-copy-'))

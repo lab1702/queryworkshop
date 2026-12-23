@@ -1,4 +1,4 @@
-import { ENGINE_LOG_MARK_VARIABLE } from '../shared/protocol'
+import { ENGINE_LOG_MARK_VARIABLE, RESULT_MEMORY_VARIABLE } from '../shared/protocol'
 
 /** How many calls into DuckDB can be under way at once: see `engineEnv`. */
 const ENGINE_THREADS = 64
@@ -33,10 +33,13 @@ export interface EngineForkOptions {
  * where a file would be lost at the next update or could not be made, so it starts in `home` instead.
  */
 export function engineForkOptions(packaged: boolean, env: NodeJS.ProcessEnv, home: string, logMark: string): EngineForkOptions {
+  const { [RESULT_MEMORY_VARIABLE]: limit, ...own } = env
+  // Only the tests set another limit, and an installed app is not theirs.
+  const forEngine = packaged || limit === undefined ? own : env
   return {
     serviceName: 'Query Workshop Engine',
     stdio: packaged ? ['ignore', 'ignore', 'pipe'] : 'pipe',
-    env: { ...engineEnv(env), [ENGINE_LOG_MARK_VARIABLE]: logMark },
+    env: { ...engineEnv(forEngine), [ENGINE_LOG_MARK_VARIABLE]: logMark },
     ...(packaged ? { cwd: home } : {})
   }
 }

@@ -79,6 +79,35 @@ describe('an estimated plan', () => {
     expect(plans(await estimated('pivot t on k in (1, 2) using sum(v); select * from t pivot (sum(v) for k in (1, 2))'))).toBe(2)
   })
 
+  it.each(["nextval('sq')", 'uuid()', 'random()', 'current_timestamp', '(1 + 2)'])(
+    'says why an ALTER TABLE that adds a column with DEFAULT %s has none, which is no error',
+    async (given) => {
+      expect(end(await run('create sequence sq; create table t(k int); insert into t values (1)')).status).toBe('ok')
+      const sql = `alter table t add column u varchar default ${given}`
+      const events = await estimated(`${sql};\nselect k from t`)
+      expect(end(events)).toMatchObject({ status: 'ok', unplanned: true })
+      expect(plans(events)).toBe(1)
+      expect(messages(events, 'error')).toEqual([])
+      expect(messages(events)).toEqual([
+        `No plan for: ${sql}\nIt adds a column with a DEFAULT that is worked out, such as nextval(...), uuid() or current_timestamp. ` +
+          'DuckDB runs that as several statements, which add the column and then fill it in, and has no plan to estimate for them.',
+        '(1 estimated plan; no statement was executed)'
+      ])
+      // Nothing of it was run, and it does run.
+      expect(rowsOf(await run('select * from t'))).toEqual([[1]])
+      expect(rowsOf(await run("select nextval('sq')::int"))).toEqual([[1]])
+      expect(end(await run(sql)).status).toBe('ok')
+    }
+  )
+
+  it('has a plan for an ALTER TABLE that adds a column with a plain value, and an error for one that is wrong', async () => {
+    await run('create table t(k int)')
+    expect(plans(await estimated('alter table t add column u int default 5'))).toBe(1)
+    const events = await estimated('alter table t add colum u int default uuid( 5')
+    expect(end(events).status).toBe('error')
+    expect(messages(events, 'error')[0]).toContain('Parser Error')
+  })
+
   it('passes over a COMMENT ON and a COPY FROM DATABASE, which have none, as over an ATTACH', async () => {
     expect(end(await run("create table t(a int); attach ':memory:' as d2")).status).toBe('ok')
     const events = await estimated("comment on table t is 'x'; comment on column t.a is 'y'; copy from database memory to d2; copy t to 'x.csv'; select a from t")

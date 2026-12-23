@@ -67,6 +67,8 @@ export async function startEngine(
     tabDatabaseList: () => [],
     openTransaction: async () => false,
     transactionFailed: () => false,
+    noteHeld: () => undefined,
+    isInvalidated: async () => false,
     ...session
   }
   vi.resetModules()
