@@ -83,7 +83,7 @@ function controlFlow({ error, before, after }: At): string | null {
 }
 
 /** What the name after an INSERT or a DELETE is not. */
-const NO_TABLE = words('top bulk into from or overwrite')
+const NO_TABLE = words('top bulk into from or overwrite values select default with set where using returning')
 
 function leftOutWord({ error, sql, at, before, after }: At): string | null {
   const statement = ofStatement(before)

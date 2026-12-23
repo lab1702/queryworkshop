@@ -86,6 +86,27 @@ describe('a change that compares a column with an @ and its own name', () => {
     for (const sql of fine) expect(errors(await run(sql)), sql).toEqual([])
     expect(await count('orders')).toBe(3)
   })
+
+  it('runs where the @ is the end of the operator of lists, or its value is an argument given by name', async () => {
+    await run("create table kept(id integer, tags varchar[]); insert into kept values (1, ['x']), (2, ['y']); create table b(tags varchar[]); insert into b values (['x'])")
+    const removed = await run('delete from kept where exists (select 1 from b where kept.tags <@tags)')
+    expect(errors(removed)).toEqual([])
+    expect(rowsOf(await run('select id from kept', 'reader'))).toEqual([[2]])
+    await run('create macro addone(quantity) as quantity + 1')
+    for (const given of ['quantity => @quantity', 'quantity => (@quantity)', 'quantity => coalesce(@quantity, 0)', 'quantity := @quantity']) {
+      expect(errors(await run(`update orders set quantity = addone(${given}) where id = 1`)), given).toEqual([])
+    }
+    expect(await value('select quantity from orders where id = 1')).toBe(6)
+  })
+
+  it('is left to DuckDB where the @ is the end of an operator there is not, which stops it', async () => {
+    for (const operator of ['=', '<', '<=', '>=', '<>', '!=', '==', '= -']) {
+      const events = await run(`delete from orders where id ${operator}@id`)
+      expect(errors(events)[0], operator).toMatch(/^(?:Catalog|Binder) Error: /)
+    }
+    expect(errors(await run('delete from orders where id =@id'))[0]).toContain("getvariable('id') reads it")
+    expect(await count('orders')).toBe(3)
+  })
 })
 
 describe('a hint on a statement that ran', () => {
@@ -107,6 +128,37 @@ describe('a hint on a statement that ran', () => {
     expect(await count('orders')).toBe(0)
   })
 
+  it.each([
+    ['main.orders', 'orders'],
+    ['orders', 'main.orders'],
+    ['memory.orders', 'orders'],
+    ['memory.orders', 'main.orders'],
+    ['memory.main.orders', 'ORDERS']
+  ])('is on an UPDATE of %s that names it again as %s', async (target, again) => {
+    const events = await run(`update ${target} set quantity = 9 from ${again} o where o.id = 1`)
+    expect(errors(events)).toEqual([])
+    expect(await value('select count(*) from memory.main.orders where quantity = 9')).toBe('3')
+    expect(hints(events)[0]).toContain(`DuckDB takes ${again} in FROM for a second copy of the table`)
+  })
+
+  it('goes by the schema a window is in, and by its temporary tables, for whether two names are of one table', async () => {
+    await run('create schema sales; create table sales.orders(id integer, quantity integer); insert into sales.orders values (1, 1)')
+    const hinted = async (target: string, again: string): Promise<boolean> => {
+      const events = await run(`update ${target} set quantity = 9 from ${again} o where o.id = 1`)
+      expect(errors(events), `${target} from ${again}`).toEqual([])
+      return hints(events).length > 0
+    }
+    expect(await hinted('sales.orders', 'orders')).toBe(false)
+    await run('use sales')
+    expect(await hinted('sales.orders', 'orders')).toBe(true)
+    expect(await hinted('main.orders', 'orders')).toBe(false)
+    await run('begin')
+    expect(await hinted('orders', 'memory.sales.orders')).toBe(true)
+    await run('commit; use main; create temporary table orders as from memory.main.orders')
+    expect(await hinted('memory.main.orders', 'orders')).toBe(false)
+    expect(await hinted('temp.orders', 'orders')).toBe(true)
+  })
+
   it.each(['rollback', 'commit', 'BEGIN'])('is on a %s taken for a name, which was not run', async (word) => {
     const events = await run(`begin;\ndelete from orders\n${word}`)
     expect(hints(events)[0]).toMatch(new RegExp(`^Hint: ${word.toUpperCase()} was not run: [^\\n]+\\n\\nLINE 3: ${word}\\n`))
@@ -120,6 +172,8 @@ describe('a hint on a statement that ran', () => {
     "select * from orders where city = '@id'",
     'update orders set quantity = o.quantity from orders o where o.id = orders.id + 1',
     'update orders as o set quantity = 9 where o.id = 1',
+    'with orders as (select 1 as id) update main.orders set quantity = 9 from orders o where o.id = 1',
+    "select ['a'] as tags, ['a', 'b'] as ids where tags <@ids",
     'update orders set quantity = 9 from t2 where t2.id = orders.id',
     'delete from orders using t2 where t2.id = orders.id',
     'begin; select 1; rollback;',

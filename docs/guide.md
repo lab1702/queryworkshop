@@ -30,8 +30,10 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   saved, and Query Workshop says so. DuckDB leaves triggers out of the copy; Query Workshop makes
   them again in the file once the rows are there, and says which ones it could not. A
   `COPY FROM DATABASE` you run yourself does not have them. One that DuckDB would stop on, with all
-  that is in memory lost, is not run: that is where a type is made of another type that comes after
-  it by name, and Messages says what to do
+  that is in memory lost, is not run, and neither is that of Save to Database File: that is where a
+  type is made of another type that comes after it by name. Messages then has the statements that
+  make the type again without the other one or, where a table uses it, that copy the tables one by
+  one
 - Open Database, Open Database Read-Only and New Database, from the File menu or by right-clicking
   in Object Explorer; several files can be open side by side. Open Database Read-Only on a file that
   is open read-write already reopens it read-only, or says why it could not. New Database does not
@@ -124,7 +126,8 @@ and the shortcuts are in its table and under Help > Keyboard Shortcuts.
   out as the query DuckDB's SUMMARIZE runs, with DuckDB's own functions named in full, so a macro
   named min, avg or the like cannot answer in their place
 - An index, trigger, sequence, type or schema has Script as CREATE and Script as DROP. That of a
-  sequence that has been used starts with the value that comes next, and says so
+  sequence that has been used starts with the value that comes next, and says so; that of one with no
+  value left starts from its first value again, and says that
 - Macros made with `CREATE MACRO` are listed under each database's Macros folder, table macros
   marked as such; open one to see how it is called. Right-click it for Script as CREATE, CREATE OR
   REPLACE, SELECT or DROP; the first two set its comment again too. DuckDB's catalog does not keep a

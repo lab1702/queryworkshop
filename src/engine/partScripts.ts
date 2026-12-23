@@ -4,7 +4,7 @@ import { quotedName as ident } from '../shared/names'
 import type { CellValue, PartKind, PartScriptAction } from '../shared/protocol'
 import { commentsAgain } from './replacing'
 import { createdIn, formatted, formattedTrigger, quoter, schemaIsDatabase, separatorsQuoted } from './scripting'
-import { onTable, withoutDatabase } from './triggers'
+import { onTable, readSurroundings, withoutDatabase } from './triggers'
 
 export interface PartScriptRequest {
   action: PartScriptAction
@@ -19,7 +19,7 @@ export interface PartScriptRequest {
 /** DuckDB's list of each kind but the schemas, and what it calls the name in it. DuckDB's own functions are named in full, for the reason `readVocabulary` gives. */
 const LISTS = {
   index: { list: 'indexes', name: 'index_name', columns: 'sql, comment, table_name' },
-  sequence: { list: 'sequences', name: 'sequence_name', columns: 'sql, comment, start_value' },
+  sequence: { list: 'sequences', name: 'sequence_name', columns: 'sql, comment, start_value, min_value, max_value, cycle, increment_by' },
   type: { list: 'types', name: 'type_name', columns: 'NULL, comment' },
   trigger: { list: 'triggers', name: 'trigger_name', columns: 'sql, comment' }
 }
@@ -54,7 +54,7 @@ export async function scriptPart(connection: DuckDBConnection, request: PartScri
     return `DROP ${kind.toUpperCase()} ${written([database, schema, name])};`
   }
 
-  const [sql, comment, more] = found
+  const [sql, comment, more, least, most, cycles, step] = found
   // With the database where the schema has the name of one, which DuckDB would not know it from.
   const place = (await schemaIsDatabase(connection, schema)) ? [database, schema] : createdIn(database, schema)
   const called = written([...place, name])
@@ -63,8 +63,10 @@ export async function scriptPart(connection: DuckDBConnection, request: PartScri
   switch (kind) {
     case 'index':
       return script(await formatted(connection, onTable(createdBy(sql, request), written([...place, String(more)]))))
-    case 'trigger':
-      return script(await formattedTrigger(connection, onTable(withoutDatabase(createdBy(sql, request), database), written([...place, table ?? '']))))
+    case 'trigger': {
+      const own = withoutDatabase(createdBy(sql, request), database, await readSurroundings(connection, database, quote(database)))
+      return script(await formattedTrigger(connection, onTable(own, written([...place, table ?? '']))))
+    }
     case 'type': {
       // DuckDB has no CREATE statement for one. What it is made of is written out, the types of the user's own in it too.
       const [[definition]] = await rows(`SELECT system.main.typeof(CAST(NULL AS ${[database, schema, name].map(ident).join('.')}))`, [])
@@ -76,6 +78,16 @@ export async function scriptPart(connection: DuckDBConnection, request: PartScri
       const options = text.slice(text.lastIndexOf(' INCREMENT BY '))
       const next = / START (-?\d+) /.exec(options)?.[1]
       const moved = next !== undefined && next !== String(more)
+      // Past its last value it has none that comes next, and DuckDB takes no START there.
+      const outside = (value: string): boolean => BigInt(value) > BigInt(String(most)) || BigInt(value) < BigInt(String(least))
+      if (next !== undefined && cycles !== true && outside(next)) {
+        // In a copy of the database it is as if it had been made with that START.
+        const first = outside(String(more)) ? String(BigInt(String(step)) < 0n ? most : least) : String(more)
+        return script(
+          '-- It has given its last value, so that none comes next. This makes it anew, from its first value on.\n' +
+            `CREATE SEQUENCE ${called}${options.replace(` START ${next} `, ` START ${first} `)}`
+        )
+      }
       return script(
         (moved ? `-- START is the value that comes next, so that it goes on from there. It was made with START ${String(more)}.\n` : '') +
           `CREATE SEQUENCE ${called}${options}`

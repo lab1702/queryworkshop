@@ -8,7 +8,7 @@ import { sameTokens, trimBlanks, withoutBlanks } from '../shared/tokens'
 import { errorText } from './errors'
 import { commentsAgain, orReplace, ownColumns } from './replacing'
 import { literal } from './text'
-import { onTable, triggerParts, withoutDatabase } from './triggers'
+import { onTable, readSurroundings, triggerParts, withoutDatabase } from './triggers'
 
 /**
  * Writes a script for a table or view, as Object Explorer's right-click menu
@@ -159,7 +159,8 @@ export async function scriptObject(
            ORDER BY system.main.lower(trigger_name) ASC, trigger_name ASC`
         )
         const on = [...(inFull ? [database, schema] : createdIn(database, schema)), name].map(quote).join('.')
-        for (const [sql] of triggers) laidOut.push(await formattedTrigger(connection, onTable(withoutDatabase(String(sql), database), on)))
+        const around = triggers.length > 0 ? await readSurroundings(connection, database, quote(database)) : undefined
+        for (const [sql] of triggers) laidOut.push(await formattedTrigger(connection, onTable(withoutDatabase(String(sql), database, around), on)))
       }
       if (replacing) laidOut[0] = orReplace(laidOut[0])
       // Of a new object under the name its CREATE has for it, which is of whichever database the script is run in. What is

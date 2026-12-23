@@ -60,6 +60,57 @@ describe('a script', () => {
     expect(await value('select nextval(\'sales."s q"\')')).toBe('105')
   })
 
+  it.each([
+    ['maxvalue 3', '1'],
+    ['increment by 5 start 2 maxvalue 9', '2'],
+    ['increment by -1 minvalue -2 maxvalue 5 start 0', '0'],
+    ['start 9223372036854775807', '9223372036854775807']
+  ])('has a sequence that was used up, made with %s, begin anew, and says so', async (options, start) => {
+    await made(`create sequence done ${options}`)
+    let events = await run("select nextval('done')")
+    while (errors(events).length === 0) events = await run("select nextval('done')")
+    const part: Part = { kind: 'sequence', schema: 'main', name: 'done' }
+    const create = await script('create', part)
+    expect(create).toMatch(/^-- It has given its last value, so that none comes next\. [^\n]+\nCREATE SEQUENCE done /)
+    await made(`${await script('drop', part)} ${create}`)
+    expect(await value("select nextval('done')")).toBe(start)
+  })
+
+  it('has one that was copied after it was used up begin with its first value', async () => {
+    await made("create sequence up minvalue 2 maxvalue 3; create sequence down increment by -1 minvalue 1 maxvalue 3; select nextval('up') from range(2); select nextval('down') from range(3); attach ':memory:' as file; copy from database memory to file")
+    for (const [name, first] of [['up', '2'], ['down', '3']]) {
+      const create = await script('create', { kind: 'sequence', schema: 'main', name }, 'file')
+      await made(`drop sequence memory.main.${name}; ${create}`)
+      expect(await value(`select nextval('memory.main.${name}')`), name).toBe(first)
+    }
+  })
+
+  it('has a sequence that begins again go on', async () => {
+    await made("create sequence round maxvalue 2 cycle; select nextval('round') from range(2)")
+    const part: Part = { kind: 'sequence', schema: 'main', name: 'round' }
+    const create = await script('create', part)
+    await made(`${await script('drop', part)} ${create}`)
+    expect(await value("select nextval('round')")).toBe('1')
+  })
+
+  it('makes a trigger again whose schema has the name of its database, or of another', async () => {
+    await made(
+      `create schema sales; create table sales.t(i int); create table sales.log(i int); create trigger near after insert on sales.t for each statement insert into sales.log select 1;
+       attach ':memory:' as sales; create schema sales.sales; create table sales.sales.t(i int); create table sales.sales.log(i int);
+       create trigger tr after insert on sales.sales.t for each statement insert into sales.sales.log select 1`
+    )
+    for (const [database, name] of [['sales', 'tr'], ['memory', 'near']]) {
+      const part: Part = { kind: 'trigger', schema: 'sales', name, table: 't' }
+      const create = await script('create', part, database)
+      expect(create).toContain(`INSERT INTO ${database}.sales.log`)
+      expect(await session.script({ action: 'create', database, schema: 'sales', name: 't' })).toContain(`INSERT INTO ${database}.sales.log`)
+      await made(await script('drop', part, database))
+      await made(create)
+      await made(`insert into ${database}.sales.t values (1)`)
+      expect(await value(`select count(*) from ${database}.sales.log`)).toBe('1')
+    }
+  })
+
   it('makes and drops a schema', async () => {
     await made('create schema "Sales Data"')
     const part: Part = { kind: 'schema', schema: 'Sales Data', name: 'Sales Data' }

@@ -131,15 +131,30 @@ export function aliasHint(text: string): string | null {
 /**
  * The hint for a statement that ran, and took its own table in FROM for a second copy that nothing ties to the first; and
  * where in the text that copy is named. Null where the rest of the statement names the first, as one that means two does.
+ * `sameTable` tells whether two names that are not written alike, but for their last part, are of one table.
  */
-export function secondCopy(text: string): { hint: string; at: number; length: number } | null {
+export async function secondCopy(
+  text: string,
+  sameTable: (one: string[], other: string[]) => Promise<boolean>
+): Promise<{ hint: string; at: number; length: number } | null> {
   const read = reading(text)
   const { tokens, starts } = read
   const found = changedTable(text, read)
   if (!found) return null
   const { verb, target, sources, more, from } = found
-  const same = ({ path }: Named): boolean => path.length === target.path.length && path.every((part, index) => sameName(part, target.path[index]))
-  const own = sources.find(same)
+  // What a WITH before the statement gives a name to is no table.
+  const queried = (name: string): boolean =>
+    tokens[0] === 'with' && tokens.some((token, index) => index < target.start && isName(token) && sameName(unquotedName(token), name) && ['as', '('].includes(tokens[index + 1]))
+  let own: Named | undefined
+  for (const source of sources) {
+    const { path } = source
+    if (!sameName(path.at(-1)!, target.path.at(-1)!) || (path.length === 1 && queried(path[0]))) continue
+    const alike = path.length === target.path.length && path.every((part, index) => sameName(part, target.path[index]))
+    if (alike || (await sameTable(path, target.path))) {
+      own = source
+      break
+    }
+  }
   if (!own) return null
   const hidden = sources.some(({ called }) => sameName(called, target.called))
   const tied = tokens.some((token, index) => index > from && tokens[index + 1] === '.' && isName(token) && sameName(unquotedName(token), target.called))
