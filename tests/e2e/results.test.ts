@@ -820,6 +820,8 @@ describe('the value viewer', () => {
     expect(await wrap.count()).toBe(0)
     await closed()
     await run('explain select 1')
+    // Messages shows first, with the plan as it is printed.
+    await page.getByRole('tab', { name: 'Results' }).click()
     await cell(0, 1).dblclick()
     await dialog().waitFor()
     expect(await wrap.isChecked()).toBe(false)

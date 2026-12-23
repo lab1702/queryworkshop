@@ -161,11 +161,11 @@ describe('the database box', () => {
     const app = await startPage()
     const box = (): HTMLSelectElement => app.one<HTMLSelectElement>('.database-box')
     const says = (): string => box().selectedOptions[0].textContent!
-    expect(box().title).toBe('Current database of this query window: memory, in memory')
+    expect(box().title).toBe('Current database of this query window: memory, in memory (Ctrl+U)')
     await app.catalog('shop')
     await app.pick('shop')
     await app.answer('useDatabase', 'shop')
-    expect([says(), box().title]).toEqual(['shop', `Current database of this query window: ${pathOf('shop')}`])
+    expect([says(), box().title]).toEqual(['shop', `Current database of this query window: ${pathOf('shop')} (Ctrl+U)`])
     await app.explorer('shop', 'Detach (Release File)')
     await app.answer('detach', null)
     await app.catalog()

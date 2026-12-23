@@ -64,7 +64,7 @@ export function takenKeys(mac: boolean): [key: string, command: string][] {
     ['CmdOrCtrl+K CmdOrCtrl+L', 'editor.toggleFold'],
     ['CmdOrCtrl+Shift+L', 'editor.action.selectHighlights'],
     ['Shift+Alt+F', 'editor.action.formatDocument'],
-    ...((mac ? [['Cmd+E', 'actions.findWithSelection']] : [['Ctrl+U', 'cursorUndo']]) as [string, string][]),
+    ...(mac ? ([['Cmd+E', 'actions.findWithSelection']] as [string, string][]) : []),
     // It knows nothing of the errors that are marked.
     ['Alt+F8', 'editor.action.marker.next'],
     ['Shift+Alt+F8', 'editor.action.marker.prev'],

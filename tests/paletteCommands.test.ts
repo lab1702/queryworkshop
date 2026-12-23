@@ -89,8 +89,8 @@ describe.each(platforms)('the list of commands, on %s', (platform) => {
     }
     const chordsOf = (key: string): Pressed[] => decodeKeybinding(keyNumber(key, mac), mac ? 2 : 1).chords
 
-    // The menu takes these on a Mac, and Electron's own items take the two of the zoom.
-    const elsewhere = ['resetZoom', 'zoomOut', 'toggleTabFocus', ...(mac ? ['closeQuery'] : [])]
+    // The menu takes these on a Mac, and Electron's own items take the two of the zoom. The editor itself has Ctrl+U.
+    const elsewhere = ['resetZoom', 'zoomOut', 'toggleTabFocus', mac ? 'closeQuery' : 'chooseDatabase']
     for (const { command, key } of paletteCommands(mac)) {
       if (key && !elsewhere.includes(command)) expect(does(chordsOf(key)[0]), key).toBe(command)
     }

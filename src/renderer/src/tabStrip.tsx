@@ -215,7 +215,8 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
         const at = event.target as Element
         pressed.current = { tab: tabAt(at), close: at.closest('.doc-tab-close') !== null }
       }}
-      // The wheel's button closes a tab. In a strip that scrolls the browser would have it begin to scroll instead.
+      // The wheel's button closes a tab. In a strip that scrolls the browser would have it begin to scroll instead,
+      // and it would give the keyboard to the tab: on one that stays, Delete would close that query.
       onMouseDown={(event) => {
         if (event.button === 1 && !(event.target as Element).closest('input')) event.preventDefault()
       }}
@@ -255,8 +256,7 @@ export function QueryTabs({ tabs, activeId, panelId, tabIdOf, onActivate, onClos
               (drag.gap === tabs.length && index === tabs.length - 1 ? ' is-drop-after' : '')
             }
             // The keyboard stays where it is, and is there again once the menu is closed.
-            // So it does for the middle button, which closes a query: on a tab that stays, Delete would close that one.
-            onMouseDown={(e) => e.button !== 0 && e.preventDefault()}
+            onMouseDown={(e) => e.button === 2 && e.preventDefault()}
             onContextMenu={(e) => {
               if ((e.target as Element).closest('input')) return
               e.preventDefault()

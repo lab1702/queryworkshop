@@ -235,7 +235,8 @@ describe('a script of several results', () => {
     await put('select 1 as a;\nselect * from range(7);\ngo\nselect * from range(252)', '252')
     await runToEnd(page)
     const rows = page.locator('.status-item.is-rows')
-    await expect.poll(() => rows.innerText()).toBe('260 rows')
+    // It may name the result as well, by the place of the grid used last in the runs before.
+    await expect.poll(() => rows.innerText()).toContain('260')
     await page.locator('.grid').nth(1).locator('.grid-cell').first().click()
     await expect.poll(() => rows.getAttribute('title')).toBe('Result 2: 7 rows, 260 in all')
 

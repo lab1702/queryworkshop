@@ -1,3 +1,4 @@
+import { flushSync } from 'react-dom'
 import { fileName } from '../../shared/files'
 import type { AttachResult, EngineEvent } from '../../shared/protocol'
 import {
@@ -121,7 +122,9 @@ export function attachedDatabases(page: Page, waits: (tabId: string) => boolean,
       try {
         const name = await engine.request<string>({ type: 'useDatabase', tabId, database })
         const file = opened ? opened.file : databaseFileOf(state().catalog, name)
-        dispatch({ type: 'setTabDatabase', tabId, database: name, file })
+        // Drawn at once: the switch is over with this, and an F5 pressed before the page had the window in its new
+        // database would send the run to the one it has left, which the engine refuses.
+        flushSync(() => dispatch({ type: 'setTabDatabase', tabId, database: name, file }))
         return { name }
       } catch (error) {
         return { error: errorText(error) }
