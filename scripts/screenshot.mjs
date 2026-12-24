@@ -1,13 +1,10 @@
 /**
- * Takes the screenshot at the top of the README: the built app with a query in
- * the editor and its estimated plan drawn underneath. Run it with
+ * Takes the screenshot at the top of the README: the built app with a formatted
+ * query in the editor and its actual plan drawn underneath. Run it with
  * `npm run screenshot`, which builds the app first.
  *
- * The estimated plan is used, not the actual one, because the actual plan
- * shows how long each operator took, and the picture would change on every
- * run. Nothing else on the screen depends on the time or the machine, so the
- * workflow that keeps the picture up to date only commits it when the UI did
- * change.
+ * The plan shows how long the query and each operator took, so the picture comes
+ * out a little different every time it is taken, also when the UI is the same.
  */
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -37,7 +34,7 @@ const app = await electron.launch({
 
 try {
   const page = await app.firstWindow()
-  // The same size on every machine, so that the picture only changes with the UI.
+  // The same size on every machine, whatever its screen is.
   await app.evaluate(({ BrowserWindow }) => {
     const window = BrowserWindow.getAllWindows()[0]
     window.unmaximize()
@@ -58,9 +55,13 @@ create table orders as select range as id, range % 1000 as customer_id, (range %
   await page.locator('.status-bar', { hasText: 'Query executed successfully' }).waitFor()
 
   await type(QUERY)
-  await page.keyboard.press('ControlOrMeta+L')
-  await page.getByTestId('plans').waitFor()
-  await page.locator('.status-bar', { hasText: 'Estimated plan displayed' }).waitFor()
+  await page.getByRole('button', { name: 'Format' }).click()
+  await page.locator('.view-line', { hasText: 'SELECT' }).first().waitFor()
+  await page.getByRole('button', { name: 'Actual Plan' }).click()
+  await page.keyboard.press('F5')
+  await page.getByRole('tab', { name: 'Execution Plan' }).click()
+  await page.locator('.plan-head-title', { hasText: 'actual plan' }).waitFor()
+  await page.locator('.status-bar', { hasText: 'Query executed successfully' }).waitFor()
   await page.waitForTimeout(500)
 
   mkdirSync(dirname(out), { recursive: true })

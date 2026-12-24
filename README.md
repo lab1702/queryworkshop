@@ -1,6 +1,6 @@
 # Query Workshop
 
-![Query Workshop with a query in the editor and its estimated plan underneath](docs/screenshot.png)
+![Query Workshop with a query in the editor and its actual plan underneath](docs/screenshot.png)
 
 A SQL IDE for DuckDB, for people who are used to SQL Server Management Studio: Object
 Explorer on the left, tabbed query windows, F5 to execute, Results and Messages
